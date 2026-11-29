@@ -323,6 +323,9 @@ const (
 	AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_UNAVAILABLE AnchorTimeoutReasonV1 = 3
 	// The automatic retry round also closed without two equal votes.
 	AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_INCONCLUSIVE AnchorTimeoutReasonV1 = 4
+	// Two-step sampling (sampling_mode 1): list_deadline_height passed without
+	// a recorded commitment list.
+	AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_LIST_DEADLINE AnchorTimeoutReasonV1 = 5
 )
 
 // Enum value maps for AnchorTimeoutReasonV1.
@@ -333,6 +336,7 @@ var (
 		2: "ANCHOR_TIMEOUT_REASON_V1_PROOF_DEADLINE",
 		3: "ANCHOR_TIMEOUT_REASON_V1_PANEL_UNAVAILABLE",
 		4: "ANCHOR_TIMEOUT_REASON_V1_PANEL_INCONCLUSIVE",
+		5: "ANCHOR_TIMEOUT_REASON_V1_LIST_DEADLINE",
 	}
 	AnchorTimeoutReasonV1_value = map[string]int32{
 		"ANCHOR_TIMEOUT_REASON_V1_UNSPECIFIED":        0,
@@ -340,6 +344,7 @@ var (
 		"ANCHOR_TIMEOUT_REASON_V1_PROOF_DEADLINE":     2,
 		"ANCHOR_TIMEOUT_REASON_V1_PANEL_UNAVAILABLE":  3,
 		"ANCHOR_TIMEOUT_REASON_V1_PANEL_INCONCLUSIVE": 4,
+		"ANCHOR_TIMEOUT_REASON_V1_LIST_DEADLINE":      5,
 	}
 )
 
@@ -947,9 +952,41 @@ type AnchorAuditState struct {
 	TimeoutReason    AnchorTimeoutReasonV1 `protobuf:"varint,74,opt,name=timeout_reason,json=timeoutReason,proto3,enum=task.v1.AnchorTimeoutReasonV1" json:"timeout_reason,omitempty"`
 	// Height at which the verdict became final (after the publication period or
 	// the re-audit); zero before.
-	FinalHeight   uint64 `protobuf:"varint,75,opt,name=final_height,json=finalHeight,proto3" json:"final_height,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	FinalHeight uint64 `protobuf:"varint,75,opt,name=final_height,json=finalHeight,proto3" json:"final_height,omitempty"`
+	// sampling_mode is written at the first beacon from the task's Profile:
+	// 0 = one step (the first beacon draws the coin and the positions);
+	// 1 = two steps (the first beacon draws the coin only; the Worker of a
+	// selected task then records the hash of its per-row commitment list, and
+	// the positions are drawn from beacons produced strictly after that record).
+	// An unselected task carries the mode and nothing else of the flow.
+	SamplingMode uint32 `protobuf:"varint,80,opt,name=sampling_mode,json=samplingMode,proto3" json:"sampling_mode,omitempty"`
+	// Last height at which MsgSubmitAnchorCommitmentList is accepted: the height
+	// of the block that recorded the selection plus anchor_list_window_blocks.
+	// Zero in sampling_mode 0 and on an unselected task.
+	ListDeadlineHeight uint64 `protobuf:"varint,81,opt,name=list_deadline_height,json=listDeadlineHeight,proto3" json:"list_deadline_height,omitempty"`
+	// Hash of the Worker's commitment list (docs/ANCHOR_TWO_STEP_SAMPLING_V1.md).
+	// Empty until recorded; the first accepted value is final.
+	CommitmentListHash []byte `protobuf:"bytes,82,opt,name=commitment_list_hash,json=commitmentListHash,proto3" json:"commitment_list_hash,omitempty"`
+	// Size of the list in bytes: 32 x rows, rows being the chain's own row
+	// count of the task (prompt + generated - 1).
+	CommitmentListSizeBytes uint64 `protobuf:"varint,83,opt,name=commitment_list_size_bytes,json=commitmentListSizeBytes,proto3" json:"commitment_list_size_bytes,omitempty"`
+	// Where the list can be fetched: an http:// or https:// URL under da_uri_prefix.
+	CommitmentListUri string `protobuf:"bytes,84,opt,name=commitment_list_uri,json=commitmentListUri,proto3" json:"commitment_list_uri,omitempty"`
+	// Height of the block that included the accepted list message.
+	CommitmentListHeight uint64 `protobuf:"varint,85,opt,name=commitment_list_height,json=commitmentListHeight,proto3" json:"commitment_list_height,omitempty"`
+	// First and last height whose beacons are aggregated into position_beacon.
+	// Both lie strictly after commitment_list_height. They move forward
+	// together, by a whole window, only when a beacon of the current window is
+	// missing or is not a verified proposer-VRF value.
+	PositionBeaconFirstHeight uint64 `protobuf:"varint,86,opt,name=position_beacon_first_height,json=positionBeaconFirstHeight,proto3" json:"position_beacon_first_height,omitempty"`
+	PositionBeaconLastHeight  uint64 `protobuf:"varint,87,opt,name=position_beacon_last_height,json=positionBeaconLastHeight,proto3" json:"position_beacon_last_height,omitempty"`
+	// The aggregated beacon the positions were drawn from; empty until the draw.
+	PositionBeacon []byte `protobuf:"bytes,88,opt,name=position_beacon,json=positionBeacon,proto3" json:"position_beacon,omitempty"`
+	// Height at which positions were written. opening_deadline_height and
+	// proof_deadline_height count from it.
+	PositionsHeight uint64 `protobuf:"varint,89,opt,name=positions_height,json=positionsHeight,proto3" json:"positions_height,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *AnchorAuditState) Reset() {
@@ -1332,6 +1369,76 @@ func (x *AnchorAuditState) GetFinalHeight() uint64 {
 	return 0
 }
 
+func (x *AnchorAuditState) GetSamplingMode() uint32 {
+	if x != nil {
+		return x.SamplingMode
+	}
+	return 0
+}
+
+func (x *AnchorAuditState) GetListDeadlineHeight() uint64 {
+	if x != nil {
+		return x.ListDeadlineHeight
+	}
+	return 0
+}
+
+func (x *AnchorAuditState) GetCommitmentListHash() []byte {
+	if x != nil {
+		return x.CommitmentListHash
+	}
+	return nil
+}
+
+func (x *AnchorAuditState) GetCommitmentListSizeBytes() uint64 {
+	if x != nil {
+		return x.CommitmentListSizeBytes
+	}
+	return 0
+}
+
+func (x *AnchorAuditState) GetCommitmentListUri() string {
+	if x != nil {
+		return x.CommitmentListUri
+	}
+	return ""
+}
+
+func (x *AnchorAuditState) GetCommitmentListHeight() uint64 {
+	if x != nil {
+		return x.CommitmentListHeight
+	}
+	return 0
+}
+
+func (x *AnchorAuditState) GetPositionBeaconFirstHeight() uint64 {
+	if x != nil {
+		return x.PositionBeaconFirstHeight
+	}
+	return 0
+}
+
+func (x *AnchorAuditState) GetPositionBeaconLastHeight() uint64 {
+	if x != nil {
+		return x.PositionBeaconLastHeight
+	}
+	return 0
+}
+
+func (x *AnchorAuditState) GetPositionBeacon() []byte {
+	if x != nil {
+		return x.PositionBeacon
+	}
+	return nil
+}
+
+func (x *AnchorAuditState) GetPositionsHeight() uint64 {
+	if x != nil {
+		return x.PositionsHeight
+	}
+	return 0
+}
+
 // AnchorVoteKeyState delegates anchor votes of one validator to a hot vote address,
 // so the operator key can stay offline (ADR-0040 v6).
 type AnchorVoteKeyState struct {
@@ -1690,6 +1797,158 @@ func (x *MsgSubmitAnchorProofResponse) GetStatus() v1.MutationStatusV1 {
 	return v1.MutationStatusV1(0)
 }
 
+// MsgSubmitAnchorCommitmentList records the hash of the Worker's per-row
+// commitment list for a task that two-step sampling selected
+// (AnchorAuditState.sampling_mode 1). The outer Cosmos signer is the winner
+// Worker's current service address.
+//
+// The first accepted message is final: the same hash and size again is a
+// NOOP, any other content is refused, at every later stage of the audit. The
+// message is refused after list_deadline_height. The positions are drawn from
+// the beacons of the anchor_position_beacon_blocks heights that follow the
+// block including this message, never from an earlier one.
+type MsgSubmitAnchorCommitmentList struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	TaskId []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	// list_hash is defined in docs/ANCHOR_TWO_STEP_SAMPLING_V1.md. The chain
+	// stores it as an opaque 32-byte value and never reads the list.
+	ListHash []byte `protobuf:"bytes,2,opt,name=list_hash,json=listHash,proto3" json:"list_hash,omitempty"`
+	// list_size_bytes must equal 32 x the chain's row count of the task.
+	ListSizeBytes uint64 `protobuf:"varint,3,opt,name=list_size_bytes,json=listSizeBytes,proto3" json:"list_size_bytes,omitempty"`
+	// list_uri locates the list; it must lie under the audit's da_uri_prefix.
+	ListUri          string `protobuf:"bytes,4,opt,name=list_uri,json=listUri,proto3" json:"list_uri,omitempty"`
+	SubmitterAddress string `protobuf:"bytes,5,opt,name=submitter_address,json=submitterAddress,proto3" json:"submitter_address,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *MsgSubmitAnchorCommitmentList) Reset() {
+	*x = MsgSubmitAnchorCommitmentList{}
+	mi := &file_task_v1_anchor_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSubmitAnchorCommitmentList) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSubmitAnchorCommitmentList) ProtoMessage() {}
+
+func (x *MsgSubmitAnchorCommitmentList) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_anchor_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSubmitAnchorCommitmentList.ProtoReflect.Descriptor instead.
+func (*MsgSubmitAnchorCommitmentList) Descriptor() ([]byte, []int) {
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *MsgSubmitAnchorCommitmentList) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *MsgSubmitAnchorCommitmentList) GetListHash() []byte {
+	if x != nil {
+		return x.ListHash
+	}
+	return nil
+}
+
+func (x *MsgSubmitAnchorCommitmentList) GetListSizeBytes() uint64 {
+	if x != nil {
+		return x.ListSizeBytes
+	}
+	return 0
+}
+
+func (x *MsgSubmitAnchorCommitmentList) GetListUri() string {
+	if x != nil {
+		return x.ListUri
+	}
+	return ""
+}
+
+func (x *MsgSubmitAnchorCommitmentList) GetSubmitterAddress() string {
+	if x != nil {
+		return x.SubmitterAddress
+	}
+	return ""
+}
+
+// MsgSubmitAnchorCommitmentListResponse reports the heights whose beacons
+// will be aggregated for the position draw.
+type MsgSubmitAnchorCommitmentListResponse struct {
+	state                     protoimpl.MessageState `protogen:"open.v1"`
+	PositionBeaconFirstHeight uint64                 `protobuf:"varint,1,opt,name=position_beacon_first_height,json=positionBeaconFirstHeight,proto3" json:"position_beacon_first_height,omitempty"`
+	PositionBeaconLastHeight  uint64                 `protobuf:"varint,2,opt,name=position_beacon_last_height,json=positionBeaconLastHeight,proto3" json:"position_beacon_last_height,omitempty"`
+	Status                    v1.MutationStatusV1    `protobuf:"varint,3,opt,name=status,proto3,enum=shared.v1.MutationStatusV1" json:"status,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
+}
+
+func (x *MsgSubmitAnchorCommitmentListResponse) Reset() {
+	*x = MsgSubmitAnchorCommitmentListResponse{}
+	mi := &file_task_v1_anchor_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSubmitAnchorCommitmentListResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSubmitAnchorCommitmentListResponse) ProtoMessage() {}
+
+func (x *MsgSubmitAnchorCommitmentListResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_anchor_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSubmitAnchorCommitmentListResponse.ProtoReflect.Descriptor instead.
+func (*MsgSubmitAnchorCommitmentListResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *MsgSubmitAnchorCommitmentListResponse) GetPositionBeaconFirstHeight() uint64 {
+	if x != nil {
+		return x.PositionBeaconFirstHeight
+	}
+	return 0
+}
+
+func (x *MsgSubmitAnchorCommitmentListResponse) GetPositionBeaconLastHeight() uint64 {
+	if x != nil {
+		return x.PositionBeaconLastHeight
+	}
+	return 0
+}
+
+func (x *MsgSubmitAnchorCommitmentListResponse) GetStatus() v1.MutationStatusV1 {
+	if x != nil {
+		return x.Status
+	}
+	return v1.MutationStatusV1(0)
+}
+
 // MsgSubmitAnchorAuditResult records the auditor's per-position verdicts over
 // the opening whose hash it names. The outer Cosmos signer is a selected
 // Verifier's current service address.
@@ -1707,7 +1966,7 @@ type MsgSubmitAnchorAuditResult struct {
 
 func (x *MsgSubmitAnchorAuditResult) Reset() {
 	*x = MsgSubmitAnchorAuditResult{}
-	mi := &file_task_v1_anchor_proto_msgTypes[11]
+	mi := &file_task_v1_anchor_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1719,7 +1978,7 @@ func (x *MsgSubmitAnchorAuditResult) String() string {
 func (*MsgSubmitAnchorAuditResult) ProtoMessage() {}
 
 func (x *MsgSubmitAnchorAuditResult) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_proto_msgTypes[11]
+	mi := &file_task_v1_anchor_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1732,7 +1991,7 @@ func (x *MsgSubmitAnchorAuditResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSubmitAnchorAuditResult.ProtoReflect.Descriptor instead.
 func (*MsgSubmitAnchorAuditResult) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{11}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *MsgSubmitAnchorAuditResult) GetTaskId() []byte {
@@ -1781,7 +2040,7 @@ type MsgSubmitAnchorAuditResultResponse struct {
 
 func (x *MsgSubmitAnchorAuditResultResponse) Reset() {
 	*x = MsgSubmitAnchorAuditResultResponse{}
-	mi := &file_task_v1_anchor_proto_msgTypes[12]
+	mi := &file_task_v1_anchor_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1793,7 +2052,7 @@ func (x *MsgSubmitAnchorAuditResultResponse) String() string {
 func (*MsgSubmitAnchorAuditResultResponse) ProtoMessage() {}
 
 func (x *MsgSubmitAnchorAuditResultResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_proto_msgTypes[12]
+	mi := &file_task_v1_anchor_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1806,7 +2065,7 @@ func (x *MsgSubmitAnchorAuditResultResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use MsgSubmitAnchorAuditResultResponse.ProtoReflect.Descriptor instead.
 func (*MsgSubmitAnchorAuditResultResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{12}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *MsgSubmitAnchorAuditResultResponse) GetTaskVerdict() AnchorVerdictV1 {
@@ -1845,7 +2104,7 @@ type MsgSubmitAnchorValidatorVote struct {
 
 func (x *MsgSubmitAnchorValidatorVote) Reset() {
 	*x = MsgSubmitAnchorValidatorVote{}
-	mi := &file_task_v1_anchor_proto_msgTypes[13]
+	mi := &file_task_v1_anchor_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1857,7 +2116,7 @@ func (x *MsgSubmitAnchorValidatorVote) String() string {
 func (*MsgSubmitAnchorValidatorVote) ProtoMessage() {}
 
 func (x *MsgSubmitAnchorValidatorVote) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_proto_msgTypes[13]
+	mi := &file_task_v1_anchor_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1870,7 +2129,7 @@ func (x *MsgSubmitAnchorValidatorVote) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSubmitAnchorValidatorVote.ProtoReflect.Descriptor instead.
 func (*MsgSubmitAnchorValidatorVote) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{13}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *MsgSubmitAnchorValidatorVote) GetTaskId() []byte {
@@ -1939,7 +2198,7 @@ type MsgSubmitAnchorValidatorVoteResponse struct {
 
 func (x *MsgSubmitAnchorValidatorVoteResponse) Reset() {
 	*x = MsgSubmitAnchorValidatorVoteResponse{}
-	mi := &file_task_v1_anchor_proto_msgTypes[14]
+	mi := &file_task_v1_anchor_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1951,7 +2210,7 @@ func (x *MsgSubmitAnchorValidatorVoteResponse) String() string {
 func (*MsgSubmitAnchorValidatorVoteResponse) ProtoMessage() {}
 
 func (x *MsgSubmitAnchorValidatorVoteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_proto_msgTypes[14]
+	mi := &file_task_v1_anchor_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1964,7 +2223,7 @@ func (x *MsgSubmitAnchorValidatorVoteResponse) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use MsgSubmitAnchorValidatorVoteResponse.ProtoReflect.Descriptor instead.
 func (*MsgSubmitAnchorValidatorVoteResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{14}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *MsgSubmitAnchorValidatorVoteResponse) GetTaskVerdict() AnchorVerdictV1 {
@@ -2009,7 +2268,7 @@ type MsgRegisterAnchorVoteKey struct {
 
 func (x *MsgRegisterAnchorVoteKey) Reset() {
 	*x = MsgRegisterAnchorVoteKey{}
-	mi := &file_task_v1_anchor_proto_msgTypes[15]
+	mi := &file_task_v1_anchor_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2021,7 +2280,7 @@ func (x *MsgRegisterAnchorVoteKey) String() string {
 func (*MsgRegisterAnchorVoteKey) ProtoMessage() {}
 
 func (x *MsgRegisterAnchorVoteKey) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_proto_msgTypes[15]
+	mi := &file_task_v1_anchor_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2034,7 +2293,7 @@ func (x *MsgRegisterAnchorVoteKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgRegisterAnchorVoteKey.ProtoReflect.Descriptor instead.
 func (*MsgRegisterAnchorVoteKey) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{15}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *MsgRegisterAnchorVoteKey) GetValidatorOperatorAddress() string {
@@ -2068,7 +2327,7 @@ type MsgRegisterAnchorVoteKeyResponse struct {
 
 func (x *MsgRegisterAnchorVoteKeyResponse) Reset() {
 	*x = MsgRegisterAnchorVoteKeyResponse{}
-	mi := &file_task_v1_anchor_proto_msgTypes[16]
+	mi := &file_task_v1_anchor_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2080,7 +2339,7 @@ func (x *MsgRegisterAnchorVoteKeyResponse) String() string {
 func (*MsgRegisterAnchorVoteKeyResponse) ProtoMessage() {}
 
 func (x *MsgRegisterAnchorVoteKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_proto_msgTypes[16]
+	mi := &file_task_v1_anchor_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2093,7 +2352,7 @@ func (x *MsgRegisterAnchorVoteKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgRegisterAnchorVoteKeyResponse.ProtoReflect.Descriptor instead.
 func (*MsgRegisterAnchorVoteKeyResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{16}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *MsgRegisterAnchorVoteKeyResponse) GetStatus() v1.MutationStatusV1 {
@@ -2116,7 +2375,7 @@ type QueryAnchorAuditsPendingRequest struct {
 
 func (x *QueryAnchorAuditsPendingRequest) Reset() {
 	*x = QueryAnchorAuditsPendingRequest{}
-	mi := &file_task_v1_anchor_proto_msgTypes[17]
+	mi := &file_task_v1_anchor_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2128,7 +2387,7 @@ func (x *QueryAnchorAuditsPendingRequest) String() string {
 func (*QueryAnchorAuditsPendingRequest) ProtoMessage() {}
 
 func (x *QueryAnchorAuditsPendingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_proto_msgTypes[17]
+	mi := &file_task_v1_anchor_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2141,7 +2400,7 @@ func (x *QueryAnchorAuditsPendingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryAnchorAuditsPendingRequest.ProtoReflect.Descriptor instead.
 func (*QueryAnchorAuditsPendingRequest) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{17}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *QueryAnchorAuditsPendingRequest) GetStartAfter() []byte {
@@ -2170,7 +2429,7 @@ type QueryAnchorAuditsPendingResponse struct {
 
 func (x *QueryAnchorAuditsPendingResponse) Reset() {
 	*x = QueryAnchorAuditsPendingResponse{}
-	mi := &file_task_v1_anchor_proto_msgTypes[18]
+	mi := &file_task_v1_anchor_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2182,7 +2441,7 @@ func (x *QueryAnchorAuditsPendingResponse) String() string {
 func (*QueryAnchorAuditsPendingResponse) ProtoMessage() {}
 
 func (x *QueryAnchorAuditsPendingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_proto_msgTypes[18]
+	mi := &file_task_v1_anchor_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2195,7 +2454,7 @@ func (x *QueryAnchorAuditsPendingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryAnchorAuditsPendingResponse.ProtoReflect.Descriptor instead.
 func (*QueryAnchorAuditsPendingResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{18}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *QueryAnchorAuditsPendingResponse) GetAudits() []*AnchorAuditState {
@@ -2222,7 +2481,7 @@ type QueryAnchorVoteKeyRequest struct {
 
 func (x *QueryAnchorVoteKeyRequest) Reset() {
 	*x = QueryAnchorVoteKeyRequest{}
-	mi := &file_task_v1_anchor_proto_msgTypes[19]
+	mi := &file_task_v1_anchor_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2234,7 +2493,7 @@ func (x *QueryAnchorVoteKeyRequest) String() string {
 func (*QueryAnchorVoteKeyRequest) ProtoMessage() {}
 
 func (x *QueryAnchorVoteKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_proto_msgTypes[19]
+	mi := &file_task_v1_anchor_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2247,7 +2506,7 @@ func (x *QueryAnchorVoteKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryAnchorVoteKeyRequest.ProtoReflect.Descriptor instead.
 func (*QueryAnchorVoteKeyRequest) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{19}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *QueryAnchorVoteKeyRequest) GetValidatorOperatorAddress() string {
@@ -2267,7 +2526,7 @@ type QueryAnchorVoteKeyResponse struct {
 
 func (x *QueryAnchorVoteKeyResponse) Reset() {
 	*x = QueryAnchorVoteKeyResponse{}
-	mi := &file_task_v1_anchor_proto_msgTypes[20]
+	mi := &file_task_v1_anchor_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2279,7 +2538,7 @@ func (x *QueryAnchorVoteKeyResponse) String() string {
 func (*QueryAnchorVoteKeyResponse) ProtoMessage() {}
 
 func (x *QueryAnchorVoteKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_proto_msgTypes[20]
+	mi := &file_task_v1_anchor_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2292,7 +2551,7 @@ func (x *QueryAnchorVoteKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryAnchorVoteKeyResponse.ProtoReflect.Descriptor instead.
 func (*QueryAnchorVoteKeyResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{20}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *QueryAnchorVoteKeyResponse) GetVoteKey() *AnchorVoteKeyState {
@@ -2312,7 +2571,7 @@ type QueryAnchorVotesRequest struct {
 
 func (x *QueryAnchorVotesRequest) Reset() {
 	*x = QueryAnchorVotesRequest{}
-	mi := &file_task_v1_anchor_proto_msgTypes[21]
+	mi := &file_task_v1_anchor_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2324,7 +2583,7 @@ func (x *QueryAnchorVotesRequest) String() string {
 func (*QueryAnchorVotesRequest) ProtoMessage() {}
 
 func (x *QueryAnchorVotesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_proto_msgTypes[21]
+	mi := &file_task_v1_anchor_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2337,7 +2596,7 @@ func (x *QueryAnchorVotesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryAnchorVotesRequest.ProtoReflect.Descriptor instead.
 func (*QueryAnchorVotesRequest) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{21}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *QueryAnchorVotesRequest) GetTaskId() []byte {
@@ -2358,7 +2617,7 @@ type QueryAnchorVotesResponse struct {
 
 func (x *QueryAnchorVotesResponse) Reset() {
 	*x = QueryAnchorVotesResponse{}
-	mi := &file_task_v1_anchor_proto_msgTypes[22]
+	mi := &file_task_v1_anchor_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2370,7 +2629,7 @@ func (x *QueryAnchorVotesResponse) String() string {
 func (*QueryAnchorVotesResponse) ProtoMessage() {}
 
 func (x *QueryAnchorVotesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_proto_msgTypes[22]
+	mi := &file_task_v1_anchor_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2383,7 +2642,7 @@ func (x *QueryAnchorVotesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryAnchorVotesResponse.ProtoReflect.Descriptor instead.
 func (*QueryAnchorVotesResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{22}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *QueryAnchorVotesResponse) GetVotes() []*AnchorValidatorVoteState {
@@ -2410,7 +2669,7 @@ type QueryAnchorAuditRequest struct {
 
 func (x *QueryAnchorAuditRequest) Reset() {
 	*x = QueryAnchorAuditRequest{}
-	mi := &file_task_v1_anchor_proto_msgTypes[23]
+	mi := &file_task_v1_anchor_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2422,7 +2681,7 @@ func (x *QueryAnchorAuditRequest) String() string {
 func (*QueryAnchorAuditRequest) ProtoMessage() {}
 
 func (x *QueryAnchorAuditRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_proto_msgTypes[23]
+	mi := &file_task_v1_anchor_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2435,7 +2694,7 @@ func (x *QueryAnchorAuditRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryAnchorAuditRequest.ProtoReflect.Descriptor instead.
 func (*QueryAnchorAuditRequest) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{23}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *QueryAnchorAuditRequest) GetTaskId() []byte {
@@ -2455,7 +2714,7 @@ type QueryAnchorAuditResponse struct {
 
 func (x *QueryAnchorAuditResponse) Reset() {
 	*x = QueryAnchorAuditResponse{}
-	mi := &file_task_v1_anchor_proto_msgTypes[24]
+	mi := &file_task_v1_anchor_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2467,7 +2726,7 @@ func (x *QueryAnchorAuditResponse) String() string {
 func (*QueryAnchorAuditResponse) ProtoMessage() {}
 
 func (x *QueryAnchorAuditResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_proto_msgTypes[24]
+	mi := &file_task_v1_anchor_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2480,7 +2739,7 @@ func (x *QueryAnchorAuditResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryAnchorAuditResponse.ProtoReflect.Descriptor instead.
 func (*QueryAnchorAuditResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{24}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *QueryAnchorAuditResponse) GetAudit() *AnchorAuditState {
@@ -2539,7 +2798,7 @@ const file_task_v1_anchor_proto_rawDesc = "" +
 	"\rclosed_height\x18\n" +
 	" \x01(\x04R\fclosedHeight\x126\n" +
 	"\x17selected_verifiers_hash\x18\v \x01(\fR\x15selectedVerifiersHash\x12\x1b\n" +
-	"\tpanel_fee\x18\f \x01(\tR\bpanelFee\"\xe2\x11\n" +
+	"\tpanel_fee\x18\f \x01(\tR\bpanelFee\"\xe2\x15\n" +
 	"\x10AnchorAuditState\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x18\n" +
 	"\asampled\x18\x02 \x01(\bR\asampled\x12\x1c\n" +
@@ -2598,7 +2857,17 @@ const file_task_v1_anchor_proto_rawDesc = "" +
 	"\x17timeout_recorded_height\x18H \x01(\x04R\x15timeoutRecordedHeight\x12+\n" +
 	"\x11settlement_period\x18I \x01(\x04R\x10settlementPeriod\x12E\n" +
 	"\x0etimeout_reason\x18J \x01(\x0e2\x1e.task.v1.AnchorTimeoutReasonV1R\rtimeoutReason\x12!\n" +
-	"\ffinal_height\x18K \x01(\x04R\vfinalHeight\"\x8d\x01\n" +
+	"\ffinal_height\x18K \x01(\x04R\vfinalHeight\x12#\n" +
+	"\rsampling_mode\x18P \x01(\rR\fsamplingMode\x120\n" +
+	"\x14list_deadline_height\x18Q \x01(\x04R\x12listDeadlineHeight\x120\n" +
+	"\x14commitment_list_hash\x18R \x01(\fR\x12commitmentListHash\x12;\n" +
+	"\x1acommitment_list_size_bytes\x18S \x01(\x04R\x17commitmentListSizeBytes\x12.\n" +
+	"\x13commitment_list_uri\x18T \x01(\tR\x11commitmentListUri\x124\n" +
+	"\x16commitment_list_height\x18U \x01(\x04R\x14commitmentListHeight\x12?\n" +
+	"\x1cposition_beacon_first_height\x18V \x01(\x04R\x19positionBeaconFirstHeight\x12=\n" +
+	"\x1bposition_beacon_last_height\x18W \x01(\x04R\x18positionBeaconLastHeight\x12'\n" +
+	"\x0fposition_beacon\x18X \x01(\fR\x0epositionBeacon\x12)\n" +
+	"\x10positions_height\x18Y \x01(\x04R\x0fpositionsHeight\"\x8d\x01\n" +
 	"\x12AnchorVoteKeyState\x12<\n" +
 	"\x1avalidator_operator_address\x18\x01 \x01(\tR\x18validatorOperatorAddress\x12!\n" +
 	"\fvote_address\x18\x02 \x01(\tR\vvoteAddress\x12\x16\n" +
@@ -2625,7 +2894,17 @@ const file_task_v1_anchor_proto_rawDesc = "" +
 	"\x13epoch_manifest_hash\x18\a \x01(\fR\x11epochManifestHash\x12,\n" +
 	"\x12epoch_manifest_uri\x18\b \x01(\tR\x10epochManifestUri\"S\n" +
 	"\x1cMsgSubmitAnchorProofResponse\x123\n" +
-	"\x06status\x18\x01 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06status\"\xe2\x01\n" +
+	"\x06status\x18\x01 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06status\"\xc5\x01\n" +
+	"\x1dMsgSubmitAnchorCommitmentList\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x1b\n" +
+	"\tlist_hash\x18\x02 \x01(\fR\blistHash\x12&\n" +
+	"\x0flist_size_bytes\x18\x03 \x01(\x04R\rlistSizeBytes\x12\x19\n" +
+	"\blist_uri\x18\x04 \x01(\tR\alistUri\x12+\n" +
+	"\x11submitter_address\x18\x05 \x01(\tR\x10submitterAddress\"\xdc\x01\n" +
+	"%MsgSubmitAnchorCommitmentListResponse\x12?\n" +
+	"\x1cposition_beacon_first_height\x18\x01 \x01(\x04R\x19positionBeaconFirstHeight\x12=\n" +
+	"\x1bposition_beacon_last_height\x18\x02 \x01(\x04R\x18positionBeaconLastHeight\x123\n" +
+	"\x06status\x18\x03 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06status\"\xe2\x01\n" +
 	"\x1aMsgSubmitAnchorAuditResult\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12!\n" +
 	"\fopening_hash\x18\x02 \x01(\fR\vopeningHash\x12<\n" +
@@ -2701,13 +2980,14 @@ const file_task_v1_anchor_proto_rawDesc = "" +
 	" ANCHOR_LATE_STATE_V1_UNSPECIFIED\x10\x00\x12&\n" +
 	"\"ANCHOR_LATE_STATE_V1_AWAITING_LATE\x10\x01\x12'\n" +
 	"#ANCHOR_LATE_STATE_V1_LATE_SUBMITTED\x10\x02\x12%\n" +
-	"!ANCHOR_LATE_STATE_V1_LATE_EXPIRED\x10\x03*\xfe\x01\n" +
+	"!ANCHOR_LATE_STATE_V1_LATE_EXPIRED\x10\x03*\xaa\x02\n" +
 	"\x15AnchorTimeoutReasonV1\x12(\n" +
 	"$ANCHOR_TIMEOUT_REASON_V1_UNSPECIFIED\x10\x00\x12-\n" +
 	")ANCHOR_TIMEOUT_REASON_V1_OPENING_DEADLINE\x10\x01\x12+\n" +
 	"'ANCHOR_TIMEOUT_REASON_V1_PROOF_DEADLINE\x10\x02\x12.\n" +
 	"*ANCHOR_TIMEOUT_REASON_V1_PANEL_UNAVAILABLE\x10\x03\x12/\n" +
-	"+ANCHOR_TIMEOUT_REASON_V1_PANEL_INCONCLUSIVE\x10\x04B7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
+	"+ANCHOR_TIMEOUT_REASON_V1_PANEL_INCONCLUSIVE\x10\x04\x12*\n" +
+	"&ANCHOR_TIMEOUT_REASON_V1_LIST_DEADLINE\x10\x05B7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
 
 var (
 	file_task_v1_anchor_proto_rawDescOnce sync.Once
@@ -2722,39 +3002,41 @@ func file_task_v1_anchor_proto_rawDescGZIP() []byte {
 }
 
 var file_task_v1_anchor_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_task_v1_anchor_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_task_v1_anchor_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
 var file_task_v1_anchor_proto_goTypes = []any{
-	(AnchorVerdictV1)(0),                         // 0: task.v1.AnchorVerdictV1
-	(AnchorResultSourceV1)(0),                    // 1: task.v1.AnchorResultSourceV1
-	(AnchorPanelRoundKindV1)(0),                  // 2: task.v1.AnchorPanelRoundKindV1
-	(AnchorLateStateV1)(0),                       // 3: task.v1.AnchorLateStateV1
-	(AnchorTimeoutReasonV1)(0),                   // 4: task.v1.AnchorTimeoutReasonV1
-	(*AnchorPositionVerdictV1)(nil),              // 5: task.v1.AnchorPositionVerdictV1
-	(*AnchorVoteTallyV1)(nil),                    // 6: task.v1.AnchorVoteTallyV1
-	(*AnchorValidatorVoteState)(nil),             // 7: task.v1.AnchorValidatorVoteState
-	(*AnchorPanelVoteState)(nil),                 // 8: task.v1.AnchorPanelVoteState
-	(*AnchorPanelRoundState)(nil),                // 9: task.v1.AnchorPanelRoundState
-	(*AnchorAuditState)(nil),                     // 10: task.v1.AnchorAuditState
-	(*AnchorVoteKeyState)(nil),                   // 11: task.v1.AnchorVoteKeyState
-	(*MsgSubmitAnchorOpening)(nil),               // 12: task.v1.MsgSubmitAnchorOpening
-	(*MsgSubmitAnchorOpeningResponse)(nil),       // 13: task.v1.MsgSubmitAnchorOpeningResponse
-	(*MsgSubmitAnchorProof)(nil),                 // 14: task.v1.MsgSubmitAnchorProof
-	(*MsgSubmitAnchorProofResponse)(nil),         // 15: task.v1.MsgSubmitAnchorProofResponse
-	(*MsgSubmitAnchorAuditResult)(nil),           // 16: task.v1.MsgSubmitAnchorAuditResult
-	(*MsgSubmitAnchorAuditResultResponse)(nil),   // 17: task.v1.MsgSubmitAnchorAuditResultResponse
-	(*MsgSubmitAnchorValidatorVote)(nil),         // 18: task.v1.MsgSubmitAnchorValidatorVote
-	(*MsgSubmitAnchorValidatorVoteResponse)(nil), // 19: task.v1.MsgSubmitAnchorValidatorVoteResponse
-	(*MsgRegisterAnchorVoteKey)(nil),             // 20: task.v1.MsgRegisterAnchorVoteKey
-	(*MsgRegisterAnchorVoteKeyResponse)(nil),     // 21: task.v1.MsgRegisterAnchorVoteKeyResponse
-	(*QueryAnchorAuditsPendingRequest)(nil),      // 22: task.v1.QueryAnchorAuditsPendingRequest
-	(*QueryAnchorAuditsPendingResponse)(nil),     // 23: task.v1.QueryAnchorAuditsPendingResponse
-	(*QueryAnchorVoteKeyRequest)(nil),            // 24: task.v1.QueryAnchorVoteKeyRequest
-	(*QueryAnchorVoteKeyResponse)(nil),           // 25: task.v1.QueryAnchorVoteKeyResponse
-	(*QueryAnchorVotesRequest)(nil),              // 26: task.v1.QueryAnchorVotesRequest
-	(*QueryAnchorVotesResponse)(nil),             // 27: task.v1.QueryAnchorVotesResponse
-	(*QueryAnchorAuditRequest)(nil),              // 28: task.v1.QueryAnchorAuditRequest
-	(*QueryAnchorAuditResponse)(nil),             // 29: task.v1.QueryAnchorAuditResponse
-	(v1.MutationStatusV1)(0),                     // 30: shared.v1.MutationStatusV1
+	(AnchorVerdictV1)(0),                          // 0: task.v1.AnchorVerdictV1
+	(AnchorResultSourceV1)(0),                     // 1: task.v1.AnchorResultSourceV1
+	(AnchorPanelRoundKindV1)(0),                   // 2: task.v1.AnchorPanelRoundKindV1
+	(AnchorLateStateV1)(0),                        // 3: task.v1.AnchorLateStateV1
+	(AnchorTimeoutReasonV1)(0),                    // 4: task.v1.AnchorTimeoutReasonV1
+	(*AnchorPositionVerdictV1)(nil),               // 5: task.v1.AnchorPositionVerdictV1
+	(*AnchorVoteTallyV1)(nil),                     // 6: task.v1.AnchorVoteTallyV1
+	(*AnchorValidatorVoteState)(nil),              // 7: task.v1.AnchorValidatorVoteState
+	(*AnchorPanelVoteState)(nil),                  // 8: task.v1.AnchorPanelVoteState
+	(*AnchorPanelRoundState)(nil),                 // 9: task.v1.AnchorPanelRoundState
+	(*AnchorAuditState)(nil),                      // 10: task.v1.AnchorAuditState
+	(*AnchorVoteKeyState)(nil),                    // 11: task.v1.AnchorVoteKeyState
+	(*MsgSubmitAnchorOpening)(nil),                // 12: task.v1.MsgSubmitAnchorOpening
+	(*MsgSubmitAnchorOpeningResponse)(nil),        // 13: task.v1.MsgSubmitAnchorOpeningResponse
+	(*MsgSubmitAnchorProof)(nil),                  // 14: task.v1.MsgSubmitAnchorProof
+	(*MsgSubmitAnchorProofResponse)(nil),          // 15: task.v1.MsgSubmitAnchorProofResponse
+	(*MsgSubmitAnchorCommitmentList)(nil),         // 16: task.v1.MsgSubmitAnchorCommitmentList
+	(*MsgSubmitAnchorCommitmentListResponse)(nil), // 17: task.v1.MsgSubmitAnchorCommitmentListResponse
+	(*MsgSubmitAnchorAuditResult)(nil),            // 18: task.v1.MsgSubmitAnchorAuditResult
+	(*MsgSubmitAnchorAuditResultResponse)(nil),    // 19: task.v1.MsgSubmitAnchorAuditResultResponse
+	(*MsgSubmitAnchorValidatorVote)(nil),          // 20: task.v1.MsgSubmitAnchorValidatorVote
+	(*MsgSubmitAnchorValidatorVoteResponse)(nil),  // 21: task.v1.MsgSubmitAnchorValidatorVoteResponse
+	(*MsgRegisterAnchorVoteKey)(nil),              // 22: task.v1.MsgRegisterAnchorVoteKey
+	(*MsgRegisterAnchorVoteKeyResponse)(nil),      // 23: task.v1.MsgRegisterAnchorVoteKeyResponse
+	(*QueryAnchorAuditsPendingRequest)(nil),       // 24: task.v1.QueryAnchorAuditsPendingRequest
+	(*QueryAnchorAuditsPendingResponse)(nil),      // 25: task.v1.QueryAnchorAuditsPendingResponse
+	(*QueryAnchorVoteKeyRequest)(nil),             // 26: task.v1.QueryAnchorVoteKeyRequest
+	(*QueryAnchorVoteKeyResponse)(nil),            // 27: task.v1.QueryAnchorVoteKeyResponse
+	(*QueryAnchorVotesRequest)(nil),               // 28: task.v1.QueryAnchorVotesRequest
+	(*QueryAnchorVotesResponse)(nil),              // 29: task.v1.QueryAnchorVotesResponse
+	(*QueryAnchorAuditRequest)(nil),               // 30: task.v1.QueryAnchorAuditRequest
+	(*QueryAnchorAuditResponse)(nil),              // 31: task.v1.QueryAnchorAuditResponse
+	(v1.MutationStatusV1)(0),                      // 32: shared.v1.MutationStatusV1
 }
 var file_task_v1_anchor_proto_depIdxs = []int32{
 	0,  // 0: task.v1.AnchorPositionVerdictV1.verdict:type_name -> task.v1.AnchorVerdictV1
@@ -2773,27 +3055,28 @@ var file_task_v1_anchor_proto_depIdxs = []int32{
 	0,  // 13: task.v1.AnchorAuditState.provisional_verdict:type_name -> task.v1.AnchorVerdictV1
 	3,  // 14: task.v1.AnchorAuditState.late_state:type_name -> task.v1.AnchorLateStateV1
 	4,  // 15: task.v1.AnchorAuditState.timeout_reason:type_name -> task.v1.AnchorTimeoutReasonV1
-	30, // 16: task.v1.MsgSubmitAnchorOpeningResponse.status:type_name -> shared.v1.MutationStatusV1
-	30, // 17: task.v1.MsgSubmitAnchorProofResponse.status:type_name -> shared.v1.MutationStatusV1
-	5,  // 18: task.v1.MsgSubmitAnchorAuditResult.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
-	0,  // 19: task.v1.MsgSubmitAnchorAuditResultResponse.task_verdict:type_name -> task.v1.AnchorVerdictV1
-	30, // 20: task.v1.MsgSubmitAnchorAuditResultResponse.status:type_name -> shared.v1.MutationStatusV1
-	0,  // 21: task.v1.MsgSubmitAnchorValidatorVote.verdict:type_name -> task.v1.AnchorVerdictV1
-	5,  // 22: task.v1.MsgSubmitAnchorValidatorVote.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
-	0,  // 23: task.v1.MsgSubmitAnchorValidatorVoteResponse.task_verdict:type_name -> task.v1.AnchorVerdictV1
-	6,  // 24: task.v1.MsgSubmitAnchorValidatorVoteResponse.tally:type_name -> task.v1.AnchorVoteTallyV1
-	30, // 25: task.v1.MsgSubmitAnchorValidatorVoteResponse.status:type_name -> shared.v1.MutationStatusV1
-	30, // 26: task.v1.MsgRegisterAnchorVoteKeyResponse.status:type_name -> shared.v1.MutationStatusV1
-	10, // 27: task.v1.QueryAnchorAuditsPendingResponse.audits:type_name -> task.v1.AnchorAuditState
-	11, // 28: task.v1.QueryAnchorVoteKeyResponse.vote_key:type_name -> task.v1.AnchorVoteKeyState
-	7,  // 29: task.v1.QueryAnchorVotesResponse.votes:type_name -> task.v1.AnchorValidatorVoteState
-	6,  // 30: task.v1.QueryAnchorVotesResponse.tally:type_name -> task.v1.AnchorVoteTallyV1
-	10, // 31: task.v1.QueryAnchorAuditResponse.audit:type_name -> task.v1.AnchorAuditState
-	32, // [32:32] is the sub-list for method output_type
-	32, // [32:32] is the sub-list for method input_type
-	32, // [32:32] is the sub-list for extension type_name
-	32, // [32:32] is the sub-list for extension extendee
-	0,  // [0:32] is the sub-list for field type_name
+	32, // 16: task.v1.MsgSubmitAnchorOpeningResponse.status:type_name -> shared.v1.MutationStatusV1
+	32, // 17: task.v1.MsgSubmitAnchorProofResponse.status:type_name -> shared.v1.MutationStatusV1
+	32, // 18: task.v1.MsgSubmitAnchorCommitmentListResponse.status:type_name -> shared.v1.MutationStatusV1
+	5,  // 19: task.v1.MsgSubmitAnchorAuditResult.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
+	0,  // 20: task.v1.MsgSubmitAnchorAuditResultResponse.task_verdict:type_name -> task.v1.AnchorVerdictV1
+	32, // 21: task.v1.MsgSubmitAnchorAuditResultResponse.status:type_name -> shared.v1.MutationStatusV1
+	0,  // 22: task.v1.MsgSubmitAnchorValidatorVote.verdict:type_name -> task.v1.AnchorVerdictV1
+	5,  // 23: task.v1.MsgSubmitAnchorValidatorVote.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
+	0,  // 24: task.v1.MsgSubmitAnchorValidatorVoteResponse.task_verdict:type_name -> task.v1.AnchorVerdictV1
+	6,  // 25: task.v1.MsgSubmitAnchorValidatorVoteResponse.tally:type_name -> task.v1.AnchorVoteTallyV1
+	32, // 26: task.v1.MsgSubmitAnchorValidatorVoteResponse.status:type_name -> shared.v1.MutationStatusV1
+	32, // 27: task.v1.MsgRegisterAnchorVoteKeyResponse.status:type_name -> shared.v1.MutationStatusV1
+	10, // 28: task.v1.QueryAnchorAuditsPendingResponse.audits:type_name -> task.v1.AnchorAuditState
+	11, // 29: task.v1.QueryAnchorVoteKeyResponse.vote_key:type_name -> task.v1.AnchorVoteKeyState
+	7,  // 30: task.v1.QueryAnchorVotesResponse.votes:type_name -> task.v1.AnchorValidatorVoteState
+	6,  // 31: task.v1.QueryAnchorVotesResponse.tally:type_name -> task.v1.AnchorVoteTallyV1
+	10, // 32: task.v1.QueryAnchorAuditResponse.audit:type_name -> task.v1.AnchorAuditState
+	33, // [33:33] is the sub-list for method output_type
+	33, // [33:33] is the sub-list for method input_type
+	33, // [33:33] is the sub-list for extension type_name
+	33, // [33:33] is the sub-list for extension extendee
+	0,  // [0:33] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_anchor_proto_init() }
@@ -2807,7 +3090,7 @@ func file_task_v1_anchor_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_anchor_proto_rawDesc), len(file_task_v1_anchor_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   25,
+			NumMessages:   27,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

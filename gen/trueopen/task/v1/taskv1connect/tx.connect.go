@@ -57,6 +57,9 @@ const (
 	MsgSubmitAnchorOpeningProcedure = "/task.v1.Msg/SubmitAnchorOpening"
 	// MsgSubmitAnchorProofProcedure is the fully-qualified name of the Msg's SubmitAnchorProof RPC.
 	MsgSubmitAnchorProofProcedure = "/task.v1.Msg/SubmitAnchorProof"
+	// MsgSubmitAnchorCommitmentListProcedure is the fully-qualified name of the Msg's
+	// SubmitAnchorCommitmentList RPC.
+	MsgSubmitAnchorCommitmentListProcedure = "/task.v1.Msg/SubmitAnchorCommitmentList"
 	// MsgSubmitAnchorAuditResultProcedure is the fully-qualified name of the Msg's
 	// SubmitAnchorAuditResult RPC.
 	MsgSubmitAnchorAuditResultProcedure = "/task.v1.Msg/SubmitAnchorAuditResult"
@@ -154,6 +157,8 @@ type MsgClient interface {
 	SubmitAnchorOpening(context.Context, *connect.Request[v1.MsgSubmitAnchorOpening]) (*connect.Response[v1.MsgSubmitAnchorOpeningResponse], error)
 	// SubmitAnchorProof records the winner Worker's proof package over its opening (ADR-0040 v2).
 	SubmitAnchorProof(context.Context, *connect.Request[v1.MsgSubmitAnchorProof]) (*connect.Response[v1.MsgSubmitAnchorProofResponse], error)
+	// SubmitAnchorCommitmentList records the winner Worker's commitment-list hash for a task selected by two-step sampling.
+	SubmitAnchorCommitmentList(context.Context, *connect.Request[v1.MsgSubmitAnchorCommitmentList]) (*connect.Response[v1.MsgSubmitAnchorCommitmentListResponse], error)
 	// SubmitAnchorAuditResult records a selected Verifier's anchor audit verdicts (ADR-0040).
 	SubmitAnchorAuditResult(context.Context, *connect.Request[v1.MsgSubmitAnchorAuditResult]) (*connect.Response[v1.MsgSubmitAnchorAuditResultResponse], error)
 	// SubmitAnchorValidatorVote records a bonded validator's verdict on the Worker's anchor proof (ADR-0040 v4).
@@ -283,6 +288,12 @@ func NewMsgClient(httpClient connect.HTTPClient, baseURL string, opts ...connect
 			httpClient,
 			baseURL+MsgSubmitAnchorProofProcedure,
 			connect.WithSchema(msgMethods.ByName("SubmitAnchorProof")),
+			connect.WithClientOptions(opts...),
+		),
+		submitAnchorCommitmentList: connect.NewClient[v1.MsgSubmitAnchorCommitmentList, v1.MsgSubmitAnchorCommitmentListResponse](
+			httpClient,
+			baseURL+MsgSubmitAnchorCommitmentListProcedure,
+			connect.WithSchema(msgMethods.ByName("SubmitAnchorCommitmentList")),
 			connect.WithClientOptions(opts...),
 		),
 		submitAnchorAuditResult: connect.NewClient[v1.MsgSubmitAnchorAuditResult, v1.MsgSubmitAnchorAuditResultResponse](
@@ -456,6 +467,7 @@ type msgClient struct {
 	submitVerifierHandraises        *connect.Client[v1.MsgSubmitVerifierHandraises, v1.MsgSubmitVerifierHandraisesResponse]
 	submitAnchorOpening             *connect.Client[v1.MsgSubmitAnchorOpening, v1.MsgSubmitAnchorOpeningResponse]
 	submitAnchorProof               *connect.Client[v1.MsgSubmitAnchorProof, v1.MsgSubmitAnchorProofResponse]
+	submitAnchorCommitmentList      *connect.Client[v1.MsgSubmitAnchorCommitmentList, v1.MsgSubmitAnchorCommitmentListResponse]
 	submitAnchorAuditResult         *connect.Client[v1.MsgSubmitAnchorAuditResult, v1.MsgSubmitAnchorAuditResultResponse]
 	submitAnchorValidatorVote       *connect.Client[v1.MsgSubmitAnchorValidatorVote, v1.MsgSubmitAnchorValidatorVoteResponse]
 	registerAnchorVoteKey           *connect.Client[v1.MsgRegisterAnchorVoteKey, v1.MsgRegisterAnchorVoteKeyResponse]
@@ -532,6 +544,11 @@ func (c *msgClient) SubmitAnchorOpening(ctx context.Context, req *connect.Reques
 // SubmitAnchorProof calls task.v1.Msg.SubmitAnchorProof.
 func (c *msgClient) SubmitAnchorProof(ctx context.Context, req *connect.Request[v1.MsgSubmitAnchorProof]) (*connect.Response[v1.MsgSubmitAnchorProofResponse], error) {
 	return c.submitAnchorProof.CallUnary(ctx, req)
+}
+
+// SubmitAnchorCommitmentList calls task.v1.Msg.SubmitAnchorCommitmentList.
+func (c *msgClient) SubmitAnchorCommitmentList(ctx context.Context, req *connect.Request[v1.MsgSubmitAnchorCommitmentList]) (*connect.Response[v1.MsgSubmitAnchorCommitmentListResponse], error) {
+	return c.submitAnchorCommitmentList.CallUnary(ctx, req)
 }
 
 // SubmitAnchorAuditResult calls task.v1.Msg.SubmitAnchorAuditResult.
@@ -690,6 +707,8 @@ type MsgHandler interface {
 	SubmitAnchorOpening(context.Context, *connect.Request[v1.MsgSubmitAnchorOpening]) (*connect.Response[v1.MsgSubmitAnchorOpeningResponse], error)
 	// SubmitAnchorProof records the winner Worker's proof package over its opening (ADR-0040 v2).
 	SubmitAnchorProof(context.Context, *connect.Request[v1.MsgSubmitAnchorProof]) (*connect.Response[v1.MsgSubmitAnchorProofResponse], error)
+	// SubmitAnchorCommitmentList records the winner Worker's commitment-list hash for a task selected by two-step sampling.
+	SubmitAnchorCommitmentList(context.Context, *connect.Request[v1.MsgSubmitAnchorCommitmentList]) (*connect.Response[v1.MsgSubmitAnchorCommitmentListResponse], error)
 	// SubmitAnchorAuditResult records a selected Verifier's anchor audit verdicts (ADR-0040).
 	SubmitAnchorAuditResult(context.Context, *connect.Request[v1.MsgSubmitAnchorAuditResult]) (*connect.Response[v1.MsgSubmitAnchorAuditResultResponse], error)
 	// SubmitAnchorValidatorVote records a bonded validator's verdict on the Worker's anchor proof (ADR-0040 v4).
@@ -815,6 +834,12 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 		MsgSubmitAnchorProofProcedure,
 		svc.SubmitAnchorProof,
 		connect.WithSchema(msgMethods.ByName("SubmitAnchorProof")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSubmitAnchorCommitmentListHandler := connect.NewUnaryHandler(
+		MsgSubmitAnchorCommitmentListProcedure,
+		svc.SubmitAnchorCommitmentList,
+		connect.WithSchema(msgMethods.ByName("SubmitAnchorCommitmentList")),
 		connect.WithHandlerOptions(opts...),
 	)
 	msgSubmitAnchorAuditResultHandler := connect.NewUnaryHandler(
@@ -995,6 +1020,8 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 			msgSubmitAnchorOpeningHandler.ServeHTTP(w, r)
 		case MsgSubmitAnchorProofProcedure:
 			msgSubmitAnchorProofHandler.ServeHTTP(w, r)
+		case MsgSubmitAnchorCommitmentListProcedure:
+			msgSubmitAnchorCommitmentListHandler.ServeHTTP(w, r)
 		case MsgSubmitAnchorAuditResultProcedure:
 			msgSubmitAnchorAuditResultHandler.ServeHTTP(w, r)
 		case MsgSubmitAnchorValidatorVoteProcedure:
@@ -1094,6 +1121,10 @@ func (UnimplementedMsgHandler) SubmitAnchorOpening(context.Context, *connect.Req
 
 func (UnimplementedMsgHandler) SubmitAnchorProof(context.Context, *connect.Request[v1.MsgSubmitAnchorProof]) (*connect.Response[v1.MsgSubmitAnchorProofResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitAnchorProof is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SubmitAnchorCommitmentList(context.Context, *connect.Request[v1.MsgSubmitAnchorCommitmentList]) (*connect.Response[v1.MsgSubmitAnchorCommitmentListResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitAnchorCommitmentList is not implemented"))
 }
 
 func (UnimplementedMsgHandler) SubmitAnchorAuditResult(context.Context, *connect.Request[v1.MsgSubmitAnchorAuditResult]) (*connect.Response[v1.MsgSubmitAnchorAuditResultResponse], error) {

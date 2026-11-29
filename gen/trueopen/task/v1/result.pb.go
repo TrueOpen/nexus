@@ -254,8 +254,14 @@ type ResultReceiptV3 struct {
 	MetricLeafCount                   uint32           `protobuf:"varint,17,opt,name=metric_leaf_count,json=metricLeafCount,proto3" json:"metric_leaf_count,omitempty"`
 	// Reserved encryption commitment: all-zero Hash32 in plaintext Phase 0.
 	VerifierEvidenceKeyCommitment []byte `protobuf:"bytes,18,opt,name=verifier_evidence_key_commitment,json=verifierEvidenceKeyCommitment,proto3" json:"verifier_evidence_key_commitment,omitempty"`
-	unknownFields                 protoimpl.UnknownFields
-	sizeCache                     protoimpl.SizeCache
+	// Set only on a round of the anchor-audit panel, where it replaces the
+	// logprob result: metric_root, aggregate_proof_hash and
+	// verifier_evidence_bundle_hash are then all-zero Hash32, metric_summary is
+	// empty, the size and leaf count are 0, and verifier_value_root is the
+	// digest defined on ProofVerdictResultV1. Absent on every logprob round.
+	ProofVerdict  *ProofVerdictResultV1 `protobuf:"bytes,20,opt,name=proof_verdict,json=proofVerdict,proto3" json:"proof_verdict,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ResultReceiptV3) Reset() {
@@ -414,6 +420,103 @@ func (x *ResultReceiptV3) GetVerifierEvidenceKeyCommitment() []byte {
 	return nil
 }
 
+func (x *ResultReceiptV3) GetProofVerdict() *ProofVerdictResultV1 {
+	if x != nil {
+		return x.ProofVerdict
+	}
+	return nil
+}
+
+// ProofVerdictResultV1 is the result a Verifier reveals on a round of the
+// anchor-audit panel, in place of a logprob metric summary: the verdict it
+// reached by checking the Worker's proof.
+//
+// It is carried by the same commit and reveal messages as a logprob result.
+// VerifyCommitV1 is unchanged. A ResultReceiptV3 that carries proof_verdict
+// binds it through verifier_value_root, which must equal
+//
+//	H_FIELDS_V1("TRUEOPEN_PROOF_VERDICT_RESULT_V1",
+//	  chain_id, task_id, uint32_be(verify_round), verifier_operator_address,
+//	  opening_hash, proof_hash, uint32_be(verdict), position_verdicts)
+//
+// where position_verdicts is one field: uint32_be(count) followed, for each
+// entry in message order, by uint64_be(position) || uint32_be(verdict),
+//
+// so the existing TRUEOPEN_RESULT_COMMITMENT_V3 preimage (which contains
+// verifier_value_root and salt) commits to the verdict. The reason strings are
+// informational and are not part of the preimage.
+type ProofVerdictResultV1 struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Must equal the opening hash recorded for the audit.
+	OpeningHash []byte `protobuf:"bytes,1,opt,name=opening_hash,json=openingHash,proto3" json:"opening_hash,omitempty"`
+	// Must equal the Worker proof hash recorded for the audit.
+	ProofHash []byte `protobuf:"bytes,2,opt,name=proof_hash,json=proofHash,proto3" json:"proof_hash,omitempty"`
+	// PASS, REJECT or UNAVAILABLE.
+	Verdict AnchorVerdictV1 `protobuf:"varint,3,opt,name=verdict,proto3,enum=task.v1.AnchorVerdictV1" json:"verdict,omitempty"`
+	// PASS and REJECT list exactly the sampled positions; empty for UNAVAILABLE.
+	Verdicts      []*AnchorPositionVerdictV1 `protobuf:"bytes,4,rep,name=verdicts,proto3" json:"verdicts,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProofVerdictResultV1) Reset() {
+	*x = ProofVerdictResultV1{}
+	mi := &file_task_v1_result_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProofVerdictResultV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProofVerdictResultV1) ProtoMessage() {}
+
+func (x *ProofVerdictResultV1) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_result_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProofVerdictResultV1.ProtoReflect.Descriptor instead.
+func (*ProofVerdictResultV1) Descriptor() ([]byte, []int) {
+	return file_task_v1_result_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *ProofVerdictResultV1) GetOpeningHash() []byte {
+	if x != nil {
+		return x.OpeningHash
+	}
+	return nil
+}
+
+func (x *ProofVerdictResultV1) GetProofHash() []byte {
+	if x != nil {
+		return x.ProofHash
+	}
+	return nil
+}
+
+func (x *ProofVerdictResultV1) GetVerdict() AnchorVerdictV1 {
+	if x != nil {
+		return x.Verdict
+	}
+	return AnchorVerdictV1_ANCHOR_VERDICT_V1_UNSPECIFIED
+}
+
+func (x *ProofVerdictResultV1) GetVerdicts() []*AnchorPositionVerdictV1 {
+	if x != nil {
+		return x.Verdicts
+	}
+	return nil
+}
+
 // ResultReceiptState is the first accepted verifier result credential keyed by
 // commit_key. It retains enough authoritative scope
 // and commitments to reconstruct result_payload_hash and verify the accepted
@@ -444,13 +547,16 @@ type ResultReceiptState struct {
 	MetricLeafCount               uint32 `protobuf:"varint,17,opt,name=metric_leaf_count,json=metricLeafCount,proto3" json:"metric_leaf_count,omitempty"`
 	VerifierEvidenceKeyCommitment []byte `protobuf:"bytes,18,opt,name=verifier_evidence_key_commitment,json=verifierEvidenceKeyCommitment,proto3" json:"verifier_evidence_key_commitment,omitempty"`
 	VerifierValueRoot             []byte `protobuf:"bytes,19,opt,name=verifier_value_root,json=verifierValueRoot,proto3" json:"verifier_value_root,omitempty"`
-	unknownFields                 protoimpl.UnknownFields
-	sizeCache                     protoimpl.SizeCache
+	// The revealed proof verdict of an anchor-audit panel round; absent on a
+	// logprob round.
+	ProofVerdict  *ProofVerdictResultV1 `protobuf:"bytes,20,opt,name=proof_verdict,json=proofVerdict,proto3" json:"proof_verdict,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ResultReceiptState) Reset() {
 	*x = ResultReceiptState{}
-	mi := &file_task_v1_result_proto_msgTypes[2]
+	mi := &file_task_v1_result_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -462,7 +568,7 @@ func (x *ResultReceiptState) String() string {
 func (*ResultReceiptState) ProtoMessage() {}
 
 func (x *ResultReceiptState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_result_proto_msgTypes[2]
+	mi := &file_task_v1_result_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -475,7 +581,7 @@ func (x *ResultReceiptState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResultReceiptState.ProtoReflect.Descriptor instead.
 func (*ResultReceiptState) Descriptor() ([]byte, []int) {
-	return file_task_v1_result_proto_rawDescGZIP(), []int{2}
+	return file_task_v1_result_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ResultReceiptState) GetCommitKey() []byte {
@@ -611,11 +717,18 @@ func (x *ResultReceiptState) GetVerifierValueRoot() []byte {
 	return nil
 }
 
+func (x *ResultReceiptState) GetProofVerdict() *ProofVerdictResultV1 {
+	if x != nil {
+		return x.ProofVerdict
+	}
+	return nil
+}
+
 var File_task_v1_result_proto protoreflect.FileDescriptor
 
 const file_task_v1_result_proto_rawDesc = "" +
 	"\n" +
-	"\x14task/v1/result.proto\x12\atask.v1\"\xeb\x04\n" +
+	"\x14task/v1/result.proto\x12\atask.v1\x1a\x14task/v1/anchor.proto\"\xeb\x04\n" +
 	"\x0fMetricSummaryV1\x12!\n" +
 	"\ffinite_count\x18\x01 \x01(\rR\vfiniteCount\x124\n" +
 	"\x16missing_compared_count\x18\x02 \x01(\rR\x14missingComparedCount\x12=\n" +
@@ -629,7 +742,7 @@ const file_task_v1_result_proto_rawDesc = "" +
 	"\x13compared_rank_count\x18\n" +
 	" \x01(\rR\x11comparedRankCountB\x1b\n" +
 	"\x19_topk_jaccard_mean_fp_1e6B\x16\n" +
-	"\x14_union_js_p99_fp_1e6\"\xff\x06\n" +
+	"\x14_union_js_p99_fp_1e6\"\xc3\a\n" +
 	"\x0fResultReceiptV3\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x19\n" +
 	"\bchain_id\x18\x02 \x01(\tR\achainId\x12\x17\n" +
@@ -650,7 +763,14 @@ const file_task_v1_result_proto_rawDesc = "" +
 	"\x11service_signature\x18\x0f \x01(\fR\x10serviceSignature\x12.\n" +
 	"\x13verifier_value_root\x18\x10 \x01(\fR\x11verifierValueRoot\x12*\n" +
 	"\x11metric_leaf_count\x18\x11 \x01(\rR\x0fmetricLeafCount\x12G\n" +
-	" verifier_evidence_key_commitment\x18\x12 \x01(\fR\x1dverifierEvidenceKeyCommitmentJ\x04\b\x13\x10\x14\"\xbc\a\n" +
+	" verifier_evidence_key_commitment\x18\x12 \x01(\fR\x1dverifierEvidenceKeyCommitment\x12B\n" +
+	"\rproof_verdict\x18\x14 \x01(\v2\x1d.task.v1.ProofVerdictResultV1R\fproofVerdictJ\x04\b\x13\x10\x14\"\xca\x01\n" +
+	"\x14ProofVerdictResultV1\x12!\n" +
+	"\fopening_hash\x18\x01 \x01(\fR\vopeningHash\x12\x1d\n" +
+	"\n" +
+	"proof_hash\x18\x02 \x01(\fR\tproofHash\x122\n" +
+	"\averdict\x18\x03 \x01(\x0e2\x18.task.v1.AnchorVerdictV1R\averdict\x12<\n" +
+	"\bverdicts\x18\x04 \x03(\v2 .task.v1.AnchorPositionVerdictV1R\bverdicts\"\x80\b\n" +
 	"\x12ResultReceiptState\x12\x1d\n" +
 	"\n" +
 	"commit_key\x18\x01 \x01(\fR\tcommitKey\x12\x17\n" +
@@ -673,7 +793,8 @@ const file_task_v1_result_proto_rawDesc = "" +
 	"\x0faccepted_height\x18\x10 \x01(\x04R\x0eacceptedHeight\x12*\n" +
 	"\x11metric_leaf_count\x18\x11 \x01(\rR\x0fmetricLeafCount\x12G\n" +
 	" verifier_evidence_key_commitment\x18\x12 \x01(\fR\x1dverifierEvidenceKeyCommitment\x12.\n" +
-	"\x13verifier_value_root\x18\x13 \x01(\fR\x11verifierValueRoot*\xb4\x01\n" +
+	"\x13verifier_value_root\x18\x13 \x01(\fR\x11verifierValueRoot\x12B\n" +
+	"\rproof_verdict\x18\x14 \x01(\v2\x1d.task.v1.ProofVerdictResultV1R\fproofVerdict*\xb4\x01\n" +
 	"\x15MetricSampleVerdictV1\x12(\n" +
 	"$METRIC_SAMPLE_VERDICT_V1_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dMETRIC_SAMPLE_VERDICT_V1_PASS\x10\x01\x12#\n" +
@@ -693,21 +814,28 @@ func file_task_v1_result_proto_rawDescGZIP() []byte {
 }
 
 var file_task_v1_result_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_task_v1_result_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_task_v1_result_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_task_v1_result_proto_goTypes = []any{
-	(MetricSampleVerdictV1)(0), // 0: task.v1.MetricSampleVerdictV1
-	(*MetricSummaryV1)(nil),    // 1: task.v1.MetricSummaryV1
-	(*ResultReceiptV3)(nil),    // 2: task.v1.ResultReceiptV3
-	(*ResultReceiptState)(nil), // 3: task.v1.ResultReceiptState
+	(MetricSampleVerdictV1)(0),      // 0: task.v1.MetricSampleVerdictV1
+	(*MetricSummaryV1)(nil),         // 1: task.v1.MetricSummaryV1
+	(*ResultReceiptV3)(nil),         // 2: task.v1.ResultReceiptV3
+	(*ProofVerdictResultV1)(nil),    // 3: task.v1.ProofVerdictResultV1
+	(*ResultReceiptState)(nil),      // 4: task.v1.ResultReceiptState
+	(AnchorVerdictV1)(0),            // 5: task.v1.AnchorVerdictV1
+	(*AnchorPositionVerdictV1)(nil), // 6: task.v1.AnchorPositionVerdictV1
 }
 var file_task_v1_result_proto_depIdxs = []int32{
 	1, // 0: task.v1.ResultReceiptV3.metric_summary:type_name -> task.v1.MetricSummaryV1
-	1, // 1: task.v1.ResultReceiptState.metric_summary:type_name -> task.v1.MetricSummaryV1
-	2, // [2:2] is the sub-list for method output_type
-	2, // [2:2] is the sub-list for method input_type
-	2, // [2:2] is the sub-list for extension type_name
-	2, // [2:2] is the sub-list for extension extendee
-	0, // [0:2] is the sub-list for field type_name
+	3, // 1: task.v1.ResultReceiptV3.proof_verdict:type_name -> task.v1.ProofVerdictResultV1
+	5, // 2: task.v1.ProofVerdictResultV1.verdict:type_name -> task.v1.AnchorVerdictV1
+	6, // 3: task.v1.ProofVerdictResultV1.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
+	1, // 4: task.v1.ResultReceiptState.metric_summary:type_name -> task.v1.MetricSummaryV1
+	3, // 5: task.v1.ResultReceiptState.proof_verdict:type_name -> task.v1.ProofVerdictResultV1
+	6, // [6:6] is the sub-list for method output_type
+	6, // [6:6] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_result_proto_init() }
@@ -715,6 +843,7 @@ func file_task_v1_result_proto_init() {
 	if File_task_v1_result_proto != nil {
 		return
 	}
+	file_task_v1_anchor_proto_init()
 	file_task_v1_result_proto_msgTypes[0].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -722,7 +851,7 @@ func file_task_v1_result_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_result_proto_rawDesc), len(file_task_v1_result_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
