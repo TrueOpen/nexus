@@ -114,4 +114,4 @@ require (
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
 
-replace github.com/TrueOpen/wire => github.com/yuqi19880516-ship-it/wire v0.6.3-verifier-flow.1
+replace github.com/TrueOpen/wire => github.com/yuqi19880516-ship-it/wire v0.6.4-two-step-sampling.2
