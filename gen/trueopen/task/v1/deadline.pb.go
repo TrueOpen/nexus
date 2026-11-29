@@ -89,6 +89,10 @@ const (
 	DeadlineKindV1_DEADLINE_KIND_V1_ANCHOR_LATE_WINDOW DeadlineKindV1 = 21
 	// Per-Worker batch settlement queue; EndBlock-only.
 	DeadlineKindV1_DEADLINE_KIND_V1_BATCH_SETTLEMENT DeadlineKindV1 = 22
+	// Two-step anchor sampling: the commitment-list deadline of a selected task
+	// and, once the list is recorded, the height of its position draw.
+	// EndBlock-only.
+	DeadlineKindV1_DEADLINE_KIND_V1_ANCHOR_LIST DeadlineKindV1 = 23
 )
 
 // Enum value maps for DeadlineKindV1.
@@ -115,6 +119,7 @@ var (
 		20: "DEADLINE_KIND_V1_ANCHOR_PUBLICATION",
 		21: "DEADLINE_KIND_V1_ANCHOR_LATE_WINDOW",
 		22: "DEADLINE_KIND_V1_BATCH_SETTLEMENT",
+		23: "DEADLINE_KIND_V1_ANCHOR_LIST",
 	}
 	DeadlineKindV1_value = map[string]int32{
 		"DEADLINE_KIND_V1_UNSPECIFIED":                          0,
@@ -138,6 +143,7 @@ var (
 		"DEADLINE_KIND_V1_ANCHOR_PUBLICATION":                   20,
 		"DEADLINE_KIND_V1_ANCHOR_LATE_WINDOW":                   21,
 		"DEADLINE_KIND_V1_BATCH_SETTLEMENT":                     22,
+		"DEADLINE_KIND_V1_ANCHOR_LIST":                          23,
 	}
 )
 
@@ -747,7 +753,7 @@ const file_task_v1_deadline_proto_rawDesc = "" +
 	"\x18MsgSweepDeadlineResponse\x12\x18\n" +
 	"\avisited\x18\x01 \x01(\rR\avisited\x12\x1a\n" +
 	"\badvanced\x18\x02 \x01(\rR\badvanced\x123\n" +
-	"\x06status\x18\x03 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06status*\x8d\a\n" +
+	"\x06status\x18\x03 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06status*\xaf\a\n" +
 	"\x0eDeadlineKindV1\x12 \n" +
 	"\x1cDEADLINE_KIND_V1_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eDEADLINE_KIND_V1_TASK_FINALITY\x10\x01\x12$\n" +
@@ -770,7 +776,8 @@ const file_task_v1_deadline_proto_rawDesc = "" +
 	"\"DEADLINE_KIND_V1_ANCHOR_PANEL_VOTE\x10\x13\x12'\n" +
 	"#DEADLINE_KIND_V1_ANCHOR_PUBLICATION\x10\x14\x12'\n" +
 	"#DEADLINE_KIND_V1_ANCHOR_LATE_WINDOW\x10\x15\x12%\n" +
-	"!DEADLINE_KIND_V1_BATCH_SETTLEMENT\x10\x16\"\x04\b\t\x10\t*\"DEADLINE_KIND_V1_WORKER_ASSIGNMENT*\xe5\x04\n" +
+	"!DEADLINE_KIND_V1_BATCH_SETTLEMENT\x10\x16\x12 \n" +
+	"\x1cDEADLINE_KIND_V1_ANCHOR_LIST\x10\x17\"\x04\b\t\x10\t*\"DEADLINE_KIND_V1_WORKER_ASSIGNMENT*\xe5\x04\n" +
 	"\x16DeadlineTransitionCode\x12(\n" +
 	"$DEADLINE_TRANSITION_CODE_UNSPECIFIED\x10\x00\x123\n" +
 	"/DEADLINE_TRANSITION_CODE_SESSION_ACTIVE_TO_IDLE\x10\x01\x123\n" +
