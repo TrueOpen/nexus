@@ -173,8 +173,9 @@ type taskFSM struct {
 	panel        *panelRoundState
 	panelRetired uint32
 	// panelExpect and panelExpectUntil are the audit row's word, at the last read, that the
-	// Worker's proof can still open a panel round and up to which height; while they hold the
-	// row is read at every block (panelPollDue). panelPolledHeight is the height of the last
+	// Worker's proof can open a panel round, now or once the open round has ended for unavailable
+	// material, and up to which height (zero: not bounded); while they hold the row is read at
+	// every block (panelPollDue). panelPolledHeight is the height of the last
 	// such read. Not persisted.
 	panelExpect       bool
 	panelExpectUntil  uint64

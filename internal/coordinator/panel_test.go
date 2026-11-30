@@ -648,3 +648,61 @@ func TestFailedPanelReadIsWarnedOncePerMinute(t *testing.T) {
 		t.Fatalf("warnings after a minute = %d, want a second one that counts the four held back\n%s", n, logs.String())
 	}
 }
+
+// A drawn round can end for unavailable material at a height the audit row does not tell (the
+// reveal deadline counts from the last commit), with no event on the task stream; the Worker's
+// late submission then opens one more round. The row is read at every block while such a round is
+// open, so the late round gets its OPEN_VERIFY in the block it opens, with no reconciliation in
+// between.
+func TestLateRoundAfterUnavailableMaterialIsNoticedInTheBlockItOpens(t *testing.T) {
+	p := newPanelFixture(t, "panel-late-round")
+	members := panelMembers("panel-late-round")
+	voting := drawnPanel(drawnRound(2, panelKindInitial, 170, members...))
+	voting.LateRoundMayFollow = true
+	p.panels.set(voting, nil)
+	p.reconcile(181)
+	p.block(t, 182)
+
+	// Block 183: the round closes for unavailable material and the audit waits for a late submission.
+	unavailable := voting.Rounds[0]
+	unavailable.ClosedHeight = 183
+	awaiting := drawnPanel(unavailable)
+	awaiting.RoundExpected, awaiting.RoundExpectedUntil = true, 400
+	p.panels.set(awaiting, nil)
+	p.block(t, 183)
+	p.block(t, 184)
+	if n := p.openVer.count(); n != 0 {
+		t.Fatalf("OPEN_VERIFY before the late round is open: %d", n)
+	}
+
+	// Block 185: the Worker's late proof opens round 3.
+	late := collecting(3, panelKindInitial, members...)
+	late.OpenHeight = 185
+	late.Rounds = []chaincli.AnchorPanelRound{unavailable, {Round: 3, Kind: panelKindInitial, Attempt: 1}}
+	p.panels.set(late, nil)
+	p.windows.byRnd[3] = chaincli.VerifierWindow{WindowRandomnessHeight: 186, BuilderProposalCloseHeight: 188, HandraiseCloseHeight: 188}
+	p.block(t, 185)
+	sent := p.link.openVerifies()
+	if len(sent) != 1 || sent[0].GetVerifyRound() != 3 {
+		t.Fatalf("OPEN_VERIFY in the block the late round opened = %+v, want one with verify_round 3", sent)
+	}
+	p.deliverRound(t, members[0], 3) // sat on round 2: not proposed again
+	p.deliverRound(t, testOperator("late-v1"), 3)
+	p.block(t, 186)
+	if got := proposalOperators(t, p.proposed()); len(got) != 1 || got[0] != testOperator("late-v1") {
+		t.Fatalf("proposed for the late round = %v, want the one new candidate", got)
+	}
+
+	// Nothing follows the late round that way: while it votes the row is not read per block.
+	drawnLate := drawnPanel(unavailable, chaincli.AnchorPanelRound{Round: 3, Kind: panelKindInitial, Attempt: 1, AssignmentHeight: 190,
+		VoteDeadlineHeight: 250, Members: panelMembers("panel-late-round-3")})
+	p.panels.set(drawnLate, nil)
+	p.reconcile(191)
+	before := p.panels.readCount()
+	for h := int64(192); h < 199; h++ {
+		p.block(t, h)
+	}
+	if n := p.panels.readCount() - before; n != 0 {
+		t.Fatalf("audit row reads at new blocks while the late round votes = %d, want none", n)
+	}
+}

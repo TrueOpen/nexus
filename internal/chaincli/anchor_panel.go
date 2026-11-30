@@ -50,6 +50,13 @@ type AnchorPanel struct {
 	// deadline, or the late deadline while the audit waits for a late submission. Zero when the
 	// row does not bound it.
 	RoundExpectedUntil uint64
+	// LateRoundMayFollow is true while a round is open that can end for unavailable material and
+	// be followed by the round of the Worker's one late submission: the panel round itself, not
+	// the late round and not the challenge round. The chain closes such a round at a height the
+	// row does not tell (the reveal deadline counts from the last commit) and puts no event on
+	// the task stream when it does, so a Builder has to read the row to see the audit start
+	// waiting for the late submission (RoundExpected).
+	LateRoundMayFollow bool
 }
 
 // AnchorPanelRound is one panel round of a task's audit: what a Builder needs to relay the commit
@@ -119,6 +126,7 @@ func anchorPanelOf(audit *taskv1.AnchorAuditState) AnchorPanel {
 		return AnchorPanel{AuditMode: panel.AuditMode}
 	}
 	panel.RoundExpected, panel.RoundExpectedUntil = anchorPanelRoundExpected(audit)
+	panel.LateRoundMayFollow = anchorPanelLateRoundMayFollow(audit)
 	if panel.Round == 0 {
 		return panel
 	}
@@ -174,4 +182,22 @@ func anchorPanelRoundExpected(audit *taskv1.AnchorAuditState) (bool, uint64) {
 	default:
 		return false, 0
 	}
+}
+
+// anchorPanelLateRoundMayFollow reports whether the audit's open round can still be followed by a
+// late round. A round that ends with the threshold of its members unable to obtain the Worker's
+// material is the Worker's timeout, and the audit then waits for one late submission; the round
+// that submission opens, and the challenge round, end the audit whatever their result.
+func anchorPanelLateRoundMayFollow(audit *taskv1.AnchorAuditState) bool {
+	rounds := audit.GetPanelRounds()
+	if !audit.GetSelected() || audit.GetResultHeight() != 0 || len(rounds) == 0 {
+		return false
+	}
+	for _, round := range rounds {
+		if round.GetAttempt() != 0 {
+			return false // the one late round was opened
+		}
+	}
+	last := rounds[len(rounds)-1]
+	return last.GetClosedHeight() == 0 && last.GetKind() != taskv1.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_REAUDIT
 }

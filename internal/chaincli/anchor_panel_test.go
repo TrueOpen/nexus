@@ -75,6 +75,40 @@ func TestAnchorPanelOfTellsWhenTheWorkerCanStillOpenARound(t *testing.T) {
 	}
 }
 
+// While the panel round or its hand-raise stage is open and the Worker's one late submission is
+// unused, the round may end for unavailable material and a late round may follow it. Nothing can
+// follow the late round or the challenge round that way.
+func TestAnchorPanelOfTellsWhenALateRoundMayFollow(t *testing.T) {
+	initial, reaudit := taskv1.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_INITIAL, taskv1.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_REAUDIT
+	closed := &taskv1.AnchorPanelRoundState{PanelRound: 2, Kind: initial, OpenHeight: 100, AssignmentHeight: 110, ClosedHeight: 172, Members: []string{"a", "b", "c"}}
+	audit := func(selected bool, result uint64, rounds ...*taskv1.AnchorPanelRoundState) *taskv1.AnchorAuditState {
+		return &taskv1.AnchorAuditState{AuditMode: AnchorAuditModePanel, Selected: selected, ResultHeight: result,
+			PanelRound: rounds[len(rounds)-1].GetPanelRound(), PanelRounds: rounds}
+	}
+	for name, tc := range map[string]struct {
+		audit *taskv1.AnchorAuditState
+		want  bool
+	}{
+		"panel round voting": {audit(true, 0, &taskv1.AnchorPanelRoundState{PanelRound: 2, Kind: initial, OpenHeight: 100, AssignmentHeight: 110,
+			VoteDeadlineHeight: 170, Members: []string{"a", "b", "c"}}), true},
+		"panel round collecting": {audit(true, 0, &taskv1.AnchorPanelRoundState{PanelRound: 2, Kind: initial, OpenHeight: 100}), true},
+		"panel round closed":     {audit(true, 0, closed), false},
+		"final":                  {audit(true, 180, &taskv1.AnchorPanelRoundState{PanelRound: 2, Kind: initial, OpenHeight: 100, AssignmentHeight: 110}), false},
+		"late round voting": {audit(true, 0, closed, &taskv1.AnchorPanelRoundState{PanelRound: 3, Kind: initial, Attempt: 1, OpenHeight: 300,
+			AssignmentHeight: 310, Members: []string{"d", "e", "f"}}), false},
+		"challenge round voting": {audit(true, 0, closed, &taskv1.AnchorPanelRoundState{PanelRound: 3, Kind: reaudit, OpenHeight: 300,
+			AssignmentHeight: 310, Members: []string{"d", "e", "f"}}), false},
+	} {
+		panel := anchorPanelOf(tc.audit)
+		if panel.LateRoundMayFollow != tc.want {
+			t.Errorf("%s: LateRoundMayFollow = %v, want %v", name, panel.LateRoundMayFollow, tc.want)
+		}
+		if panel.RoundExpected && panel.LateRoundMayFollow {
+			t.Errorf("%s: a round cannot be both expected now and only possible after the open one", name)
+		}
+	}
+}
+
 // The chain's commit and result queries refuse a round above 2 that is not a panel round recorded
 // in the task's audit row; that refusal is told apart from an outage.
 func TestVerifyRoundQueryError(t *testing.T) {

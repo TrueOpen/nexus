@@ -38,7 +38,10 @@ import (
 //     The chain puts no event on the task stream when the Worker's proof opens the panel round
 //     or the round after a late submission, so while the audit row says the Worker can still
 //     open one (chaincli.AnchorPanel.RoundExpected) the row is read at every new block
-//     (pollPanelRounds), at most panelPollsPerBlock rows a block. The challenge round is
+//     (pollPanelRounds), at most panelPollsPerBlock rows a block. So it is while the panel
+//     round is drawn and voting (chaincli.AnchorPanel.LateRoundMayFollow): the chain announces
+//     neither that the round ended for unavailable material nor when it will, and from then on
+//     the Worker's late submission can open the next round. The challenge round is
 //     announced on the task stream and found by the reconciliation that event starts. Every
 //     periodic reconciliation reads the row as well;
 //   - once the round's window heights are read, proposals are driven by the block height
@@ -118,7 +121,13 @@ func (f *taskFSM) needsPanelRound() bool {
 func (f *taskFSM) setPanelRound(p chaincli.AnchorPanel) (retire uint32) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.panelExpect, f.panelExpectUntil = p.RoundExpected, p.RoundExpectedUntil
+	// Read at every block: while the Worker's submission can open a round, up to the height the
+	// chain accepts it at, and while a round is open that a late round may follow, for as long
+	// as it is open (the row does not tell when it closes).
+	f.panelExpect, f.panelExpectUntil = p.RoundExpected || p.LateRoundMayFollow, 0
+	if p.RoundExpected {
+		f.panelExpectUntil = p.RoundExpectedUntil
+	}
 	f.panelRounds = nil
 	if p.AuditMode == chaincli.AnchorAuditModePanel && len(p.Rounds) > 0 {
 		f.panelRounds = make(map[uint32]chaincli.AnchorPanelRound, len(p.Rounds))
@@ -393,8 +402,9 @@ func (f *taskFSM) onHeightPanelProposalLocked() {
 // panelPollDue reports whether the task's audit row should be read at height without waiting for
 // a reconciliation, and the height it was last read at for that reason. It is due while the
 // Worker's proof can still open a panel round (one more block than the chain accepts the proof
-// for, in which the chain records what the missed deadline leads to), and while a round is open
-// here whose window heights or OPEN_VERIFY are still missing.
+// for, in which the chain records what the missed deadline leads to), while a drawn round is open
+// that a late round may follow, and while a round is open here whose window heights or OPEN_VERIFY
+// are still missing.
 func (f *taskFSM) panelPollDue(height uint64) (due bool, polled uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
