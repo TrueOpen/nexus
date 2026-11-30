@@ -868,12 +868,14 @@ func (c *client) LatestHeight(ctx context.Context) (uint64, error) {
 }
 
 // ErrVerifyRoundNotServed is the chain refusing to look up a commit or result row for a verify
-// round its query does not serve. The row may still exist: the chain keeps the rows of every
-// Verifier panel round of an anchor audit, while the query answers rounds 1 and 2 only.
+// round its query does not serve. The query answers rounds 1 and 2 of any task and every Verifier
+// panel round recorded in the task's audit row; a round above 2 that the answering node does not
+// find in that row is refused with invalid-argument, which says nothing about whether the commit
+// or result row exists.
 var ErrVerifyRoundNotServed = errors.New("the chain's query does not serve this verify round")
 
 // verifyRoundQueryError is applicationQueryError for the per-round commit and result lookups: an
-// invalid-argument answer for a round above 2 is the query's round limit, not an outage.
+// invalid-argument answer for a round above 2 is the query's round domain, not an outage.
 func verifyRoundQueryError(kind string, verifyRound uint32, err error) error {
 	if verifyRound > 2 && connect.CodeOf(err) == connect.CodeInvalidArgument {
 		return fmt.Errorf("query %s round %d: %w", kind, verifyRound, ErrVerifyRoundNotServed)

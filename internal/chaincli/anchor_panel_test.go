@@ -75,8 +75,8 @@ func TestAnchorPanelOfTellsWhenTheWorkerCanStillOpenARound(t *testing.T) {
 	}
 }
 
-// The chain's commit and result queries answer rounds 1 and 2; their refusal of a later round is
-// told apart from an outage.
+// The chain's commit and result queries refuse a round above 2 that is not a panel round recorded
+// in the task's audit row; that refusal is told apart from an outage.
 func TestVerifyRoundQueryError(t *testing.T) {
 	refused := connect.NewError(connect.CodeInvalidArgument, errors.New("verify_round must be 1 or 2"))
 	if err := verifyRoundQueryError("verify commit", 3, refused); !errors.Is(err, ErrVerifyRoundNotServed) {

@@ -189,10 +189,10 @@ func (f *taskFSM) resultRelayItem(vr *taskv1.ResultReceiptV3) relayItem {
 }
 
 // lookupRelayed reads the Verifier's item from the chain; ErrNotFound becomes found=false. So does
-// a round the chain's query does not serve (the round after a late submission and the challenge
-// round of a Verifier panel, while the query answers rounds 1 and 2): nothing can be looked up
-// then, and the transaction's own result decides. A redelivery of the same commit or result of a
-// panel round is answered by the chain as a no-op success, so it needs no lookup.
+// a round the chain's query does not serve (a round above 2 that the answering node does not find
+// among the panel rounds of the task's audit row): nothing can be looked up then, and the
+// transaction's own result decides. A redelivery of the same commit or result of a panel round is
+// answered by the chain as a no-op success, so it needs no lookup.
 func (f *taskFSM) lookupRelayed(item relayItem) (found, same bool, err error) {
 	if f.confirm == nil || f.confirm.state == nil {
 		return false, false, nil
