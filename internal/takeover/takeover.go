@@ -87,6 +87,9 @@ type Tasks interface {
 	TakeoverRegistered(sessionID, taskID string, activation uint64)
 	TakeoverActivated(sessionID, taskID string, height uint64)
 	TakeoverEnded(sessionID, taskID, code string, height uint64, dropInput bool, detail *types.TaskEventDetail)
+	// TakeoverDispatched reports that the takeover took effect on an order this Builder had
+	// dispatched already, so OnOrder does not follow.
+	TakeoverDispatched(sessionID, taskID string)
 	OnOrder(ctx context.Context, o types.Order) error
 }
 

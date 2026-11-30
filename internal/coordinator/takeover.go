@@ -10,6 +10,8 @@ import (
 // OnTakeover starts the task of an order this Builder holds while a takeover of its session is
 // registered (ORDER_RECEIVED). The order is not dispatched: once the takeover took effect,
 // OnOrder hands it to the dispatcher on the same task. The same order again changes nothing.
+// Until then the task does not follow the chain: a record of the order there is another Builder's,
+// and the takeover ends voided whichever of the record and the voiding this Builder sees first.
 func (c *Coordinator) OnTakeover(_ context.Context, o types.Order) error {
 	key := taskKey(o.SessionID, o.TaskID)
 	o.Payload = nil
@@ -27,6 +29,7 @@ func (c *Coordinator) OnTakeover(_ context.Context, o types.Order) error {
 		return nil
 	}
 	fsm = c.newFSM(o)
+	fsm.heldForTakeover = true
 	c.tasks[key] = fsm
 	c.mu.Unlock()
 	if err := c.trackTaskEvents(key, fsm); err != nil {
@@ -68,6 +71,28 @@ func (c *Coordinator) takeoverEvent(sessionID, taskID, code string, height uint6
 		c.log.Warn("takeover event not saved", "session_id", sessionID, "task_id", taskID, "code", code, "err", err)
 	}
 	fsm.mu.Unlock()
+}
+
+// TakeoverDispatched reports that the takeover took effect on a held order this Builder had
+// dispatched before, so no OnOrder follows: what the chain holds of the task is this Builder's
+// again, and the task is reconciled with it.
+func (c *Coordinator) TakeoverDispatched(sessionID, taskID string) {
+	fsm, ok := c.getFSM(sessionID, taskID)
+	if !ok {
+		return
+	}
+	fsm.mu.Lock()
+	held := fsm.heldForTakeover
+	if held {
+		fsm.heldForTakeover = false
+		if err := fsm.save(); err != nil {
+			c.log.Warn("takeover release not saved", "session_id", sessionID, "task_id", taskID, "err", err)
+		}
+	}
+	fsm.mu.Unlock()
+	if held {
+		c.requestTaskReconcile(sessionID, taskID, 0, "takeover took effect on a dispatched order")
+	}
 }
 
 // TakeoverEnded drops the task of a held order whose takeover will not dispatch it, with code
@@ -113,4 +138,11 @@ func takeoverStageOf(events []types.TaskEvent) string {
 		}
 	}
 	return ""
+}
+
+// isHeldForTakeover reports whether the task's order is held for a takeover and not dispatched here.
+func (f *taskFSM) isHeldForTakeover() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.heldForTakeover
 }

@@ -2075,8 +2075,13 @@ func (c *Coordinator) fillVerifierWindow(fsm *taskFSM) {
 }
 
 // applyAuthoritativeTask moves the task to the chain's facts. It reports false while a staged
-// receipt of the task still waits to be relayed, so the reconcile is retried.
+// receipt of the task still waits to be relayed, so the reconcile is retried. The task of an order
+// held for a takeover is left as it is: this Builder has not dispatched it, so what the chain
+// holds under its id is another Builder's record, which voids the takeover.
 func (c *Coordinator) applyAuthoritativeTask(fsm *taskFSM, snapshot chaincli.OnChainTask, height int64) bool {
+	if fsm.isHeldForTakeover() {
+		return true
+	}
 	// task_hash is a consensus fact and may only come from on-chain query/event.
 	if fsm.rememberAcceptedVersion(snapshot.Assignment.AcceptedTaskHash, snapshot.Assignment.AcceptedInputHash) {
 		// The local input is another version than the accepted one: it must not be served, and

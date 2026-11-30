@@ -176,6 +176,7 @@ func (f *fakeTasks) TakeoverRegistered(_, taskID string, activation uint64) {
 func (f *fakeTasks) TakeoverActivated(_, taskID string, height uint64) {
 	f.add("activated %s %d", taskID, height)
 }
+func (f *fakeTasks) TakeoverDispatched(_, taskID string) { f.add("released %s", taskID) }
 func (f *fakeTasks) TakeoverEnded(_, taskID, code string, _ uint64, dropInput bool, d *types.TaskEventDetail) {
 	switch {
 	case d == nil:
@@ -739,7 +740,8 @@ func TestRestartResumesTheTakeovers(t *testing.T) {
 }
 
 // A restart after the order was handed to the dispatcher but before the takeover was dropped:
-// the precheck finds the order and nothing is dispatched twice.
+// the precheck finds the order and nothing is dispatched twice; its task is told that the order
+// is dispatched, so it follows the chain again.
 func TestRestartAfterTheHandOver(t *testing.T) {
 	e := newEnv(t)
 	e.submit(5)
@@ -751,7 +753,7 @@ func TestRestartAfterTheHandOver(t *testing.T) {
 	if err := e.m.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	e.wantCalls("held task5", "registered task5 70")
+	e.wantCalls("held task5", "registered task5 70", "released task5")
 	if e.stored() != 0 {
 		t.Fatal("still stored")
 	}

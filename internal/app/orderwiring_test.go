@@ -60,6 +60,7 @@ func (nopHeld) OnTakeover(context.Context, types.Order) error                   
 func (nopHeld) TakeoverRegistered(string, string, uint64)                                  {}
 func (nopHeld) TakeoverActivated(string, string, uint64)                                   {}
 func (nopHeld) TakeoverEnded(string, string, string, uint64, bool, *types.TaskEventDetail) {}
+func (nopHeld) TakeoverDispatched(string, string)                                          {}
 func (nopHeld) OnOrder(context.Context, types.Order) error                                 { return nil }
 
 // A Builder role event the task chain delivers reaches the responder: a compensation claim on one

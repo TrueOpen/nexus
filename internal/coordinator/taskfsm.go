@@ -199,6 +199,11 @@ type taskFSM struct {
 	timer     *time.Timer
 	onClose   func() // used by the coordinator to remove this instance from the task table
 	onAbandon func() // pre-chain failure/expiry: remove without a terminal marker
+	// heldForTakeover (guarded by mu) is set while the order is held for a takeover of its session
+	// and this Builder has not dispatched it. A dispatch record of the task on chain is then
+	// another Builder's and voids the takeover, so the chain's task is not followed: the task
+	// stays Pending until the takeover takes effect (OnOrder dispatches it) or ends. Persisted.
+	heldForTakeover bool
 	// removed (guarded by mu) is set once the coordinator takes this instance out of its task
 	// table, before its snapshot is deleted. Every legitimate save happens before that, so a later
 	// save (a reconciliation whose chain query was in flight, say) must not write the snapshot back.
