@@ -22,17 +22,22 @@ type ProposalResult struct {
 	SimulateTime time.Duration
 	Simulations  int
 	// NoNewMember is set, with an error, when the chain refused the proposal and each of its
-	// handraises alone for adding no member to the registered union: they are on chain already
-	// (another proposer relayed them), or the union is full. Nothing was broadcast, and
-	// proposing the same handraises again gets the same answer.
+	// handraises alone for adding no member to the registered union: each is recorded already
+	// (another proposer relayed it), is not applicable to this round (its slot is not in the
+	// round's window, or it is expired, out of scope, not bound to the member's current service
+	// key, or short of the eligibility or bond conditions), or the union is full. Nothing was
+	// broadcast, and proposing the same handraises again gets the same answer.
 	NoNewMember bool
 }
 
 // chainNoNewMemberRefusal is how the chain words its refusal of a handraise proposal none of whose
 // handraises adds a member to the registered union. A handraise already there is skipped, not
-// refused, so a proposal is refused this way only when all of its handraises are there, or when
-// the union is at its cap; the chain gives both the same error and the same code as every other
-// refusal of a proposal, and a simulation returns only the text, so the text is what is matched.
+// refused, and so is one that is not applicable to the round (slot outside the round's window,
+// expired, out of scope, not bound to the current service key, eligibility or bond conditions
+// not met); a proposal is refused this way when every one of its handraises is skipped, or when
+// the union is at its cap. The chain gives all of these the same error and the same code as
+// every other refusal of a proposal, and a simulation returns only the text, so the text is
+// what is matched. The refusal therefore does not say that the handraises are on chain.
 const chainNoNewMemberRefusal = "verifier proposal adds no member or exceeds the registered union cap"
 
 // ExcludedHandraise is one handraise the chain refused when simulated alone.
