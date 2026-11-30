@@ -69,6 +69,9 @@ const (
 	// SkipWorkerQuota counts members whose remaining order quota of the period does not cover
 	// the order; their ticket times out unsent.
 	SkipWorkerQuota = "worker_quota"
+	// SkipWorkerBondFloor counts members whose effective bond is below the chain's Worker bond
+	// floor of the order's Profile resource tier; their ticket times out unsent.
+	SkipWorkerBondFloor = "worker_bond_floor"
 	// SkipNotInRoster counts drawn pool members passed over because the round's roster does not
 	// hold them; they are not attempts.
 	SkipNotInRoster = "not_in_roster"

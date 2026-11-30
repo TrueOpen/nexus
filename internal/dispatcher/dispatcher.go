@@ -130,6 +130,13 @@ type Quota interface {
 	Settle(orderKey string)
 }
 
+// BondFloor answers whether a Worker's effective bond is below the chain's Worker bond floor of a
+// Profile's resource tier. known is false when the chain could not be read: the order is then
+// offered and the chain decides at record time.
+type BondFloor interface {
+	BelowFloor(ctx context.Context, operator string, modelID []byte, profileVersion uint32) (below, known bool, bond, floor uint64)
+}
+
 // Pricing reads PricingProfile.verify_ratio_bps of a Profile version.
 type Pricing interface {
 	VerifyRatioBps(ctx context.Context, modelID []byte, profileVersion uint32) (uint32, error)
@@ -286,6 +293,10 @@ type Config struct {
 	// Pricing gives a Profile's verify ratio for the order value the quota is charged with; nil,
 	// or a failed read, charges the largest value the order can have.
 	Pricing Pricing
+	// BondFloor reads the chain's Worker bond floor: a member whose effective bond is below the
+	// floor of the order's Profile resource tier gets a ticket that times out unsent, since the
+	// chain would refuse the dispatch record. nil checks nothing.
+	BondFloor BondFloor
 	// Metrics takes the stage timings, skips and Worker outcomes of the walk; nil keeps none.
 	Metrics *opsmetrics.Registry
 	// Draining reports the operator's drain: no new order is taken and no ticket issued,

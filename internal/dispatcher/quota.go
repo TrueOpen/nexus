@@ -21,14 +21,23 @@ const (
 	quotaRecordHold = 30 * time.Minute
 )
 
-// quotaSkip asks the quota ledger whether the order may be offered to operator. It returns the
+// quotaSkip asks the chain's Worker bond rules whether the order may be offered to operator: the
+// bond floor of the order's Profile resource tier first, then the quota ledger. It returns the
 // skip reason of a member that may not ("" otherwise) and, when the member may, holds the order's
-// value for it. Without a ledger nothing is checked. Caller holds o.mu.
+// value for it. The floor is checked first so a member below it holds no quota. Without a floor
+// reader and a ledger nothing is checked. Caller holds o.mu.
 func (d *Dispatcher) quotaSkip(ctx context.Context, o *order, operator string, hold time.Duration) string {
+	order := o.signed.GetOrder()
+	if d.cfg.BondFloor != nil {
+		if below, known, bond, floor := d.cfg.BondFloor.BelowFloor(ctx, operator, order.GetModelId(), order.GetProfileVersion()); known && below {
+			d.log.Info("dispatch member is below the Worker bond floor of the order's resource tier; ticket times out unsent",
+				"operator", operator, "effective_bond", bond, "bond_floor", floor)
+			return opsmetrics.SkipWorkerBondFloor
+		}
+	}
 	if d.cfg.Quota == nil {
 		return ""
 	}
-	order := o.signed.GetOrder()
 	dec := d.cfg.Quota.Admit(ctx, operator, stateKey(o.st.SessionID, o.st.Sequence), d.orderValue(ctx, order), hold)
 	switch {
 	case dec.OK:

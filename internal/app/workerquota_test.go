@@ -30,7 +30,7 @@ func (c *quotaChain) QueryProfile(_ context.Context, modelID string, version uin
 // ledger inside one.
 func TestWorkerQuotaOff(t *testing.T) {
 	od := &orderDispatch{}
-	q, p := workerQuota(orderDispatchDeps{Config: config.DispatchConfig{}, HubChain: &quotaChain{}}, od)
+	q, p, _ := workerQuota(orderDispatchDeps{Config: config.DispatchConfig{}, HubChain: &quotaChain{}}, od)
 	if q != nil || p != nil || od.Quota != nil || od.workerQuotaViews() != nil {
 		t.Fatalf("quota %v pricing %v ledger %v: the check is not off", q, p, od.Quota)
 	}
@@ -41,7 +41,7 @@ func TestWorkerQuotaOff(t *testing.T) {
 func TestWorkerQuotaReadsTheChain(t *testing.T) {
 	chain := &quotaChain{quota: chaincli.WorkerQuota{Enforced: true, Quota: 1000, Remaining: 100, Period: 2}, ratio: 1000}
 	od := &orderDispatch{}
-	q, p := workerQuota(orderDispatchDeps{Config: config.DispatchConfig{WorkerQuotaRefreshMs: 1}, HubChain: chain}, od)
+	q, p, _ := workerQuota(orderDispatchDeps{Config: config.DispatchConfig{WorkerQuotaRefreshMs: 1}, HubChain: chain}, od)
 	if q == nil || p == nil || od.Quota == nil {
 		t.Fatal("the check is on but no ledger was built")
 	}
@@ -69,7 +69,7 @@ func TestWorkerQuotaReadsTheChain(t *testing.T) {
 	}
 	// A chain that does not serve the query changes nothing.
 	old := &quotaChain{err: chaincli.ErrWorkerQuotaUnsupported}
-	q, _ = workerQuota(orderDispatchDeps{Config: config.DispatchConfig{WorkerQuotaRefreshMs: 1}, HubChain: old}, &orderDispatch{})
+	q, _, _ = workerQuota(orderDispatchDeps{Config: config.DispatchConfig{WorkerQuotaRefreshMs: 1}, HubChain: old}, &orderDispatch{})
 	if d := q.Admit(context.Background(), "w", "o", 1<<50, time.Minute); !d.OK {
 		t.Fatalf("an older chain = %+v", d)
 	}

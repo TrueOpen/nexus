@@ -493,6 +493,9 @@ type ProfileState struct {
 	// VerifyRatioBps is PricingProfile.verify_ratio_bps: the verify share of an order's value,
 	// needed to derive order_value from max_output_tokens and price_bid as the chain does.
 	VerifyRatioBps uint32 `json:"verify_ratio_bps"`
+	// ResourceTier is the Profile's resource tier: the key of the Worker bond floor that applies
+	// to a Worker serving this Profile.
+	ResourceTier uint32 `json:"resource_tier"`
 }
 
 type TaskAssignmentState struct {
