@@ -464,8 +464,9 @@ func (f *taskFSM) clearPanelExpectation() {
 
 // requestPanelPoll starts, at a new block, the audit row reads of the tasks that are due
 // (panelPollDue). It runs beside the reconcile worker, not through its queue, so a long
-// reconciliation does not delay it; one poll runs at a time, and a block that arrives while one
-// is still reading is skipped.
+// reconciliation does not delay it. One poll runs at a time; blocks that arrive while it reads
+// make it read once more when it ends, so slow reads fold several blocks into one further poll
+// and never leave the latest block unread.
 func (c *Coordinator) requestPanelPoll(height uint64) {
 	if c.panels == nil || c.now().UnixNano() < c.panelsUnsupportedUntil.Load() {
 		return
@@ -483,8 +484,16 @@ func (c *Coordinator) requestPanelPoll(height uint64) {
 			break
 		}
 	}
-	if !wanted || !c.panelPolling.CompareAndSwap(false, true) {
+	if !wanted {
 		return
+	}
+	if !c.panelPolling.CompareAndSwap(false, true) {
+		// The reads of an earlier block are still running: have them run once more when they
+		// end, for what this block changed. They may be ending right now, hence the second try.
+		c.panelPollAgain.Store(true)
+		if !c.panelPolling.CompareAndSwap(false, true) {
+			return
+		}
 	}
 	if !c.beginCallback() {
 		c.panelPolling.Store(false)
@@ -492,8 +501,14 @@ func (c *Coordinator) requestPanelPoll(height uint64) {
 	}
 	go func() {
 		defer c.callbackWG.Done()
-		defer c.panelPolling.Store(false)
-		c.pollPanelRounds()
+		for {
+			c.panelPollAgain.Store(false)
+			c.pollPanelRounds()
+			c.panelPolling.Store(false)
+			if !c.panelPollAgain.Load() || !c.panelPolling.CompareAndSwap(false, true) {
+				return
+			}
+		}
 	}()
 }
 

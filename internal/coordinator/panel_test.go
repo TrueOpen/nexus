@@ -27,17 +27,29 @@ type fakePanels struct {
 	tasks []string // the task of every read, in order
 	// byTask overrides panel for the tasks it names.
 	byTask map[string]chaincli.AnchorPanel
+	// gate, when set, holds every read back until it is closed; the read answers with the row
+	// as it was when the read arrived. entered is signalled when a read starts waiting.
+	gate    chan struct{}
+	entered chan struct{}
 }
 
 func (p *fakePanels) QueryAnchorPanel(_ context.Context, taskID string) (chaincli.AnchorPanel, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.reads++
 	p.tasks = append(p.tasks, taskID)
-	if panel, ok := p.byTask[taskID]; ok {
-		return panel, nil
+	panel, err, gate, entered := p.panel, p.err, p.gate, p.entered
+	if override, ok := p.byTask[taskID]; ok {
+		panel, err = override, nil
 	}
-	return p.panel, p.err
+	p.mu.Unlock()
+	if gate != nil {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-gate
+	}
+	return panel, err
 }
 
 func (p *fakePanels) readCount() int {
@@ -843,5 +855,43 @@ func TestPanelPollReadsAnOpenRoundWithoutItsWindowFirst(t *testing.T) {
 	}
 	if n := p.panels.readCount() - before; n != panelPollsPerBlock+1 {
 		t.Fatalf("audit rows read = %d, want the open round and %d waiting tasks", n, panelPollsPerBlock)
+	}
+}
+
+// A block that arrives while the reads of the block before it are still running is not dropped:
+// the rows are read once more when those reads end, so what that block changed is seen without
+// waiting for a further block.
+func TestPanelPollRunsAgainForABlockThatArrivedDuringOne(t *testing.T) {
+	p := newPanelFixture(t, "panel-poll-again")
+	p.panels.set(awaitingProof(900), nil)
+	p.reconcile(181)
+	gate, entered := make(chan struct{}), make(chan struct{}, 1)
+	p.panels.mu.Lock()
+	p.panels.gate, p.panels.entered = gate, entered
+	p.panels.mu.Unlock()
+
+	p.c.onNewBlock(182)
+	select {
+	case <-entered: // the read of block 182 is on its way and will answer "no round yet"
+	case <-time.After(5 * time.Second):
+		t.Fatal("the audit row was not read at block 182")
+	}
+	// Block 183 opens the round while that read is still out.
+	open := collecting(2, panelKindInitial)
+	open.OpenHeight = 183
+	p.panels.set(open, nil)
+	p.windows.err = chaincli.ErrVerifierWindowNotReady
+	p.c.onNewBlock(183)
+	p.panels.mu.Lock()
+	p.panels.gate = nil
+	p.panels.mu.Unlock()
+	close(gate)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for p.openVer.count() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the round opened in block 183 got no OPEN_VERIFY without a further block")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

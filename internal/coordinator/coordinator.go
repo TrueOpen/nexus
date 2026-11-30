@@ -106,7 +106,9 @@ type Coordinator struct {
 	// panelWindowWarn does the same for a failed read of a panel round's window.
 	panelWindowWarn lograte.Limiter
 	// panelPolling is set while the audit row reads started by a new block run (requestPanelPoll).
-	panelPolling    atomic.Bool
+	panelPolling atomic.Bool
+	// panelPollAgain is set when a block arrived while those reads ran: they run once more.
+	panelPollAgain  atomic.Bool
 	taskEvents      chaincli.TaskEventTracker
 	txQuery         TxQuerier
 	verifyState     VerifyStateQuerier
