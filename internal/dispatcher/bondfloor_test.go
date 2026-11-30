@@ -74,3 +74,35 @@ func TestUnreadableBondFloorOffersTheOrder(t *testing.T) {
 		t.Fatalf("asked %v, skips %v", floor.asked, skips(e))
 	}
 }
+
+// A ticket that was never offered because of a chain rule on the Worker is told apart from one
+// whose member could not be reached: the attempt keeps the reason, and the failure summary a user
+// gets names it instead of counting the member as unreachable.
+func TestSkipSummaryNamesTheChainRuleThatSkippedAMember(t *testing.T) {
+	e, src := quotaEnv(t)
+	e.d.cfg.BondFloor = &fixedBondFloor{floor: 1000, bonds: map[string]uint64{op7: 999, op1: 5000, op3: 5000}}
+	src.facts[op1] = workerquota.Facts{Paused: true, PauseReasons: workerquota.PauseLateSubmission}
+	s := e.session(0xaa, 0)
+	e.dispatch(e.order(s, 0, 1)) // drawn op7 (below the floor), op1 (paused), op3
+	if operator, _, _ := e.lastOffer(); operator != op3 {
+		t.Fatalf("offered to %s, want op3", operator)
+	}
+	_, st := e.phaseOf(s, 0)
+	attempts := st.Rounds[0].Attempts
+	if len(attempts) != 3 || attempts[0].Skip != opsmetrics.SkipWorkerBondFloor || attempts[1].Skip != opsmetrics.SkipWorkerPaused || attempts[2].Skip != "" {
+		t.Fatalf("skip reasons of the attempts = %q, %q, %q", attempts[0].Skip, attempts[1].Skip, attempts[2].Skip)
+	}
+	if got, want := st.skipSummary(), "attempts: 0 timed out, 0 unreachable, 0 rejected, 1 paused on chain, 1 below the Worker bond floor"; got != want {
+		t.Fatalf("summary = %q, want %q", got, want)
+	}
+
+	// The summary of an order no chain rule touched reads as before, and an unsent attempt stored
+	// without a reason counts as unreachable.
+	plain := &orderState{Rounds: []roundState{{Attempts: []attemptState{
+		{Outcome: outcomeTimeout, Sent: true}, {Outcome: outcomeTimeout}, {Outcome: outcomeTimeout, Skip: opsmetrics.SkipUnreachable},
+		{Outcome: outcomeTimeout, Skip: opsmetrics.SkipWorkerQuota}, {Outcome: outcomeRejected, Sent: true},
+	}}}}
+	if got, want := plain.skipSummary(), "attempts: 1 timed out, 2 unreachable, 1 rejected, 1 without order quota"; got != want {
+		t.Fatalf("summary = %q, want %q", got, want)
+	}
+}

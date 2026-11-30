@@ -596,6 +596,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	a := attemptState{Ticket: raw, Hash: append([]byte(nil), hash[:]...), Rank: cand.Rank, Operator: operator, DeadlineMs: deadlineMs, Tier: tier, Sent: reachable}
 	if !reachable {
 		a.Outcome = outcomeTimeout
+		a.Skip = skip
 		st.Skips++
 	}
 	round.Attempts = append(round.Attempts, a)
@@ -619,7 +620,12 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		d.syncOrder(st)
 		d.cfg.Metrics.Inc(opsmetrics.CounterSkips, skip)
 		d.cfg.Metrics.WorkerOutcome(operator, tier, opsmetrics.OutcomeUnsent)
-		d.log.Info("dispatch member unreachable; ticket timed out unsent", "session_id", st.SessionID, "order_sequence", st.Sequence, "rank", cand.Rank, "operator", operator)
+		message := "dispatch member unreachable; ticket timed out unsent"
+		if skip != opsmetrics.SkipUnreachable {
+			// The member is connected: a rule kept the order from it, which reason names.
+			message = "dispatch member not offered the order; ticket timed out unsent"
+		}
+		d.log.Info(message, "session_id", st.SessionID, "order_sequence", st.Sequence, "rank", cand.Rank, "operator", operator, "reason", skip)
 		return false, nil
 	}
 	frame := &nexusv1.DispatchStreamFrameV1{Message: &nexusv1.DispatchStreamFrameV1_Offer{Offer: &nexusv1.DispatchOfferV1{Ticket: ticket, SignedOrder: o.signed}}}
