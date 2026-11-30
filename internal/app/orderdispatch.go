@@ -190,6 +190,22 @@ type recordChain struct {
 	chaincli.TxQuerier
 }
 
+// inputTokenRuleOn reports whether the chain's input token rule is on: task params
+// verification.input_token_tolerance is not zero. Only then does the recorder forward a user's
+// input token attestation. A chain client that cannot read the parameter, like a chain without
+// the rule, answers off.
+func inputTokenRuleOn(ctx context.Context, chain chaincli.Client) (bool, error) {
+	reader, ok := chain.(chaincli.InputTokenToleranceReader)
+	if !ok {
+		return false, nil
+	}
+	tolerance, err := reader.QueryInputTokenTolerance(ctx)
+	if err != nil {
+		return false, fmt.Errorf("query task params input token tolerance: %w", err)
+	}
+	return tolerance != 0, nil
+}
+
 // newOrderDispatch reads the dispatch params and builds the order path.
 func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispatch, error) {
 	txs, ok := deps.TaskChain.(chaincli.TxQuerier)
@@ -217,6 +233,9 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 			return orderParams{}, err
 		}
 		if p.record, err = recorder.ParamsFromChain(dispatch); err != nil {
+			return orderParams{}, err
+		}
+		if p.record.ForwardInputTokens, err = inputTokenRuleOn(ctx, deps.TaskChain); err != nil {
 			return orderParams{}, err
 		}
 		p.maxPrerecordTokens = dispatch.GetMaxPrerecordOutputTokens()

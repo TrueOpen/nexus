@@ -54,6 +54,12 @@ type Params struct {
 	MaxBytes uint64
 	// MinCompensation is builder_compensation_account_min_balance.
 	MinCompensation *big.Int
+	// ForwardInputTokens says the chain's input token rule is on (task params
+	// verification.input_token_tolerance is not zero): only then is a user's input token
+	// attestation sent with its entry. With the rule off the chain ignores every attestation, and
+	// a chain without the rule may not know the field, in which case its transaction decoder
+	// refuses the whole record transaction. ParamsFromChain leaves it false.
+	ForwardInputTokens bool
 }
 
 // ParamsFromChain takes the Recorder's params from task params dispatch.

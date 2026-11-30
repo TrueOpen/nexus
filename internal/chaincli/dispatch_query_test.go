@@ -63,6 +63,9 @@ func (q *dispatchTaskQuery) DispatchChallenge(_ context.Context, req *connect.Re
 }
 
 func (q *dispatchTaskQuery) Params(context.Context, *connect.Request[taskv1.QueryTaskParamsRequest]) (*connect.Response[taskv1.QueryTaskParamsResponse], error) {
+	if q.err != nil {
+		return nil, q.err
+	}
 	return connect.NewResponse(q.params), nil
 }
 
@@ -271,6 +274,31 @@ func TestQueryDispatchParamsReadsTheDispatchGroup(t *testing.T) {
 		if _, err := c.QueryDispatchParams(context.Background()); err == nil {
 			t.Fatalf("%s: accepted", name)
 		}
+	}
+}
+
+// The input token tolerance is read from the verification group; a chain without the input token
+// rule has no such field and reads as zero.
+func TestQueryInputTokenTolerance(t *testing.T) {
+	for name, tc := range map[string]struct {
+		params *taskv1.TaskParamsV1
+		want   uint64
+	}{
+		"rule on":               {&taskv1.TaskParamsV1{Verification: &taskv1.VerificationParamsV1{InputTokenTolerance: 16}}, 16},
+		"rule off":              {&taskv1.TaskParamsV1{Verification: &taskv1.VerificationParamsV1{}}, 0},
+		"no verification group": {&taskv1.TaskParamsV1{}, 0},
+	} {
+		c := &client{taskQuery: &dispatchTaskQuery{params: &taskv1.QueryTaskParamsResponse{Params: tc.params}}}
+		if got, err := c.QueryInputTokenTolerance(context.Background()); err != nil || got != tc.want {
+			t.Fatalf("%s: tolerance = %d, %v; want %d", name, got, err, tc.want)
+		}
+	}
+	failing := &client{taskQuery: &dispatchTaskQuery{err: connect.NewError(connect.CodeUnavailable, errors.New("down"))}}
+	if _, err := failing.QueryInputTokenTolerance(context.Background()); err == nil {
+		t.Fatal("a failed read was answered")
+	}
+	if got, err := (&stubClient{}).QueryInputTokenTolerance(context.Background()); err != nil || got != 0 {
+		t.Fatalf("stub: tolerance = %d, %v; want 0", got, err)
 	}
 }
 

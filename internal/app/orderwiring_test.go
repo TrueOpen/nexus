@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"testing"
@@ -24,6 +25,12 @@ import (
 type orderChain struct {
 	*wiringChain
 	claimReads atomic.Int32
+	// tolerance is task params verification.input_token_tolerance.
+	tolerance atomic.Uint64
+}
+
+func (c *orderChain) QueryInputTokenTolerance(context.Context) (uint64, error) {
+	return c.tolerance.Load(), nil
 }
 
 func (c *orderChain) QueryDispatchParams(context.Context) (*taskv1.DispatchParamsV1, error) {
@@ -107,5 +114,63 @@ func TestRoleEventsReachTheResponder(t *testing.T) {
 			t.Fatal("the claim was not read after a block")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// toleranceChain is a task chain that reads the input token tolerance.
+type toleranceChain struct {
+	chaincli.Client
+	tolerance uint64
+	err       error
+}
+
+func (c toleranceChain) QueryInputTokenTolerance(context.Context) (uint64, error) {
+	return c.tolerance, c.err
+}
+
+// The recorder forwards input token attestations only when the chain's tolerance is not zero. A
+// chain client without the read answers off; a failed read is an error, so the params in use stay.
+func TestInputTokenRuleFollowsTheChainTolerance(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		chain chaincli.Client
+		want  bool
+	}{
+		"tolerance set":    {toleranceChain{tolerance: 16}, true},
+		"tolerance zero":   {toleranceChain{}, false},
+		"read not offered": {struct{ chaincli.Client }{}, false},
+	} {
+		if on, err := inputTokenRuleOn(ctx, tc.chain); err != nil || on != tc.want {
+			t.Fatalf("%s: on %v, %v; want %v", name, on, err, tc.want)
+		}
+	}
+	if _, err := inputTokenRuleOn(ctx, toleranceChain{tolerance: 16, err: errors.New("down")}); err == nil {
+		t.Fatal("a failed read was answered")
+	}
+
+	// The order path reads it with the dispatch params, so a change on chain reaches the recorder
+	// with the next params refresh.
+	f := newWiringFixture(t)
+	chain := &orderChain{wiringChain: f.chain}
+	log := slog.New(slog.DiscardHandler)
+	attempts, err := attempt.New(f.store, servicekey.Static(f.builder, 1), log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	od, err := newOrderDispatch(ctx, orderDispatchDeps{
+		ChainID: wiringChainID, BuilderAddress: f.builder.Address(), Config: config.Load().Dispatch, InputChunkBytes: 1024,
+		Signer: f.ring, Store: f.store, TaskChain: chain, HubChain: chain, Direct: f.d,
+		Records: coordinator.NewRecordSubmitter(log, chain, f.builder, config.ChainConfig{ChainID: wiringChainID}, nil),
+		Keys:    handraise.ChainServiceKeys{Resolver: chain, AddressPrefix: wiringPrefix, Ring: f.ring}, Observer: nopOrderObserver{}, Tasks: nopOrderObserver{}, Held: nopHeld{}, Attempts: attempts, Log: log,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if params, err := od.params(ctx); err != nil || params.record.ForwardInputTokens {
+		t.Fatalf("tolerance zero: forward %v, %v", params.record.ForwardInputTokens, err)
+	}
+	chain.tolerance.Store(16)
+	if params, err := od.params(ctx); err != nil || !params.record.ForwardInputTokens {
+		t.Fatalf("tolerance set: forward %v, %v", params.record.ForwardInputTokens, err)
 	}
 }

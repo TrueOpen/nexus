@@ -98,8 +98,10 @@ func (r *Recorder) pack(ctx context.Context, height uint64) {
 		// recorded without it (the chain then applies no input token rule to that task). Only the
 		// fields this mirror knows are forwarded: the chain's transaction decoder refuses a
 		// transaction that carries unknown fields, and the signature covers known fields only.
+		// No attestation is forwarded while the chain's input token rule is off: the entry keeps
+		// it, and a transaction built after the rule is switched on carries it.
 		var att *taskv1.OrderInputTokensAttestationV1
-		if len(e.InputTokens) != 0 {
+		if params.ForwardInputTokens && len(e.InputTokens) != 0 {
 			att = &taskv1.OrderInputTokensAttestationV1{}
 			if err := (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(e.InputTokens, att); err != nil {
 				r.log.Error("stored input token attestation does not decode; the entry is recorded without it", "session_id", e.SessionID, "order_sequence", e.Sequence, "err", err)

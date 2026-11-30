@@ -143,6 +143,25 @@ func (c *client) QueryDispatchParams(ctx context.Context) (*taskv1.DispatchParam
 	return params, nil
 }
 
+// InputTokenToleranceReader is implemented by clients that can read the input token tolerance.
+type InputTokenToleranceReader interface {
+	QueryInputTokenTolerance(ctx context.Context) (uint64, error)
+}
+
+// QueryInputTokenTolerance reads task params verification.input_token_tolerance. Zero means the
+// chain ignores every input token attestation; a chain without the input token rule has no such
+// parameter and reads as zero too.
+func (c *client) QueryInputTokenTolerance(ctx context.Context) (uint64, error) {
+	resp, err := c.taskQuery.Params(ctx, connect.NewRequest(&taskv1.QueryTaskParamsRequest{}))
+	if err != nil {
+		return 0, applicationQueryError("task params", err)
+	}
+	return resp.Msg.GetParams().GetVerification().GetInputTokenTolerance(), nil
+}
+
+// QueryInputTokenTolerance of the stub reports the rule as off.
+func (c *stubClient) QueryInputTokenTolerance(context.Context) (uint64, error) { return 0, nil }
+
 // QueryCandidateWeightParams reads task params weights, which bound the weighted draw. A zero
 // max_weighted_draw_attempts_per_selection is refused: no draw could complete.
 func (c *client) QueryCandidateWeightParams(ctx context.Context) (*taskv1.CandidateWeightParamsV1, error) {

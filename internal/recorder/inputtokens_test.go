@@ -22,10 +22,19 @@ func attestation(t *testing.T, digest byte, count uint64) []byte {
 	return raw
 }
 
+// newForwardingEnv is newEnv on a chain whose input token rule is on.
+func newForwardingEnv(t *testing.T) *env {
+	t.Helper()
+	e := newEnv(t)
+	e.params.ForwardInputTokens = true
+	e.r.SetParams(e.params)
+	return e
+}
+
 // The user's signed input token count travels in the same record message as its entry, in entry
 // order; an entry without one adds nothing, and the gas covers the larger message.
 func TestRecordCarriesInputTokenAttestations(t *testing.T) {
-	e := newEnv(t)
+	e := newForwardingEnv(t)
 	a, b, c := bundle(0xaa, 0, 1, 50), bundle(0xbb, 0, 2, 50), bundle(0xcc, 0, 3, 50)
 	a.InputTokens, c.InputTokens = attestation(t, 0xa1, 17), attestation(t, 0xc1, 4000)
 	e.record(a, b, c)
@@ -52,7 +61,7 @@ func TestRecordCarriesInputTokenAttestations(t *testing.T) {
 
 // Without any attestation the record message is byte for byte what it was before.
 func TestRecordWithoutAttestationsIsUnchanged(t *testing.T) {
-	e := newEnv(t)
+	e := newForwardingEnv(t)
 	e.record(bundle(0xaa, 0, 1, 50))
 	e.block(10)
 	msg, _ := e.lastSent()
@@ -63,7 +72,7 @@ func TestRecordWithoutAttestationsIsUnchanged(t *testing.T) {
 
 // An attestation that does not decode is left out; its entry is still recorded.
 func TestUndecodableAttestationDoesNotBlockItsEntry(t *testing.T) {
-	e := newEnv(t)
+	e := newForwardingEnv(t)
 	a := bundle(0xaa, 0, 1, 50)
 	a.InputTokens = []byte{0xff, 0xff, 0xff}
 	e.record(a)
@@ -78,7 +87,7 @@ func TestUndecodableAttestationDoesNotBlockItsEntry(t *testing.T) {
 // chain's transaction decoder refuses a transaction that carries unknown fields, and the signature
 // covers the known fields only.
 func TestStoredAttestationIsForwardedWithoutUnknownFields(t *testing.T) {
-	e := newEnv(t)
+	e := newForwardingEnv(t)
 	a := bundle(0xaa, 0, 1, 50)
 	a.InputTokens = protowire.AppendVarint(protowire.AppendTag(attestation(t, 0xa1, 17), 99, protowire.VarintType), 1)
 	e.record(a)
@@ -97,5 +106,40 @@ func TestStoredAttestationIsForwardedWithoutUnknownFields(t *testing.T) {
 	}
 	if gas := e.tx.gas[len(e.tx.gas)-1]; gas != recordGas(msg) {
 		t.Fatalf("gas = %d, want %d for the message as sent", gas, recordGas(msg))
+	}
+}
+
+// Attestations are forwarded only while the chain's input token rule is on. A chain without the
+// rule may not know the field at all, and its transaction decoder would then refuse the whole
+// record transaction. The rule is judged when a transaction is built, so it holds for an entry
+// stored earlier and after a restart, and a rule switched on is followed from the next block.
+func TestAttestationsAreForwardedOnlyWhileTheChainTakesThem(t *testing.T) {
+	e := newEnv(t) // the rule is off
+	a := bundle(0xaa, 0, 1, 50)
+	a.InputTokens = attestation(t, 0xa1, 17)
+	e.record(a)
+	e.open() // a restart: the entry is read back from the store
+	e.block(10)
+	msg, raw := e.lastSent()
+	if len(msg.GetEntries()) != 1 || len(msg.GetInputTokensAttestations()) != 0 {
+		t.Fatalf("rule off: entries %d attestations %d, want the entry alone", len(msg.GetEntries()), len(msg.GetInputTokensAttestations()))
+	}
+	if len(raw) == 0 {
+		t.Fatal("rule off: no transaction was sent")
+	}
+	if gas := e.tx.gas[len(e.tx.gas)-1]; gas != recordGas(msg) {
+		t.Fatalf("gas = %d, want %d for the message as sent", gas, recordGas(msg))
+	}
+
+	e.params.ForwardInputTokens = true
+	e.r.SetParams(e.params)
+	b := bundle(0xbb, 0, 2, 50)
+	b.InputTokens = attestation(t, 0xb1, 99)
+	e.record(b)
+	e.block(11)
+	msg, _ = e.lastSent()
+	got := msg.GetInputTokensAttestations()
+	if len(msg.GetEntries()) != 1 || len(got) != 1 || got[0].GetInputTokenCount() != 99 {
+		t.Fatalf("rule on: entries %d attestations %v, want the new entry with its attestation", len(msg.GetEntries()), got)
 	}
 }
