@@ -97,7 +97,7 @@ func collecting(round, kind uint32, prior ...string) chaincli.AnchorPanel {
 // hand-raises that name that round are proposed.
 func TestPanelRoundCollectsAndProposesHandraises(t *testing.T) {
 	p := newPanelFixture(t, "panel-initial")
-	p.panels.set(collecting(2, 1), nil)
+	p.panels.set(collecting(2, panelKindInitial), nil)
 	p.windows.byRnd[2] = panelWindow(170)
 	p.reconcile(180)
 
@@ -141,7 +141,7 @@ func TestPanelRoundCollectsAndProposesHandraises(t *testing.T) {
 func TestPanelRoundDropsWorkerPriorMembersAndOtherRounds(t *testing.T) {
 	p := newPanelFixture(t, "panel-barred")
 	prior := testOperator("panel-old")
-	p.panels.set(collecting(3, 2, prior), nil)
+	p.panels.set(collecting(3, panelKindChallenge, prior), nil)
 	p.windows.byRnd[3] = panelWindow(170)
 	p.reconcile(180)
 
@@ -161,47 +161,87 @@ func TestPanelRoundDropsWorkerPriorMembersAndOtherRounds(t *testing.T) {
 	}
 }
 
-// The retry and the re-audit are new rounds with new numbers: the old round's messages are retired
-// and OPEN_VERIFY goes out again for the new one.
-func TestPanelRetryAndReauditAreNewRounds(t *testing.T) {
+// AnchorPanelRoundKindV1 as the chain produces it: the panel round and the round after a late
+// submission are INITIAL (they differ by attempt), the challenge round is REAUDIT. RETRY is on the
+// wire and never produced: a panel round without a decision ends the audit.
+const (
+	panelKindInitial   = 1
+	panelKindChallenge = 3
+)
+
+// The rounds of an audit are the panel round, at most one round after a late submission and at
+// most one challenge round. Each is a new round with a new number: the old round's messages are
+// retired and OPEN_VERIFY goes out again for the new one.
+func TestPanelLateAndChallengeRoundsAreNewRounds(t *testing.T) {
 	p := newPanelFixture(t, "panel-rounds")
-	p.panels.set(collecting(2, 1), nil)
+	p.panels.set(collecting(2, panelKindInitial), nil)
 	p.windows.byRnd[2] = panelWindow(170)
 	p.reconcile(180)
 	p.deliverRound(t, testOperator("panel-a"), 2)
 
 	// Round 2 is drawn: nothing more to collect for it.
-	p.panels.set(chaincli.AnchorPanel{AuditMode: chaincli.AnchorAuditModePanel, Round: 2, Kind: 1}, nil)
+	p.panels.set(chaincli.AnchorPanel{AuditMode: chaincli.AnchorAuditModePanel, Round: 2, Kind: panelKindInitial}, nil)
 	p.reconcile(200)
 	if got := p.link.retiredRounds(); len(got) != 1 {
 		t.Fatalf("retired rounds = %v, want round 2 of the task", got)
 	}
 	p.deliverRound(t, testOperator("panel-late"), 2)
 	// A stale read that still shows round 2 collecting must not reopen it.
-	p.panels.set(collecting(2, 1), nil)
+	p.panels.set(collecting(2, panelKindInitial), nil)
 	p.reconcile(201)
 	if n := p.openVer.count(); n != 1 {
 		t.Fatalf("a retired round was reopened: %d OPEN_VERIFY", n)
 	}
 
-	// The automatic retry is round 3; the re-audit after it round 4.
-	for i, round := range []uint32{3, 4} {
-		p.panels.set(collecting(round, round-1, testOperator("panel-a")), nil)
-		p.windows.byRnd[round] = panelWindow(300 + uint64(i)*100)
+	// The round after a late submission is round 3; a challenge round after it is round 4.
+	for i, next := range []struct{ round, kind uint32 }{{3, panelKindInitial}, {4, panelKindChallenge}} {
+		p.panels.set(collecting(next.round, next.kind, testOperator("panel-a")), nil)
+		p.windows.byRnd[next.round] = panelWindow(300 + uint64(i)*100)
 		p.reconcile(310 + int64(i)*100)
 		sent := p.link.openVerifies()
-		if last := sent[len(sent)-1]; len(sent) != 2+i || last.GetVerifyRound() != round {
-			t.Fatalf("round %d: %d OPEN_VERIFY, last verify_round %d", round, len(sent), last.GetVerifyRound())
+		if last := sent[len(sent)-1]; len(sent) != 2+i || last.GetVerifyRound() != next.round {
+			t.Fatalf("round %d: %d OPEN_VERIFY, last verify_round %d", next.round, len(sent), last.GetVerifyRound())
 		}
-		p.panels.set(chaincli.AnchorPanel{AuditMode: chaincli.AnchorAuditModePanel, Round: round}, nil)
+		p.deliverRound(t, testOperator("panel-b"), next.round)
+		p.reconcile(311 + int64(i)*100)
+		proposals := p.proposed()
+		if last := proposals[len(proposals)-1]; len(last.VerifierHandraises) != 1 || last.VerifierHandraises[0].GetVerifyRound() != next.round {
+			t.Fatalf("round %d: the hand-raise of the round was not proposed: %+v", next.round, last)
+		}
+		p.panels.set(chaincli.AnchorPanel{AuditMode: chaincli.AnchorAuditModePanel, Round: next.round}, nil)
 		p.reconcile(350 + int64(i)*100)
+	}
+}
+
+// A panel round that ends without a decision ends the audit: the chain opens no further round and
+// this Builder sends nothing more for the task's audit.
+func TestPanelRoundWithoutDecisionIsNotFollowedByAnotherRound(t *testing.T) {
+	p := newPanelFixture(t, "panel-no-retry")
+	p.panels.set(collecting(2, panelKindInitial), nil)
+	p.windows.byRnd[2] = panelWindow(170)
+	p.reconcile(180)
+	members := []string{testOperator("panel-m1"), testOperator("panel-m2"), testOperator("panel-m3")}
+	closed := chaincli.AnchorPanel{AuditMode: chaincli.AnchorAuditModePanel, Round: 2, Kind: panelKindInitial,
+		Rounds: []chaincli.AnchorPanelRound{{Round: 2, Kind: panelKindInitial, AssignmentHeight: 190, VoteDeadlineHeight: 260,
+			ClosedHeight: 262, Members: members}}}
+	p.panels.set(closed, nil)
+	for h := int64(263); h < 270; h++ {
+		p.reconcile(h)
+	}
+	if n := p.openVer.count(); n != 1 {
+		t.Fatalf("OPEN_VERIFY after a round without a decision: %d sent, want only the panel round's", n)
+	}
+	for _, round := range p.windows.rounds {
+		if round > 2 {
+			t.Fatalf("a Verifier window of round %d was read; no round follows a panel round without a decision", round)
+		}
 	}
 }
 
 // A Builder stops proposing once its proposal window of the round has closed.
 func TestPanelRoundStopsAtTheProposalClose(t *testing.T) {
 	p := newPanelFixture(t, "panel-close")
-	p.panels.set(collecting(2, 1), nil)
+	p.panels.set(collecting(2, panelKindInitial), nil)
 	p.windows.byRnd[2] = panelWindow(170) // closes for Builders at 270
 	p.reconcile(180)
 	p.deliverRound(t, testOperator("panel-a"), 2)
@@ -247,7 +287,7 @@ func TestAnchorOnlyTaskWithoutPanelModeIsUntouched(t *testing.T) {
 // panel querier present.
 func TestLogprobRoundIsUntouchedByPanelSupport(t *testing.T) {
 	fx := newVerifierProposalFixture(t, "panel-legacy")
-	panels := &fakePanels{panel: collecting(2, 1)}
+	panels := &fakePanels{panel: collecting(2, panelKindInitial)}
 	fx.c.panels = panels
 	openVerify := openVerifyCounter{link: fx.link}
 	fx.setHeight(150)

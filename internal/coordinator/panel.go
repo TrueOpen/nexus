@@ -5,25 +5,34 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sort"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"
+	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/types"
 )
 
 // Verifier panel rounds of an anchor audit.
 //
 // A task verified by the anchor audit alone owns verify round 1 with no Verifier. When the chain
-// audits such a task by a Verifier panel (anchor_audit_mode 2), every panel is one more verify
-// round: the first panel is round 2, an automatic retry round 3, a re-audit the next free number.
-// The chain opens the round's Verifier window when the Worker's proof is recorded and draws the
-// panel from the hand-raises Builders relay, exactly as it draws logprob Verifiers. So for a
-// panel round this Builder does what it does for round 1 of an ordinary task: send OPEN_VERIFY,
-// collect VerifierHandraiseV1, and propose them, with verify_round = the panel round.
+// audits such a task by a Verifier panel (anchor_audit_mode 2), three Verifiers check the Worker's
+// proof and vote: the logprob verification flow with Verifiers. Every panel is one more verify
+// round of the task. There are at most three: the panel round (round 2), one round after a late
+// submission, and one challenge round opened by MsgOpenChallengeRound, numbered in the order the
+// chain opens them. The chain never re-assigns a panel by itself: a round without a decision ends
+// the audit.
 //
-// Differences from round 1:
+// For a panel round this Builder does what it does for round 1 of an ordinary task:
+//   - hand-raise: send OPEN_VERIFY, collect VerifierHandraiseV1 and propose them, with
+//     verify_round = the panel round (this file);
+//   - commit and result: relay the members' VerifyCommitV1 and ResultReceiptV3 through the relay
+//     of round 1 (taskFSM.relayVerifyCommit / relayVerifyResult). Only who may send differs: the
+//     drawn members of that round, read from the audit row (verifyRelayPreconditionsLocked).
+//
+// Differences from round 1 in the hand-raise stage:
 //   - the trigger is the audit row (a round that is open and not drawn yet), not the receipt;
 //   - nothing is fetched from this Builder by a panel member (the audit material comes from the
 //     Worker's store), so OPEN_VERIFY does not wait for this Builder's data-ready;
@@ -31,8 +40,13 @@ import (
 //   - who may serve is the chain's rule (the audit capability); a Cortex without it does not
 //     hand-raise, and the chain refuses one that does.
 //
-// The state is kept in memory only: after a restart the next reconciliation finds the open round
-// again and OPEN_VERIFY is sent again, which makes the Cortex nodes hand-raise again.
+// The hand-raise state is kept in memory only: after a restart the next reconciliation finds the
+// open round again and OPEN_VERIFY is sent again, which makes the Cortex nodes hand-raise again.
+//
+// What this Builder sees of a verdict: nothing before the reveal. A commit carries commit_hash,
+// which hides the verdict behind the member's 32-byte salt; the verdict arrives only in the
+// member's result, which the member sends in the reveal phase. The result is relayed as received:
+// proof_verdict is not read, checked or changed here.
 
 // AnchorPanelQuerier is the chain read a Coordinator needs for panel rounds.
 type AnchorPanelQuerier interface {
@@ -67,6 +81,13 @@ func (f *taskFSM) needsPanelRound() bool {
 func (f *taskFSM) setPanelRound(p chaincli.AnchorPanel) (retire uint32) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.panelRounds = nil
+	if p.AuditMode == chaincli.AnchorAuditModePanel && len(p.Rounds) > 0 {
+		f.panelRounds = make(map[uint32]chaincli.AnchorPanelRound, len(p.Rounds))
+		for _, round := range p.Rounds {
+			f.panelRounds[round.Round] = round
+		}
+	}
 	collecting := p.AuditMode == chaincli.AnchorAuditModePanel && p.Round >= 2 && p.Collecting
 	if f.panel != nil && (!collecting || p.Round != f.panel.round) {
 		// Rounds only go up: the round this Builder collected for is drawn, closed or replaced.
@@ -93,6 +114,52 @@ func (f *taskFSM) setPanelRound(p chaincli.AnchorPanel) (retire uint32) {
 	f.log.Info("panel round open: collecting Verifier hand-raises", "task_id", f.taskID,
 		"panel_round", p.Round, "kind", p.Kind, "open_height", p.OpenHeight)
 	return retire
+}
+
+// panelRelayScopeLocked decides whether verifier may have its commit or result of verify round
+// round (>= 2) relayed: the round must be a drawn panel round of this task's audit and verifier one
+// of its members. A round this Builder has not seen drawn is types.ErrUnavailable: the member
+// learns of the draw from the chain and this Builder's read may be behind, so the member tries
+// again. Caller must hold the lock.
+func (f *taskFSM) panelRelayScopeLocked(round uint32, verifier string) error {
+	if len(f.verifiers) > 0 {
+		// A task with Verifiers on round 1: this Builder relays round 1 only.
+		return fmt.Errorf("%w: verify_round must be %d", types.ErrInvalidArgument, nodecontract.SupportedVerifyRoundV1)
+	}
+	panel, known := f.panelRounds[round]
+	switch {
+	case !f.anchorOnlyRound || !known || !panel.Drawn():
+		return fmt.Errorf("%w: verify round %d is not a drawn Verifier panel round of this task at this Builder's last chain read",
+			types.ErrUnavailable, round)
+	case !panel.Member(verifier):
+		return fmt.Errorf("%w: verifier is not a member of panel round %d of this task", types.ErrUnauthorized, round)
+	}
+	return nil
+}
+
+// panelMemberKnown reports whether verifier is a drawn member of panel round round at this
+// Builder's last chain read.
+func (f *taskFSM) panelMemberKnown(round uint32, verifier string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	panel, known := f.panelRounds[round]
+	return known && panel.Drawn() && panel.Member(verifier)
+}
+
+// panelResultDeadlineLocked is the last height a result of panel round round can be accepted at;
+// zero when unknown. Caller must hold the lock.
+func (f *taskFSM) panelResultDeadlineLocked(round uint32) uint64 {
+	return f.panelRounds[round].VoteDeadlineHeight
+}
+
+// refreshPanelForRelay reads the task's panel state now when a commit or result names a panel
+// round whose membership this Builder has not read yet: the draw may be newer than the last
+// reconciliation.
+func (c *Coordinator) refreshPanelForRelay(fsm *taskFSM, round uint32, verifier string) {
+	if uint64(round) == nodecontract.SupportedVerifyRoundV1 || fsm.panelMemberKnown(round, verifier) {
+		return
+	}
+	c.fillPanelRound(fsm)
 }
 
 // panelWindowRound is the round whose Verifier window reconciliation should read, or zero.

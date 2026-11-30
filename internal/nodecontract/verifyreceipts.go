@@ -112,7 +112,9 @@ func MetricSummaryHash(summary *taskv1.MetricSummaryV1) ([32]byte, error) {
 //	  verifier_evidence_bundle_hash, verifier_evidence_manifest_size_bytes, salt,
 //	  expiry_height, verifier_value_root, metric_leaf_count, verifier_evidence_key_commitment)
 //
-// 17 fields; service_signature is not among them. commit_key, metric_summary_hash and
+// 17 fields; service_signature is not among them. proof_verdict (the result of a Verifier panel
+// round of an anchor audit) is not a field of the digest either: the Verifier binds it through
+// verifier_value_root. commit_key, metric_summary_hash and
 // result_payload_hash are recomputed by the Keeper and requests must not assert them.
 // verifier_evidence_key_commitment is hashed as sent; ValidatePlaintextResultReceiptV3 requires it to be
 // 32 zero bytes.
@@ -132,7 +134,13 @@ func ResultReceiptSigningDigest(receipt *taskv1.ResultReceiptV3) ([32]byte, erro
 	if err != nil {
 		return [32]byte{}, err
 	}
-	summary, err := CanonicalMetricSummaryFrame(receipt.GetMetricSummary())
+	metricSummary := receipt.GetMetricSummary()
+	if metricSummary == nil && receipt.GetProofVerdict() != nil {
+		// The result of a Verifier panel round has no metric summary; the chain hashes the empty
+		// one in its place.
+		metricSummary = &taskv1.MetricSummaryV1{}
+	}
+	summary, err := CanonicalMetricSummaryFrame(metricSummary)
 	if err != nil {
 		return [32]byte{}, err
 	}

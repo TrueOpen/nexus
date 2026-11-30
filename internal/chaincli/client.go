@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	ethsecp256k1 "github.com/TrueOpen/nexus/gen/cosmosevm/crypto/v1/ethsecp256k1"
 	"log/slog"
@@ -469,7 +470,7 @@ func (c *client) QueryVerifyCommit(ctx context.Context, taskID string, verifyRou
 		TaskId: id, VerifyRound: verifyRound, VerifierOperatorAddress: verifier,
 	}))
 	if err != nil {
-		return AcceptedVerifyCommit{}, applicationQueryError("verify commit", err)
+		return AcceptedVerifyCommit{}, verifyRoundQueryError("verify commit", verifyRound, err)
 	}
 	commit := resp.Msg.GetCommit()
 	if commit == nil || !bytes.Equal(commit.GetTaskId(), id) || commit.GetVerifyRound() != verifyRound ||
@@ -497,7 +498,7 @@ func (c *client) QueryResultReceipt(ctx context.Context, taskID string, verifyRo
 		TaskId: id, VerifyRound: verifyRound, VerifierOperatorAddress: verifier,
 	}))
 	if err != nil {
-		return AcceptedResultReceipt{}, applicationQueryError("result receipt", err)
+		return AcceptedResultReceipt{}, verifyRoundQueryError("result receipt", verifyRound, err)
 	}
 	receipt := resp.Msg.GetReceipt()
 	if receipt == nil || !bytes.Equal(receipt.GetTaskId(), id) || receipt.GetVerifyRound() != verifyRound ||
@@ -863,6 +864,20 @@ func (c *client) LatestHeight(ctx context.Context) (uint64, error) {
 		return 0, fmt.Errorf("query latest height: chain id %q does not match configured %q", header.GetChainId(), configured)
 	}
 	return uint64(header.GetHeight()), nil
+}
+
+// ErrVerifyRoundNotServed is the chain refusing to look up a commit or result row for a verify
+// round its query does not serve. The row may still exist: the chain keeps the rows of every
+// Verifier panel round of an anchor audit, while the query answers rounds 1 and 2 only.
+var ErrVerifyRoundNotServed = errors.New("the chain's query does not serve this verify round")
+
+// verifyRoundQueryError is applicationQueryError for the per-round commit and result lookups: an
+// invalid-argument answer for a round above 2 is the query's round limit, not an outage.
+func verifyRoundQueryError(kind string, verifyRound uint32, err error) error {
+	if verifyRound > 2 && connect.CodeOf(err) == connect.CodeInvalidArgument {
+		return fmt.Errorf("query %s round %d: %w", kind, verifyRound, ErrVerifyRoundNotServed)
+	}
+	return applicationQueryError(kind, err)
 }
 
 func applicationQueryError(kind string, err error) error {
