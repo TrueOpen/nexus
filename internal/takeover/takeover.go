@@ -87,6 +87,9 @@ type Tasks interface {
 	TakeoverRegistered(sessionID, taskID string, activation uint64)
 	TakeoverActivated(sessionID, taskID string, height uint64)
 	TakeoverEnded(sessionID, taskID, code string, height uint64, dropInput bool, detail *types.TaskEventDetail)
+	// EndOrphanedHolds ends the tasks of held orders held does not report: their takeover was
+	// dropped before a restart and their task was not ended yet.
+	EndOrphanedHolds(held func(sessionID, taskID string) bool)
 	// TakeoverDispatched reports that the takeover took effect on an order this Builder had
 	// dispatched already, so OnOrder does not follow.
 	TakeoverDispatched(sessionID, taskID string)
@@ -199,7 +202,8 @@ func New(cfg Config) (*Manager, error) {
 // submitted entry is judged again by Admit's rules and handed to the recorder again, under the
 // session's current bound_change_height (the same entry is the same entry; one already resolved
 // is answered as a replay); a registered takeover is checked. A stored takeover that cannot be
-// read ends as TASK_FAILED; nothing here stops the start.
+// read ends as TASK_FAILED, and so does the task of a held order whose takeover is no longer
+// stored (it was dropped right before a restart); nothing here stops the start.
 func (m *Manager) Start(context.Context) error {
 	m.mu.Lock()
 	records := make([]*record, 0, len(m.records))
@@ -209,6 +213,17 @@ func (m *Manager) Start(context.Context) error {
 	broken := m.broken
 	m.broken = nil
 	m.mu.Unlock()
+	holds := make(map[[2]string]struct{}, len(records)+len(broken))
+	for _, r := range records {
+		holds[[2]string{r.SessionID, r.TaskID}] = struct{}{}
+	}
+	for _, r := range broken {
+		holds[[2]string{r.SessionID, r.TaskID}] = struct{}{}
+	}
+	m.cfg.Tasks.EndOrphanedHolds(func(sessionID, taskID string) bool {
+		_, ok := holds[[2]string{sessionID, taskID}]
+		return ok
+	})
 	for _, r := range broken {
 		m.cfg.Tasks.TakeoverEnded(r.SessionID, r.TaskID, codeTaskFailed, m.head.Load(), false, nil)
 	}

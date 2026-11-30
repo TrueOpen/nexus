@@ -254,3 +254,34 @@ func TestTakenOverOrderFollowsTheChain(t *testing.T) {
 		})
 	}
 }
+
+// A held order whose takeover is gone after a restart (dropped right before it) has nothing left
+// to end or dispatch it: it ends TASK_FAILED with its input kept. One still held stays.
+func TestEndOrphanedHolds(t *testing.T) {
+	c, _ := newTaskTrackingCoordinator(t, kv.NewMemStore())
+	c.SetDispatcher(&fakeDispatcher{})
+	ctx := context.Background()
+	orphan := testPlaceholderOrder("session-1", "task-1")
+	kept := testPlaceholderOrder("session-2", "task-2")
+	ordinary := testPlaceholderOrder("session-3", "task-3")
+	for _, o := range []types.Order{orphan, kept} {
+		if err := c.OnTakeover(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.OnOrder(ctx, ordinary); err != nil {
+		t.Fatal(err)
+	}
+	c.EndOrphanedHolds(func(sessionID, taskID string) bool { return sessionID == kept.SessionID && taskID == kept.TaskID })
+	if _, ok := c.getFSM(orphan.SessionID, orphan.TaskID); ok {
+		t.Fatal("the orphaned held task stayed")
+	}
+	if got := strings.Join(eventCodes(c, orphan.SessionID, orphan.TaskID), ","); got != "ORDER_RECEIVED,TASK_FAILED" {
+		t.Fatalf("orphan events = %s", got)
+	}
+	for _, o := range []types.Order{kept, ordinary} {
+		if _, ok := c.getFSM(o.SessionID, o.TaskID); !ok {
+			t.Fatalf("%s was ended", o.TaskID)
+		}
+	}
+}

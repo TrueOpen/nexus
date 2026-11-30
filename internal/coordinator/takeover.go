@@ -95,6 +95,27 @@ func (c *Coordinator) TakeoverDispatched(sessionID, taskID string) {
 	}
 }
 
+// EndOrphanedHolds ends, as TASK_FAILED, the tasks of held orders whose takeover held reports
+// gone: a restart between the drop of a takeover and the end of its task left the task held with
+// nothing to end it or to dispatch it. Their journal and input stay, as for a takeover that
+// cannot be read. Called once the stored takeovers are loaded, before any is resolved.
+func (c *Coordinator) EndOrphanedHolds(held func(sessionID, taskID string) bool) {
+	c.mu.Lock()
+	tasks := make([]*taskFSM, 0, len(c.tasks))
+	for _, fsm := range c.tasks {
+		tasks = append(tasks, fsm)
+	}
+	c.mu.Unlock()
+	height, _ := c.currentChainHeight()
+	for _, fsm := range tasks {
+		if !fsm.isHeldForTakeover() || held(fsm.sessionID, fsm.taskID) {
+			continue
+		}
+		c.log.Warn("held order has no takeover left; its task is ended", "session_id", fsm.sessionID, "task_id", fsm.taskID)
+		c.TakeoverEnded(fsm.sessionID, fsm.taskID, EvTaskFailed, height, false, nil)
+	}
+}
+
 // TakeoverEnded drops the task of a held order whose takeover will not dispatch it, with code
 // (TAKEOVER_VOIDED, ORDER_EXPIRED, or the refusal) and detail, when known, where the session went
 // or why the takeover entry was refused; its journal stays. dropInput removes the order's input as

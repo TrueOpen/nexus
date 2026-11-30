@@ -158,6 +158,8 @@ type fakeTasks struct {
 	mu       sync.Mutex
 	log      []string
 	orderErr error
+	// held is what the Manager's Start reported as held.
+	held func(sessionID, taskID string) bool
 }
 
 func (f *fakeTasks) add(format string, args ...any) {
@@ -176,7 +178,8 @@ func (f *fakeTasks) TakeoverRegistered(_, taskID string, activation uint64) {
 func (f *fakeTasks) TakeoverActivated(_, taskID string, height uint64) {
 	f.add("activated %s %d", taskID, height)
 }
-func (f *fakeTasks) TakeoverDispatched(_, taskID string) { f.add("released %s", taskID) }
+func (f *fakeTasks) EndOrphanedHolds(held func(sessionID, taskID string) bool) { f.held = held }
+func (f *fakeTasks) TakeoverDispatched(_, taskID string)                       { f.add("released %s", taskID) }
 func (f *fakeTasks) TakeoverEnded(_, taskID, code string, _ uint64, dropInput bool, d *types.TaskEventDetail) {
 	switch {
 	case d == nil:
@@ -756,6 +759,10 @@ func TestRestartAfterTheHandOver(t *testing.T) {
 	e.wantCalls("held task5", "registered task5 70", "released task5")
 	if e.stored() != 0 {
 		t.Fatal("still stored")
+	}
+	// Start told the tasks which held orders still have a takeover, so the others are ended.
+	if e.tasks.held == nil || !e.tasks.held(session, "task5") || e.tasks.held(session, "task6") {
+		t.Fatal("Start did not report the held orders")
 	}
 }
 

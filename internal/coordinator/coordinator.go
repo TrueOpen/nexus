@@ -1789,6 +1789,10 @@ func (c *Coordinator) reconcileTask(sessionID, taskID string, eventHeight int64,
 	}
 	released := c.applyAuthoritativeTask(fsm, snapshot, eventHeight)
 	c.confirmSubmittedTxs(fsm)
+	if fsm.isHeldForTakeover() {
+		// Nothing of the chain's task is this task's: no settlement read either.
+		return true
+	}
 	if !released {
 		c.log.Info("task reconciliation retried: a staged infer receipt is not relayed yet", "task_id", taskID, "reason", reason)
 		return false
