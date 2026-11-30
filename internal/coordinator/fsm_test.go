@@ -35,6 +35,8 @@ type fakeSubmitter struct {
 
 	verifierHandraises    []chaincli.OpenVerifyTx
 	verifierHandraisesErr error
+	// verifierNoNewMember marks the refusal verifierHandraisesErr as "adds no member".
+	verifierNoNewMember bool
 	// verifierHandraiseAttempts counts every submission, including refused ones.
 	verifierHandraiseAttempts int
 	verifyResults             []chaincli.VerifyResultTx
@@ -58,7 +60,7 @@ func (s *fakeSubmitter) SubmitVerifierHandraises(_ context.Context, tx chaincli.
 	defer s.mu.Unlock()
 	s.verifierHandraiseAttempts++
 	if s.verifierHandraisesErr != nil {
-		return ProposalResult{}, s.verifierHandraisesErr
+		return ProposalResult{NoNewMember: s.verifierNoNewMember}, s.verifierHandraisesErr
 	}
 	s.verifierHandraises = append(s.verifierHandraises, tx)
 	return ProposalResult{Excluded: s.verifierExcluded}, nil

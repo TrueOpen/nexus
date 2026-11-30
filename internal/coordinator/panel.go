@@ -385,6 +385,20 @@ func (f *taskFSM) submitPanelProposalLocked() {
 	for _, ex := range result.Excluded {
 		f.panel.excluded[ex.Operator] = struct{}{}
 	}
+	if err != nil && result.NoNewMember {
+		// The chain refused the proposal, in simulation, because none of its hand-raises adds a
+		// member: every Builder of the group gets the same hand-raises, and another one's proposal
+		// is on chain already (or the union is at its cap, which the chain words the same way).
+		// Nothing was broadcast. They count as proposed: asking again gets the same answer, and
+		// a hand-raise that arrives later is proposed on its own.
+		for _, hr := range pending {
+			f.panel.proposed[hr.GetMember().GetOperatorAddress()] = true
+		}
+		f.panel.refusals, f.panel.retryHeight = 0, 0
+		f.log.Info("panel hand-raises are on chain already; not proposed again", "task_id", f.taskID,
+			"panel_round", f.panel.round, "handraises", len(pending), "proposed_total", len(f.panel.proposed))
+		return
+	}
 	if err != nil {
 		p := f.panel
 		pause := uint64(panelProposalRetryMaxBlocks)

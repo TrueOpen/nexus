@@ -895,3 +895,38 @@ func TestPanelPollRunsAgainForABlockThatArrivedDuringOne(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+// Every Builder of the group receives the same hand-raises. The Builder whose proposal comes after
+// another's is refused for adding no member: those hand-raises are on chain, so it takes them as
+// proposed and does not try them again, and still proposes a hand-raise that arrives later.
+func TestPanelProposalThatAddsNoMemberIsNotRetried(t *testing.T) {
+	p := newPanelFixture(t, "panel-no-new-member")
+	p.panels.set(collecting(2, panelKindInitial), nil)
+	p.windows.byRnd[2] = chaincli.VerifierWindow{WindowRandomnessHeight: 182, GeneratedHeight: 182,
+		BuilderProposalCloseHeight: 400, HandraiseCloseHeight: 400, Ready: true}
+	p.reconcile(182)
+	for _, name := range []string{"dup-v1", "dup-v2"} {
+		p.deliverRound(t, testOperator(name), 2)
+	}
+	p.fake.mu.Lock()
+	p.fake.verifierHandraisesErr = errors.New("the chain refuses the proposal and every handraise in it")
+	p.fake.verifierNoNewMember = true
+	p.fake.mu.Unlock()
+	for h := int64(183); h < 215; h++ {
+		p.block(t, h)
+	}
+	p.reconcile(215)
+	if n := p.attempts(); n != 1 {
+		t.Fatalf("a proposal refused for adding no member was tried %d times, want once", n)
+	}
+
+	p.fake.mu.Lock()
+	p.fake.verifierHandraisesErr, p.fake.verifierNoNewMember = nil, false
+	p.fake.mu.Unlock()
+	p.deliverRound(t, testOperator("dup-v3"), 2)
+	p.block(t, 216)
+	got := proposalOperators(t, p.proposed())
+	if len(got) != 1 || got[0] != testOperator("dup-v3") {
+		t.Fatalf("proposed %v, want only the hand-raise that arrived after the refusal", got)
+	}
+}
