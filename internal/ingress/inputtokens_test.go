@@ -41,15 +41,31 @@ func TestCheckInputTokensAttestation(t *testing.T) {
 		"schema_version":     func(a *taskv1.OrderInputTokensAttestationV1) { a.SchemaVersion = 2 },
 		"chain_id":           func(a *taskv1.OrderInputTokensAttestationV1) { a.ChainId = "trueopen-test-2" },
 		"order_digest":       func(a *taskv1.OrderInputTokensAttestationV1) { a.OrderDigest = bytes.Repeat([]byte{0x12}, 32) },
-		"scheme":             func(a *taskv1.OrderInputTokensAttestationV1) { a.SignatureScheme = "other" },
 		"signature chain id": func(a *taskv1.OrderInputTokensAttestationV1) { a.SignatureChainId = 8 },
-		"user_signature":     func(a *taskv1.OrderInputTokensAttestationV1) { a.UserSignature = nil },
-		"oversized":          func(a *taskv1.OrderInputTokensAttestationV1) { a.UserSignature = make([]byte, 257) },
 	} {
 		att := good()
 		mutate(att)
 		if _, err := checkInputTokensAttestation(att, signed, digest); err == nil || !strings.Contains(err.Error(), "input_tokens_attestation") {
 			t.Errorf("%s: an attestation not bound to the order was accepted (err %v)", name, err)
+		}
+	}
+	// The chain takes the statement only with a 65-byte signature in the EIP-712 form. Any other
+	// signature form is dropped here as the chain would drop it: nothing is forwarded and the
+	// order is not refused.
+	for name, mutate := range map[string]func(*taskv1.OrderInputTokensAttestationV1){
+		"no signature": func(a *taskv1.OrderInputTokensAttestationV1) { a.UserSignature = nil },
+		"64 bytes":     func(a *taskv1.OrderInputTokensAttestationV1) { a.UserSignature = make([]byte, 64) },
+		"66 bytes":     func(a *taskv1.OrderInputTokensAttestationV1) { a.UserSignature = make([]byte, 66) },
+		"256 bytes":    func(a *taskv1.OrderInputTokensAttestationV1) { a.UserSignature = make([]byte, 256) },
+		"not eip712":   func(a *taskv1.OrderInputTokensAttestationV1) { a.SignatureScheme = "other" },
+		"dropped before the binding checks": func(a *taskv1.OrderInputTokensAttestationV1) {
+			a.UserSignature, a.ChainId = make([]byte, 1), "trueopen-test-2"
+		},
+	} {
+		att := good()
+		mutate(att)
+		if raw, err := checkInputTokensAttestation(att, signed, digest); err != nil || raw != nil {
+			t.Errorf("%s: forwarded %d bytes, err %v; want the attestation dropped and the order kept", name, len(raw), err)
 		}
 	}
 }
