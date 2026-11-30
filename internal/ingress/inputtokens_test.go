@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
@@ -67,5 +68,30 @@ func TestCheckInputTokensAttestation(t *testing.T) {
 		if raw, err := checkInputTokensAttestation(att, signed, digest); err != nil || raw != nil {
 			t.Errorf("%s: forwarded %d bytes, err %v; want the attestation dropped and the order kept", name, len(raw), err)
 		}
+	}
+}
+
+// An attestation with fields this mirror does not know is refused like a signed order with unknown
+// fields: forwarded as received, the chain's transaction decoder would refuse the whole record
+// transaction over them. One that is dropped anyway is not forwarded at all, so the order goes on.
+func TestCheckInputTokensAttestationRefusesUnknownFields(t *testing.T) {
+	digest := bytes.Repeat([]byte{0x11}, 32)
+	signed := &taskv1.SignedOrderV2{Order: &taskv1.TaskOrderV3{ChainId: "trueopen-test-1"}, SignatureScheme: "eip712", SignatureChainId: 7}
+	withUnknown := func() *taskv1.OrderInputTokensAttestationV1 {
+		att := &taskv1.OrderInputTokensAttestationV1{
+			SchemaVersion: 1, ChainId: "trueopen-test-1", OrderDigest: digest, InputTokenCount: 123,
+			SignatureScheme: "eip712", UserSignature: bytes.Repeat([]byte{0x02}, 65), SignatureChainId: 7,
+		}
+		att.ProtoReflect().SetUnknown(protowire.AppendVarint(protowire.AppendTag(nil, 99, protowire.VarintType), 1))
+		return att
+	}
+	raw, err := checkInputTokensAttestation(withUnknown(), signed, digest)
+	if err == nil || !strings.Contains(err.Error(), "input_tokens_attestation carries unknown fields") {
+		t.Fatalf("an attestation with unknown fields was forwarded as %d bytes (err %v)", len(raw), err)
+	}
+	dropped := withUnknown()
+	dropped.UserSignature = make([]byte, 64)
+	if raw, err := checkInputTokensAttestation(dropped, signed, digest); err != nil || raw != nil {
+		t.Fatalf("a dropped attestation with unknown fields: forwarded %d bytes, err %v; want it dropped and the order kept", len(raw), err)
 	}
 }

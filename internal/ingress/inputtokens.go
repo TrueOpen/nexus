@@ -23,7 +23,8 @@ const inputTokensSignatureScheme = "eip712"
 //
 // An attestation whose signature is not in the one form the chain takes (65 bytes, EIP-712) is
 // dropped, not refused: the chain would drop it the same way and record the task without it, so
-// the order goes on with no attestation.
+// the order goes on with no attestation. One that would be forwarded is refused when it is not
+// bound to the order or carries fields this mirror does not know.
 func checkInputTokensAttestation(att *taskv1.OrderInputTokensAttestationV1, signed *taskv1.SignedOrderV2, orderDigest []byte) ([]byte, error) {
 	if att == nil {
 		return nil, nil
@@ -40,6 +41,13 @@ func checkInputTokensAttestation(att *taskv1.OrderInputTokensAttestationV1, sign
 		return nil, fmt.Errorf("input_tokens_attestation order_digest must be the digest of the signed order")
 	case att.GetSignatureScheme() != signed.GetSignatureScheme() || att.GetSignatureChainId() != signed.GetSignatureChainId():
 		return nil, fmt.Errorf("input_tokens_attestation must be signed with the order's scheme and signature chain id")
+	}
+	// Unknown fields are refused, as they are in the signed order. They would be forwarded with
+	// the known ones, and the chain's transaction decoder refuses a transaction that carries
+	// unknown fields: one such attestation would fail the record transaction of every order
+	// packed with it. The message has no nested message, so its own unknown fields are all.
+	if len(att.ProtoReflect().GetUnknown()) != 0 {
+		return nil, fmt.Errorf("input_tokens_attestation carries unknown fields; SDK and nexus mirrors are out of sync")
 	}
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(att)
 	if err != nil {

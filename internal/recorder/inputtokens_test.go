@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"testing"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
@@ -70,5 +71,31 @@ func TestUndecodableAttestationDoesNotBlockItsEntry(t *testing.T) {
 	msg, _ := e.lastSent()
 	if len(msg.GetEntries()) != 1 || len(msg.GetInputTokensAttestations()) != 0 {
 		t.Fatalf("entries %d attestations %d, want the entry alone", len(msg.GetEntries()), len(msg.GetInputTokensAttestations()))
+	}
+}
+
+// A stored attestation with fields this mirror does not know is forwarded without them: the
+// chain's transaction decoder refuses a transaction that carries unknown fields, and the signature
+// covers the known fields only.
+func TestStoredAttestationIsForwardedWithoutUnknownFields(t *testing.T) {
+	e := newEnv(t)
+	a := bundle(0xaa, 0, 1, 50)
+	a.InputTokens = protowire.AppendVarint(protowire.AppendTag(attestation(t, 0xa1, 17), 99, protowire.VarintType), 1)
+	e.record(a)
+	e.block(10)
+	msg, _ := e.lastSent()
+	if len(msg.GetEntries()) != 1 || len(msg.GetInputTokensAttestations()) != 1 {
+		t.Fatalf("entries %d attestations %d, want the entry with its attestation", len(msg.GetEntries()), len(msg.GetInputTokensAttestations()))
+	}
+	att := msg.GetInputTokensAttestations()[0]
+	if unknown := att.ProtoReflect().GetUnknown(); len(unknown) != 0 {
+		t.Fatalf("the record message carries %d bytes of unknown fields", len(unknown))
+	}
+	var want taskv1.OrderInputTokensAttestationV1
+	if err := proto.Unmarshal(attestation(t, 0xa1, 17), &want); err != nil || !proto.Equal(att, &want) {
+		t.Fatalf("the known fields were not forwarded as stored: %v", err)
+	}
+	if gas := e.tx.gas[len(e.tx.gas)-1]; gas != recordGas(msg) {
+		t.Fatalf("gas = %d, want %d for the message as sent", gas, recordGas(msg))
 	}
 }

@@ -95,11 +95,13 @@ func (r *Recorder) pack(ctx context.Context, height uint64) {
 		}
 		one := &taskv1.MsgRecordDispatch{Entries: []*taskv1.DispatchRecordEntryV1{&m}}
 		// The attestation rides with its entry: an entry whose attestation does not decode is
-		// recorded without it (the chain then applies no input token rule to that task).
+		// recorded without it (the chain then applies no input token rule to that task). Only the
+		// fields this mirror knows are forwarded: the chain's transaction decoder refuses a
+		// transaction that carries unknown fields, and the signature covers known fields only.
 		var att *taskv1.OrderInputTokensAttestationV1
 		if len(e.InputTokens) != 0 {
 			att = &taskv1.OrderInputTokensAttestationV1{}
-			if err := proto.Unmarshal(e.InputTokens, att); err != nil {
+			if err := (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(e.InputTokens, att); err != nil {
 				r.log.Error("stored input token attestation does not decode; the entry is recorded without it", "session_id", e.SessionID, "order_sequence", e.Sequence, "err", err)
 				att = nil
 			} else {
