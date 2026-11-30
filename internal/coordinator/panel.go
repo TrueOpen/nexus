@@ -74,6 +74,16 @@ const panelUnsupportedRetryEvery = 5 * time.Minute
 // recently read first: the reads of a block stay bounded and the delay grows instead.
 const panelPollsPerBlock = 16
 
+// panelOpenRoundPollsPerBlock bounds, apart from panelPollsPerBlock, the tasks read at one new
+// block because a round is open here whose window or OPEN_VERIFY is still missing. The chain
+// serves the window only once it is generated, a block or more after the round opens, and then
+// accepts proposals for as little as one block, so such a task cannot wait its turn behind the
+// tasks that only watch for a round. It is in that state for the few blocks until the window is
+// generated; many are at once only when the window query or the signing of OPEN_VERIFY fails for
+// every round, which is what the bound is for. A task read this way costs the audit row and the
+// window, so a block reads at most 2*panelOpenRoundPollsPerBlock + panelPollsPerBlock rows.
+const panelOpenRoundPollsPerBlock = 32
+
 // panelQueryWarnEvery spaces out the warning about a failed read of an audit row: with the row read
 // at every block for the tasks that wait for a panel round, an outage would otherwise warn at every
 // block and for every task.
@@ -421,19 +431,23 @@ func (f *taskFSM) onHeightPanelProposalLocked() {
 // for, in which the chain records what the missed deadline leads to), while a drawn round is open
 // that a late round may follow, and while a round is open here whose window heights or OPEN_VERIFY
 // are still missing.
-func (f *taskFSM) panelPollDue(height uint64) (due bool, polled uint64) {
+//
+// openRound tells the last case apart: such a task is read before the others and under a bound of
+// its own (panelOpenRoundPollsPerBlock).
+func (f *taskFSM) panelPollDue(height uint64) (due, openRound bool, polled uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.terminal || f.state != types.Verifying || !f.anchorOnlyRound {
-		return false, 0
+		return false, false, 0
 	}
 	switch {
 	case f.panel != nil:
 		due = !f.panel.closed && (!f.panel.windowKnown || !f.panel.published)
+		openRound = due
 	case f.panelExpect:
 		due = f.panelExpectUntil == 0 || height <= f.panelExpectUntil+1
 	}
-	return due, f.panelPolledHeight
+	return due, openRound, f.panelPolledHeight
 }
 
 func (f *taskFSM) notePanelPolled(height uint64) {
@@ -464,7 +478,7 @@ func (c *Coordinator) requestPanelPoll(height uint64) {
 	c.mu.RUnlock()
 	wanted := false
 	for _, fsm := range tasks {
-		if due, _ := fsm.panelPollDue(height); due {
+		if due, _, _ := fsm.panelPollDue(height); due {
 			wanted = true
 			break
 		}
@@ -483,8 +497,10 @@ func (c *Coordinator) requestPanelPoll(height uint64) {
 	}()
 }
 
-// pollPanelRounds reads the audit row of the tasks that are due at the current height, at most
-// panelPollsPerBlock of them, the least recently read first.
+// pollPanelRounds reads the audit row of the tasks that are due at the current height: first those
+// with a round open here whose window or OPEN_VERIFY is missing, at most
+// panelOpenRoundPollsPerBlock of them, then at most panelPollsPerBlock of the others; within each
+// the least recently read first.
 func (c *Coordinator) pollPanelRounds() {
 	height, _ := c.currentChainHeight()
 	c.mu.RLock()
@@ -497,24 +513,33 @@ func (c *Coordinator) pollPanelRounds() {
 		fsm    *taskFSM
 		polled uint64
 	}
-	var due []duePoll
+	var openRounds, waiting []duePoll
 	for _, fsm := range tasks {
-		if ok, polled := fsm.panelPollDue(height); ok {
-			due = append(due, duePoll{fsm: fsm, polled: polled})
+		switch ok, openRound, polled := fsm.panelPollDue(height); {
+		case ok && openRound:
+			openRounds = append(openRounds, duePoll{fsm: fsm, polled: polled})
+		case ok:
+			waiting = append(waiting, duePoll{fsm: fsm, polled: polled})
 		}
 	}
-	sort.Slice(due, func(i, j int) bool {
-		if due[i].polled != due[j].polled {
-			return due[i].polled < due[j].polled
+	for _, turn := range []struct {
+		due   []duePoll
+		limit int
+	}{{openRounds, panelOpenRoundPollsPerBlock}, {waiting, panelPollsPerBlock}} {
+		due := turn.due
+		sort.Slice(due, func(i, j int) bool {
+			if due[i].polled != due[j].polled {
+				return due[i].polled < due[j].polled
+			}
+			return due[i].fsm.taskID < due[j].fsm.taskID
+		})
+		if len(due) > turn.limit {
+			due = due[:turn.limit]
 		}
-		return due[i].fsm.taskID < due[j].fsm.taskID
-	})
-	if len(due) > panelPollsPerBlock {
-		due = due[:panelPollsPerBlock]
-	}
-	for _, poll := range due {
-		poll.fsm.notePanelPolled(height)
-		c.fillPanelRound(poll.fsm)
+		for _, poll := range due {
+			poll.fsm.notePanelPolled(height)
+			c.fillPanelRound(poll.fsm)
+		}
 	}
 }
 

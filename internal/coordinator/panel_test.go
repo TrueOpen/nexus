@@ -787,3 +787,61 @@ func TestWindowNotGeneratedYetIsNotWarnedAbout(t *testing.T) {
 		t.Fatalf("warnings for a failed window query = %d, want 1\n%s", n, logs.String())
 	}
 }
+
+// The chain answers the window query only once the window is generated, a block or more after the
+// round opens, so the block after a round is found has to read it again whatever else is due:
+// with more tasks waiting than one block reads, a round whose window or OPEN_VERIFY is missing
+// goes first and outside that bound.
+func TestPanelPollReadsAnOpenRoundWithoutItsWindowFirst(t *testing.T) {
+	p := newPanelFixture(t, "panel-poll-urgent")
+	p.windows.err = chaincli.ErrVerifierWindowNotReady
+	p.panels.set(awaitingProof(0), nil)
+	p.reconcile(181)
+	const waiting = 2*panelPollsPerBlock + 1
+	p.c.mu.Lock()
+	for i := 0; i < waiting; i++ {
+		task := testTaskID(fmt.Sprintf("panel-poll-urgent-%d", i))
+		p.c.tasks[taskKey("sess-urgent", task)] = &taskFSM{log: p.fsm.log, sessionID: "sess-urgent", taskID: task,
+			state: types.Verifying, anchorOnlyRound: true, panelExpect: true}
+	}
+	p.c.mu.Unlock()
+	block := func(height uint64) {
+		p.c.chainStateMu.Lock()
+		p.c.chainState.LastObservedHeight = height
+		p.c.chainStateMu.Unlock()
+		p.setHeight(height)
+		p.c.pollPanelRounds()
+	}
+
+	// The Worker's proof opens round 2; the poll that reaches the task finds it.
+	open := collecting(2, panelKindInitial)
+	p.panels.mu.Lock()
+	p.panels.byTask = map[string]chaincli.AnchorPanel{p.task: open}
+	p.panels.mu.Unlock()
+	height := uint64(182)
+	for ; p.openVer.count() == 0; height++ {
+		if height > 190 {
+			t.Fatal("the round was not found")
+		}
+		block(height)
+	}
+	for _, name := range []string{"urgent-v1", "urgent-v2", "urgent-v3"} {
+		p.deliverRound(t, testOperator(name), 2)
+	}
+	if n := p.attempts(); n != 0 {
+		t.Fatalf("proposed %d times before the window was read", n)
+	}
+
+	// Next block: the window is generated. The task was read last of all, and more than a
+	// block's worth of other tasks wait longer.
+	p.windows.set(2, chaincli.VerifierWindow{WindowRandomnessHeight: height - 1, GeneratedHeight: height - 1,
+		BuilderProposalCloseHeight: height + 1, HandraiseCloseHeight: height + 1, Ready: true})
+	before := p.panels.readCount()
+	block(height)
+	if got := p.proposed(); len(got) != 1 || len(got[0].VerifierHandraises) != 3 {
+		t.Fatalf("proposals in the block after the round was found = %+v, want one with the three hand-raises", got)
+	}
+	if n := p.panels.readCount() - before; n != panelPollsPerBlock+1 {
+		t.Fatalf("audit rows read = %d, want the open round and %d waiting tasks", n, panelPollsPerBlock)
+	}
+}
