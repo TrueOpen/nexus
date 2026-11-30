@@ -706,3 +706,26 @@ func TestLateRoundAfterUnavailableMaterialIsNoticedInTheBlockItOpens(t *testing.
 		t.Fatalf("audit row reads at new blocks while the late round votes = %d, want none", n)
 	}
 }
+
+// No proposal is sent before the round's window is read: the chain would refuse it, and the read
+// that succeeds proposes at once.
+func TestPanelProposalWaitsForTheWindowRead(t *testing.T) {
+	p := newPanelFixture(t, "panel-window-first")
+	p.panels.set(collecting(2, panelKindInitial), nil)
+	p.reconcile(181) // the window read fails: the fake has no window for round 2
+	for _, name := range []string{"wf-v1", "wf-v2", "wf-v3"} {
+		p.deliverRound(t, testOperator(name), 2)
+	}
+	p.block(t, 182)
+	p.block(t, 183)
+	if n := p.attempts(); n != 0 {
+		t.Fatalf("proposed %d times before the window was read", n)
+	}
+	p.windows.mu.Lock()
+	p.windows.byRnd[2] = panelWindow(170)
+	p.windows.mu.Unlock()
+	p.block(t, 184)
+	if got := p.proposed(); len(got) != 1 || len(got[0].VerifierHandraises) != 3 {
+		t.Fatalf("proposals at the block the window was read = %+v, want one with the three hand-raises", got)
+	}
+}

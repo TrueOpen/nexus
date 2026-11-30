@@ -336,7 +336,14 @@ func (f *taskFSM) submitPanelProposalLocked() {
 	if !f.inProposalGroup(set) {
 		return
 	}
-	if p := f.panel; p.windowKnown && f.observedHeight > 0 {
+	if !f.panel.windowKnown {
+		// The window is not read yet (the round was just found, or the read failed). Its heights
+		// decide whether the chain can accept a proposal, and without them it normally refuses
+		// one. The row is read at every block until the window is (panelPollDue), and the read
+		// that succeeds proposes at once (fillPanelRound).
+		return
+	}
+	if p := f.panel; f.observedHeight > 0 {
 		next := f.observedHeight + 1
 		switch {
 		case next > p.window.BuilderProposalCloseHeight:
@@ -539,6 +546,9 @@ func (c *Coordinator) fillPanelRound(fsm *taskFSM) {
 		cancel()
 		if err == nil {
 			fsm.setPanelWindow(round, window)
+		} else if suppressed, ok := c.panelWindowWarn.Allow(c.now()); ok {
+			c.log.Warn("panel round window query failed; no hand-raise of the round is proposed until it answers",
+				"task_id", fsm.taskID, "panel_round", round, "suppressed", suppressed, "err", err)
 		}
 	}
 	fsm.advancePanelRound()
