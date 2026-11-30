@@ -2,10 +2,15 @@ package coordinator
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
+	"github.com/TrueOpen/wire/dispatch"
+
 	"github.com/TrueOpen/nexus/internal/chaincli"
+	"github.com/TrueOpen/nexus/internal/dispatchstream"
+	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/types"
 )
 
@@ -320,5 +325,56 @@ func TestLogprobRoundIsUntouchedByPanelSupport(t *testing.T) {
 	}
 	if panels.reads != 0 {
 		t.Fatalf("the panel state of a logprob task was read %d times", panels.reads)
+	}
+}
+
+// noCortexKeys is the Cortex key lookup of a dispatch stream hub no stream binds to.
+type noCortexKeys struct{}
+
+func (noCortexKeys) CurrentCortexKey(context.Context, string) (dispatchstream.CortexKey, error) {
+	return dispatchstream.CortexKey{}, errors.New("no Cortex key in this test")
+}
+
+func (noCortexKeys) ProofOptions(context.Context, *uint64, *uint64) dispatch.ProofKeyOptions {
+	return dispatch.ProofKeyOptions{}
+}
+
+// A task that leaves Verifying while a panel round is open here takes that round's OPEN_VERIFY
+// with it, however it leaves: the dispatch stream hub keeps nothing of the task for streams that
+// connect later.
+func TestTaskLeavingVerifyingRetiresItsPanelRound(t *testing.T) {
+	for name, leave := range map[string]func(t *testing.T, p *panelFixture){
+		"closed": func(t *testing.T, p *panelFixture) {
+			if !p.fsm.closeGone(300) {
+				t.Fatal("task did not close")
+			}
+		},
+		"failed": func(_ *testing.T, p *panelFixture) {
+			p.c.applyAuthoritativeTask(p.fsm, chaincli.OnChainTask{SessionID: p.session, TaskID: p.task, State: types.Failed}, 300)
+		},
+		"settled": func(_ *testing.T, p *panelFixture) {
+			settled := p.anchorOnlySettling(160)
+			settled.State = types.Settled
+			p.c.applyAuthoritativeTask(p.fsm, settled, 300)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPanelFixture(t, "panel-leave-"+name)
+			hub, err := dispatchstream.New(nil, dispatchstream.Config{}, noCortexKeys{}, kv.NewMemStore())
+			if err != nil {
+				t.Fatalf("dispatch stream hub: %v", err)
+			}
+			p.c.cortex = hub
+			p.panels.set(collecting(2, panelKindInitial), nil)
+			p.windows.byRnd[2] = panelWindow(170)
+			p.reconcile(180)
+			if n := hub.Backlog().Broadcasts; n != 1 {
+				t.Fatalf("retained broadcasts with the panel round open = %d, want its OPEN_VERIFY", n)
+			}
+			leave(t, p)
+			if n := hub.Backlog().Broadcasts; n != 0 {
+				t.Fatalf("retained broadcasts after the task left Verifying = %d, want none", n)
+			}
+		})
 	}
 }

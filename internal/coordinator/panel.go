@@ -328,7 +328,12 @@ func (f *taskFSM) submitPanelProposalLocked() {
 // fillPanelRound reads the panel state of a task verified by the anchor audit alone and drives the
 // hand-raise collection of its open round. On a chain without panels it does nothing.
 func (c *Coordinator) fillPanelRound(fsm *taskFSM) {
-	if c.panels == nil || c.panelsUnsupported.Load() || !fsm.needsPanelRound() {
+	if !fsm.needsPanelRound() {
+		// Settled, failed or closed: no hand-raise is of use any more, whatever the audit row says.
+		c.dropPanelRound(fsm)
+		return
+	}
+	if c.panels == nil || c.panelsUnsupported.Load() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), reconcileQueryTimeout)
@@ -356,6 +361,30 @@ func (c *Coordinator) fillPanelRound(fsm *taskFSM) {
 		}
 	}
 	fsm.advancePanelRound()
+}
+
+// dropPanelRound ends the hand-raise collection of a task that left Verifying and returns the
+// verify round whose messages are to be retired from the Cortex link, or zero when no round was
+// open here.
+func (f *taskFSM) dropPanelRound() (retire uint32) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.panel == nil {
+		return 0
+	}
+	retire = f.panel.round
+	f.panelRetired = retire
+	f.panel = nil
+	return retire
+}
+
+// dropPanelRound retires the OPEN_VERIFY of the panel round the task was collecting for, if any.
+// A round is otherwise retired only by a later read of the audit row (setPanelRound), and a task
+// that is settled, failed or closed is not read again.
+func (c *Coordinator) dropPanelRound(fsm *taskFSM) {
+	if retire := fsm.dropPanelRound(); retire != 0 {
+		c.retirePanelMessages(fsm.taskID, retire)
+	}
 }
 
 func (c *Coordinator) retirePanelMessages(taskID string, round uint32) {

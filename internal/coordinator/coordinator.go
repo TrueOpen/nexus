@@ -681,6 +681,7 @@ func (c *Coordinator) newFSM(o types.Order) *taskFSM {
 	fsm.onClose = func() {
 		c.deletePayload(orderInput(o))
 		c.retireVerifierMessages(o.TaskID)
+		c.dropPanelRound(fsm) // the open Verifier panel round, if any, is a verify round of its own
 		// The terminal marker goes first, as in recovery: Terminate may report the output
 		// finalized synchronously, and that deletes the snapshot only once the marker is durable.
 		recipient := c.removeTaskInstance(key, fsm)
