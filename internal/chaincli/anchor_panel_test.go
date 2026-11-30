@@ -39,6 +39,42 @@ func TestAnchorPanelOfListsEveryRound(t *testing.T) {
 	}
 }
 
+// A panel round the chain does not announce is expected while the Worker's proof, or its one late
+// submission, can still open it.
+func TestAnchorPanelOfTellsWhenTheWorkerCanStillOpenARound(t *testing.T) {
+	closed := &taskv1.AnchorPanelRoundState{PanelRound: 2, OpenHeight: 100, AssignmentHeight: 110, ClosedHeight: 172, Members: []string{"a", "b", "c"}}
+	late := &taskv1.AnchorPanelRoundState{PanelRound: 3, Attempt: 1, OpenHeight: 300, ClosedHeight: 361}
+	awaiting := taskv1.AnchorLateStateV1_ANCHOR_LATE_STATE_V1_AWAITING_LATE
+	for name, tc := range map[string]struct {
+		audit    *taskv1.AnchorAuditState
+		expected bool
+		until    uint64
+	}{
+		"selected, proof not recorded": {&taskv1.AnchorAuditState{AuditMode: AnchorAuditModePanel, Selected: true, ProofDeadlineHeight: 900}, true, 900},
+		"not selected":                 {&taskv1.AnchorAuditState{AuditMode: AnchorAuditModePanel, ProofDeadlineHeight: 900}, false, 0},
+		"validator vote":               {&taskv1.AnchorAuditState{AuditMode: 1, Selected: true, ProofDeadlineHeight: 900}, false, 0},
+		"final":                        {&taskv1.AnchorAuditState{AuditMode: AnchorAuditModePanel, Selected: true, ProofDeadlineHeight: 900, ResultHeight: 950}, false, 0},
+		"round open": {&taskv1.AnchorAuditState{AuditMode: AnchorAuditModePanel, Selected: true, ProofDeadlineHeight: 900, PanelRound: 2,
+			PanelRounds: []*taskv1.AnchorPanelRoundState{{PanelRound: 2, OpenHeight: 100}}}, false, 0},
+		"round decided": {&taskv1.AnchorAuditState{AuditMode: AnchorAuditModePanel, Selected: true, ProofDeadlineHeight: 900, PanelRound: 2,
+			PanelRounds: []*taskv1.AnchorPanelRoundState{closed}}, false, 0},
+		"timeout before any round": {&taskv1.AnchorAuditState{AuditMode: AnchorAuditModePanel, Selected: true, ProofDeadlineHeight: 900,
+			LateState: awaiting, LateDeadlineHeight: 1500}, true, 1500},
+		"timeout after the panel round": {&taskv1.AnchorAuditState{AuditMode: AnchorAuditModePanel, Selected: true, ProofDeadlineHeight: 900, PanelRound: 2,
+			PanelRounds: []*taskv1.AnchorPanelRoundState{closed}, LateState: awaiting, LateDeadlineHeight: 1500}, true, 1500},
+		"late round used": {&taskv1.AnchorAuditState{AuditMode: AnchorAuditModePanel, Selected: true, ProofDeadlineHeight: 900, PanelRound: 3,
+			PanelRounds: []*taskv1.AnchorPanelRoundState{closed, late}, LateState: awaiting, LateDeadlineHeight: 1500}, false, 1500},
+		"late submitted": {&taskv1.AnchorAuditState{AuditMode: AnchorAuditModePanel, Selected: true, ProofDeadlineHeight: 900, PanelRound: 3,
+			PanelRounds: []*taskv1.AnchorPanelRoundState{closed, late},
+			LateState:   taskv1.AnchorLateStateV1_ANCHOR_LATE_STATE_V1_LATE_SUBMITTED, LateDeadlineHeight: 1500}, false, 0},
+	} {
+		panel := anchorPanelOf(tc.audit)
+		if panel.RoundExpected != tc.expected || (tc.expected && panel.RoundExpectedUntil != tc.until) {
+			t.Errorf("%s: expected %v until %d, want %v until %d", name, panel.RoundExpected, panel.RoundExpectedUntil, tc.expected, tc.until)
+		}
+	}
+}
+
 // The chain's commit and result queries answer rounds 1 and 2; their refusal of a later round is
 // told apart from an outage.
 func TestVerifyRoundQueryError(t *testing.T) {

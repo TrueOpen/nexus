@@ -100,13 +100,15 @@ type Coordinator struct {
 	// answered so is not asked again before panelsUnsupportedUntil (unix nanoseconds).
 	panels                 AnchorPanelQuerier
 	panelsUnsupportedUntil atomic.Int64
-	taskEvents             chaincli.TaskEventTracker
-	txQuery                TxQuerier
-	verifyState            VerifyStateQuerier
-	txConfirmPolicy        TxConfirmPolicy
-	height                 HeightQuerier
-	selection              BuilderSelectionQuerier
-	epochLength            atomic.Uint64
+	// panelPolling is set while the audit row reads started by a new block run (requestPanelPoll).
+	panelPolling    atomic.Bool
+	taskEvents      chaincli.TaskEventTracker
+	txQuery         TxQuerier
+	verifyState     VerifyStateQuerier
+	txConfirmPolicy TxConfirmPolicy
+	height          HeightQuerier
+	selection       BuilderSelectionQuerier
+	epochLength     atomic.Uint64
 	// epochTriedAt is when the epoch length was last read (UnixNano), for the retry pause.
 	epochTriedAt atomic.Int64
 	// epochUnsupported records that the epoch length cannot be read at all (the selection
@@ -1735,6 +1737,8 @@ func (c *Coordinator) onNewBlock(rawHeight int64) {
 	c.requestDueLifecycleReconcile(height)
 	c.sweepDueDeadlines(height)
 	c.observeSettleHeight(height)
+	// After the tasks have the new height: what the poll finds is proposed against it.
+	c.requestPanelPoll(height)
 }
 
 // observeSettleHeight feeds the chain height to every task: submission windows for settlement rank >= 2 open

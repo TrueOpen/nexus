@@ -3,6 +3,7 @@ package coordinator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -20,12 +21,14 @@ type fakePanels struct {
 	panel chaincli.AnchorPanel
 	err   error
 	reads int
+	tasks []string // the task of every read, in order
 }
 
-func (p *fakePanels) QueryAnchorPanel(context.Context, string) (chaincli.AnchorPanel, error) {
+func (p *fakePanels) QueryAnchorPanel(_ context.Context, taskID string) (chaincli.AnchorPanel, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.reads++
+	p.tasks = append(p.tasks, taskID)
 	return p.panel, p.err
 }
 
@@ -93,6 +96,37 @@ func (p *panelFixture) deliverRound(t *testing.T, candidate string, round uint32
 	if err := p.c.HandleVerifierHandraise(context.Background(), candidate, hr); err != nil {
 		t.Fatalf("HandleVerifierHandraise(%s): %v", candidate, err)
 	}
+}
+
+// deliverBlock gives the coordinator a new block as the chain event loop does and waits for the
+// audit row reads the block started.
+func deliverBlock(t *testing.T, c *Coordinator, height int64) {
+	t.Helper()
+	c.onNewBlock(height)
+	deadline := time.Now().Add(5 * time.Second)
+	for c.panelPolling.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("the panel poll of the block did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func (p *panelFixture) block(t *testing.T, height int64) {
+	t.Helper()
+	deliverBlock(t, p.c, height)
+}
+
+func (w *fakeWindows) readCount() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.rounds)
+}
+
+// awaitingProof is the audit row of a task selected for a panel audit whose Worker has not had its
+// proof recorded: the proof, accepted up to until, opens the panel round.
+func awaitingProof(until uint64) chaincli.AnchorPanel {
+	return chaincli.AnchorPanel{AuditMode: chaincli.AnchorAuditModePanel, RoundExpected: true, RoundExpectedUntil: until}
 }
 
 func panelWindow(open uint64) chaincli.VerifierWindow {
@@ -410,5 +444,181 @@ func TestTaskLeavingVerifyingRetiresItsPanelRound(t *testing.T) {
 				t.Fatalf("retained broadcasts after the task left Verifying = %d, want none", n)
 			}
 		})
+	}
+}
+
+// The chain announces nothing when the Worker's proof opens the panel round. A Builder that knows
+// the round is expected reads the audit row at every block, sends OPEN_VERIFY in the block the
+// round opens, and proposes at the heights the window allows, with no reconciliation in between:
+// a window of two blocks is enough.
+func TestPanelRoundOpenedBetweenReconciliationsIsProposedInAShortWindow(t *testing.T) {
+	p := newPanelFixture(t, "panel-prompt")
+	p.panels.set(awaitingProof(900), nil)
+	p.reconcile(181)
+	p.block(t, 182)
+	if n := p.openVer.count(); n != 0 {
+		t.Fatalf("OPEN_VERIFY before a round is open: %d", n)
+	}
+
+	// The proof is recorded in block 183: window randomness at 184, proposals accepted in 185 and 186.
+	open := collecting(2, panelKindInitial)
+	open.OpenHeight = 183
+	p.panels.set(open, nil)
+	p.windows.byRnd[2] = chaincli.VerifierWindow{WindowRandomnessHeight: 184, BuilderProposalCloseHeight: 186, HandraiseCloseHeight: 186}
+	p.block(t, 183)
+	sent := p.link.openVerifies()
+	if len(sent) != 1 || sent[0].GetVerifyRound() != 2 {
+		t.Fatalf("OPEN_VERIFY in the block the round opened = %+v, want one with verify_round 2", sent)
+	}
+	for _, name := range []string{"prompt-v1", "prompt-v2"} {
+		p.deliverRound(t, testOperator(name), 2)
+	}
+	if n := p.attempts(); n != 0 {
+		t.Fatalf("proposed %d times before the window randomness height; the chain would refuse", n)
+	}
+	audits, windows := p.panels.readCount(), p.windows.readCount()
+
+	p.block(t, 184) // a proposal sent now executes at 185
+	got := p.proposed()
+	if len(got) != 1 || len(got[0].VerifierHandraises) != 2 {
+		t.Fatalf("proposals at the first height of the window = %+v, want one with the two hand-raises", got)
+	}
+	p.deliverRound(t, testOperator("prompt-v3"), 2)
+	p.block(t, 185) // executes at 186, the last height
+	got = p.proposed()
+	if len(got) != 2 || len(got[1].VerifierHandraises) != 1 {
+		t.Fatalf("a hand-raise that arrived inside the window was not proposed at the next height: %d proposals", len(got))
+	}
+	p.deliverRound(t, testOperator("prompt-v4"), 2)
+	p.block(t, 186) // would execute at 187
+	if n := p.attempts(); n != 2 {
+		t.Fatalf("proposed after the window closed: %d attempts", n)
+	}
+	// Once the round and its window heights are known nothing more is read per block.
+	if a, w := p.panels.readCount(), p.windows.readCount(); a != audits || w != windows {
+		t.Fatalf("chain reads while proposing by height: %d audit rows, %d windows", a-audits, w-windows)
+	}
+}
+
+// Only a task whose audit row says the Worker can still open a panel round is read at every
+// block, and only until the chain stops accepting the Worker's proof.
+func TestPanelPollReadsOnlyTasksWithAnExpectedRound(t *testing.T) {
+	for name, row := range map[string]struct {
+		p   chaincli.AnchorPanel
+		err error
+	}{
+		"validator-vote": {p: chaincli.AnchorPanel{AuditMode: 1}},
+		"not-selected":   {p: chaincli.AnchorPanel{AuditMode: chaincli.AnchorAuditModePanel}},
+		"no-audit-row":   {err: chaincli.ErrNotFound},
+		"old-chain":      {err: chaincli.ErrAnchorPanelUnsupported},
+		"round-decided": {p: chaincli.AnchorPanel{AuditMode: chaincli.AnchorAuditModePanel, Round: 2, Kind: panelKindInitial,
+			Rounds: []chaincli.AnchorPanelRound{{Round: 2, AssignmentHeight: 170, VoteDeadlineHeight: 175, ClosedHeight: 176,
+				Members: []string{testOperator("m1"), testOperator("m2"), testOperator("m3")}}}}},
+	} {
+		p := newPanelFixture(t, "panel-poll-off-"+name)
+		p.panels.set(row.p, row.err)
+		p.reconcile(181)
+		before := p.panels.readCount()
+		for h := int64(182); h < 190; h++ {
+			p.block(t, h)
+		}
+		if n := p.panels.readCount() - before; n != 0 {
+			t.Fatalf("%s: %d audit row reads at new blocks, want none", name, n)
+		}
+	}
+
+	// A logprob task is never read.
+	fx := newVerifierProposalFixture(t, "panel-poll-logprob")
+	panels := &fakePanels{panel: awaitingProof(900)}
+	fx.c.panels = panels
+	fx.setHeight(150)
+	fx.chainAcceptsReceipt(t, 150)
+	for h := int64(151); h < 160; h++ {
+		deliverBlock(t, fx.c, h)
+	}
+	if n := panels.readCount(); n != 0 {
+		t.Fatalf("the audit row of a logprob task was read %d times", n)
+	}
+
+	// The Worker's proof is accepted up to 184. The row is read at every block up to the block
+	// after it, in which the chain records what the missed deadline leads to, and not after.
+	p := newPanelFixture(t, "panel-poll-until")
+	p.panels.set(awaitingProof(184), nil)
+	p.reconcile(181)
+	before := p.panels.readCount()
+	for h := int64(182); h < 190; h++ {
+		p.block(t, h)
+	}
+	if n := p.panels.readCount() - before; n != 4 {
+		t.Fatalf("audit row reads at blocks 182..189 with the proof deadline at 184 = %d, want 4 (182..185)", n)
+	}
+}
+
+// At most panelPollsPerBlock audit rows are read at one block, the least recently read first, so
+// the reads of a block stay bounded however many tasks wait for their Worker's proof.
+func TestPanelPollIsBoundedPerBlock(t *testing.T) {
+	p := newPanelFixture(t, "panel-poll-cap")
+	p.panels.set(awaitingProof(0), nil)
+	const waiting = panelPollsPerBlock + 3
+	p.c.mu.Lock()
+	for i := 0; i < waiting; i++ {
+		task := testTaskID(fmt.Sprintf("panel-poll-cap-%d", i))
+		p.c.tasks[taskKey("sess-cap", task)] = &taskFSM{log: p.fsm.log, sessionID: "sess-cap", taskID: task,
+			state: types.Verifying, anchorOnlyRound: true, panelExpect: true}
+	}
+	p.c.mu.Unlock()
+	atHeight := func(height uint64) {
+		p.c.chainStateMu.Lock()
+		p.c.chainState.LastObservedHeight = height
+		p.c.chainStateMu.Unlock()
+	}
+
+	atHeight(182)
+	p.c.pollPanelRounds()
+	if n := p.panels.readCount(); n != panelPollsPerBlock {
+		t.Fatalf("audit rows read at one block = %d, want %d", n, panelPollsPerBlock)
+	}
+	atHeight(183)
+	p.c.pollPanelRounds()
+	seen := map[string]bool{}
+	for _, task := range p.panels.tasks {
+		seen[task] = true
+	}
+	if len(p.panels.tasks) != 2*panelPollsPerBlock || len(seen) != waiting {
+		t.Fatalf("after two blocks: %d reads over %d tasks, want %d reads over all %d tasks",
+			len(p.panels.tasks), len(seen), 2*panelPollsPerBlock, waiting)
+	}
+}
+
+// A proposal the chain refuses is tried again at later heights, further apart each time, and once
+// more for the last height of the window.
+func TestRefusedPanelProposalIsRetriedByHeight(t *testing.T) {
+	p := newPanelFixture(t, "panel-retry")
+	p.panels.set(collecting(2, panelKindInitial), nil)
+	p.windows.byRnd[2] = chaincli.VerifierWindow{WindowRandomnessHeight: 184, BuilderProposalCloseHeight: 205, HandraiseCloseHeight: 205}
+	p.reconcile(181)
+	p.deliverRound(t, testOperator("retry-v1"), 2)
+	p.setSubmitErr(errors.New("verifier handraise window is unavailable"))
+	tried := map[int64]bool{}
+	for h := int64(182); h < 204; h++ {
+		before := p.attempts()
+		p.block(t, h)
+		if p.attempts() != before {
+			tried[h] = true
+		}
+	}
+	for _, h := range []int64{184, 185, 187, 191, 199} {
+		if !tried[h] {
+			t.Fatalf("no attempt at height %d; attempts at %v", h, tried)
+		}
+	}
+	if len(tried) != 5 {
+		t.Fatalf("attempts at %v, want only 184, 185, 187, 191 and 199", tried)
+	}
+	// 204 is the last height a proposal can be sent at (it executes at 205): tried whatever the pause.
+	p.setSubmitErr(nil)
+	p.block(t, 204)
+	if got := p.proposed(); len(got) != 1 || len(got[0].VerifierHandraises) != 1 {
+		t.Fatalf("the hand-raise was not proposed for the last height of the window: %+v", got)
 	}
 }

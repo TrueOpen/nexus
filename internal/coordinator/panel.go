@@ -34,15 +34,26 @@ import (
 //     drawn members of that round, read from the audit row (verifyRelayPreconditionsLocked).
 //
 // Differences from round 1 in the hand-raise stage:
-//   - the trigger is the audit row (a round that is open and not drawn yet), not the receipt;
+//   - the trigger is the audit row (a round that is open and not drawn yet), not the receipt.
+//     The chain puts no event on the task stream when the Worker's proof opens the panel round
+//     or the round after a late submission, so while the audit row says the Worker can still
+//     open one (chaincli.AnchorPanel.RoundExpected) the row is read at every new block
+//     (pollPanelRounds), at most panelPollsPerBlock rows a block. The challenge round is
+//     announced on the task stream and found by the reconciliation that event starts. Every
+//     periodic reconciliation reads the row as well;
+//   - once the round's window heights are read, proposals are driven by the block height
+//     (onHeightPanelProposalLocked) with no further chain read: hand-raises not on chain yet
+//     are proposed at every height the window allows, since only a Task Builder can put them
+//     there;
 //   - nothing is fetched from this Builder by a panel member (the audit material comes from the
 //     Worker's store), so OPEN_VERIFY does not wait for this Builder's data-ready;
 //   - the Worker of the task and the members of earlier panels of the task are never proposed;
 //   - who may serve is the chain's rule (the audit capability); a Cortex without it does not
 //     hand-raise, and the chain refuses one that does.
 //
-// The hand-raise state is kept in memory only: after a restart the next reconciliation finds the
-// open round again and OPEN_VERIFY is sent again, which makes the Cortex nodes hand-raise again.
+// The hand-raise state is kept in memory only: after a restart the first reconciliation of the
+// task finds the open round again and OPEN_VERIFY is sent again, which makes the Cortex nodes
+// hand-raise again.
 //
 // What this Builder sees of a verdict: nothing before the reveal. A commit carries commit_hash,
 // which hides the verdict behind the member's 32-byte salt; the verdict arrives only in the
@@ -54,6 +65,16 @@ import (
 // software, which an upgrade changes under a running Builder; one read per interval finds that
 // out without a read per task at every reconciliation.
 const panelUnsupportedRetryEvery = 5 * time.Minute
+
+// panelPollsPerBlock bounds the audit rows read at one new block for tasks waiting for their
+// Worker's proof to open a panel round. With more such tasks than this they take turns, the least
+// recently read first: the reads of a block stay bounded and the delay grows instead.
+const panelPollsPerBlock = 16
+
+// panelProposalRetryMaxBlocks caps the pause, in blocks, between two attempts of the height hook
+// to propose the same hand-raises after the chain refused them. The pause starts at one block and
+// doubles.
+const panelProposalRetryMaxBlocks = 8
 
 // AnchorPanelQuerier is the chain read a Coordinator needs for panel rounds.
 type AnchorPanelQuerier interface {
@@ -73,6 +94,10 @@ type panelRoundState struct {
 	excluded    map[string]struct{}
 	// barred are operators this Builder does not propose: the Worker and earlier panel members.
 	barred map[string]bool
+	// refusals counts the proposals refused in a row; the height hook does not try again before
+	// retryHeight, except for the last height of the window.
+	refusals    uint
+	retryHeight uint64
 }
 
 // needsPanelRound reports whether reconciliation should read the task's panel state: only for a
@@ -88,6 +113,7 @@ func (f *taskFSM) needsPanelRound() bool {
 func (f *taskFSM) setPanelRound(p chaincli.AnchorPanel) (retire uint32) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.panelExpect, f.panelExpectUntil = p.RoundExpected, p.RoundExpectedUntil
 	f.panelRounds = nil
 	if p.AuditMode == chaincli.AnchorAuditModePanel && len(p.Rounds) > 0 {
 		f.panelRounds = make(map[uint32]chaincli.AnchorPanelRound, len(p.Rounds))
@@ -189,7 +215,8 @@ func (f *taskFSM) setPanelWindow(round uint32, window chaincli.VerifierWindow) {
 }
 
 // advancePanelRound sends OPEN_VERIFY for the open panel round (once) and proposes the hand-raises
-// collected so far. Every reconciliation of the task reaches here, which is the retry.
+// collected so far. Every read of the task's audit row reaches here; between reads the block
+// height drives the proposals (onHeightPanelProposalLocked).
 func (f *taskFSM) advancePanelRound() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -318,10 +345,18 @@ func (f *taskFSM) submitPanelProposalLocked() {
 		f.panel.excluded[ex.Operator] = struct{}{}
 	}
 	if err != nil {
-		f.log.Warn("submit panel MsgSubmitVerifierHandraises failed; will retry on the next chain reconciliation",
-			"task_id", f.taskID, "panel_round", f.panel.round, "handraises", len(pending), "err", err)
+		p := f.panel
+		pause := uint64(panelProposalRetryMaxBlocks)
+		if p.refusals < 3 {
+			pause = 1 << p.refusals
+		}
+		p.refusals++
+		p.retryHeight = f.observedHeight + pause
+		f.log.Warn("submit panel MsgSubmitVerifierHandraises failed; will retry at a later height",
+			"task_id", f.taskID, "panel_round", p.round, "handraises", len(pending), "retry_height", p.retryHeight, "err", err)
 		return
 	}
+	f.panel.refusals, f.panel.retryHeight = 0, 0
 	for _, hr := range pending {
 		operator := hr.GetMember().GetOperatorAddress()
 		if _, excluded := f.panel.excluded[operator]; !excluded {
@@ -330,6 +365,126 @@ func (f *taskFSM) submitPanelProposalLocked() {
 	}
 	f.log.Info("panel MsgSubmitVerifierHandraises submitted", "task_id", f.taskID, "panel_round", f.panel.round,
 		"handraises", len(pending)-len(result.Excluded), "excluded", len(result.Excluded), "proposed_total", len(f.panel.proposed))
+}
+
+// onHeightPanelProposalLocked proposes, at a new height, the hand-raises of the open panel round
+// that are not on chain yet. Only a Task Builder can put a panel hand-raise on chain, so nothing is
+// held back for a batch: whatever arrived since the last height goes out as one proposal, and the
+// window heights read with the round decide when (submitPanelProposalLocked). No chain is read.
+// After a refusal the next attempt waits (panelProposalRetryMaxBlocks), except that the last height
+// a proposal can be sent at is always tried. Caller must hold the lock.
+func (f *taskFSM) onHeightPanelProposalLocked() {
+	p := f.panel
+	if p == nil || p.closed || f.terminal || f.state != types.Verifying {
+		return
+	}
+	lastHeight := p.windowKnown && f.observedHeight+1 == p.window.BuilderProposalCloseHeight
+	if f.observedHeight < p.retryHeight && !lastHeight {
+		return
+	}
+	f.submitPanelProposalLocked()
+}
+
+// panelPollDue reports whether the task's audit row should be read at height without waiting for
+// a reconciliation, and the height it was last read at for that reason. It is due while the
+// Worker's proof can still open a panel round (one more block than the chain accepts the proof
+// for, in which the chain records what the missed deadline leads to), and while a round is open
+// here whose window heights or OPEN_VERIFY are still missing.
+func (f *taskFSM) panelPollDue(height uint64) (due bool, polled uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.terminal || f.state != types.Verifying || !f.anchorOnlyRound {
+		return false, 0
+	}
+	switch {
+	case f.panel != nil:
+		due = !f.panel.closed && (!f.panel.windowKnown || !f.panel.published)
+	case f.panelExpect:
+		due = f.panelExpectUntil == 0 || height <= f.panelExpectUntil+1
+	}
+	return due, f.panelPolledHeight
+}
+
+func (f *taskFSM) notePanelPolled(height uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.panelPolledHeight = height
+}
+
+func (f *taskFSM) clearPanelExpectation() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.panelExpect, f.panelExpectUntil = false, 0
+}
+
+// requestPanelPoll starts, at a new block, the audit row reads of the tasks that are due
+// (panelPollDue). It runs beside the reconcile worker, not through its queue, so a long
+// reconciliation does not delay it; one poll runs at a time, and a block that arrives while one
+// is still reading is skipped.
+func (c *Coordinator) requestPanelPoll(height uint64) {
+	if c.panels == nil || c.now().UnixNano() < c.panelsUnsupportedUntil.Load() {
+		return
+	}
+	c.mu.RLock()
+	tasks := make([]*taskFSM, 0, len(c.tasks))
+	for _, fsm := range c.tasks {
+		tasks = append(tasks, fsm)
+	}
+	c.mu.RUnlock()
+	wanted := false
+	for _, fsm := range tasks {
+		if due, _ := fsm.panelPollDue(height); due {
+			wanted = true
+			break
+		}
+	}
+	if !wanted || !c.panelPolling.CompareAndSwap(false, true) {
+		return
+	}
+	if !c.beginCallback() {
+		c.panelPolling.Store(false)
+		return
+	}
+	go func() {
+		defer c.callbackWG.Done()
+		defer c.panelPolling.Store(false)
+		c.pollPanelRounds()
+	}()
+}
+
+// pollPanelRounds reads the audit row of the tasks that are due at the current height, at most
+// panelPollsPerBlock of them, the least recently read first.
+func (c *Coordinator) pollPanelRounds() {
+	height, _ := c.currentChainHeight()
+	c.mu.RLock()
+	tasks := make([]*taskFSM, 0, len(c.tasks))
+	for _, fsm := range c.tasks {
+		tasks = append(tasks, fsm)
+	}
+	c.mu.RUnlock()
+	type duePoll struct {
+		fsm    *taskFSM
+		polled uint64
+	}
+	var due []duePoll
+	for _, fsm := range tasks {
+		if ok, polled := fsm.panelPollDue(height); ok {
+			due = append(due, duePoll{fsm: fsm, polled: polled})
+		}
+	}
+	sort.Slice(due, func(i, j int) bool {
+		if due[i].polled != due[j].polled {
+			return due[i].polled < due[j].polled
+		}
+		return due[i].fsm.taskID < due[j].fsm.taskID
+	})
+	if len(due) > panelPollsPerBlock {
+		due = due[:panelPollsPerBlock]
+	}
+	for _, poll := range due {
+		poll.fsm.notePanelPolled(height)
+		c.fillPanelRound(poll.fsm)
+	}
 }
 
 // fillPanelRound reads the panel state of a task verified by the anchor audit alone and drives the
@@ -351,7 +506,8 @@ func (c *Coordinator) fillPanelRound(fsm *taskFSM) {
 		c.panelsUnsupportedUntil.Store(c.now().Add(panelUnsupportedRetryEvery).UnixNano())
 		return
 	case errors.Is(err, chaincli.ErrNotFound):
-		return // not sampled: no audit row, no panel
+		fsm.clearPanelExpectation()
+		return // no audit row, no panel
 	case err != nil:
 		c.log.Debug("anchor panel query failed", "task_id", fsm.taskID, "err", err)
 		return

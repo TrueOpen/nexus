@@ -172,6 +172,13 @@ type taskFSM struct {
 	// left the hand-raise stage here, so an older read of the chain cannot reopen it.
 	panel        *panelRoundState
 	panelRetired uint32
+	// panelExpect and panelExpectUntil are the audit row's word, at the last read, that the
+	// Worker's proof can still open a panel round and up to which height; while they hold the
+	// row is read at every block (panelPollDue). panelPolledHeight is the height of the last
+	// such read. Not persisted.
+	panelExpect       bool
+	panelExpectUntil  uint64
+	panelPolledHeight uint64
 	// panelRounds are the panel rounds of the task's audit at the last chain read, by verify
 	// round: the members whose commit and result this Builder relays. Not persisted.
 	panelRounds            map[uint32]chaincli.AnchorPanelRound
@@ -2046,6 +2053,7 @@ func (f *taskFSM) onHeight(height uint64) {
 		f.submitOpenVerifyLocked()
 	}
 	f.onHeightVerifierProposalLocked()
+	f.onHeightPanelProposalLocked()
 	f.trySettle()
 	check := f.followSubmittedTxsLocked()
 	f.mu.Unlock()

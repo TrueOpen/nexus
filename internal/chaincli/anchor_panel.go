@@ -39,6 +39,17 @@ type AnchorPanel struct {
 	PriorMembers []string
 	// Rounds are all panel rounds of the task, as the audit row lists them.
 	Rounds []AnchorPanelRound
+	// RoundExpected is true while the Worker's own submission can still open a panel round: the
+	// task is selected for the audit, the verdict is not final, no round is open, and either no
+	// round was opened yet or the audit waits for the Worker's one late submission. The chain
+	// puts no event on the task stream when the Worker's proof opens that round, so a Builder
+	// has to read the row to see it. The challenge round is not expected in this sense: the
+	// chain announces it on the task stream.
+	RoundExpected bool
+	// RoundExpectedUntil is the last height at which that submission is accepted: the proof
+	// deadline, or the late deadline while the audit waits for a late submission. Zero when the
+	// row does not bound it.
+	RoundExpectedUntil uint64
 }
 
 // AnchorPanelRound is one panel round of a task's audit: what a Builder needs to relay the commit
@@ -104,8 +115,12 @@ func (c *client) QueryAnchorPanel(ctx context.Context, taskID string) (AnchorPan
 
 func anchorPanelOf(audit *taskv1.AnchorAuditState) AnchorPanel {
 	panel := AnchorPanel{AuditMode: audit.GetAuditMode(), Round: audit.GetPanelRound()}
-	if panel.AuditMode != AnchorAuditModePanel || panel.Round == 0 {
+	if panel.AuditMode != AnchorAuditModePanel {
 		return AnchorPanel{AuditMode: panel.AuditMode}
+	}
+	panel.RoundExpected, panel.RoundExpectedUntil = anchorPanelRoundExpected(audit)
+	if panel.Round == 0 {
+		return panel
 	}
 	seen := map[string]bool{}
 	for _, round := range audit.GetPanelRounds() {
@@ -129,4 +144,34 @@ func anchorPanelOf(audit *taskv1.AnchorAuditState) AnchorPanel {
 		}
 	}
 	return panel
+}
+
+// anchorPanelRoundExpected reports whether the Worker's proof can still open a panel round of a
+// panel audit, and the last height at which the chain accepts that proof (zero when unknown).
+//
+// The chain opens the panel round when it records the Worker's proof, which it accepts up to the
+// proof deadline; an audit without a round has therefore not had its proof recorded. After a
+// timeout of the Worker (a missed deadline, or a panel that could not obtain the material) the
+// audit waits for one late submission until the late deadline, and the late proof opens one more
+// round. A closed round with a decision is followed only by the challenge round.
+func anchorPanelRoundExpected(audit *taskv1.AnchorAuditState) (bool, uint64) {
+	if !audit.GetSelected() || audit.GetResultHeight() != 0 {
+		return false, 0
+	}
+	rounds := audit.GetPanelRounds()
+	lateUsed := false
+	for _, round := range rounds {
+		lateUsed = lateUsed || round.GetAttempt() != 0
+	}
+	if len(rounds) > 0 && rounds[len(rounds)-1].GetClosedHeight() == 0 {
+		return false, 0 // a round is open
+	}
+	switch audit.GetLateState() {
+	case taskv1.AnchorLateStateV1_ANCHOR_LATE_STATE_V1_AWAITING_LATE:
+		return !lateUsed, audit.GetLateDeadlineHeight()
+	case taskv1.AnchorLateStateV1_ANCHOR_LATE_STATE_V1_UNSPECIFIED:
+		return len(rounds) == 0, audit.GetProofDeadlineHeight()
+	default:
+		return false, 0
+	}
 }
