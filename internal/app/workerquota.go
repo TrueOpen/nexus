@@ -30,7 +30,7 @@ func workerQuota(deps orderDispatchDeps, od *orderDispatch) (dispatcher.Quota, d
 	refresh := time.Duration(deps.Config.WorkerQuotaRefreshMs) * time.Millisecond
 	var floor dispatcher.BondFloor
 	if reader, ok := chain.(chaincli.WorkerBondFloorReader); ok {
-		floor = newWorkerBondFloor(chain, reader, refresh, time.Now)
+		floor = newWorkerBondFloor(chain, reader, refresh, time.Now, od.chainHead)
 	}
 	reader, ok := chain.(chaincli.WorkerQuotaReader)
 	if !ok {
@@ -48,34 +48,52 @@ const bondFloorParamsRefresh = 30 * time.Second
 type bondFloorChain interface {
 	QueryProfile(ctx context.Context, modelID string, profileVersion uint32) (chaincli.ProfileState, error)
 	QueryServiceBond(ctx context.Context, operator string) (*hubv1.ServiceBondState, error)
+	QueryEpochLengthBlocks(ctx context.Context) (uint64, error)
 }
 
-// workerBondFloor answers the dispatcher's bond floor question from three chain reads, each
-// cached: the Hub's worker_bond_floor_by_tier (bondFloorParamsRefresh), the Profile's
-// resource_tier (a registered Profile version never changes) and the Worker's
-// effective_active_bond (the quota refresh interval). The rule is the chain's: the dispatch record
-// is refused when effective_active_bond < floor of the Profile's tier. Whatever cannot be read
-// answers "not known" and the order is offered.
+// chainHead is the latest chain height the order path has seen, 0 before any.
+func (od *orderDispatch) chainHead() uint64 {
+	if od == nil || od.Sessions == nil {
+		return 0
+	}
+	return od.Sessions.Head()
+}
+
+// workerBondFloor answers the dispatcher's bond floor question from chain reads, each cached: the
+// Hub's worker_bond_floor_by_tier and epoch length (bondFloorParamsRefresh), the Profile's
+// resource_tier (a registered Profile version never changes) and the Worker's bond row (the quota
+// refresh interval). The rule is the chain's: the dispatch record is refused when the bond in force
+// in the current epoch < floor of the Profile's tier. That bond is effective_active_bond, the
+// amount frozen before a top-up, while the current epoch is before effective_bond_epoch, and
+// active_bond from that epoch on; the chain does not rewrite effective_active_bond when the epoch
+// passes, and a Worker that never topped up has zero in both fields. The current epoch is the
+// height the order path has seen last divided by the epoch length. Whatever cannot be read answers
+// "not known" and the order is offered.
 type workerBondFloor struct {
 	chain   bondFloorChain
 	params  chaincli.WorkerBondFloorReader
 	refresh time.Duration
 	now     func() time.Time
+	// head is the latest chain height seen, 0 before any; it is not a chain read.
+	head func() uint64
 
-	mu       sync.Mutex
-	floors   chaincli.WorkerBondFloors
-	floorsAt time.Time
-	tiers    map[string]uint32
-	bonds    map[string]cachedBond
+	mu            sync.Mutex
+	floors        chaincli.WorkerBondFloors
+	floorsAt      time.Time
+	epochLength   uint64
+	epochLengthAt time.Time
+	tiers         map[string]uint32
+	bonds         map[string]cachedBond
 }
 
+// cachedBond is a Worker's bond row as the chain stores it.
 type cachedBond struct {
-	bond uint64
-	at   time.Time
+	active, effective, effectiveEpoch uint64
+	at                                time.Time
 }
 
-func newWorkerBondFloor(chain bondFloorChain, params chaincli.WorkerBondFloorReader, refresh time.Duration, now func() time.Time) *workerBondFloor {
-	return &workerBondFloor{chain: chain, params: params, refresh: refresh, now: now,
+func newWorkerBondFloor(chain bondFloorChain, params chaincli.WorkerBondFloorReader, refresh time.Duration, now func() time.Time, head func() uint64) *workerBondFloor {
+	return &workerBondFloor{chain: chain, params: params, refresh: refresh, now: now, head: head,
 		tiers: map[string]uint32{}, bonds: map[string]cachedBond{}}
 }
 
@@ -95,11 +113,49 @@ func (f *workerBondFloor) BelowFloor(ctx context.Context, operator string, model
 	if floor == 0 {
 		return false, true, 0, 0
 	}
-	bond, ok = f.readBond(ctx, operator)
+	row, ok := f.readBond(ctx, operator)
 	if !ok {
 		return false, false, 0, floor
 	}
+	bond = row.active
+	// Only a top-up that may not be in force yet needs the current epoch.
+	if row.effectiveEpoch != 0 && row.effective != row.active {
+		epoch, ok := f.readEpoch(ctx)
+		if !ok {
+			return false, false, 0, floor
+		}
+		if epoch < row.effectiveEpoch {
+			bond = row.effective
+		}
+	}
 	return bond < floor, true, bond, floor
+}
+
+// readEpoch returns the Hub epoch of the latest height seen; not known before any height was seen
+// or while the epoch length was never read.
+func (f *workerBondFloor) readEpoch(ctx context.Context) (uint64, bool) {
+	height := f.head()
+	if height == 0 {
+		return 0, false
+	}
+	now := f.now()
+	f.mu.Lock()
+	length, at := f.epochLength, f.epochLengthAt
+	f.mu.Unlock()
+	if length == 0 || now.Sub(at) >= bondFloorParamsRefresh {
+		fresh, err := f.chain.QueryEpochLengthBlocks(ctx)
+		if err != nil || fresh == 0 {
+			if length == 0 {
+				return 0, false
+			}
+			return height / length, true // keep an older answer rather than none
+		}
+		f.mu.Lock()
+		f.epochLength, f.epochLengthAt = fresh, now
+		f.mu.Unlock()
+		length = fresh
+	}
+	return height / length, true
 }
 
 func (f *workerBondFloor) readFloors(ctx context.Context) (chaincli.WorkerBondFloors, bool) {
@@ -138,25 +194,26 @@ func (f *workerBondFloor) readTier(ctx context.Context, modelID []byte, profileV
 	return profile.ResourceTier, true
 }
 
-func (f *workerBondFloor) readBond(ctx context.Context, operator string) (uint64, bool) {
+func (f *workerBondFloor) readBond(ctx context.Context, operator string) (cachedBond, bool) {
 	now := f.now()
 	f.mu.Lock()
 	cached, ok := f.bonds[operator]
 	f.mu.Unlock()
 	if ok && now.Sub(cached.at) < f.refresh {
-		return cached.bond, true
+		return cached, true
 	}
 	state, err := f.chain.QueryServiceBond(ctx, operator)
 	switch {
 	case errors.Is(err, chaincli.ErrNotFound):
-		state = &hubv1.ServiceBondState{} // no bond row: an effective bond of zero
+		state = &hubv1.ServiceBondState{} // no bond row: a bond of zero
 	case err != nil:
-		return cached.bond, ok // keep an older answer rather than none
+		return cached, ok // keep an older answer rather than none
 	}
+	fresh := cachedBond{active: state.GetActiveBond(), effective: state.GetEffectiveActiveBond(), effectiveEpoch: state.GetEffectiveBondEpoch(), at: now}
 	f.mu.Lock()
-	f.bonds[operator] = cachedBond{bond: state.GetEffectiveActiveBond(), at: now}
+	f.bonds[operator] = fresh
 	f.mu.Unlock()
-	return state.GetEffectiveActiveBond(), true
+	return fresh, true
 }
 
 // workerQuotaViews is the public statistics' reader of the ledger; nil without one.

@@ -11,17 +11,33 @@ import (
 	"github.com/TrueOpen/nexus/internal/config"
 )
 
-// floorChain serves the three reads of the bond floor check.
+// bondRow is a Worker's bond row as the chain stores it.
+type bondRow struct {
+	active, effective, effectiveEpoch uint64
+}
+
+// bonded is the row of a Worker that bonded amount once and never topped up: registration leaves
+// effective_active_bond and effective_bond_epoch zero.
+func bonded(amount uint64) bondRow { return bondRow{active: amount} }
+
+// floorChain serves the reads of the bond floor check.
 type floorChain struct {
 	chaincli.Client
-	floors    chaincli.WorkerBondFloors
-	floorsErr error
-	tier      uint32
-	tierErr   error
-	bonds     map[string]uint64
-	bondErr   error
+	floors      chaincli.WorkerBondFloors
+	floorsErr   error
+	tier        uint32
+	tierErr     error
+	bonds       map[string]bondRow
+	bondErr     error
+	epochLength uint64
+	epochErr    error
 
-	floorReads, tierReads, bondReads int
+	floorReads, tierReads, bondReads, epochReads int
+}
+
+func (c *floorChain) QueryEpochLengthBlocks(context.Context) (uint64, error) {
+	c.epochReads++
+	return c.epochLength, c.epochErr
 }
 
 func (c *floorChain) QueryWorkerBondFloors(context.Context) (chaincli.WorkerBondFloors, error) {
@@ -43,7 +59,8 @@ func (c *floorChain) QueryServiceBond(_ context.Context, operator string) (*hubv
 	if !ok {
 		return nil, chaincli.ErrNotFound
 	}
-	return &hubv1.ServiceBondState{OperatorAddress: operator, EffectiveActiveBond: bond, ActiveBond: bond + 500}, nil
+	return &hubv1.ServiceBondState{OperatorAddress: operator, ActiveBond: bond.active,
+		EffectiveActiveBond: bond.effective, EffectiveBondEpoch: bond.effectiveEpoch}, nil
 }
 
 func (c *floorChain) QueryWorkerQuota(context.Context, string) (chaincli.WorkerQuota, error) {
@@ -54,13 +71,19 @@ type floorClock struct{ t time.Time }
 
 func (c *floorClock) now() time.Time { return c.t }
 
-// The rule is the chain's: below when effective_active_bond < the floor of the Profile's resource
-// tier. A tier without a floor, and a chain without floors, restrict nobody.
+// floorHead is the chain height the order path has seen.
+type floorHead struct{ height uint64 }
+
+func (h *floorHead) head() uint64 { return h.height }
+
+// The rule is the chain's: below when the bond in force in the current epoch < the floor of the
+// Profile's resource tier. A tier without a floor, and a chain without floors, restrict nobody.
 func TestWorkerBondFloorFollowsTheChainRule(t *testing.T) {
-	chain := &floorChain{floors: chaincli.WorkerBondFloors{2: 1000, 3: 9000}, tier: 2,
-		bonds: map[string]uint64{"low": 999, "exact": 1000, "high": 5000}}
+	chain := &floorChain{floors: chaincli.WorkerBondFloors{2: 1000, 3: 9000}, tier: 2, epochLength: 100,
+		bonds: map[string]bondRow{"low": bonded(999), "exact": bonded(1000), "high": bonded(5000)}}
 	clock := &floorClock{t: time.Unix(1000, 0)}
-	f := newWorkerBondFloor(chain, chain, time.Second, clock.now)
+	head := &floorHead{height: 250}
+	f := newWorkerBondFloor(chain, chain, time.Second, clock.now, head.head)
 	ctx := context.Background()
 	model := []byte{0xaa}
 
@@ -70,9 +93,9 @@ func TestWorkerBondFloorFollowsTheChainRule(t *testing.T) {
 			t.Fatalf("%s: below %v known %v floor %d, want below %v at floor 1000", operator, below, known, floor, want)
 		}
 	}
-	// The effective bond decides, not the active bond (which is 500 higher in this fixture).
-	if below, _, bond, _ := f.BelowFloor(ctx, "low", model, 1); !below || bond != 999 {
-		t.Fatalf("the active bond was compared instead of the effective bond: bond %d", bond)
+	// A Worker that never topped up has no pending amount: its bond is compared without the epoch.
+	if chain.epochReads != 0 {
+		t.Fatalf("epoch length reads = %d, want none while no top-up is pending", chain.epochReads)
 	}
 	// Another tier has another floor; a tier without an entry has none and reads no bond.
 	chain.tier = 3
@@ -86,18 +109,108 @@ func TestWorkerBondFloorFollowsTheChainRule(t *testing.T) {
 	}
 	// A chain without floors: only the parameters are read.
 	empty := &floorChain{floors: chaincli.WorkerBondFloors{}}
-	g := newWorkerBondFloor(empty, empty, time.Second, clock.now)
+	g := newWorkerBondFloor(empty, empty, time.Second, clock.now, head.head)
 	if below, known, _, _ := g.BelowFloor(ctx, "low", model, 1); below || !known || empty.tierReads+empty.bondReads != 0 {
 		t.Fatalf("no floors: below %v known %v, %d other reads", below, known, empty.tierReads+empty.bondReads)
+	}
+}
+
+// The bond in force is the chain's: effective_active_bond, the amount frozen before a top-up, counts
+// only while the current epoch is before effective_bond_epoch; from that epoch on, and for a Worker
+// that never topped up (the chain stores zero in both fields), active_bond counts. The chain never
+// rewrites effective_active_bond once the epoch has passed.
+func TestWorkerBondFloorUsesTheBondInForceInTheCurrentEpoch(t *testing.T) {
+	chain := &floorChain{floors: chaincli.WorkerBondFloors{2: 1000}, tier: 2, epochLength: 100, bonds: map[string]bondRow{
+		// Bonded once above the floor.
+		"bonded-once": bonded(5000),
+		// Topped up from 800 to 5000, in force from epoch 3.
+		"topped-up": {active: 5000, effective: 800, effectiveEpoch: 3},
+		// Topped up from 1200 to 5000: the frozen amount is above the floor already.
+		"topped-up-above": {active: 5000, effective: 1200, effectiveEpoch: 3},
+	}}
+	clock := &floorClock{t: time.Unix(1000, 0)}
+	head := &floorHead{height: 299} // the last height of epoch 2
+	f := newWorkerBondFloor(chain, chain, time.Second, clock.now, head.head)
+	ctx := context.Background()
+	model := []byte{0xaa}
+	check := func(operator string, wantBelow bool, wantBond uint64) {
+		t.Helper()
+		below, known, bond, floor := f.BelowFloor(ctx, operator, model, 1)
+		if !known || below != wantBelow || bond != wantBond || floor != 1000 {
+			t.Fatalf("%s at height %d: below %v known %v bond %d floor %d, want below %v bond %d", operator, head.height, below, known, bond, floor, wantBelow, wantBond)
+		}
+	}
+	check("bonded-once", false, 5000)
+	// Before the top-up's epoch the frozen previous amount counts.
+	check("topped-up", true, 800)
+	check("topped-up-above", false, 1200)
+	// From the first height of that epoch the whole bond counts, without the bond being read again.
+	head.height = 300
+	reads := chain.bondReads
+	check("topped-up", false, 5000)
+	check("topped-up-above", false, 5000)
+	check("bonded-once", false, 5000)
+	if chain.bondReads != reads {
+		t.Fatalf("bond reads = %d, want none for the epoch change alone", chain.bondReads-reads)
+	}
+	head.height = 100_000
+	check("topped-up", false, 5000)
+	// The epoch length is a governed parameter: read once, and again after 30 s.
+	if chain.epochReads != 1 {
+		t.Fatalf("epoch length reads = %d, want 1", chain.epochReads)
+	}
+	chain.epochLength = 50_000 // height 100000 is now epoch 2
+	clock.t = clock.t.Add(31 * time.Second)
+	check("topped-up", true, 800)
+}
+
+// A pending top-up cannot be judged without the current epoch: with no height seen yet, or an
+// epoch length that cannot be read, the answer is "not known" and the order is offered. An older
+// epoch length is kept over none.
+func TestWorkerBondFloorWithoutTheEpochFailsOpen(t *testing.T) {
+	rows := func() map[string]bondRow {
+		return map[string]bondRow{"topped-up": {active: 5000, effective: 800, effectiveEpoch: 3}, "bonded-once": bonded(800)}
+	}
+	clock := &floorClock{t: time.Unix(1000, 0)}
+	ctx := context.Background()
+	model := []byte{0xaa}
+
+	noHead := &floorChain{floors: chaincli.WorkerBondFloors{2: 1000}, tier: 2, epochLength: 100, bonds: rows()}
+	head := &floorHead{}
+	f := newWorkerBondFloor(noHead, noHead, time.Second, clock.now, head.head)
+	if below, known, _, floor := f.BelowFloor(ctx, "topped-up", model, 1); below || known || floor != 1000 {
+		t.Fatalf("no height seen: below %v known %v floor %d, want not known", below, known, floor)
+	}
+	// A row without a pending amount needs no epoch.
+	if below, known, bond, _ := f.BelowFloor(ctx, "bonded-once", model, 1); !below || !known || bond != 800 {
+		t.Fatalf("no height seen, bonded once: below %v known %v bond %d", below, known, bond)
+	}
+
+	noLength := &floorChain{floors: chaincli.WorkerBondFloors{2: 1000}, tier: 2, epochErr: errors.New("down"), bonds: rows()}
+	head = &floorHead{height: 250}
+	g := newWorkerBondFloor(noLength, noLength, time.Second, clock.now, head.head)
+	if below, known, _, _ := g.BelowFloor(ctx, "topped-up", model, 1); below || known {
+		t.Fatalf("unreadable epoch length: below %v known %v, want not known", below, known)
+	}
+	noLength.epochErr, noLength.epochLength = nil, 100
+	if below, known, bond, _ := g.BelowFloor(ctx, "topped-up", model, 1); !below || !known || bond != 800 {
+		t.Fatalf("epoch 2: below %v known %v bond %d", below, known, bond)
+	}
+	noLength.epochErr = errors.New("down")
+	clock.t = clock.t.Add(31 * time.Second)
+	head.height = 300
+	if below, known, bond, _ := g.BelowFloor(ctx, "topped-up", model, 1); below || !known || bond != 5000 {
+		t.Fatalf("a failed read dropped the last known epoch length: below %v known %v bond %d", below, known, bond)
 	}
 }
 
 // Reads are cached (parameters 30 s, a Profile's tier for good, a bond for the refresh interval);
 // a bond that changes is seen after the interval; what cannot be read answers "not known".
 func TestWorkerBondFloorCachesAndFailsOpen(t *testing.T) {
-	chain := &floorChain{floors: chaincli.WorkerBondFloors{2: 1000}, tier: 2, bonds: map[string]uint64{"w": 1500}}
+	chain := &floorChain{floors: chaincli.WorkerBondFloors{2: 1000}, tier: 2, bonds: map[string]bondRow{"w": bonded(1500)}}
 	clock := &floorClock{t: time.Unix(1000, 0)}
-	f := newWorkerBondFloor(chain, chain, 2*time.Second, clock.now)
+	head := &floorHead{height: 250}
+	f := newWorkerBondFloor(chain, chain, 2*time.Second, clock.now, head.head)
 	ctx := context.Background()
 	model := []byte{0xaa}
 	for i := 0; i < 5; i++ {
@@ -109,7 +222,7 @@ func TestWorkerBondFloorCachesAndFailsOpen(t *testing.T) {
 		t.Fatalf("reads = params %d, profile %d, bond %d; want one each", chain.floorReads, chain.tierReads, chain.bondReads)
 	}
 	// A slash takes the Worker below the floor: seen once the bond is read again.
-	chain.bonds["w"] = 800
+	chain.bonds["w"] = bonded(800)
 	clock.t = clock.t.Add(3 * time.Second)
 	if below, known, bond, _ := f.BelowFloor(ctx, "w", model, 1); !below || !known || bond != 800 {
 		t.Fatalf("after the slash: below %v known %v bond %d", below, known, bond)
@@ -132,7 +245,7 @@ func TestWorkerBondFloorCachesAndFailsOpen(t *testing.T) {
 		"profile": {floors: chaincli.WorkerBondFloors{2: 1000}, tierErr: errors.New("down")},
 		"bond":    {floors: chaincli.WorkerBondFloors{2: 1000}, tier: 2, bondErr: errors.New("down")},
 	} {
-		h := newWorkerBondFloor(broken, broken, time.Second, clock.now)
+		h := newWorkerBondFloor(broken, broken, time.Second, clock.now, head.head)
 		if below, known, _, _ := h.BelowFloor(ctx, "w", model, 1); below || known {
 			t.Fatalf("unreadable %s: below %v known %v, want not known", name, below, known)
 		}
@@ -141,7 +254,7 @@ func TestWorkerBondFloorCachesAndFailsOpen(t *testing.T) {
 
 // The floor reader is built with the quota check and switched off with it.
 func TestWorkerBondFloorWiring(t *testing.T) {
-	chain := &floorChain{floors: chaincli.WorkerBondFloors{2: 1000}, tier: 2, bonds: map[string]uint64{"w": 1}}
+	chain := &floorChain{floors: chaincli.WorkerBondFloors{2: 1000}, tier: 2, bonds: map[string]bondRow{"w": bonded(1)}}
 	_, _, floor := workerQuota(orderDispatchDeps{Config: config.DispatchConfig{WorkerQuotaRefreshMs: 1}, HubChain: chain}, &orderDispatch{})
 	if floor == nil {
 		t.Fatal("the quota check is on but no bond floor reader was built")
