@@ -607,6 +607,7 @@ func (c *client) QueryProfile(ctx context.Context, modelID string, profileVersio
 		ChallengeOpenWindowBlocks: profile.GetChallengeOpenWindowBlocks(),
 		EvidenceSchemaHash:        hex.EncodeToString(profile.GetVerificationProfile().GetEvidenceSchemaHash()),
 		VerifyRatioBps:            profile.GetPricingProfile().GetVerifyRatioBps(),
+		ResourceTier:              profile.GetResourceTier(),
 	}, nil
 }
 
