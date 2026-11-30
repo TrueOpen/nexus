@@ -96,16 +96,17 @@ type Coordinator struct {
 	inferReceipts   InferReceiptQuerier
 	verifierWindows VerifierWindowQuerier
 	// panels reads the Verifier panel state of anchor audits (panel.go); nil, or a chain that
-	// does not serve the query, leaves anchor-only tasks exactly as before.
-	panels            AnchorPanelQuerier
-	panelsUnsupported atomic.Bool
-	taskEvents        chaincli.TaskEventTracker
-	txQuery           TxQuerier
-	verifyState       VerifyStateQuerier
-	txConfirmPolicy   TxConfirmPolicy
-	height            HeightQuerier
-	selection         BuilderSelectionQuerier
-	epochLength       atomic.Uint64
+	// does not serve the query, leaves anchor-only tasks exactly as before. A chain that
+	// answered so is not asked again before panelsUnsupportedUntil (unix nanoseconds).
+	panels                 AnchorPanelQuerier
+	panelsUnsupportedUntil atomic.Int64
+	taskEvents             chaincli.TaskEventTracker
+	txQuery                TxQuerier
+	verifyState            VerifyStateQuerier
+	txConfirmPolicy        TxConfirmPolicy
+	height                 HeightQuerier
+	selection              BuilderSelectionQuerier
+	epochLength            atomic.Uint64
 	// epochTriedAt is when the epoch length was last read (UnixNano), for the retry pause.
 	epochTriedAt atomic.Int64
 	// epochUnsupported records that the epoch length cannot be read at all (the selection

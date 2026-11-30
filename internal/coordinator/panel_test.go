@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/TrueOpen/wire/dispatch"
 
@@ -26,6 +27,12 @@ func (p *fakePanels) QueryAnchorPanel(context.Context, string) (chaincli.AnchorP
 	defer p.mu.Unlock()
 	p.reads++
 	return p.panel, p.err
+}
+
+func (p *fakePanels) readCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reads
 }
 
 func (p *fakePanels) set(panel chaincli.AnchorPanel, err error) {
@@ -277,14 +284,41 @@ func TestAnchorOnlyTaskWithoutPanelModeIsUntouched(t *testing.T) {
 			t.Fatalf("%s: OPEN_VERIFY %d, proposals %d; want none", name, p.openVer.count(), len(p.proposed()))
 		}
 	}
-	// A chain that does not serve the query is asked once, not at every reconciliation.
-	p := newPanelFixture(t, "panel-off-once")
+}
+
+// A chain that does not serve the query is not asked at every reconciliation, and is asked again
+// after panelUnsupportedRetryEvery: a chain upgraded under a running Builder gets its panel rounds
+// served without a restart.
+func TestUnsupportedPanelQueryIsAskedAgainAfterAnInterval(t *testing.T) {
+	p := newPanelFixture(t, "panel-off-retry")
+	now := time.Unix(1_800_000_000, 0)
+	p.c.now = func() time.Time { return now }
 	p.panels.set(chaincli.AnchorPanel{}, chaincli.ErrAnchorPanelUnsupported)
 	for h := int64(180); h < 185; h++ {
 		p.reconcile(h)
 	}
-	if p.panels.reads != 1 {
-		t.Fatalf("an unsupported query was repeated: %d reads", p.panels.reads)
+	if n := p.panels.readCount(); n != 1 {
+		t.Fatalf("an unsupported query was repeated at once: %d reads", n)
+	}
+	now = now.Add(panelUnsupportedRetryEvery - time.Second)
+	p.reconcile(185)
+	if n := p.panels.readCount(); n != 1 {
+		t.Fatalf("an unsupported query was repeated before the interval: %d reads", n)
+	}
+	// Still unsupported after the interval: one more read, then quiet for another interval.
+	now = now.Add(time.Second)
+	p.reconcile(186)
+	p.reconcile(187)
+	if n := p.panels.readCount(); n != 2 {
+		t.Fatalf("reads after the interval on a chain still without the query = %d, want 2", n)
+	}
+	// The chain is upgraded: the next read after the interval finds the open round.
+	p.panels.set(collecting(2, panelKindInitial), nil)
+	p.windows.byRnd[2] = panelWindow(170)
+	now = now.Add(panelUnsupportedRetryEvery)
+	p.reconcile(188)
+	if n := p.openVer.count(); n != 1 {
+		t.Fatalf("OPEN_VERIFY after the chain began serving the query = %d, want the panel round's", n)
 	}
 }
 

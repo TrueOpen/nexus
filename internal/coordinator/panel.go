@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
@@ -47,6 +48,12 @@ import (
 // which hides the verdict behind the member's 32-byte salt; the verdict arrives only in the
 // member's result, which the member sends in the reveal phase. The result is relayed as received:
 // proof_verdict is not read, checked or changed here.
+
+// panelUnsupportedRetryEvery is how long a chain that answered that it does not serve the anchor
+// audit query is left alone before it is asked again. The answer is a property of the chain's
+// software, which an upgrade changes under a running Builder; one read per interval finds that
+// out without a read per task at every reconciliation.
+const panelUnsupportedRetryEvery = 5 * time.Minute
 
 // AnchorPanelQuerier is the chain read a Coordinator needs for panel rounds.
 type AnchorPanelQuerier interface {
@@ -333,7 +340,7 @@ func (c *Coordinator) fillPanelRound(fsm *taskFSM) {
 		c.dropPanelRound(fsm)
 		return
 	}
-	if c.panels == nil || c.panelsUnsupported.Load() {
+	if c.panels == nil || c.now().UnixNano() < c.panelsUnsupportedUntil.Load() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), reconcileQueryTimeout)
@@ -341,7 +348,7 @@ func (c *Coordinator) fillPanelRound(fsm *taskFSM) {
 	cancel()
 	switch {
 	case errors.Is(err, chaincli.ErrAnchorPanelUnsupported):
-		c.panelsUnsupported.Store(true)
+		c.panelsUnsupportedUntil.Store(c.now().Add(panelUnsupportedRetryEvery).UnixNano())
 		return
 	case errors.Is(err, chaincli.ErrNotFound):
 		return // not sampled: no audit row, no panel
