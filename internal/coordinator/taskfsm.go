@@ -10,6 +10,7 @@ import (
 	"math"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -169,8 +170,11 @@ type taskFSM struct {
 	// panel is the open Verifier panel round of the task's anchor audit this Builder collects
 	// hand-raises for (panel.go); nil when there is none. panelRetired is the highest round that
 	// left the hand-raise stage here, so an older read of the chain cannot reopen it.
-	panel                  *panelRoundState
-	panelRetired           uint32
+	panel        *panelRoundState
+	panelRetired uint32
+	// panelRounds are the panel rounds of the task's audit at the last chain read, by verify
+	// round: the members whose commit and result this Builder relays. Not persisted.
+	panelRounds            map[uint32]chaincli.AnchorPanelRound
 	verifierProposalClosed bool
 	// verifierRandomnessTried records that the attempt due once the window randomness height has
 	// passed was made, so each new block does not repeat it.
@@ -1277,7 +1281,7 @@ func (f *taskFSM) onSampleReady(ev chaincli.SampleReady) {
 // types sentinels.
 func (f *taskFSM) relayVerifyResult(vr *taskv1.ResultReceiptV3) (types.VerifyRelayAck, error) {
 	f.mu.Lock()
-	if err := f.verifyRelayPreconditionsLocked(vr.GetTaskId(), vr.GetVerifierOperatorAddress()); err != nil {
+	if err := f.verifyRelayPreconditionsLocked(vr.GetTaskId(), vr.GetVerifyRound(), vr.GetVerifierOperatorAddress()); err != nil {
 		f.mu.Unlock()
 		return types.VerifyRelayAck{}, err
 	}
@@ -1301,7 +1305,8 @@ func (f *taskFSM) relayVerifyResult(vr *taskv1.ResultReceiptV3) (types.VerifyRel
 func (f *taskFSM) relayVerifyCommit(commit *taskv1.VerifyCommitV1) (types.VerifyRelayAck, error) {
 	f.mu.Lock()
 	verifier := commit.GetVerifierOperatorAddress()
-	if err := f.verifyRelayPreconditionsLocked(commit.GetTaskId(), verifier); err != nil {
+	key := verifyRelayKey(commit.GetVerifyRound(), verifier)
+	if err := f.verifyRelayPreconditionsLocked(commit.GetTaskId(), commit.GetVerifyRound(), verifier); err != nil {
 		f.mu.Unlock()
 		return types.VerifyRelayAck{}, err
 	}
@@ -1309,7 +1314,7 @@ func (f *taskFSM) relayVerifyCommit(commit *taskv1.VerifyCommitV1) (types.Verify
 		f.mu.Unlock()
 		return types.VerifyRelayAck{}, fmt.Errorf("%w: verify commit fails the frozen field checks", types.ErrInvalidArgument)
 	}
-	if existing, ok := f.verifyCommits[verifier]; ok {
+	if existing, ok := f.verifyCommits[key]; ok {
 		f.mu.Unlock()
 		if proto.Equal(existing, commit) {
 			return types.VerifyRelayAck{Idempotent: true}, nil
@@ -1319,7 +1324,7 @@ func (f *taskFSM) relayVerifyCommit(commit *taskv1.VerifyCommitV1) (types.Verify
 		// waste a fee.
 		return types.VerifyRelayAck{}, fmt.Errorf("%w: a different verify commit from this verifier was already relayed", types.ErrInvalidArgument)
 	}
-	if flight, ok := f.commitFlights[verifier]; ok {
+	if flight, ok := f.commitFlights[key]; ok {
 		f.mu.Unlock()
 		return flight.join(commit, "verify commit")
 	}
@@ -1328,7 +1333,7 @@ func (f *taskFSM) relayVerifyCommit(commit *taskv1.VerifyCommitV1) (types.Verify
 		return types.VerifyRelayAck{}, fmt.Errorf("verify commit relay: submitter is not configured")
 	}
 	res, err := f.submit.SubmitVerifyCommit(context.Background(), chaincli.VerifyCommitTx{Commit: commit, Submitter: f.self})
-	flight := startRelayFlightLocked(&f.commitFlights, verifier, commit)
+	flight := startRelayFlightLocked(&f.commitFlights, key, commit)
 	f.mu.Unlock()
 
 	ack, onChain, relayErr := f.relayOutcome(f.commitRelayItem(commit), res, err)
@@ -1336,32 +1341,47 @@ func (f *taskFSM) relayVerifyCommit(commit *taskv1.VerifyCommitV1) (types.Verify
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if onChain && !f.terminal {
-		f.verifyCommits[verifier] = commit
+		f.verifyCommits[key] = commit
 		if err := f.save(); err != nil {
 			f.log.Warn("verify commit relayed but local snapshot save failed",
 				"task_id", f.taskID, "verifier", verifier, "err", err)
 		}
-		f.log.Info("verify commit relayed", "task_id", f.taskID, "verifier", verifier,
+		f.log.Info("verify commit relayed", "task_id", f.taskID, "verifier", verifier, "verify_round", commit.GetVerifyRound(),
 			"tx_hash", hex.EncodeToString(ack.TxHash), "idempotent", ack.Idempotent)
 	}
-	flight.finishLocked(f.commitFlights, verifier, ack, relayErr)
+	flight.finishLocked(f.commitFlights, key, ack, relayErr)
 	return ack, relayErr
 }
 
 // verifyRelayPreconditionsLocked are the relay preconditions: the task is in the
 // verification phase, task_id is this task, and the Verifier is in the on-chain selected
-// set. Caller must hold the lock.
-func (f *taskFSM) verifyRelayPreconditionsLocked(taskID []byte, verifier string) error {
+// set of the round: the task's Verifiers for round 1, the drawn members of a Verifier panel
+// round of the task's anchor audit for a later round. Caller must hold the lock.
+func (f *taskFSM) verifyRelayPreconditionsLocked(taskID []byte, round uint32, verifier string) error {
 	if f.state != types.Verifying {
 		return fmt.Errorf("%w: task is not in the verify stage (state %s)", types.ErrFailedPrecondition, f.state)
 	}
 	if !bytes.Equal(taskID, f.taskIDBytes()) {
 		return fmt.Errorf("%w: task_id does not match this task", types.ErrInvalidArgument)
 	}
-	if verifier == "" || !containsString(f.verifiers, verifier) {
+	switch {
+	case round == 0:
+		return fmt.Errorf("%w: verify_round is required", types.ErrInvalidArgument)
+	case uint64(round) != nodecontract.SupportedVerifyRoundV1:
+		return f.panelRelayScopeLocked(round, verifier)
+	case verifier == "" || !containsString(f.verifiers, verifier):
 		return fmt.Errorf("%w: verifier is not selected for this task", types.ErrUnauthorized)
 	}
 	return nil
+}
+
+// verifyRelayKey keys the relay state of one Verifier in one verify round: the Verifier's address
+// for round 1 (the key persisted snapshots use), the address and the round for a panel round.
+func verifyRelayKey(round uint32, verifier string) string {
+	if uint64(round) == nodecontract.SupportedVerifyRoundV1 {
+		return verifier
+	}
+	return verifier + "#" + strconv.FormatUint(uint64(round), 10)
 }
 
 // relayVerifyResultLocked relays a receipt that passed validVerifyResult on-chain via
@@ -1378,17 +1398,17 @@ func (f *taskFSM) verifyRelayPreconditionsLocked(taskID []byte, verifier string)
 // from the chain's record (relayOutcome), which also settles a redelivery after a crash
 // between broadcast and Ack.
 func (f *taskFSM) relayVerifyResultLocked(vr *taskv1.ResultReceiptV3) (types.VerifyRelayAck, error) {
-	verifier := vr.GetVerifierOperatorAddress()
-	if existing, ok := f.verifyResults[verifier]; ok && proto.Equal(existing, vr) {
+	key := verifyRelayKey(vr.GetVerifyRound(), vr.GetVerifierOperatorAddress())
+	if existing, ok := f.verifyResults[key]; ok && proto.Equal(existing, vr) {
 		f.mu.Unlock()
 		// Redelivery of the same receipt: the previous round already put it on-chain and stored it locally (e.g. the Ack was lost in flight); pass idempotently.
 		return types.VerifyRelayAck{Idempotent: true}, nil
 	}
-	if flight, ok := f.resultFlights[verifier]; ok {
+	if flight, ok := f.resultFlights[key]; ok {
 		f.mu.Unlock()
 		return flight.join(vr, "verify result")
 	}
-	if pending, ok := f.pendingResults[verifier]; ok {
+	if pending, ok := f.pendingResults[key]; ok {
 		f.mu.Unlock()
 		// Followed by reconciliation until the chain holds it. Ask the caller to come back.
 		if !proto.Equal(pending.receipt, vr) {
@@ -1403,7 +1423,7 @@ func (f *taskFSM) relayVerifyResultLocked(vr *taskv1.ResultReceiptV3) (types.Ver
 	res, err := f.submit.SubmitVerifyResult(context.Background(), chaincli.VerifyResultTx{
 		Receipt: vr, Submitter: f.self,
 	})
-	flight := startRelayFlightLocked(&f.resultFlights, verifier, vr)
+	flight := startRelayFlightLocked(&f.resultFlights, key, vr)
 	f.mu.Unlock()
 
 	ack, onChain, relayErr := f.relayOutcome(f.resultRelayItem(vr), res, err)
@@ -1415,7 +1435,7 @@ func (f *taskFSM) relayVerifyResultLocked(vr *taskv1.ResultReceiptV3) (types.Ver
 	} else if relayErr != nil && !errors.Is(relayErr, types.ErrInvalidArgument) {
 		f.followFailedRelayLocked(vr, res, err, relayErr)
 	}
-	flight.finishLocked(f.resultFlights, verifier, ack, relayErr)
+	flight.finishLocked(f.resultFlights, key, ack, relayErr)
 	return ack, relayErr
 }
 
@@ -1423,7 +1443,7 @@ func (f *taskFSM) relayVerifyResultLocked(vr *taskv1.ResultReceiptV3) (types.Ver
 // the lock.
 func (f *taskFSM) recordVerifyResultLocked(vr *taskv1.ResultReceiptV3, idempotent bool) {
 	verifier := vr.GetVerifierOperatorAddress()
-	f.verifyResults[verifier] = vr
+	f.verifyResults[verifyRelayKey(vr.GetVerifyRound(), verifier)] = vr
 	if err := f.save(); err != nil {
 		// The receipt is on-chain (the authoritative fact already holds); the local snapshot is
 		// only a cache and can be completed from in-memory state on the next save.
@@ -1431,13 +1451,13 @@ func (f *taskFSM) recordVerifyResultLocked(vr *taskv1.ResultReceiptV3, idempoten
 			"task_id", f.taskID, "verifier", verifier, "err", err)
 	}
 	f.log.Debug("verify result relayed and stored", "task_id", f.taskID,
-		"verifier", verifier, "count", len(f.verifyResults), "idempotent", idempotent)
+		"verifier", verifier, "verify_round", vr.GetVerifyRound(), "count", len(f.verifyResults), "idempotent", idempotent)
 	f.trySettle()
 }
 
 // validVerifyCommit checks each field of the frozen VerifyCommitV1 field table.
-// Membership is decided by verifyRelayPreconditionsLocked; this
-// only checks that the fields are complete.
+// The verify round and membership are decided by verifyRelayPreconditionsLocked; this
+// only checks that the fields are complete. A commit of a panel round has the same fields.
 func (f *taskFSM) validVerifyCommit(commit *taskv1.VerifyCommitV1) bool {
 	verifier := commit.GetVerifierOperatorAddress()
 	switch {
@@ -1446,9 +1466,6 @@ func (f *taskFSM) validVerifyCommit(commit *taskv1.VerifyCommitV1) bool {
 			"verifier", verifier, "schema_version", commit.GetSchemaVersion())
 	case commit.GetChainId() != f.chainID:
 		f.log.Warn("drop verify commit bound to a different chain", "task_id", f.taskID, "verifier", verifier)
-	case uint64(commit.GetVerifyRound()) != nodecontract.SupportedVerifyRoundV1:
-		f.log.Warn("drop verify commit for an unsupported verify round", "task_id", f.taskID,
-			"verifier", verifier, "verify_round", commit.GetVerifyRound())
 	case len(commit.GetCommitHash()) != 32:
 		f.log.Warn("drop verify commit without a 32-byte commit_hash", "task_id", f.taskID, "verifier", verifier)
 	case commit.GetServiceAuthorizationNonce() == 0 || commit.GetExpiryHeight() == 0 ||
@@ -1505,28 +1522,35 @@ func (f *taskFSM) validVerifierHandraiseRound(hr *taskv1.VerifierHandraiseV1, ro
 	return false
 }
 
+// validVerifyResult checks the fields of a ResultReceiptV3. The verify round and membership are
+// decided by verifyRelayPreconditionsLocked.
+//
+// A result of round 1 carries the logprob metric material and no proof_verdict. A result of a
+// Verifier panel round carries proof_verdict in its place, and the chain wants the metric fields
+// empty; only the presence of proof_verdict is looked at here, never its content.
 func (f *taskFSM) validVerifyResult(vr *taskv1.ResultReceiptV3) bool {
 	verifier := vr.GetVerifierOperatorAddress()
+	panelRound := uint64(vr.GetVerifyRound()) != nodecontract.SupportedVerifyRoundV1
 	switch {
 	case verifier == "":
 		f.log.Warn("drop verify result with empty verifier", "task_id", f.taskID)
-	case !containsString(f.verifiers, verifier):
-		f.log.Warn("drop verify result from non-selected verifier", "task_id", f.taskID, "verifier", verifier)
 	case vr.GetSchemaVersion() != nodecontract.ResultReceiptSchemaVersionV3:
 		f.log.Warn("drop verify result with wrong schema_version", "task_id", f.taskID,
 			"verifier", verifier, "schema_version", vr.GetSchemaVersion())
 	case vr.GetChainId() != f.chainID:
 		f.log.Warn("drop verify result bound to a different chain", "task_id", f.taskID, "verifier", verifier)
-	case uint64(vr.GetVerifyRound()) != nodecontract.SupportedVerifyRoundV1:
-		f.log.Warn("drop verify result for an unsupported verify round", "task_id", f.taskID,
+	case panelRound && vr.GetProofVerdict() == nil:
+		f.log.Warn("drop verify result of a Verifier panel round without proof_verdict", "task_id", f.taskID,
 			"verifier", verifier, "verify_round", vr.GetVerifyRound())
+	case !panelRound && vr.GetProofVerdict() != nil:
+		f.log.Warn("drop verify result of round 1 that carries proof_verdict", "task_id", f.taskID, "verifier", verifier)
 	// metric_root / metric_summary / verifier_evidence_bundle_hash are the grouping inputs
 	// for re-execution consistency; generation_params_digest binds the re-execution
 	// parameters. Missing any of them makes the consistency check impossible, so drop at the
 	// entrance and leave a diagnosable log. From ResultReceiptV2 on, result_reveal_hash is
-	// replaced by verifier_evidence_bundle_hash.
+	// replaced by verifier_evidence_bundle_hash. A panel round has no metric summary.
 	case len(vr.GetMetricRoot()) != 32 || len(vr.GetVerifierEvidenceBundleHash()) != 32 ||
-		len(vr.GetGenerationParamsDigest()) == 0 || vr.GetMetricSummary() == nil:
+		len(vr.GetGenerationParamsDigest()) == 0 || (!panelRound && vr.GetMetricSummary() == nil):
 		f.log.Warn("drop verify result without frozen metric material", "task_id", f.taskID, "verifier", verifier)
 	case vr.GetServiceAuthorizationNonce() == 0 || vr.GetExpiryHeight() == 0 ||
 		len(vr.GetServiceSignature()) != 64:

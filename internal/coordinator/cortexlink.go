@@ -187,16 +187,21 @@ func (c *Coordinator) HandleVerifyResultSubmitted(_ context.Context, cortexOpera
 	if cortexOperator == "" || m.GetOperatorAddress() != cortexOperator {
 		return fmt.Errorf("%w: verify result notice operator is not the stream's Cortex", types.ErrUnauthorized)
 	}
-	if uint64(m.GetVerifyRound()) != nodecontract.SupportedVerifyRoundV1 {
+	if m.GetVerifyRound() == 0 {
 		return fmt.Errorf("%w: unsupported verify round %d", types.ErrInvalidArgument, m.GetVerifyRound())
 	}
 	fsm, err := c.fsmForTaskID(m.GetTaskId())
 	if err != nil {
 		return err
 	}
+	panelRound := uint64(m.GetVerifyRound()) != nodecontract.SupportedVerifyRoundV1
 	fsm.mu.Lock()
 	taskHash := fsm.taskHashBytes()
 	selected := containsString(fsm.verifiers, cortexOperator)
+	if panelRound {
+		// A Verifier panel round of the task's anchor audit: its drawn members are the selected set.
+		selected = fsm.panelRounds[m.GetVerifyRound()].Member(cortexOperator)
+	}
 	state := fsm.state
 	fsm.mu.Unlock()
 	switch {
@@ -204,6 +209,8 @@ func (c *Coordinator) HandleVerifyResultSubmitted(_ context.Context, cortexOpera
 		return fmt.Errorf("%w: task_hash does not match this task", types.ErrInvalidArgument)
 	case state != types.Assigned && state != types.Verifying:
 		return fmt.Errorf("%w: task is not in the verify stage (state %s)", types.ErrFailedPrecondition, state)
+	case panelRound && !selected:
+		return fmt.Errorf("%w: unsupported verify round %d", types.ErrInvalidArgument, m.GetVerifyRound())
 	case state == types.Verifying && !selected:
 		// Only once Verifying does this Builder know the selected set; before that the notice
 		// may be the first sign that the assignment exists.

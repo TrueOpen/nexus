@@ -969,7 +969,8 @@ func (c *Coordinator) OnInferReceipt(_ context.Context, receipt types.InferRecei
 	return nil
 }
 
-// OnVerifyCommit relays a verify commit signed by a selected Verifier.
+// OnVerifyCommit relays a verify commit signed by a selected Verifier: a Verifier of round 1, or a
+// drawn member of a Verifier panel round of the task's anchor audit.
 // The initial relay implementation trusts the Builder: after validation it is submitted on-chain as MsgBatchSubmitVerifyCommit;
 // it returns once the chain holds the commit, or with the reason it does not (see taskFSM.relayVerifyCommit).
 func (c *Coordinator) OnVerifyCommit(_ context.Context, sessionID, taskID string, commit *taskv1.VerifyCommitV1) (types.VerifyRelayAck, error) {
@@ -980,10 +981,11 @@ func (c *Coordinator) OnVerifyCommit(_ context.Context, sessionID, taskID string
 	if !ok {
 		return types.VerifyRelayAck{}, ErrTaskNotFound
 	}
+	c.refreshPanelForRelay(fsm, commit.GetVerifyRound(), commit.GetVerifierOperatorAddress())
 	return fsm.relayVerifyCommit(commit)
 }
 
-// OnVerifyResult relays a result receipt signed by a selected Verifier.
+// OnVerifyResult relays a result receipt signed by a selected Verifier (see OnVerifyCommit).
 func (c *Coordinator) OnVerifyResult(_ context.Context, sessionID, taskID string, receipt *taskv1.ResultReceiptV3) (types.VerifyRelayAck, error) {
 	if receipt == nil {
 		return types.VerifyRelayAck{}, fmt.Errorf("%w: receipt is required", types.ErrInvalidArgument)
@@ -992,6 +994,7 @@ func (c *Coordinator) OnVerifyResult(_ context.Context, sessionID, taskID string
 	if !ok {
 		return types.VerifyRelayAck{}, ErrTaskNotFound
 	}
+	c.refreshPanelForRelay(fsm, receipt.GetVerifyRound(), receipt.GetVerifierOperatorAddress())
 	return fsm.relayVerifyResult(receipt)
 }
 

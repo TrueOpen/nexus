@@ -22,10 +22,12 @@ type AnchorPanel struct {
 	// AuditMode is anchor_audit_mode as frozen into the task; only AnchorAuditModePanel has rounds.
 	AuditMode uint32
 	// Round is the latest panel round opened for the task; zero when none is. It is the verify-round
-	// number a hand-raise of that round carries: 2 for the first panel of a task whose round 1
-	// selected nobody, and one more for every later round (retry, re-audit, late attempt).
+	// number a hand-raise, commit or result of that round carries: 2 for the panel round of a task
+	// whose round 1 selected nobody, then the next number for the one round after a late
+	// submission and for the one challenge round, in the order the chain opens them.
 	Round uint32
-	// Kind is AnchorPanelRoundKindV1 of that round (initial, retry, re-audit).
+	// Kind is AnchorPanelRoundKindV1 of that round: initial (the panel round and the late round,
+	// which differ by attempt) or re-audit (the challenge round). The chain never opens a retry.
 	Kind uint32
 	// OpenHeight is the height the round's Verifier window was opened at.
 	OpenHeight uint64
@@ -35,6 +37,37 @@ type AnchorPanel struct {
 	// PriorMembers are the operators drawn in earlier rounds of the task. The chain does not draw
 	// them again, so a Builder does not propose them.
 	PriorMembers []string
+	// Rounds are all panel rounds of the task, as the audit row lists them.
+	Rounds []AnchorPanelRound
+}
+
+// AnchorPanelRound is one panel round of a task's audit: what a Builder needs to relay the commit
+// and the result of its members.
+type AnchorPanelRound struct {
+	Round   uint32
+	Kind    uint32
+	Attempt uint32
+	// AssignmentHeight is the height of the draw; zero while the members are not drawn.
+	AssignmentHeight uint64
+	// VoteDeadlineHeight is the round's last height: no commit or result is accepted after it.
+	VoteDeadlineHeight uint64
+	// ClosedHeight is non-zero once the round is closed.
+	ClosedHeight uint64
+	// Members are the drawn Verifiers, in the chain's order; empty before the draw.
+	Members []string
+}
+
+// Drawn reports whether the round's members are known.
+func (r AnchorPanelRound) Drawn() bool { return r.AssignmentHeight != 0 && len(r.Members) > 0 }
+
+// Member reports whether operator is a drawn member of the round.
+func (r AnchorPanelRound) Member(operator string) bool {
+	for _, member := range r.Members {
+		if member == operator && operator != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // AnchorPanelQuerier reads a task's panel state.
@@ -76,6 +109,11 @@ func anchorPanelOf(audit *taskv1.AnchorAuditState) AnchorPanel {
 	}
 	seen := map[string]bool{}
 	for _, round := range audit.GetPanelRounds() {
+		panel.Rounds = append(panel.Rounds, AnchorPanelRound{
+			Round: round.GetPanelRound(), Kind: uint32(round.GetKind()), Attempt: round.GetAttempt(),
+			AssignmentHeight: round.GetAssignmentHeight(), VoteDeadlineHeight: round.GetVoteDeadlineHeight(),
+			ClosedHeight: round.GetClosedHeight(), Members: append([]string(nil), round.GetMembers()...),
+		})
 		if round.GetPanelRound() == panel.Round {
 			panel.Kind = uint32(round.GetKind())
 			panel.OpenHeight = round.GetOpenHeight()

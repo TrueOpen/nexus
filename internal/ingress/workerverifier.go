@@ -203,6 +203,7 @@ func mapVerifyRelayErr(err error) error {
 	case errors.Is(err, types.ErrFailedPrecondition):
 		return connect.NewError(connect.CodeFailedPrecondition, err)
 	default:
+		// Includes types.ErrUnavailable: a panel round this Builder has not read as drawn yet.
 		return connect.NewError(connect.CodeUnavailable, err)
 	}
 }
@@ -370,7 +371,17 @@ func resultReceiptFromPB(m *nexusv1.SubmitVerifyResultRequest, chainID string) (
 		pb.GetChainId(), chainID, pb.GetVerifyRound()); err != nil {
 		return nil, err
 	}
-	if pb.GetMetricSummary() == nil {
+	// A result of round 1 is a logprob result: metric_summary is required and proof_verdict is
+	// absent. A result of a later round is the result of a Verifier panel round of an anchor audit:
+	// it carries proof_verdict in place of the metric summary. Only its presence is checked; the
+	// verdict is not read, and the receipt is relayed as received.
+	switch panelRound := uint64(pb.GetVerifyRound()) != nodecontract.SupportedVerifyRoundV1; {
+	case panelRound && pb.GetProofVerdict() == nil:
+		return nil, fmt.Errorf("%w: proof_verdict is required on a Verifier panel round", types.ErrInvalidArgument)
+	case !panelRound && pb.GetProofVerdict() != nil:
+		return nil, fmt.Errorf("%w: proof_verdict is not allowed on verify round %d",
+			types.ErrInvalidArgument, nodecontract.SupportedVerifyRoundV1)
+	case !panelRound && pb.GetMetricSummary() == nil:
 		return nil, fmt.Errorf("%w: metric_summary is required", types.ErrInvalidArgument)
 	}
 	for _, field := range []struct {
@@ -404,16 +415,19 @@ func resultReceiptFromPB(m *nexusv1.SubmitVerifyResultRequest, chainID string) (
 }
 
 // checkVerifyScope is the admission check shared by commit / result: schema_version is the message's
-// frozen value, chain_id is this chain, verify_round is a value supported this round. The request no longer has a second
-// task_id copy to compare; the whole scope comes from the message body.
+// frozen value, chain_id is this chain, verify_round is set. Round 1 is the task's verification
+// round; a later round is a Verifier panel round of the task's anchor audit, and whether the task
+// has that round and the sender is one of its drawn members is decided by the task's state
+// (coordinator), not here. The request no longer has a second task_id copy to compare; the whole
+// scope comes from the message body.
 func checkVerifyScope(schemaVersion, wantSchemaVersion uint32, bodyChainID, chainID string, verifyRound uint32) error {
 	switch {
 	case schemaVersion != wantSchemaVersion:
 		return fmt.Errorf("%w: schema_version must be %d", types.ErrInvalidArgument, wantSchemaVersion)
 	case bodyChainID != chainID:
 		return fmt.Errorf("%w: chain_id mismatch", types.ErrInvalidArgument)
-	case uint64(verifyRound) != nodecontract.SupportedVerifyRoundV1:
-		return fmt.Errorf("%w: verify_round must be %d", types.ErrInvalidArgument, nodecontract.SupportedVerifyRoundV1)
+	case verifyRound == 0:
+		return fmt.Errorf("%w: verify_round is required", types.ErrInvalidArgument)
 	}
 	return nil
 }

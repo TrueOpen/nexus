@@ -292,7 +292,7 @@ func (f *taskFSM) restoreFrom(sn taskSnapshot) {
 			f.log.Warn("drop undecodable snapshotted verify result", "task_id", f.taskID)
 			continue
 		}
-		f.verifyResults[vr.GetVerifierOperatorAddress()] = &vr
+		f.verifyResults[verifyRelayKey(vr.GetVerifyRound(), vr.GetVerifierOperatorAddress())] = &vr
 	}
 	for _, record := range sn.PendingVerifyResults {
 		var vr taskv1.ResultReceiptV3
@@ -303,7 +303,7 @@ func (f *taskFSM) restoreFrom(sn taskSnapshot) {
 		if f.pendingResults == nil {
 			f.pendingResults = make(map[string]*pendingResult)
 		}
-		f.pendingResults[vr.GetVerifierOperatorAddress()] = &pendingResult{
+		f.pendingResults[verifyRelayKey(vr.GetVerifyRound(), vr.GetVerifierOperatorAddress())] = &pendingResult{
 			receipt: &vr, tx: submittedTx{hash: bytes.Clone(record.TxHash)}, lookup: len(record.TxHash) == 0,
 		}
 	}
@@ -313,7 +313,7 @@ func (f *taskFSM) restoreFrom(sn taskSnapshot) {
 			f.log.Warn("drop undecodable snapshotted verify commit", "task_id", f.taskID)
 			continue
 		}
-		f.verifyCommits[commit.GetVerifierOperatorAddress()] = &commit
+		f.verifyCommits[verifyRelayKey(commit.GetVerifyRound(), commit.GetVerifierOperatorAddress())] = &commit
 	}
 	for _, raw := range sn.VerifierHandraises {
 		var hr taskv1.VerifierHandraiseV1
