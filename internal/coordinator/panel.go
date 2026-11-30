@@ -301,9 +301,19 @@ func (f *taskFSM) onPanelHandraiseLocked(hr *taskv1.VerifierHandraiseV1) {
 	f.panel.handraises[candidate] = hr
 	f.log.Info("panel handraise accepted", "task_id", f.taskID, "panel_round", f.panel.round,
 		"candidate", candidate, "count", len(f.panel.handraises))
-	if len(f.pendingPanelHandraisesLocked()) >= selectedVerifierCount {
+	// A full panel's worth goes out at once; fewer wait for the next height, which batches what
+	// arrives within a block. At the last height there is no next one to wait for.
+	if len(f.pendingPanelHandraisesLocked()) >= selectedVerifierCount || f.panelLastProposalHeightLocked() {
 		f.submitPanelProposalLocked()
 	}
+}
+
+// panelLastProposalHeightLocked reports whether a proposal sent now would execute at the last
+// height the chain accepts one for the open panel round, or later: one sent after the next block
+// is too late. Caller must hold the lock, with a panel round open.
+func (f *taskFSM) panelLastProposalHeightLocked() bool {
+	p := f.panel
+	return p.windowKnown && f.observedHeight > 0 && f.observedHeight+1 >= p.window.BuilderProposalCloseHeight
 }
 
 func (f *taskFSM) pendingPanelHandraisesLocked() []*taskv1.VerifierHandraiseV1 {
@@ -399,8 +409,7 @@ func (f *taskFSM) onHeightPanelProposalLocked() {
 	if p == nil || p.closed || f.terminal || f.state != types.Verifying {
 		return
 	}
-	lastHeight := p.windowKnown && f.observedHeight+1 == p.window.BuilderProposalCloseHeight
-	if f.observedHeight < p.retryHeight && !lastHeight {
+	if f.observedHeight < p.retryHeight && !f.panelLastProposalHeightLocked() {
 		return
 	}
 	f.submitPanelProposalLocked()

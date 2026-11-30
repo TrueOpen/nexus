@@ -492,8 +492,8 @@ func TestPanelRoundOpenedBetweenReconciliationsIsProposedInAShortWindow(t *testi
 	if len(got) != 2 || len(got[1].VerifierHandraises) != 1 {
 		t.Fatalf("a hand-raise that arrived inside the window was not proposed at the next height: %d proposals", len(got))
 	}
-	p.deliverRound(t, testOperator("prompt-v4"), 2)
-	p.block(t, 186) // would execute at 187
+	p.block(t, 186)
+	p.deliverRound(t, testOperator("prompt-v4"), 2) // would execute at 187
 	if n := p.attempts(); n != 2 {
 		t.Fatalf("proposed after the window closed: %d attempts", n)
 	}
@@ -727,5 +727,25 @@ func TestPanelProposalWaitsForTheWindowRead(t *testing.T) {
 	p.block(t, 184)
 	if got := p.proposed(); len(got) != 1 || len(got[0].VerifierHandraises) != 3 {
 		t.Fatalf("proposals at the block the window was read = %+v, want one with the three hand-raises", got)
+	}
+}
+
+// At the last height a proposal can still be included from, a hand-raise is proposed when it
+// arrives: the next block would be too late for it.
+func TestPanelHandraiseAtTheLastHeightIsProposedOnArrival(t *testing.T) {
+	p := newPanelFixture(t, "panel-last-height")
+	p.panels.set(collecting(2, panelKindInitial), nil)
+	p.windows.byRnd[2] = chaincli.VerifierWindow{WindowRandomnessHeight: 184, BuilderProposalCloseHeight: 187, HandraiseCloseHeight: 187, GeneratedHeight: 184, Ready: true}
+	p.reconcile(181)
+	p.block(t, 185)
+	p.deliverRound(t, testOperator("last-v1"), 2)
+	if n := p.attempts(); n != 0 {
+		t.Fatalf("a single hand-raise with a height to spare was proposed on arrival: %d attempts", n)
+	}
+	p.block(t, 186) // proposes last-v1; a proposal sent from now on executes at 187, the last height
+	p.deliverRound(t, testOperator("last-v2"), 2)
+	got := p.proposed()
+	if len(got) != 2 || len(got[1].VerifierHandraises) != 1 {
+		t.Fatalf("a hand-raise that arrived at the last height was not proposed at once: %d proposals", len(got))
 	}
 }
