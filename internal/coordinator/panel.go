@@ -71,6 +71,11 @@ const panelUnsupportedRetryEvery = 5 * time.Minute
 // recently read first: the reads of a block stay bounded and the delay grows instead.
 const panelPollsPerBlock = 16
 
+// panelQueryWarnEvery spaces out the warning about a failed read of an audit row: with the row read
+// at every block for the tasks that wait for a panel round, an outage would otherwise warn at every
+// block and for every task.
+const panelQueryWarnEvery = time.Minute
+
 // panelProposalRetryMaxBlocks caps the pause, in blocks, between two attempts of the height hook
 // to propose the same hand-raises after the chain refused them. The pause starts at one block and
 // doubles.
@@ -509,7 +514,10 @@ func (c *Coordinator) fillPanelRound(fsm *taskFSM) {
 		fsm.clearPanelExpectation()
 		return // no audit row, no panel
 	case err != nil:
-		c.log.Debug("anchor panel query failed", "task_id", fsm.taskID, "err", err)
+		if suppressed, ok := c.panelQueryWarn.Allow(c.now()); ok {
+			c.log.Warn("anchor panel query failed; the task's Verifier panel round is not served until it answers",
+				"task_id", fsm.taskID, "suppressed", suppressed, "err", err)
+		}
 		return
 	}
 	if retire := fsm.setPanelRound(panel); retire != 0 {

@@ -25,6 +25,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/attempt"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/kv"
+	"github.com/TrueOpen/nexus/internal/lograte"
 	"github.com/TrueOpen/nexus/internal/outputdelivery"
 	"github.com/TrueOpen/nexus/internal/payloadstore"
 	"github.com/TrueOpen/nexus/internal/relay"
@@ -100,6 +101,8 @@ type Coordinator struct {
 	// answered so is not asked again before panelsUnsupportedUntil (unix nanoseconds).
 	panels                 AnchorPanelQuerier
 	panelsUnsupportedUntil atomic.Int64
+	// panelQueryWarn spaces out the warning about a failed audit row read (panelQueryWarnEvery).
+	panelQueryWarn lograte.Limiter
 	// panelPolling is set while the audit row reads started by a new block run (requestPanelPoll).
 	panelPolling    atomic.Bool
 	taskEvents      chaincli.TaskEventTracker
@@ -450,6 +453,7 @@ func New(log *slog.Logger, chain chaincli.Client, rl relay.Custodian, store kv.S
 		abandoned:          make(map[string]int64),
 		abandonedRetention: DefaultAbandonedTaskRetention,
 		now:                time.Now,
+		panelQueryWarn:     lograte.Limiter{Every: panelQueryWarnEvery},
 		active:             newActiveSet(selfAddr),
 		stop:               make(chan struct{}),
 		reconcileRequests:  make(chan reconcileRequest, 512),

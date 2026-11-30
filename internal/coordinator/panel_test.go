@@ -1,9 +1,12 @@
 package coordinator
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -620,5 +623,28 @@ func TestRefusedPanelProposalIsRetriedByHeight(t *testing.T) {
 	p.block(t, 204)
 	if got := p.proposed(); len(got) != 1 || len(got[0].VerifierHandraises) != 1 {
 		t.Fatalf("the hand-raise was not proposed for the last height of the window: %+v", got)
+	}
+}
+
+// A failed read of the audit row is an outage a Builder's operator has to see: the panel round of
+// the task cannot be served without it. It is warned about, once a minute however many tasks and
+// blocks repeat it.
+func TestFailedPanelReadIsWarnedOncePerMinute(t *testing.T) {
+	p := newPanelFixture(t, "panel-read-warn")
+	var logs bytes.Buffer
+	p.c.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	now := time.Unix(1_800_000_000, 0)
+	p.c.now = func() time.Time { return now }
+	p.panels.set(chaincli.AnchorPanel{}, errors.New("node unavailable"))
+	for h := int64(181); h < 186; h++ {
+		p.reconcile(h)
+	}
+	if n := strings.Count(logs.String(), "anchor panel query failed"); n != 1 {
+		t.Fatalf("warnings for five failed reads within a minute = %d, want 1\n%s", n, logs.String())
+	}
+	now = now.Add(panelQueryWarnEvery)
+	p.reconcile(186)
+	if n := strings.Count(logs.String(), "anchor panel query failed"); n != 2 || !strings.Contains(logs.String(), "suppressed=4") {
+		t.Fatalf("warnings after a minute = %d, want a second one that counts the four held back\n%s", n, logs.String())
 	}
 }
