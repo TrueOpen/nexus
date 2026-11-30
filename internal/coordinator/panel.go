@@ -553,11 +553,16 @@ func (c *Coordinator) fillPanelRound(fsm *taskFSM) {
 		ctx, cancel := context.WithTimeout(context.Background(), reconcileQueryTimeout)
 		window, err := c.verifierWindows.QueryVerifierCandidateWindow(ctx, fsm.taskID, round)
 		cancel()
-		if err == nil {
+		switch {
+		case err == nil:
 			fsm.setPanelWindow(round, window)
-		} else if suppressed, ok := c.panelWindowWarn.Allow(c.now()); ok {
-			c.log.Warn("panel round window query failed; no hand-raise of the round is proposed until it answers",
-				"task_id", fsm.taskID, "panel_round", round, "suppressed", suppressed, "err", err)
+		case errors.Is(err, chaincli.ErrVerifierWindowNotReady):
+			// The round is open and its window not generated yet: read again at the next block.
+		default:
+			if suppressed, ok := c.panelWindowWarn.Allow(c.now()); ok {
+				c.log.Warn("panel round window query failed; no hand-raise of the round is proposed until it answers",
+					"task_id", fsm.taskID, "panel_round", round, "suppressed", suppressed, "err", err)
+			}
 		}
 	}
 	fsm.advancePanelRound()

@@ -124,3 +124,19 @@ func TestVerifyRoundQueryError(t *testing.T) {
 		t.Fatalf("a missing row of round 3: %v", err)
 	}
 }
+
+// A window the chain has not generated yet is told apart from a missing window and from an outage.
+func TestVerifierWindowQueryError(t *testing.T) {
+	early := connect.NewError(connect.CodeFailedPrecondition, errors.New("verifier candidate window is not materialized"))
+	if err := verifierWindowQueryError(early); !errors.Is(err, ErrVerifierWindowNotReady) || errors.Is(err, ErrNotFound) {
+		t.Fatalf("not generated yet: %v", err)
+	}
+	missing := connect.NewError(connect.CodeNotFound, errors.New("not found"))
+	if err := verifierWindowQueryError(missing); !errors.Is(err, ErrNotFound) || errors.Is(err, ErrVerifierWindowNotReady) {
+		t.Fatalf("missing: %v", err)
+	}
+	down := connect.NewError(connect.CodeUnavailable, errors.New("connection refused"))
+	if err := verifierWindowQueryError(down); errors.Is(err, ErrNotFound) || errors.Is(err, ErrVerifierWindowNotReady) {
+		t.Fatalf("outage: %v", err)
+	}
+}

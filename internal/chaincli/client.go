@@ -564,7 +564,7 @@ func (c *client) QueryVerifierCandidateWindow(ctx context.Context, taskID string
 		TaskId: id, VerifyRound: verifyRound,
 	}))
 	if err != nil {
-		return VerifierWindow{}, applicationQueryError("verifier window", err)
+		return VerifierWindow{}, verifierWindowQueryError(err)
 	}
 	window := resp.Msg.GetWindow()
 	if window == nil || len(window.GetTaskId()) == 0 {
@@ -881,6 +881,21 @@ func verifyRoundQueryError(kind string, verifyRound uint32, err error) error {
 		return fmt.Errorf("query %s round %d: %w", kind, verifyRound, ErrVerifyRoundNotServed)
 	}
 	return applicationQueryError(kind, err)
+}
+
+// ErrVerifierWindowNotReady is the chain declining to serve a verifier candidate window it has
+// frozen but not generated yet: the window is generated from the beacon of its window randomness
+// height, one or more blocks after the round opens, and the query answers failed-precondition
+// until then. It is the normal state of a round just opened, not an outage.
+var ErrVerifierWindowNotReady = errors.New("chaincli: the verifier candidate window is not generated yet")
+
+// verifierWindowQueryError is applicationQueryError for the verifier candidate window lookup,
+// which alone tells a window that is not generated yet (ErrVerifierWindowNotReady) apart.
+func verifierWindowQueryError(err error) error {
+	if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+		return fmt.Errorf("query verifier window: %w", ErrVerifierWindowNotReady)
+	}
+	return applicationQueryError("verifier window", err)
 }
 
 func applicationQueryError(kind string, err error) error {

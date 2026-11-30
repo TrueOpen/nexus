@@ -25,6 +25,8 @@ type fakePanels struct {
 	err   error
 	reads int
 	tasks []string // the task of every read, in order
+	// byTask overrides panel for the tasks it names.
+	byTask map[string]chaincli.AnchorPanel
 }
 
 func (p *fakePanels) QueryAnchorPanel(_ context.Context, taskID string) (chaincli.AnchorPanel, error) {
@@ -32,6 +34,9 @@ func (p *fakePanels) QueryAnchorPanel(_ context.Context, taskID string) (chaincl
 	defer p.mu.Unlock()
 	p.reads++
 	p.tasks = append(p.tasks, taskID)
+	if panel, ok := p.byTask[taskID]; ok {
+		return panel, nil
+	}
 	return p.panel, p.err
 }
 
@@ -51,6 +56,14 @@ type fakeWindows struct {
 	mu     sync.Mutex
 	byRnd  map[uint32]chaincli.VerifierWindow
 	rounds []uint32
+	// err is returned for a round without a window; ErrNotFound when nil.
+	err error
+}
+
+func (w *fakeWindows) set(round uint32, window chaincli.VerifierWindow) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.byRnd[round] = window
 }
 
 func (w *fakeWindows) QueryVerifierCandidateWindow(_ context.Context, _ string, round uint32) (chaincli.VerifierWindow, error) {
@@ -59,6 +72,9 @@ func (w *fakeWindows) QueryVerifierCandidateWindow(_ context.Context, _ string, 
 	w.rounds = append(w.rounds, round)
 	window, ok := w.byRnd[round]
 	if !ok {
+		if w.err != nil {
+			return chaincli.VerifierWindow{}, w.err
+		}
 		return chaincli.VerifierWindow{}, chaincli.ErrNotFound
 	}
 	return window, nil
@@ -747,5 +763,27 @@ func TestPanelHandraiseAtTheLastHeightIsProposedOnArrival(t *testing.T) {
 	got := p.proposed()
 	if len(got) != 2 || len(got[1].VerifierHandraises) != 1 {
 		t.Fatalf("a hand-raise that arrived at the last height was not proposed at once: %d proposals", len(got))
+	}
+}
+
+// A window the chain has not generated yet is the normal state of a round just opened, not a
+// failed read: only a real failure of the window query is warned about.
+func TestWindowNotGeneratedYetIsNotWarnedAbout(t *testing.T) {
+	p := newPanelFixture(t, "panel-window-warn")
+	var logs bytes.Buffer
+	p.c.log = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	p.windows.err = chaincli.ErrVerifierWindowNotReady
+	p.panels.set(collecting(2, panelKindInitial), nil)
+	p.reconcile(181)
+	p.reconcile(182)
+	if strings.Contains(logs.String(), "window query failed") {
+		t.Fatalf("a window that is not generated yet was warned about:\n%s", logs.String())
+	}
+	p.windows.mu.Lock()
+	p.windows.err = errors.New("node unavailable")
+	p.windows.mu.Unlock()
+	p.reconcile(183)
+	if n := strings.Count(logs.String(), "window query failed"); n != 1 {
+		t.Fatalf("warnings for a failed window query = %d, want 1\n%s", n, logs.String())
 	}
 }
