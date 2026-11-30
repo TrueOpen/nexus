@@ -3,10 +3,12 @@ package coordinator
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
 
+	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/types"
 )
@@ -121,6 +123,165 @@ func TestTakeoverEndedLogsWhereTheSessionWent(t *testing.T) {
 	for _, want := range []string{"CandidateBuilder:trueopen1other", "TakeoverActivationHeight:7"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("log %q lacks %s", out.String(), want)
+		}
+	}
+}
+
+// The chain's record of a held order is the bound Builder's: it voids the takeover. Whether this
+// Builder reads the record before or after the takeover ends, the task stays Pending until then
+// and ends TAKEOVER_VOIDED with its input dropped; it never follows the other Builder's task.
+func TestHeldOrderDoesNotFollowAnotherBuildersRecord(t *testing.T) {
+	backend := kv.NewMemStore()
+	taskStore, payloads := newCoordinatorTaskData(t, backend)
+	c, _ := newTestCoordinator(t, WithPayloadStore(payloads))
+	c.SetDispatcher(&fakeDispatcher{})
+	ctx := context.Background()
+	o := taskPayloadOrder(t, testPayloadSession, testPayloadTask, testUserAddress, []byte("held input"), 100)
+	inputKey := stageOrderInput(t, taskStore, o, []byte("held input"), true)
+	if err := c.OnTakeover(ctx, o); err != nil {
+		t.Fatal(err)
+	}
+	fsm, ok := c.getFSM(o.SessionID, o.TaskID)
+	if !ok {
+		t.Fatal("no task for the held order")
+	}
+	recorded := chaincli.OnChainTask{
+		SessionID: o.SessionID, TaskID: o.TaskID, State: types.Assigned, Winner: testOperator("worker-1"),
+		Assignment: chaincli.TaskAssignmentState{WinnerConfirmHeight: 110},
+	}
+	// The record is read first.
+	if !c.applyAuthoritativeTask(fsm, recorded, 110) {
+		t.Fatal("the reconcile of a held order asks for a retry")
+	}
+	fsm.mu.Lock()
+	fsm.reconcile(recorded)
+	state, winner := fsm.state, fsm.winner
+	fsm.mu.Unlock()
+	if state != types.Pending || winner != "" {
+		t.Fatalf("held task followed another Builder's record: state=%s winner=%q", state, winner)
+	}
+	if got := strings.Join(eventCodes(c, o.SessionID, o.TaskID), ","); got != "ORDER_RECEIVED" {
+		t.Fatalf("events before the takeover ended = %s", got)
+	}
+	where := &types.TaskEventDetail{RecordingBuilder: "trueopen1bound", RecordedTaskID: o.TaskID}
+	c.TakeoverEnded(o.SessionID, o.TaskID, EvTakeoverVoided, 111, true, where)
+	if _, ok := c.getFSM(o.SessionID, o.TaskID); ok {
+		t.Fatal("the task of a voided takeover stayed")
+	}
+	if got := strings.Join(eventCodes(c, o.SessionID, o.TaskID), ","); got != "ORDER_RECEIVED,TAKEOVER_VOIDED" {
+		t.Fatalf("events = %s", got)
+	}
+	if !inputDeleted(t, taskStore, inputKey) {
+		t.Fatal("the input of a voided takeover stayed")
+	}
+}
+
+// A restart keeps a held order held: the recovery does not take the chain's task for it either.
+func TestHeldOrderStaysHeldAcrossRestart(t *testing.T) {
+	c, _ := newTaskTrackingCoordinator(t, kv.NewMemStore())
+	c.SetDispatcher(&fakeDispatcher{})
+	o := testPlaceholderOrder("session-1", "task-1")
+	if err := c.OnTakeover(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := c.kv.Get(kv.NSTask, taskKey(o.SessionID, o.TaskID))
+	if !ok {
+		t.Fatal("snapshot missing")
+	}
+	var sn taskSnapshot
+	if err := json.Unmarshal(raw, &sn); err != nil {
+		t.Fatal(err)
+	}
+	if !sn.HeldForTakeover {
+		t.Fatal("the snapshot of a held order does not say so")
+	}
+	restored := c.newFSM(o)
+	restored.restoreFrom(sn)
+	restored.mu.Lock()
+	restored.reconcile(chaincli.OnChainTask{SessionID: o.SessionID, TaskID: o.TaskID, State: types.Assigned, Winner: testOperator("worker-1")})
+	state := restored.state
+	restored.mu.Unlock()
+	if state != types.Pending {
+		t.Fatalf("restored held task followed another Builder's record: state=%s", state)
+	}
+}
+
+// Once the takeover took effect the order is this Builder's to dispatch and its task follows the
+// chain: through OnOrder, or, for an order dispatched before a restart, through TakeoverDispatched.
+func TestTakenOverOrderFollowsTheChain(t *testing.T) {
+	recorded := func(o types.Order) chaincli.OnChainTask {
+		return chaincli.OnChainTask{
+			SessionID: o.SessionID, TaskID: o.TaskID, State: types.Assigned, Winner: testOperator("worker-1"),
+			Assignment: chaincli.TaskAssignmentState{WinnerConfirmHeight: 140},
+		}
+	}
+	for name, release := range map[string]func(*Coordinator, types.Order) error{
+		"OnOrder": func(c *Coordinator, o types.Order) error {
+			c.TakeoverActivated(o.SessionID, o.TaskID, 130)
+			return c.OnOrder(context.Background(), o)
+		},
+		"TakeoverDispatched": func(c *Coordinator, o types.Order) error {
+			c.TakeoverDispatched(o.SessionID, o.TaskID)
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := newTaskTrackingCoordinator(t, kv.NewMemStore())
+			c.SetDispatcher(&fakeDispatcher{})
+			o := testPlaceholderOrder("session-1", "task-1")
+			if err := c.OnTakeover(context.Background(), o); err != nil {
+				t.Fatal(err)
+			}
+			if err := release(c, o); err != nil {
+				t.Fatal(err)
+			}
+			fsm, _ := c.getFSM(o.SessionID, o.TaskID)
+			if fsm.isHeldForTakeover() {
+				t.Fatal("still held")
+			}
+			raw, _ := c.kv.Get(kv.NSTask, taskKey(o.SessionID, o.TaskID))
+			var sn taskSnapshot
+			if err := json.Unmarshal(raw, &sn); err != nil || sn.HeldForTakeover {
+				t.Fatalf("snapshot still held: %v", err)
+			}
+			c.applyAuthoritativeTask(fsm, recorded(o), 140)
+			fsm.mu.Lock()
+			state := fsm.state
+			fsm.mu.Unlock()
+			if state != types.Assigned {
+				t.Fatalf("state = %s", state)
+			}
+		})
+	}
+}
+
+// A held order whose takeover is gone after a restart (dropped right before it) has nothing left
+// to end or dispatch it: it ends TASK_FAILED with its input kept. One still held stays.
+func TestEndOrphanedHolds(t *testing.T) {
+	c, _ := newTaskTrackingCoordinator(t, kv.NewMemStore())
+	c.SetDispatcher(&fakeDispatcher{})
+	ctx := context.Background()
+	orphan := testPlaceholderOrder("session-1", "task-1")
+	kept := testPlaceholderOrder("session-2", "task-2")
+	ordinary := testPlaceholderOrder("session-3", "task-3")
+	for _, o := range []types.Order{orphan, kept} {
+		if err := c.OnTakeover(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.OnOrder(ctx, ordinary); err != nil {
+		t.Fatal(err)
+	}
+	c.EndOrphanedHolds(func(sessionID, taskID string) bool { return sessionID == kept.SessionID && taskID == kept.TaskID })
+	if _, ok := c.getFSM(orphan.SessionID, orphan.TaskID); ok {
+		t.Fatal("the orphaned held task stayed")
+	}
+	if got := strings.Join(eventCodes(c, orphan.SessionID, orphan.TaskID), ","); got != "ORDER_RECEIVED,TASK_FAILED" {
+		t.Fatalf("orphan events = %s", got)
+	}
+	for _, o := range []types.Order{kept, ordinary} {
+		if _, ok := c.getFSM(o.SessionID, o.TaskID); !ok {
+			t.Fatalf("%s was ended", o.TaskID)
 		}
 	}
 }

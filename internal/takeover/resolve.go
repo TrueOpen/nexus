@@ -465,6 +465,9 @@ func (m *Manager) activate(ctx context.Context, r *record, boundChange uint64) {
 			m.end(ctx, r, codeTaskFailed, false, nil)
 			return
 		}
+	} else {
+		// This Builder dispatched the order before it held it: its task follows the chain again.
+		m.cfg.Tasks.TakeoverDispatched(r.SessionID, r.TaskID)
 	}
 	m.log.Info("takeover took effect; order dispatched", "session_id", r.SessionID, "order_sequence", r.Sequence, "bound_change_height", boundChange)
 	m.cfg.Metrics.Inc(opsmetrics.CounterTakeoverOutcomes, outcomeActivated)

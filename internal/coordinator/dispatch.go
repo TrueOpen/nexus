@@ -145,6 +145,20 @@ func (c *Coordinator) OnOrder(ctx context.Context, o types.Order) error {
 			c.abandonTask(key, fsm)
 			return err
 		}
+	} else {
+		// A held order whose takeover took effect: this Builder dispatches it now, and the chain's
+		// task of its id is this task from here on. The dispatcher's synced commit of the order
+		// makes the change durable like ORDER_RECEIVED above.
+		fsm.mu.Lock()
+		var err error
+		if fsm.heldForTakeover {
+			fsm.heldForTakeover = false
+			err = fsm.saveDeferred()
+		}
+		fsm.mu.Unlock()
+		if err != nil {
+			return err
+		}
 	}
 	if err := c.dispatcher.Dispatch(ctx, o); err != nil {
 		if !exists {

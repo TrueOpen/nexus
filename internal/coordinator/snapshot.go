@@ -63,6 +63,9 @@ type taskSnapshot struct {
 	Deadlines   types.Deadlines    `json:"deadlines"`
 
 	OutputHash []byte `json:"output_hash,omitempty"`
+	// HeldForTakeover: the order is held for a takeover and was not dispatched here. Must survive
+	// recovery, which would otherwise take another Builder's record of the task for this task's.
+	HeldForTakeover bool `json:"held_for_takeover,omitempty"`
 	// ReceiptOnChain: the chain has accepted the InferReceipt. Must survive recovery, otherwise a restart would wait
 	// again for an event that will never come while the verify window is already open on-chain.
 	ReceiptOnChain bool `json:"receipt_on_chain,omitempty"`
@@ -149,6 +152,7 @@ func (f *taskFSM) saveWith(persist func(taskSnapshot) error) error {
 		Deadlines:   f.deadlines,
 
 		OutputHash:          f.outputHash,
+		HeldForTakeover:     f.heldForTakeover,
 		ReceiptOnChain:      f.receiptOnChain,
 		AcceptedOutputHash:  f.acceptedOutputHash,
 		AcceptedReceiptHash: f.acceptedReceiptHash,
@@ -256,6 +260,7 @@ func (f *taskFSM) restoreFrom(sn taskSnapshot) {
 	f.sampleSeed = sn.SampleSeed
 	f.deadlines = sn.Deadlines
 	f.outputHash = sn.OutputHash
+	f.heldForTakeover = sn.HeldForTakeover
 	f.receiptOnChain = sn.ReceiptOnChain
 	f.acceptedOutputHash = sn.AcceptedOutputHash
 	f.acceptedReceiptHash = sn.AcceptedReceiptHash
@@ -325,6 +330,11 @@ func (f *taskFSM) restoreFrom(sn taskSnapshot) {
 // reconcile reconciles with the chain: chain advanced, local behind -> jump straight to the on-chain state.
 // Only forward, never back; on-chain fields overwrite local ones only when non-empty. Caller must hold the lock.
 func (f *taskFSM) reconcile(t chaincli.OnChainTask) {
+	if f.heldForTakeover {
+		// The chain's task of this id is the record of another Builder: it voids the takeover the
+		// order is held for, and the task ends with it.
+		return
+	}
 	// On-chain RECEIPT_COMMITTED also maps to Verifying, but that only means the verify window is open, verifiers undecided.
 	// Local Verifying means "verifiers decided": hand-raises are only accepted in Assigned, so fast-forwarding here
 	// would drop every verifier hand-raise that arrives afterwards. Stay in Assigned while the set is undecided.
