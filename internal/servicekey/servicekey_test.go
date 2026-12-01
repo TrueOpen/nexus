@@ -174,3 +174,32 @@ func TestVerifyPresentedRequiresExactPubKeyMatch(t *testing.T) {
 		}
 	}
 }
+
+// Binding answers a REVOKED current binding, which Current refuses, and keeps Current's errors
+// for everything else.
+func TestBindingReadsActiveAndRevokedBindings(t *testing.T) {
+	service := testSigner(t, 1)
+	revoked := activeState(ParticipantCortex, "trueopen1revoked", service)
+	revoked.Status = StatusRevoked
+	resolver := &fakeResolver{states: map[string]chaincli.ServiceKeyState{
+		ParticipantCortex + "|trueopen1active":  activeState(ParticipantCortex, "trueopen1active", service),
+		ParticipantCortex + "|trueopen1revoked": revoked,
+	}}
+	ctx := context.Background()
+	for operator, want := range map[string]string{"trueopen1active": StatusActive, "trueopen1revoked": StatusRevoked} {
+		_, state, err := Binding(ctx, resolver, testPrefix, ParticipantCortex, operator)
+		if err != nil || state.Status != want {
+			t.Fatalf("%s: binding = %+v, %v", operator, state, err)
+		}
+	}
+	if _, _, err := Current(ctx, resolver, testPrefix, ParticipantCortex, "trueopen1revoked"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Current of a revoked binding = %v", err)
+	}
+	if _, _, err := Binding(ctx, resolver, testPrefix, ParticipantCortex, "trueopen1missing"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("missing binding = %v", err)
+	}
+	resolver.err = errors.New("node down")
+	if _, _, err := Binding(ctx, resolver, testPrefix, ParticipantCortex, "trueopen1active"); !errors.Is(err, ErrAuthority) {
+		t.Fatalf("failed query = %v", err)
+	}
+}

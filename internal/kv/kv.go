@@ -127,6 +127,10 @@ const (
 	// NSSupportRelay holds the Cortex model support confirmations this Builder accepted to relay
 	// and has not seen settled on chain yet; key = chain id/epoch/operator (package supportrelay).
 	NSSupportRelay Namespace = "support_relay"
+	// NSNodeInventory holds the latest operator-signed node GPU inventory report of each Cortex
+	// operator, as its canonical re-encoding with the signing digest and the receive time; key =
+	// chain id|operator (package nodeinventory). It is display data only.
+	NSNodeInventory Namespace = "node_inventory"
 )
 
 type Store interface {

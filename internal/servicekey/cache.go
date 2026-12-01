@@ -90,10 +90,23 @@ func (c *Cache) InvalidateAll() {
 // SERVICE_KEY_REVOKED event (the current key was revoked and any pending rotation cancelled) drops
 // its operator's keys, or every key when the event arrived without a readable operator.
 func (c *Cache) ObserveEvent(ev chaincli.ChainEvent) {
-	if ev.Type != chaincli.EventHubOperational {
-		return
+	operator, ok := KeyEventOperator(ev)
+	switch {
+	case !ok:
+	case operator == "":
+		c.InvalidateAll()
+	default:
+		c.Invalidate(operator)
 	}
-	var operator string
+}
+
+// KeyEventOperator reports whether ev changes an operator's current service key binding (a
+// SERVICE_KEY_ROTATED, SERVICE_KEY_ROTATION_REGISTERED or SERVICE_KEY_REVOKED event) and names the
+// operator; operator is empty when the event carries no readable one, so any binding may be stale.
+func KeyEventOperator(ev chaincli.ChainEvent) (operator string, ok bool) {
+	if ev.Type != chaincli.EventHubOperational {
+		return "", false
+	}
 	switch ev.EventCode {
 	case "SERVICE_KEY_ROTATED":
 		if rotated, ok := ev.Typed.(chaincli.ServiceKeyRotated); ok {
@@ -108,11 +121,7 @@ func (c *Cache) ObserveEvent(ev chaincli.ChainEvent) {
 			operator = revoked.Operator
 		}
 	default:
-		return
+		return "", false
 	}
-	if operator == "" {
-		c.InvalidateAll()
-		return
-	}
-	c.Invalidate(operator)
+	return operator, true
 }

@@ -308,6 +308,64 @@ func (TaskDataRequesterKindV1) EnumDescriptor() ([]byte, []int) {
 	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{4}
 }
 
+// NodeInventoryKeyStatus is the Builder's reading of the signing key against
+// the chain at answer time.
+type NodeInventoryKeyStatus int32
+
+const (
+	// NODE_INVENTORY_KEY_STATUS_UNSPECIFIED identifies the corresponding protocol value.
+	NodeInventoryKeyStatus_NODE_INVENTORY_KEY_STATUS_UNSPECIFIED NodeInventoryKeyStatus = 0
+	// NODE_INVENTORY_KEY_STATUS_CURRENT: the report nonce is the current binding.
+	NodeInventoryKeyStatus_NODE_INVENTORY_KEY_STATUS_CURRENT NodeInventoryKeyStatus = 1
+	// NODE_INVENTORY_KEY_STATUS_STALE_NONCE: the operator rotated its key since.
+	NodeInventoryKeyStatus_NODE_INVENTORY_KEY_STATUS_STALE_NONCE NodeInventoryKeyStatus = 2
+	// NODE_INVENTORY_KEY_STATUS_REVOKED: the signing key was revoked.
+	NodeInventoryKeyStatus_NODE_INVENTORY_KEY_STATUS_REVOKED NodeInventoryKeyStatus = 3
+)
+
+// Enum value maps for NodeInventoryKeyStatus.
+var (
+	NodeInventoryKeyStatus_name = map[int32]string{
+		0: "NODE_INVENTORY_KEY_STATUS_UNSPECIFIED",
+		1: "NODE_INVENTORY_KEY_STATUS_CURRENT",
+		2: "NODE_INVENTORY_KEY_STATUS_STALE_NONCE",
+		3: "NODE_INVENTORY_KEY_STATUS_REVOKED",
+	}
+	NodeInventoryKeyStatus_value = map[string]int32{
+		"NODE_INVENTORY_KEY_STATUS_UNSPECIFIED": 0,
+		"NODE_INVENTORY_KEY_STATUS_CURRENT":     1,
+		"NODE_INVENTORY_KEY_STATUS_STALE_NONCE": 2,
+		"NODE_INVENTORY_KEY_STATUS_REVOKED":     3,
+	}
+)
+
+func (x NodeInventoryKeyStatus) Enum() *NodeInventoryKeyStatus {
+	p := new(NodeInventoryKeyStatus)
+	*p = x
+	return p
+}
+
+func (x NodeInventoryKeyStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (NodeInventoryKeyStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_nexus_v1_ingress_proto_enumTypes[5].Descriptor()
+}
+
+func (NodeInventoryKeyStatus) Type() protoreflect.EnumType {
+	return &file_nexus_v1_ingress_proto_enumTypes[5]
+}
+
+func (x NodeInventoryKeyStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use NodeInventoryKeyStatus.Descriptor instead.
+func (NodeInventoryKeyStatus) EnumDescriptor() ([]byte, []int) {
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{5}
+}
+
 // Non-evidence objects use verify_round=0 and no producer_operator.
 // TaskDataObjectRefV1 defines the TaskDataObjectRefV1 wire type.
 type TaskDataObjectRefV1 struct {
@@ -3427,6 +3485,746 @@ func (x *SubmitModelSupportConfirmationResponse) GetIdempotent() bool {
 	return false
 }
 
+// NodeInventoryReportV1 is a Cortex node's self-reported GPU inventory,
+// signed by the operator's current service key under
+// TRUEOPEN_NODE_INVENTORY_REPORT_V1 over every field except service_signature,
+// in field-number order. It is display data only. See
+// docs/NODE_INVENTORY_REPORT.md for the bounds and the Builder admission order.
+type NodeInventoryReportV1 struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Must equal the receiving Builder's chain.
+	ChainId string `protobuf:"bytes,1,opt,name=chain_id,json=chainId,proto3" json:"chain_id,omitempty"`
+	// A registered Cortex node operator.
+	OperatorAddress string `protobuf:"bytes,2,opt,name=operator_address,json=operatorAddress,proto3" json:"operator_address,omitempty"`
+	// Must equal the operator's current service binding nonce.
+	ServiceAuthorizationNonce uint64 `protobuf:"varint,3,opt,name=service_authorization_nonce,json=serviceAuthorizationNonce,proto3" json:"service_authorization_nonce,omitempty"`
+	// Strictly increasing per operator; orders reports together with the nonce.
+	ReportSequence uint64 `protobuf:"varint,4,opt,name=report_sequence,json=reportSequence,proto3" json:"report_sequence,omitempty"`
+	// The chain height Cortex observed when it signed.
+	IssuedHeight uint64 `protobuf:"varint,5,opt,name=issued_height,json=issuedHeight,proto3" json:"issued_height,omitempty"`
+	// Exclusive upper bound of validity; must exceed issued_height.
+	ExpiryHeight uint64 `protobuf:"varint,6,opt,name=expiry_height,json=expiryHeight,proto3" json:"expiry_height,omitempty"`
+	// Empty, or an upper-case ISO 3166-1 alpha-2 code chosen by the operator.
+	Region string `protobuf:"bytes,7,opt,name=region,proto3" json:"region,omitempty"`
+	// Cortex build version, 1..64 printable ASCII bytes.
+	CortexVersion string `protobuf:"bytes,8,opt,name=cortex_version,json=cortexVersion,proto3" json:"cortex_version,omitempty"`
+	// NVIDIA driver version, 0..32 printable ASCII bytes.
+	DriverVersion string `protobuf:"bytes,9,opt,name=driver_version,json=driverVersion,proto3" json:"driver_version,omitempty"`
+	// CUDA version supported by the driver, 0..16 printable ASCII bytes.
+	CudaVersion string `protobuf:"bytes,10,opt,name=cuda_version,json=cudaVersion,proto3" json:"cuda_version,omitempty"`
+	// 1..16 physical GPUs in strictly ascending, unique index order.
+	Gpus []*GpuDeviceV1 `protobuf:"bytes,11,rep,name=gpus,proto3" json:"gpus,omitempty"`
+	// Raw64 low-S secp256k1 signature over the signing digest.
+	ServiceSignature []byte `protobuf:"bytes,12,opt,name=service_signature,json=serviceSignature,proto3" json:"service_signature,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *NodeInventoryReportV1) Reset() {
+	*x = NodeInventoryReportV1{}
+	mi := &file_nexus_v1_ingress_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NodeInventoryReportV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NodeInventoryReportV1) ProtoMessage() {}
+
+func (x *NodeInventoryReportV1) ProtoReflect() protoreflect.Message {
+	mi := &file_nexus_v1_ingress_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NodeInventoryReportV1.ProtoReflect.Descriptor instead.
+func (*NodeInventoryReportV1) Descriptor() ([]byte, []int) {
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *NodeInventoryReportV1) GetChainId() string {
+	if x != nil {
+		return x.ChainId
+	}
+	return ""
+}
+
+func (x *NodeInventoryReportV1) GetOperatorAddress() string {
+	if x != nil {
+		return x.OperatorAddress
+	}
+	return ""
+}
+
+func (x *NodeInventoryReportV1) GetServiceAuthorizationNonce() uint64 {
+	if x != nil {
+		return x.ServiceAuthorizationNonce
+	}
+	return 0
+}
+
+func (x *NodeInventoryReportV1) GetReportSequence() uint64 {
+	if x != nil {
+		return x.ReportSequence
+	}
+	return 0
+}
+
+func (x *NodeInventoryReportV1) GetIssuedHeight() uint64 {
+	if x != nil {
+		return x.IssuedHeight
+	}
+	return 0
+}
+
+func (x *NodeInventoryReportV1) GetExpiryHeight() uint64 {
+	if x != nil {
+		return x.ExpiryHeight
+	}
+	return 0
+}
+
+func (x *NodeInventoryReportV1) GetRegion() string {
+	if x != nil {
+		return x.Region
+	}
+	return ""
+}
+
+func (x *NodeInventoryReportV1) GetCortexVersion() string {
+	if x != nil {
+		return x.CortexVersion
+	}
+	return ""
+}
+
+func (x *NodeInventoryReportV1) GetDriverVersion() string {
+	if x != nil {
+		return x.DriverVersion
+	}
+	return ""
+}
+
+func (x *NodeInventoryReportV1) GetCudaVersion() string {
+	if x != nil {
+		return x.CudaVersion
+	}
+	return ""
+}
+
+func (x *NodeInventoryReportV1) GetGpus() []*GpuDeviceV1 {
+	if x != nil {
+		return x.Gpus
+	}
+	return nil
+}
+
+func (x *NodeInventoryReportV1) GetServiceSignature() []byte {
+	if x != nil {
+		return x.ServiceSignature
+	}
+	return nil
+}
+
+// GpuDeviceV1 is one physical GPU of a NodeInventoryReportV1.
+type GpuDeviceV1 struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The driver's device index, 0..15.
+	Index uint32 `protobuf:"varint,1,opt,name=index,proto3" json:"index,omitempty"`
+	// The product name exactly as the driver reports it, 1..64 printable ASCII
+	// bytes. Display grouping by canonical model name is a consumer concern.
+	ProductName string `protobuf:"bytes,2,opt,name=product_name,json=productName,proto3" json:"product_name,omitempty"`
+	// Total device memory in MiB, 1..1048576.
+	MemoryTotalMib uint64 `protobuf:"varint,3,opt,name=memory_total_mib,json=memoryTotalMib,proto3" json:"memory_total_mib,omitempty"`
+	// H_FIELDS_V1("TRUEOPEN_GPU_UUID_V1", lower-case GPU UUID). Lets consumers
+	// count a card shared by several operators once without publishing the UUID.
+	UuidHash      []byte `protobuf:"bytes,4,opt,name=uuid_hash,json=uuidHash,proto3" json:"uuid_hash,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GpuDeviceV1) Reset() {
+	*x = GpuDeviceV1{}
+	mi := &file_nexus_v1_ingress_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GpuDeviceV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GpuDeviceV1) ProtoMessage() {}
+
+func (x *GpuDeviceV1) ProtoReflect() protoreflect.Message {
+	mi := &file_nexus_v1_ingress_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GpuDeviceV1.ProtoReflect.Descriptor instead.
+func (*GpuDeviceV1) Descriptor() ([]byte, []int) {
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *GpuDeviceV1) GetIndex() uint32 {
+	if x != nil {
+		return x.Index
+	}
+	return 0
+}
+
+func (x *GpuDeviceV1) GetProductName() string {
+	if x != nil {
+		return x.ProductName
+	}
+	return ""
+}
+
+func (x *GpuDeviceV1) GetMemoryTotalMib() uint64 {
+	if x != nil {
+		return x.MemoryTotalMib
+	}
+	return 0
+}
+
+func (x *GpuDeviceV1) GetUuidHash() []byte {
+	if x != nil {
+		return x.UuidHash
+	}
+	return nil
+}
+
+// ReportNodeInventoryRequest carries one signed report. The report's own
+// service signature authenticates the request.
+type ReportNodeInventoryRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The signed report.
+	Report        *NodeInventoryReportV1 `protobuf:"bytes,1,opt,name=report,proto3" json:"report,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReportNodeInventoryRequest) Reset() {
+	*x = ReportNodeInventoryRequest{}
+	mi := &file_nexus_v1_ingress_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportNodeInventoryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportNodeInventoryRequest) ProtoMessage() {}
+
+func (x *ReportNodeInventoryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nexus_v1_ingress_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportNodeInventoryRequest.ProtoReflect.Descriptor instead.
+func (*ReportNodeInventoryRequest) Descriptor() ([]byte, []int) {
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *ReportNodeInventoryRequest) GetReport() *NodeInventoryReportV1 {
+	if x != nil {
+		return x.Report
+	}
+	return nil
+}
+
+// ReportNodeInventoryResponse acknowledges that this Builder validated and
+// stored the report. Errors acknowledge nothing.
+type ReportNodeInventoryResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// True when the report is stored (new or idempotent).
+	Accepted bool `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	// True when the same signed material was already stored.
+	Idempotent bool `protobuf:"varint,2,opt,name=idempotent,proto3" json:"idempotent,omitempty"`
+	// The report signing digest, as 0x plus 64 lowercase hex digits.
+	ReportDigest string `protobuf:"bytes,3,opt,name=report_digest,json=reportDigest,proto3" json:"report_digest,omitempty"`
+	// The report_sequence this Builder now holds for the operator; returned on
+	// NEXUS_INVENTORY_STALE so the reporter can sign a higher sequence.
+	StoredSequence uint64 `protobuf:"varint,4,opt,name=stored_sequence,json=storedSequence,proto3" json:"stored_sequence,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ReportNodeInventoryResponse) Reset() {
+	*x = ReportNodeInventoryResponse{}
+	mi := &file_nexus_v1_ingress_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReportNodeInventoryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReportNodeInventoryResponse) ProtoMessage() {}
+
+func (x *ReportNodeInventoryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nexus_v1_ingress_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReportNodeInventoryResponse.ProtoReflect.Descriptor instead.
+func (*ReportNodeInventoryResponse) Descriptor() ([]byte, []int) {
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *ReportNodeInventoryResponse) GetAccepted() bool {
+	if x != nil {
+		return x.Accepted
+	}
+	return false
+}
+
+func (x *ReportNodeInventoryResponse) GetIdempotent() bool {
+	if x != nil {
+		return x.Idempotent
+	}
+	return false
+}
+
+func (x *ReportNodeInventoryResponse) GetReportDigest() string {
+	if x != nil {
+		return x.ReportDigest
+	}
+	return ""
+}
+
+func (x *ReportNodeInventoryResponse) GetStoredSequence() uint64 {
+	if x != nil {
+		return x.StoredSequence
+	}
+	return 0
+}
+
+// BuilderNodeViewV1 is this Builder's own, unsigned observation of a node. It
+// is one Builder's statement; consumers combine several Builders.
+type BuilderNodeViewV1 struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// An authenticated DispatchStream from the operator is open.
+	StreamConnected bool `protobuf:"varint,1,opt,name=stream_connected,json=streamConnected,proto3" json:"stream_connected,omitempty"`
+	// When the open stream was bound, Unix milliseconds; 0 when not connected.
+	StreamConnectedSinceUnixMs uint64 `protobuf:"varint,2,opt,name=stream_connected_since_unix_ms,json=streamConnectedSinceUnixMs,proto3" json:"stream_connected_since_unix_ms,omitempty"`
+	// When the last verified standing handraise arrived, Unix milliseconds.
+	LastStandingHandraiseUnixMs uint64 `protobuf:"varint,3,opt,name=last_standing_handraise_unix_ms,json=lastStandingHandraiseUnixMs,proto3" json:"last_standing_handraise_unix_ms,omitempty"`
+	// Profiles offered by that handraise.
+	LastHandraiseProfiles []*v11.DispatchProfileV1 `protobuf:"bytes,4,rep,name=last_handraise_profiles,json=lastHandraiseProfiles,proto3" json:"last_handraise_profiles,omitempty"`
+	// free_slot_count of that handraise.
+	LastFreeSlotCount uint32 `protobuf:"varint,5,opt,name=last_free_slot_count,json=lastFreeSlotCount,proto3" json:"last_free_slot_count,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *BuilderNodeViewV1) Reset() {
+	*x = BuilderNodeViewV1{}
+	mi := &file_nexus_v1_ingress_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BuilderNodeViewV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BuilderNodeViewV1) ProtoMessage() {}
+
+func (x *BuilderNodeViewV1) ProtoReflect() protoreflect.Message {
+	mi := &file_nexus_v1_ingress_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BuilderNodeViewV1.ProtoReflect.Descriptor instead.
+func (*BuilderNodeViewV1) Descriptor() ([]byte, []int) {
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *BuilderNodeViewV1) GetStreamConnected() bool {
+	if x != nil {
+		return x.StreamConnected
+	}
+	return false
+}
+
+func (x *BuilderNodeViewV1) GetStreamConnectedSinceUnixMs() uint64 {
+	if x != nil {
+		return x.StreamConnectedSinceUnixMs
+	}
+	return 0
+}
+
+func (x *BuilderNodeViewV1) GetLastStandingHandraiseUnixMs() uint64 {
+	if x != nil {
+		return x.LastStandingHandraiseUnixMs
+	}
+	return 0
+}
+
+func (x *BuilderNodeViewV1) GetLastHandraiseProfiles() []*v11.DispatchProfileV1 {
+	if x != nil {
+		return x.LastHandraiseProfiles
+	}
+	return nil
+}
+
+func (x *BuilderNodeViewV1) GetLastFreeSlotCount() uint32 {
+	if x != nil {
+		return x.LastFreeSlotCount
+	}
+	return 0
+}
+
+// NodeInventoryEntryV1 is one stored report and its Builder-side context.
+type NodeInventoryEntryV1 struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The stored signed report, unchanged.
+	Report *NodeInventoryReportV1 `protobuf:"bytes,1,opt,name=report,proto3" json:"report,omitempty"`
+	// The report signing digest, as 0x plus 64 lowercase hex digits.
+	ReportDigest string `protobuf:"bytes,2,opt,name=report_digest,json=reportDigest,proto3" json:"report_digest,omitempty"`
+	// When this Builder stored the report, Unix milliseconds.
+	ReceivedUnixMs uint64 `protobuf:"varint,3,opt,name=received_unix_ms,json=receivedUnixMs,proto3" json:"received_unix_ms,omitempty"`
+	// Key status against the chain at answer time.
+	KeyStatus NodeInventoryKeyStatus `protobuf:"varint,4,opt,name=key_status,json=keyStatus,proto3,enum=nexus.v1.NodeInventoryKeyStatus" json:"key_status,omitempty"`
+	// This Builder's observation of the node.
+	BuilderView   *BuilderNodeViewV1 `protobuf:"bytes,5,opt,name=builder_view,json=builderView,proto3" json:"builder_view,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *NodeInventoryEntryV1) Reset() {
+	*x = NodeInventoryEntryV1{}
+	mi := &file_nexus_v1_ingress_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NodeInventoryEntryV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NodeInventoryEntryV1) ProtoMessage() {}
+
+func (x *NodeInventoryEntryV1) ProtoReflect() protoreflect.Message {
+	mi := &file_nexus_v1_ingress_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NodeInventoryEntryV1.ProtoReflect.Descriptor instead.
+func (*NodeInventoryEntryV1) Descriptor() ([]byte, []int) {
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *NodeInventoryEntryV1) GetReport() *NodeInventoryReportV1 {
+	if x != nil {
+		return x.Report
+	}
+	return nil
+}
+
+func (x *NodeInventoryEntryV1) GetReportDigest() string {
+	if x != nil {
+		return x.ReportDigest
+	}
+	return ""
+}
+
+func (x *NodeInventoryEntryV1) GetReceivedUnixMs() uint64 {
+	if x != nil {
+		return x.ReceivedUnixMs
+	}
+	return 0
+}
+
+func (x *NodeInventoryEntryV1) GetKeyStatus() NodeInventoryKeyStatus {
+	if x != nil {
+		return x.KeyStatus
+	}
+	return NodeInventoryKeyStatus_NODE_INVENTORY_KEY_STATUS_UNSPECIFIED
+}
+
+func (x *NodeInventoryEntryV1) GetBuilderView() *BuilderNodeViewV1 {
+	if x != nil {
+		return x.BuilderView
+	}
+	return nil
+}
+
+// ListNodeInventoriesRequest pages through the stored reports.
+type ListNodeInventoriesRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 1..500; 0 means 100.
+	PageSize uint32 `protobuf:"varint,1,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
+	// Opaque token from a previous response; empty for the first page.
+	PageToken string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Include reports whose expiry_height has passed.
+	IncludeExpired bool `protobuf:"varint,3,opt,name=include_expired,json=includeExpired,proto3" json:"include_expired,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ListNodeInventoriesRequest) Reset() {
+	*x = ListNodeInventoriesRequest{}
+	mi := &file_nexus_v1_ingress_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListNodeInventoriesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListNodeInventoriesRequest) ProtoMessage() {}
+
+func (x *ListNodeInventoriesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nexus_v1_ingress_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListNodeInventoriesRequest.ProtoReflect.Descriptor instead.
+func (*ListNodeInventoriesRequest) Descriptor() ([]byte, []int) {
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *ListNodeInventoriesRequest) GetPageSize() uint32 {
+	if x != nil {
+		return x.PageSize
+	}
+	return 0
+}
+
+func (x *ListNodeInventoriesRequest) GetPageToken() string {
+	if x != nil {
+		return x.PageToken
+	}
+	return ""
+}
+
+func (x *ListNodeInventoriesRequest) GetIncludeExpired() bool {
+	if x != nil {
+		return x.IncludeExpired
+	}
+	return false
+}
+
+// ListNodeInventoriesResponse is one page of stored reports.
+type ListNodeInventoriesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Entries ordered by operator address.
+	Entries []*NodeInventoryEntryV1 `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	// Empty on the last page.
+	NextPageToken string `protobuf:"bytes,2,opt,name=next_page_token,json=nextPageToken,proto3" json:"next_page_token,omitempty"`
+	// The chain height this Builder observed when answering.
+	BuilderHeight uint64 `protobuf:"varint,3,opt,name=builder_height,json=builderHeight,proto3" json:"builder_height,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListNodeInventoriesResponse) Reset() {
+	*x = ListNodeInventoriesResponse{}
+	mi := &file_nexus_v1_ingress_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListNodeInventoriesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListNodeInventoriesResponse) ProtoMessage() {}
+
+func (x *ListNodeInventoriesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nexus_v1_ingress_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListNodeInventoriesResponse.ProtoReflect.Descriptor instead.
+func (*ListNodeInventoriesResponse) Descriptor() ([]byte, []int) {
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *ListNodeInventoriesResponse) GetEntries() []*NodeInventoryEntryV1 {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+func (x *ListNodeInventoriesResponse) GetNextPageToken() string {
+	if x != nil {
+		return x.NextPageToken
+	}
+	return ""
+}
+
+func (x *ListNodeInventoriesResponse) GetBuilderHeight() uint64 {
+	if x != nil {
+		return x.BuilderHeight
+	}
+	return 0
+}
+
+// GetNodeInventoryRequest names one operator.
+type GetNodeInventoryRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Canonical Bech32 operator address.
+	OperatorAddress string `protobuf:"bytes,1,opt,name=operator_address,json=operatorAddress,proto3" json:"operator_address,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *GetNodeInventoryRequest) Reset() {
+	*x = GetNodeInventoryRequest{}
+	mi := &file_nexus_v1_ingress_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetNodeInventoryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetNodeInventoryRequest) ProtoMessage() {}
+
+func (x *GetNodeInventoryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_nexus_v1_ingress_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetNodeInventoryRequest.ProtoReflect.Descriptor instead.
+func (*GetNodeInventoryRequest) Descriptor() ([]byte, []int) {
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *GetNodeInventoryRequest) GetOperatorAddress() string {
+	if x != nil {
+		return x.OperatorAddress
+	}
+	return ""
+}
+
+// GetNodeInventoryResponse returns NotFound when no report is stored.
+type GetNodeInventoryResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The stored entry.
+	Entry *NodeInventoryEntryV1 `protobuf:"bytes,1,opt,name=entry,proto3" json:"entry,omitempty"`
+	// The chain height this Builder observed when answering.
+	BuilderHeight uint64 `protobuf:"varint,2,opt,name=builder_height,json=builderHeight,proto3" json:"builder_height,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetNodeInventoryResponse) Reset() {
+	*x = GetNodeInventoryResponse{}
+	mi := &file_nexus_v1_ingress_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetNodeInventoryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetNodeInventoryResponse) ProtoMessage() {}
+
+func (x *GetNodeInventoryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_nexus_v1_ingress_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetNodeInventoryResponse.ProtoReflect.Descriptor instead.
+func (*GetNodeInventoryResponse) Descriptor() ([]byte, []int) {
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *GetNodeInventoryResponse) GetEntry() *NodeInventoryEntryV1 {
+	if x != nil {
+		return x.Entry
+	}
+	return nil
+}
+
+func (x *GetNodeInventoryResponse) GetBuilderHeight() uint64 {
+	if x != nil {
+		return x.BuilderHeight
+	}
+	return 0
+}
+
 // SubscribeOutputRequest defines the SubscribeOutputRequest wire type.
 // A stale ticket also terminates an ongoing subscription and rejects old-ticket
 // uploads with NEXUS_INGRESS_ATTEMPT_STALE. A chain-recorded Task Builders member
@@ -3450,7 +4248,7 @@ type SubscribeOutputRequest struct {
 
 func (x *SubscribeOutputRequest) Reset() {
 	*x = SubscribeOutputRequest{}
-	mi := &file_nexus_v1_ingress_proto_msgTypes[37]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3462,7 +4260,7 @@ func (x *SubscribeOutputRequest) String() string {
 func (*SubscribeOutputRequest) ProtoMessage() {}
 
 func (x *SubscribeOutputRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nexus_v1_ingress_proto_msgTypes[37]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3475,7 +4273,7 @@ func (x *SubscribeOutputRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscribeOutputRequest.ProtoReflect.Descriptor instead.
 func (*SubscribeOutputRequest) Descriptor() ([]byte, []int) {
-	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{37}
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *SubscribeOutputRequest) GetSessionId() string {
@@ -3530,7 +4328,7 @@ type SubscribeOutputResponse struct {
 
 func (x *SubscribeOutputResponse) Reset() {
 	*x = SubscribeOutputResponse{}
-	mi := &file_nexus_v1_ingress_proto_msgTypes[38]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3542,7 +4340,7 @@ func (x *SubscribeOutputResponse) String() string {
 func (*SubscribeOutputResponse) ProtoMessage() {}
 
 func (x *SubscribeOutputResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nexus_v1_ingress_proto_msgTypes[38]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3555,7 +4353,7 @@ func (x *SubscribeOutputResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscribeOutputResponse.ProtoReflect.Descriptor instead.
 func (*SubscribeOutputResponse) Descriptor() ([]byte, []int) {
-	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{38}
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *SubscribeOutputResponse) GetFrame() isSubscribeOutputResponse_Frame {
@@ -3623,7 +4421,7 @@ type AckOutputRequest struct {
 
 func (x *AckOutputRequest) Reset() {
 	*x = AckOutputRequest{}
-	mi := &file_nexus_v1_ingress_proto_msgTypes[39]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3635,7 +4433,7 @@ func (x *AckOutputRequest) String() string {
 func (*AckOutputRequest) ProtoMessage() {}
 
 func (x *AckOutputRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nexus_v1_ingress_proto_msgTypes[39]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3648,7 +4446,7 @@ func (x *AckOutputRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AckOutputRequest.ProtoReflect.Descriptor instead.
 func (*AckOutputRequest) Descriptor() ([]byte, []int) {
-	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{39}
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *AckOutputRequest) GetSessionId() string {
@@ -3691,7 +4489,7 @@ type AckOutputResponse struct {
 
 func (x *AckOutputResponse) Reset() {
 	*x = AckOutputResponse{}
-	mi := &file_nexus_v1_ingress_proto_msgTypes[40]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3703,7 +4501,7 @@ func (x *AckOutputResponse) String() string {
 func (*AckOutputResponse) ProtoMessage() {}
 
 func (x *AckOutputResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nexus_v1_ingress_proto_msgTypes[40]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3716,7 +4514,7 @@ func (x *AckOutputResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AckOutputResponse.ProtoReflect.Descriptor instead.
 func (*AckOutputResponse) Descriptor() ([]byte, []int) {
-	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{40}
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *AckOutputResponse) GetAcked() bool {
@@ -3758,7 +4556,7 @@ type GetTaskEventsRequest struct {
 
 func (x *GetTaskEventsRequest) Reset() {
 	*x = GetTaskEventsRequest{}
-	mi := &file_nexus_v1_ingress_proto_msgTypes[41]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3770,7 +4568,7 @@ func (x *GetTaskEventsRequest) String() string {
 func (*GetTaskEventsRequest) ProtoMessage() {}
 
 func (x *GetTaskEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nexus_v1_ingress_proto_msgTypes[41]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3783,7 +4581,7 @@ func (x *GetTaskEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTaskEventsRequest.ProtoReflect.Descriptor instead.
 func (*GetTaskEventsRequest) Descriptor() ([]byte, []int) {
-	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{41}
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *GetTaskEventsRequest) GetSessionId() string {
@@ -3839,7 +4637,7 @@ type GetTaskEventsResponse struct {
 
 func (x *GetTaskEventsResponse) Reset() {
 	*x = GetTaskEventsResponse{}
-	mi := &file_nexus_v1_ingress_proto_msgTypes[42]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3851,7 +4649,7 @@ func (x *GetTaskEventsResponse) String() string {
 func (*GetTaskEventsResponse) ProtoMessage() {}
 
 func (x *GetTaskEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nexus_v1_ingress_proto_msgTypes[42]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3864,7 +4662,7 @@ func (x *GetTaskEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTaskEventsResponse.ProtoReflect.Descriptor instead.
 func (*GetTaskEventsResponse) Descriptor() ([]byte, []int) {
-	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{42}
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *GetTaskEventsResponse) GetCursor() string {
@@ -3944,7 +4742,7 @@ type TaskEventDetailV1 struct {
 
 func (x *TaskEventDetailV1) Reset() {
 	*x = TaskEventDetailV1{}
-	mi := &file_nexus_v1_ingress_proto_msgTypes[43]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3956,7 +4754,7 @@ func (x *TaskEventDetailV1) String() string {
 func (*TaskEventDetailV1) ProtoMessage() {}
 
 func (x *TaskEventDetailV1) ProtoReflect() protoreflect.Message {
-	mi := &file_nexus_v1_ingress_proto_msgTypes[43]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3969,7 +4767,7 @@ func (x *TaskEventDetailV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskEventDetailV1.ProtoReflect.Descriptor instead.
 func (*TaskEventDetailV1) Descriptor() ([]byte, []int) {
-	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{43}
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *TaskEventDetailV1) GetBoundBuilder() string {
@@ -4046,7 +4844,7 @@ type PrepareChallengeRequest struct {
 
 func (x *PrepareChallengeRequest) Reset() {
 	*x = PrepareChallengeRequest{}
-	mi := &file_nexus_v1_ingress_proto_msgTypes[44]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4058,7 +4856,7 @@ func (x *PrepareChallengeRequest) String() string {
 func (*PrepareChallengeRequest) ProtoMessage() {}
 
 func (x *PrepareChallengeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nexus_v1_ingress_proto_msgTypes[44]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4071,7 +4869,7 @@ func (x *PrepareChallengeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareChallengeRequest.ProtoReflect.Descriptor instead.
 func (*PrepareChallengeRequest) Descriptor() ([]byte, []int) {
-	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{44}
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *PrepareChallengeRequest) GetSessionId() string {
@@ -4123,7 +4921,7 @@ type PrepareChallengeResponse struct {
 
 func (x *PrepareChallengeResponse) Reset() {
 	*x = PrepareChallengeResponse{}
-	mi := &file_nexus_v1_ingress_proto_msgTypes[45]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4135,7 +4933,7 @@ func (x *PrepareChallengeResponse) String() string {
 func (*PrepareChallengeResponse) ProtoMessage() {}
 
 func (x *PrepareChallengeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nexus_v1_ingress_proto_msgTypes[45]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4148,7 +4946,7 @@ func (x *PrepareChallengeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareChallengeResponse.ProtoReflect.Descriptor instead.
 func (*PrepareChallengeResponse) Descriptor() ([]byte, []int) {
-	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{45}
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *PrepareChallengeResponse) GetChallengeOpen() bool {
@@ -4197,7 +4995,7 @@ type Coin struct {
 
 func (x *Coin) Reset() {
 	*x = Coin{}
-	mi := &file_nexus_v1_ingress_proto_msgTypes[46]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4209,7 +5007,7 @@ func (x *Coin) String() string {
 func (*Coin) ProtoMessage() {}
 
 func (x *Coin) ProtoReflect() protoreflect.Message {
-	mi := &file_nexus_v1_ingress_proto_msgTypes[46]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4222,7 +5020,7 @@ func (x *Coin) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Coin.ProtoReflect.Descriptor instead.
 func (*Coin) Descriptor() ([]byte, []int) {
-	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{46}
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *Coin) GetDenom() string {
@@ -4250,7 +5048,7 @@ type GetTaskStatusRequest struct {
 
 func (x *GetTaskStatusRequest) Reset() {
 	*x = GetTaskStatusRequest{}
-	mi := &file_nexus_v1_ingress_proto_msgTypes[47]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4262,7 +5060,7 @@ func (x *GetTaskStatusRequest) String() string {
 func (*GetTaskStatusRequest) ProtoMessage() {}
 
 func (x *GetTaskStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_nexus_v1_ingress_proto_msgTypes[47]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4275,7 +5073,7 @@ func (x *GetTaskStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTaskStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetTaskStatusRequest) Descriptor() ([]byte, []int) {
-	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{47}
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *GetTaskStatusRequest) GetTaskId() string {
@@ -4306,7 +5104,7 @@ type GetTaskStatusResponse struct {
 
 func (x *GetTaskStatusResponse) Reset() {
 	*x = GetTaskStatusResponse{}
-	mi := &file_nexus_v1_ingress_proto_msgTypes[48]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4318,7 +5116,7 @@ func (x *GetTaskStatusResponse) String() string {
 func (*GetTaskStatusResponse) ProtoMessage() {}
 
 func (x *GetTaskStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nexus_v1_ingress_proto_msgTypes[48]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4331,7 +5129,7 @@ func (x *GetTaskStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTaskStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetTaskStatusResponse) Descriptor() ([]byte, []int) {
-	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{48}
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *GetTaskStatusResponse) GetState() string {
@@ -4379,7 +5177,7 @@ type ResumeOutputResponse struct {
 
 func (x *ResumeOutputResponse) Reset() {
 	*x = ResumeOutputResponse{}
-	mi := &file_nexus_v1_ingress_proto_msgTypes[49]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4391,7 +5189,7 @@ func (x *ResumeOutputResponse) String() string {
 func (*ResumeOutputResponse) ProtoMessage() {}
 
 func (x *ResumeOutputResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_nexus_v1_ingress_proto_msgTypes[49]
+	mi := &file_nexus_v1_ingress_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4404,7 +5202,7 @@ func (x *ResumeOutputResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResumeOutputResponse.ProtoReflect.Descriptor instead.
 func (*ResumeOutputResponse) Descriptor() ([]byte, []int) {
-	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{49}
+	return file_nexus_v1_ingress_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *ResumeOutputResponse) GetFrame() *SubscribeOutputResponse {
@@ -4686,7 +5484,62 @@ const file_nexus_v1_ingress_proto_rawDesc = "" +
 	"\x1bconfirmation_signing_digest\x18\x02 \x01(\tR\x19confirmationSigningDigest\x12\x1e\n" +
 	"\n" +
 	"idempotent\x18\x03 \x01(\bR\n" +
-	"idempotent\"\xaf\x02\n" +
+	"idempotent\"\xf1\x03\n" +
+	"\x15NodeInventoryReportV1\x12\x19\n" +
+	"\bchain_id\x18\x01 \x01(\tR\achainId\x12)\n" +
+	"\x10operator_address\x18\x02 \x01(\tR\x0foperatorAddress\x12>\n" +
+	"\x1bservice_authorization_nonce\x18\x03 \x01(\x04R\x19serviceAuthorizationNonce\x12'\n" +
+	"\x0freport_sequence\x18\x04 \x01(\x04R\x0ereportSequence\x12#\n" +
+	"\rissued_height\x18\x05 \x01(\x04R\fissuedHeight\x12#\n" +
+	"\rexpiry_height\x18\x06 \x01(\x04R\fexpiryHeight\x12\x16\n" +
+	"\x06region\x18\a \x01(\tR\x06region\x12%\n" +
+	"\x0ecortex_version\x18\b \x01(\tR\rcortexVersion\x12%\n" +
+	"\x0edriver_version\x18\t \x01(\tR\rdriverVersion\x12!\n" +
+	"\fcuda_version\x18\n" +
+	" \x01(\tR\vcudaVersion\x12)\n" +
+	"\x04gpus\x18\v \x03(\v2\x15.nexus.v1.GpuDeviceV1R\x04gpus\x12+\n" +
+	"\x11service_signature\x18\f \x01(\fR\x10serviceSignature\"\x8d\x01\n" +
+	"\vGpuDeviceV1\x12\x14\n" +
+	"\x05index\x18\x01 \x01(\rR\x05index\x12!\n" +
+	"\fproduct_name\x18\x02 \x01(\tR\vproductName\x12(\n" +
+	"\x10memory_total_mib\x18\x03 \x01(\x04R\x0ememoryTotalMib\x12\x1b\n" +
+	"\tuuid_hash\x18\x04 \x01(\fR\buuidHash\"U\n" +
+	"\x1aReportNodeInventoryRequest\x127\n" +
+	"\x06report\x18\x01 \x01(\v2\x1f.nexus.v1.NodeInventoryReportV1R\x06report\"\xa7\x01\n" +
+	"\x1bReportNodeInventoryResponse\x12\x1a\n" +
+	"\baccepted\x18\x01 \x01(\bR\baccepted\x12\x1e\n" +
+	"\n" +
+	"idempotent\x18\x02 \x01(\bR\n" +
+	"idempotent\x12#\n" +
+	"\rreport_digest\x18\x03 \x01(\tR\freportDigest\x12'\n" +
+	"\x0fstored_sequence\x18\x04 \x01(\x04R\x0estoredSequence\"\xcd\x02\n" +
+	"\x11BuilderNodeViewV1\x12)\n" +
+	"\x10stream_connected\x18\x01 \x01(\bR\x0fstreamConnected\x12B\n" +
+	"\x1estream_connected_since_unix_ms\x18\x02 \x01(\x04R\x1astreamConnectedSinceUnixMs\x12D\n" +
+	"\x1flast_standing_handraise_unix_ms\x18\x03 \x01(\x04R\x1blastStandingHandraiseUnixMs\x12R\n" +
+	"\x17last_handraise_profiles\x18\x04 \x03(\v2\x1a.task.v1.DispatchProfileV1R\x15lastHandraiseProfiles\x12/\n" +
+	"\x14last_free_slot_count\x18\x05 \x01(\rR\x11lastFreeSlotCount\"\x9f\x02\n" +
+	"\x14NodeInventoryEntryV1\x127\n" +
+	"\x06report\x18\x01 \x01(\v2\x1f.nexus.v1.NodeInventoryReportV1R\x06report\x12#\n" +
+	"\rreport_digest\x18\x02 \x01(\tR\freportDigest\x12(\n" +
+	"\x10received_unix_ms\x18\x03 \x01(\x04R\x0ereceivedUnixMs\x12?\n" +
+	"\n" +
+	"key_status\x18\x04 \x01(\x0e2 .nexus.v1.NodeInventoryKeyStatusR\tkeyStatus\x12>\n" +
+	"\fbuilder_view\x18\x05 \x01(\v2\x1b.nexus.v1.BuilderNodeViewV1R\vbuilderView\"\x81\x01\n" +
+	"\x1aListNodeInventoriesRequest\x12\x1b\n" +
+	"\tpage_size\x18\x01 \x01(\rR\bpageSize\x12\x1d\n" +
+	"\n" +
+	"page_token\x18\x02 \x01(\tR\tpageToken\x12'\n" +
+	"\x0finclude_expired\x18\x03 \x01(\bR\x0eincludeExpired\"\xa6\x01\n" +
+	"\x1bListNodeInventoriesResponse\x128\n" +
+	"\aentries\x18\x01 \x03(\v2\x1e.nexus.v1.NodeInventoryEntryV1R\aentries\x12&\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\x12%\n" +
+	"\x0ebuilder_height\x18\x03 \x01(\x04R\rbuilderHeight\"D\n" +
+	"\x17GetNodeInventoryRequest\x12)\n" +
+	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\"w\n" +
+	"\x18GetNodeInventoryResponse\x124\n" +
+	"\x05entry\x18\x01 \x01(\v2\x1e.nexus.v1.NodeInventoryEntryV1R\x05entry\x12%\n" +
+	"\x0ebuilder_height\x18\x02 \x01(\x04R\rbuilderHeight\"\xaf\x02\n" +
 	"\x16SubscribeOutputRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
@@ -4805,7 +5658,12 @@ const file_nexus_v1_ingress_proto_rawDesc = "" +
 	"\x17TaskDataRequesterKindV1\x12+\n" +
 	"'TASK_DATA_REQUESTER_KIND_V1_UNSPECIFIED\x10\x00\x12$\n" +
 	" TASK_DATA_REQUESTER_KIND_V1_USER\x10\x01\x12.\n" +
-	"*TASK_DATA_REQUESTER_KIND_V1_CORTEX_SERVICE\x10\x022\x8f\x0e\n" +
+	"*TASK_DATA_REQUESTER_KIND_V1_CORTEX_SERVICE\x10\x02*\xbc\x01\n" +
+	"\x16NodeInventoryKeyStatus\x12)\n" +
+	"%NODE_INVENTORY_KEY_STATUS_UNSPECIFIED\x10\x00\x12%\n" +
+	"!NODE_INVENTORY_KEY_STATUS_CURRENT\x10\x01\x12)\n" +
+	"%NODE_INVENTORY_KEY_STATUS_STALE_NONCE\x10\x02\x12%\n" +
+	"!NODE_INVENTORY_KEY_STATUS_REVOKED\x10\x032\xb2\x10\n" +
 	"\n" +
 	"IngressAPI\x12C\n" +
 	"\bOpenTask\x12\x19.nexus.v1.OpenTaskRequest\x1a\x1a.nexus.v1.OpenTaskResponse(\x01\x12X\n" +
@@ -4823,7 +5681,10 @@ const file_nexus_v1_ingress_proto_rawDesc = "" +
 	"\x12SubmitInferReceipt\x12#.nexus.v1.SubmitInferReceiptRequest\x1a$.nexus.v1.SubmitInferReceiptResponse\x12_\n" +
 	"\x12SubmitVerifyCommit\x12#.nexus.v1.SubmitVerifyCommitRequest\x1a$.nexus.v1.SubmitVerifyCommitResponse\x12_\n" +
 	"\x12SubmitVerifyResult\x12#.nexus.v1.SubmitVerifyResultRequest\x1a$.nexus.v1.SubmitVerifyResultResponse\x12\x83\x01\n" +
-	"\x1eSubmitModelSupportConfirmation\x12/.nexus.v1.SubmitModelSupportConfirmationRequest\x1a0.nexus.v1.SubmitModelSupportConfirmationResponse\x12W\n" +
+	"\x1eSubmitModelSupportConfirmation\x12/.nexus.v1.SubmitModelSupportConfirmationRequest\x1a0.nexus.v1.SubmitModelSupportConfirmationResponse\x12b\n" +
+	"\x13ReportNodeInventory\x12$.nexus.v1.ReportNodeInventoryRequest\x1a%.nexus.v1.ReportNodeInventoryResponse\x12b\n" +
+	"\x13ListNodeInventories\x12$.nexus.v1.ListNodeInventoriesRequest\x1a%.nexus.v1.ListNodeInventoriesResponse\x12Y\n" +
+	"\x10GetNodeInventory\x12!.nexus.v1.GetNodeInventoryRequest\x1a\".nexus.v1.GetNodeInventoryResponse\x12W\n" +
 	"\x0eDispatchStream\x12\x1f.nexus.v1.DispatchStreamRequest\x1a .nexus.v1.DispatchStreamResponse(\x010\x01\x12O\n" +
 	"\fResumeOutput\x12\x1d.nexus.v1.ResumeOutputRequest\x1a\x1e.nexus.v1.ResumeOutputResponse0\x01\x12\\\n" +
 	"\x11GetDispatchRoster\x12\".nexus.v1.GetDispatchRosterRequest\x1a#.nexus.v1.GetDispatchRosterResponseB9Z7github.com/TrueOpen/nexus/gen/trueopen/nexus/v1;nexusv1b\x06proto3"
@@ -4840,186 +5701,212 @@ func file_nexus_v1_ingress_proto_rawDescGZIP() []byte {
 	return file_nexus_v1_ingress_proto_rawDescData
 }
 
-var file_nexus_v1_ingress_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_nexus_v1_ingress_proto_msgTypes = make([]protoimpl.MessageInfo, 50)
+var file_nexus_v1_ingress_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_nexus_v1_ingress_proto_msgTypes = make([]protoimpl.MessageInfo, 60)
 var file_nexus_v1_ingress_proto_goTypes = []any{
 	(TaskDataObjectKind)(0),                        // 0: nexus.v1.TaskDataObjectKind
 	(TaskDataObjectReadinessV1)(0),                 // 1: nexus.v1.TaskDataObjectReadinessV1
 	(TaskDataReadinessV1)(0),                       // 2: nexus.v1.TaskDataReadinessV1
 	(EvidenceProducerKindV1)(0),                    // 3: nexus.v1.EvidenceProducerKindV1
 	(TaskDataRequesterKindV1)(0),                   // 4: nexus.v1.TaskDataRequesterKindV1
-	(*TaskDataObjectRefV1)(nil),                    // 5: nexus.v1.TaskDataObjectRefV1
-	(*TaskDataObjectMetadataV1)(nil),               // 6: nexus.v1.TaskDataObjectMetadataV1
-	(*EvidenceBundleSummaryV1)(nil),                // 7: nexus.v1.EvidenceBundleSummaryV1
-	(*ByteRangeV1)(nil),                            // 8: nexus.v1.ByteRangeV1
-	(*BuilderStorageConfirmationV1)(nil),           // 9: nexus.v1.BuilderStorageConfirmationV1
-	(*TaskDataRequestAuthV1)(nil),                  // 10: nexus.v1.TaskDataRequestAuthV1
-	(*OpenTaskHeader)(nil),                         // 11: nexus.v1.OpenTaskHeader
-	(*OpenTaskRequest)(nil),                        // 12: nexus.v1.OpenTaskRequest
-	(*OpenTaskResponse)(nil),                       // 13: nexus.v1.OpenTaskResponse
-	(*UploadTaskResultObjectHeaderV1)(nil),         // 14: nexus.v1.UploadTaskResultObjectHeaderV1
-	(*UploadTaskResultObjectRequest)(nil),          // 15: nexus.v1.UploadTaskResultObjectRequest
-	(*UploadTaskResultObjectResponse)(nil),         // 16: nexus.v1.UploadTaskResultObjectResponse
-	(*OutputStreamHeaderV2)(nil),                   // 17: nexus.v1.OutputStreamHeaderV2
-	(*OutputChunkV1)(nil),                          // 18: nexus.v1.OutputChunkV1
-	(*OutputFinV1)(nil),                            // 19: nexus.v1.OutputFinV1
-	(*UploadTaskOutputStreamRequest)(nil),          // 20: nexus.v1.UploadTaskOutputStreamRequest
-	(*OutputStreamProgressV1)(nil),                 // 21: nexus.v1.OutputStreamProgressV1
-	(*OutputStreamResultV1)(nil),                   // 22: nexus.v1.OutputStreamResultV1
-	(*UploadTaskOutputStreamResponse)(nil),         // 23: nexus.v1.UploadTaskOutputStreamResponse
-	(*GetTaskDataMetadataRequest)(nil),             // 24: nexus.v1.GetTaskDataMetadataRequest
-	(*GetTaskDataMetadataResponse)(nil),            // 25: nexus.v1.GetTaskDataMetadataResponse
-	(*FetchTaskDataRequest)(nil),                   // 26: nexus.v1.FetchTaskDataRequest
-	(*FetchTaskDataHeaderV1)(nil),                  // 27: nexus.v1.FetchTaskDataHeaderV1
-	(*FetchTaskDataChunkV1)(nil),                   // 28: nexus.v1.FetchTaskDataChunkV1
-	(*FetchTaskDataResponse)(nil),                  // 29: nexus.v1.FetchTaskDataResponse
-	(*FinalizeTaskResultRequest)(nil),              // 30: nexus.v1.FinalizeTaskResultRequest
-	(*FinalizeTaskResultResponse)(nil),             // 31: nexus.v1.FinalizeTaskResultResponse
-	(*FinalizeVerifierEvidenceRequest)(nil),        // 32: nexus.v1.FinalizeVerifierEvidenceRequest
-	(*FinalizeVerifierEvidenceResponse)(nil),       // 33: nexus.v1.FinalizeVerifierEvidenceResponse
-	(*SubmitInferReceiptRequest)(nil),              // 34: nexus.v1.SubmitInferReceiptRequest
-	(*SubmitInferReceiptResponse)(nil),             // 35: nexus.v1.SubmitInferReceiptResponse
-	(*SubmitVerifyCommitRequest)(nil),              // 36: nexus.v1.SubmitVerifyCommitRequest
-	(*SubmitVerifyCommitResponse)(nil),             // 37: nexus.v1.SubmitVerifyCommitResponse
-	(*SubmitVerifyResultRequest)(nil),              // 38: nexus.v1.SubmitVerifyResultRequest
-	(*SubmitVerifyResultResponse)(nil),             // 39: nexus.v1.SubmitVerifyResultResponse
-	(*SubmitModelSupportConfirmationRequest)(nil),  // 40: nexus.v1.SubmitModelSupportConfirmationRequest
-	(*SubmitModelSupportConfirmationResponse)(nil), // 41: nexus.v1.SubmitModelSupportConfirmationResponse
-	(*SubscribeOutputRequest)(nil),                 // 42: nexus.v1.SubscribeOutputRequest
-	(*SubscribeOutputResponse)(nil),                // 43: nexus.v1.SubscribeOutputResponse
-	(*AckOutputRequest)(nil),                       // 44: nexus.v1.AckOutputRequest
-	(*AckOutputResponse)(nil),                      // 45: nexus.v1.AckOutputResponse
-	(*GetTaskEventsRequest)(nil),                   // 46: nexus.v1.GetTaskEventsRequest
-	(*GetTaskEventsResponse)(nil),                  // 47: nexus.v1.GetTaskEventsResponse
-	(*TaskEventDetailV1)(nil),                      // 48: nexus.v1.TaskEventDetailV1
-	(*PrepareChallengeRequest)(nil),                // 49: nexus.v1.PrepareChallengeRequest
-	(*PrepareChallengeResponse)(nil),               // 50: nexus.v1.PrepareChallengeResponse
-	(*Coin)(nil),                                   // 51: nexus.v1.Coin
-	(*GetTaskStatusRequest)(nil),                   // 52: nexus.v1.GetTaskStatusRequest
-	(*GetTaskStatusResponse)(nil),                  // 53: nexus.v1.GetTaskStatusResponse
-	(*ResumeOutputResponse)(nil),                   // 54: nexus.v1.ResumeOutputResponse
-	(v1.EvidenceKind)(0),                           // 55: shared.v1.EvidenceKind
-	(*SessionGrantV1)(nil),                         // 56: nexus.v1.SessionGrantV1
-	(*SDKRequestEnvelopeV2)(nil),                   // 57: nexus.v1.SDKRequestEnvelopeV2
-	(*v11.OrderInputTokensAttestationV1)(nil),      // 58: task.v1.OrderInputTokensAttestationV1
-	(OpenTaskStatusV1)(0),                          // 59: nexus.v1.OpenTaskStatusV1
-	(*DispatchResultHeaderV1)(nil),                 // 60: nexus.v1.DispatchResultHeaderV1
-	(v11.FinishReasonV1)(0),                        // 61: task.v1.FinishReasonV1
-	(*v11.InferReceiptV3)(nil),                     // 62: task.v1.InferReceiptV3
-	(*v11.ResultReceiptV3)(nil),                    // 63: task.v1.ResultReceiptV3
-	(*v11.VerifyCommitV1)(nil),                     // 64: task.v1.VerifyCommitV1
-	(v11.DispatchRejectCodeV1)(0),                  // 65: task.v1.DispatchRejectCodeV1
-	(*DispatchStreamRequest)(nil),                  // 66: nexus.v1.DispatchStreamRequest
-	(*ResumeOutputRequest)(nil),                    // 67: nexus.v1.ResumeOutputRequest
-	(*GetDispatchRosterRequest)(nil),               // 68: nexus.v1.GetDispatchRosterRequest
-	(*DispatchStreamResponse)(nil),                 // 69: nexus.v1.DispatchStreamResponse
-	(*GetDispatchRosterResponse)(nil),              // 70: nexus.v1.GetDispatchRosterResponse
+	(NodeInventoryKeyStatus)(0),                    // 5: nexus.v1.NodeInventoryKeyStatus
+	(*TaskDataObjectRefV1)(nil),                    // 6: nexus.v1.TaskDataObjectRefV1
+	(*TaskDataObjectMetadataV1)(nil),               // 7: nexus.v1.TaskDataObjectMetadataV1
+	(*EvidenceBundleSummaryV1)(nil),                // 8: nexus.v1.EvidenceBundleSummaryV1
+	(*ByteRangeV1)(nil),                            // 9: nexus.v1.ByteRangeV1
+	(*BuilderStorageConfirmationV1)(nil),           // 10: nexus.v1.BuilderStorageConfirmationV1
+	(*TaskDataRequestAuthV1)(nil),                  // 11: nexus.v1.TaskDataRequestAuthV1
+	(*OpenTaskHeader)(nil),                         // 12: nexus.v1.OpenTaskHeader
+	(*OpenTaskRequest)(nil),                        // 13: nexus.v1.OpenTaskRequest
+	(*OpenTaskResponse)(nil),                       // 14: nexus.v1.OpenTaskResponse
+	(*UploadTaskResultObjectHeaderV1)(nil),         // 15: nexus.v1.UploadTaskResultObjectHeaderV1
+	(*UploadTaskResultObjectRequest)(nil),          // 16: nexus.v1.UploadTaskResultObjectRequest
+	(*UploadTaskResultObjectResponse)(nil),         // 17: nexus.v1.UploadTaskResultObjectResponse
+	(*OutputStreamHeaderV2)(nil),                   // 18: nexus.v1.OutputStreamHeaderV2
+	(*OutputChunkV1)(nil),                          // 19: nexus.v1.OutputChunkV1
+	(*OutputFinV1)(nil),                            // 20: nexus.v1.OutputFinV1
+	(*UploadTaskOutputStreamRequest)(nil),          // 21: nexus.v1.UploadTaskOutputStreamRequest
+	(*OutputStreamProgressV1)(nil),                 // 22: nexus.v1.OutputStreamProgressV1
+	(*OutputStreamResultV1)(nil),                   // 23: nexus.v1.OutputStreamResultV1
+	(*UploadTaskOutputStreamResponse)(nil),         // 24: nexus.v1.UploadTaskOutputStreamResponse
+	(*GetTaskDataMetadataRequest)(nil),             // 25: nexus.v1.GetTaskDataMetadataRequest
+	(*GetTaskDataMetadataResponse)(nil),            // 26: nexus.v1.GetTaskDataMetadataResponse
+	(*FetchTaskDataRequest)(nil),                   // 27: nexus.v1.FetchTaskDataRequest
+	(*FetchTaskDataHeaderV1)(nil),                  // 28: nexus.v1.FetchTaskDataHeaderV1
+	(*FetchTaskDataChunkV1)(nil),                   // 29: nexus.v1.FetchTaskDataChunkV1
+	(*FetchTaskDataResponse)(nil),                  // 30: nexus.v1.FetchTaskDataResponse
+	(*FinalizeTaskResultRequest)(nil),              // 31: nexus.v1.FinalizeTaskResultRequest
+	(*FinalizeTaskResultResponse)(nil),             // 32: nexus.v1.FinalizeTaskResultResponse
+	(*FinalizeVerifierEvidenceRequest)(nil),        // 33: nexus.v1.FinalizeVerifierEvidenceRequest
+	(*FinalizeVerifierEvidenceResponse)(nil),       // 34: nexus.v1.FinalizeVerifierEvidenceResponse
+	(*SubmitInferReceiptRequest)(nil),              // 35: nexus.v1.SubmitInferReceiptRequest
+	(*SubmitInferReceiptResponse)(nil),             // 36: nexus.v1.SubmitInferReceiptResponse
+	(*SubmitVerifyCommitRequest)(nil),              // 37: nexus.v1.SubmitVerifyCommitRequest
+	(*SubmitVerifyCommitResponse)(nil),             // 38: nexus.v1.SubmitVerifyCommitResponse
+	(*SubmitVerifyResultRequest)(nil),              // 39: nexus.v1.SubmitVerifyResultRequest
+	(*SubmitVerifyResultResponse)(nil),             // 40: nexus.v1.SubmitVerifyResultResponse
+	(*SubmitModelSupportConfirmationRequest)(nil),  // 41: nexus.v1.SubmitModelSupportConfirmationRequest
+	(*SubmitModelSupportConfirmationResponse)(nil), // 42: nexus.v1.SubmitModelSupportConfirmationResponse
+	(*NodeInventoryReportV1)(nil),                  // 43: nexus.v1.NodeInventoryReportV1
+	(*GpuDeviceV1)(nil),                            // 44: nexus.v1.GpuDeviceV1
+	(*ReportNodeInventoryRequest)(nil),             // 45: nexus.v1.ReportNodeInventoryRequest
+	(*ReportNodeInventoryResponse)(nil),            // 46: nexus.v1.ReportNodeInventoryResponse
+	(*BuilderNodeViewV1)(nil),                      // 47: nexus.v1.BuilderNodeViewV1
+	(*NodeInventoryEntryV1)(nil),                   // 48: nexus.v1.NodeInventoryEntryV1
+	(*ListNodeInventoriesRequest)(nil),             // 49: nexus.v1.ListNodeInventoriesRequest
+	(*ListNodeInventoriesResponse)(nil),            // 50: nexus.v1.ListNodeInventoriesResponse
+	(*GetNodeInventoryRequest)(nil),                // 51: nexus.v1.GetNodeInventoryRequest
+	(*GetNodeInventoryResponse)(nil),               // 52: nexus.v1.GetNodeInventoryResponse
+	(*SubscribeOutputRequest)(nil),                 // 53: nexus.v1.SubscribeOutputRequest
+	(*SubscribeOutputResponse)(nil),                // 54: nexus.v1.SubscribeOutputResponse
+	(*AckOutputRequest)(nil),                       // 55: nexus.v1.AckOutputRequest
+	(*AckOutputResponse)(nil),                      // 56: nexus.v1.AckOutputResponse
+	(*GetTaskEventsRequest)(nil),                   // 57: nexus.v1.GetTaskEventsRequest
+	(*GetTaskEventsResponse)(nil),                  // 58: nexus.v1.GetTaskEventsResponse
+	(*TaskEventDetailV1)(nil),                      // 59: nexus.v1.TaskEventDetailV1
+	(*PrepareChallengeRequest)(nil),                // 60: nexus.v1.PrepareChallengeRequest
+	(*PrepareChallengeResponse)(nil),               // 61: nexus.v1.PrepareChallengeResponse
+	(*Coin)(nil),                                   // 62: nexus.v1.Coin
+	(*GetTaskStatusRequest)(nil),                   // 63: nexus.v1.GetTaskStatusRequest
+	(*GetTaskStatusResponse)(nil),                  // 64: nexus.v1.GetTaskStatusResponse
+	(*ResumeOutputResponse)(nil),                   // 65: nexus.v1.ResumeOutputResponse
+	(v1.EvidenceKind)(0),                           // 66: shared.v1.EvidenceKind
+	(*SessionGrantV1)(nil),                         // 67: nexus.v1.SessionGrantV1
+	(*SDKRequestEnvelopeV2)(nil),                   // 68: nexus.v1.SDKRequestEnvelopeV2
+	(*v11.OrderInputTokensAttestationV1)(nil),      // 69: task.v1.OrderInputTokensAttestationV1
+	(OpenTaskStatusV1)(0),                          // 70: nexus.v1.OpenTaskStatusV1
+	(*DispatchResultHeaderV1)(nil),                 // 71: nexus.v1.DispatchResultHeaderV1
+	(v11.FinishReasonV1)(0),                        // 72: task.v1.FinishReasonV1
+	(*v11.InferReceiptV3)(nil),                     // 73: task.v1.InferReceiptV3
+	(*v11.ResultReceiptV3)(nil),                    // 74: task.v1.ResultReceiptV3
+	(*v11.VerifyCommitV1)(nil),                     // 75: task.v1.VerifyCommitV1
+	(*v11.DispatchProfileV1)(nil),                  // 76: task.v1.DispatchProfileV1
+	(v11.DispatchRejectCodeV1)(0),                  // 77: task.v1.DispatchRejectCodeV1
+	(*DispatchStreamRequest)(nil),                  // 78: nexus.v1.DispatchStreamRequest
+	(*ResumeOutputRequest)(nil),                    // 79: nexus.v1.ResumeOutputRequest
+	(*GetDispatchRosterRequest)(nil),               // 80: nexus.v1.GetDispatchRosterRequest
+	(*DispatchStreamResponse)(nil),                 // 81: nexus.v1.DispatchStreamResponse
+	(*GetDispatchRosterResponse)(nil),              // 82: nexus.v1.GetDispatchRosterResponse
 }
 var file_nexus_v1_ingress_proto_depIdxs = []int32{
 	0,  // 0: nexus.v1.TaskDataObjectRefV1.object_kind:type_name -> nexus.v1.TaskDataObjectKind
 	3,  // 1: nexus.v1.TaskDataObjectRefV1.evidence_producer_kind:type_name -> nexus.v1.EvidenceProducerKindV1
-	55, // 2: nexus.v1.TaskDataObjectRefV1.evidence_kind:type_name -> shared.v1.EvidenceKind
-	5,  // 3: nexus.v1.TaskDataObjectMetadataV1.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
+	66, // 2: nexus.v1.TaskDataObjectRefV1.evidence_kind:type_name -> shared.v1.EvidenceKind
+	6,  // 3: nexus.v1.TaskDataObjectMetadataV1.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
 	1,  // 4: nexus.v1.TaskDataObjectMetadataV1.readiness:type_name -> nexus.v1.TaskDataObjectReadinessV1
-	19, // 5: nexus.v1.TaskDataObjectMetadataV1.fin:type_name -> nexus.v1.OutputFinV1
-	5,  // 6: nexus.v1.BuilderStorageConfirmationV1.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
+	20, // 5: nexus.v1.TaskDataObjectMetadataV1.fin:type_name -> nexus.v1.OutputFinV1
+	6,  // 6: nexus.v1.BuilderStorageConfirmationV1.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
 	4,  // 7: nexus.v1.TaskDataRequestAuthV1.requester_kind:type_name -> nexus.v1.TaskDataRequesterKindV1
-	56, // 8: nexus.v1.TaskDataRequestAuthV1.session_grant:type_name -> nexus.v1.SessionGrantV1
-	57, // 9: nexus.v1.OpenTaskHeader.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
-	58, // 10: nexus.v1.OpenTaskHeader.input_tokens_attestation:type_name -> task.v1.OrderInputTokensAttestationV1
-	11, // 11: nexus.v1.OpenTaskRequest.header:type_name -> nexus.v1.OpenTaskHeader
-	6,  // 12: nexus.v1.OpenTaskResponse.input_metadata:type_name -> nexus.v1.TaskDataObjectMetadataV1
-	9,  // 13: nexus.v1.OpenTaskResponse.input_confirmation:type_name -> nexus.v1.BuilderStorageConfirmationV1
-	59, // 14: nexus.v1.OpenTaskResponse.status:type_name -> nexus.v1.OpenTaskStatusV1
-	60, // 15: nexus.v1.OpenTaskResponse.dispatch_result:type_name -> nexus.v1.DispatchResultHeaderV1
-	5,  // 16: nexus.v1.UploadTaskResultObjectHeaderV1.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
-	10, // 17: nexus.v1.UploadTaskResultObjectHeaderV1.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
-	14, // 18: nexus.v1.UploadTaskResultObjectRequest.header:type_name -> nexus.v1.UploadTaskResultObjectHeaderV1
-	6,  // 19: nexus.v1.UploadTaskResultObjectResponse.metadata:type_name -> nexus.v1.TaskDataObjectMetadataV1
-	10, // 20: nexus.v1.OutputStreamHeaderV2.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
-	61, // 21: nexus.v1.OutputFinV1.finish_reason:type_name -> task.v1.FinishReasonV1
-	17, // 22: nexus.v1.UploadTaskOutputStreamRequest.header:type_name -> nexus.v1.OutputStreamHeaderV2
-	18, // 23: nexus.v1.UploadTaskOutputStreamRequest.chunk:type_name -> nexus.v1.OutputChunkV1
-	19, // 24: nexus.v1.UploadTaskOutputStreamRequest.fin:type_name -> nexus.v1.OutputFinV1
-	21, // 25: nexus.v1.UploadTaskOutputStreamResponse.progress:type_name -> nexus.v1.OutputStreamProgressV1
-	22, // 26: nexus.v1.UploadTaskOutputStreamResponse.result:type_name -> nexus.v1.OutputStreamResultV1
-	5,  // 27: nexus.v1.GetTaskDataMetadataRequest.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
-	10, // 28: nexus.v1.GetTaskDataMetadataRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
-	6,  // 29: nexus.v1.GetTaskDataMetadataResponse.metadata:type_name -> nexus.v1.TaskDataObjectMetadataV1
-	7,  // 30: nexus.v1.GetTaskDataMetadataResponse.evidence_bundle:type_name -> nexus.v1.EvidenceBundleSummaryV1
-	62, // 31: nexus.v1.GetTaskDataMetadataResponse.infer_receipt:type_name -> task.v1.InferReceiptV3
-	5,  // 32: nexus.v1.FetchTaskDataRequest.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
-	8,  // 33: nexus.v1.FetchTaskDataRequest.range:type_name -> nexus.v1.ByteRangeV1
-	10, // 34: nexus.v1.FetchTaskDataRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
-	5,  // 35: nexus.v1.FetchTaskDataHeaderV1.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
-	8,  // 36: nexus.v1.FetchTaskDataHeaderV1.served_range:type_name -> nexus.v1.ByteRangeV1
-	27, // 37: nexus.v1.FetchTaskDataResponse.header:type_name -> nexus.v1.FetchTaskDataHeaderV1
-	28, // 38: nexus.v1.FetchTaskDataResponse.chunk:type_name -> nexus.v1.FetchTaskDataChunkV1
-	62, // 39: nexus.v1.FinalizeTaskResultRequest.receipt:type_name -> task.v1.InferReceiptV3
-	10, // 40: nexus.v1.FinalizeTaskResultRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
-	55, // 41: nexus.v1.FinalizeTaskResultRequest.evidence_kind:type_name -> shared.v1.EvidenceKind
-	9,  // 42: nexus.v1.FinalizeTaskResultResponse.output_confirmation:type_name -> nexus.v1.BuilderStorageConfirmationV1
-	9,  // 43: nexus.v1.FinalizeTaskResultResponse.evidence_bundle_confirmations:type_name -> nexus.v1.BuilderStorageConfirmationV1
-	63, // 44: nexus.v1.FinalizeVerifierEvidenceRequest.receipt:type_name -> task.v1.ResultReceiptV3
-	10, // 45: nexus.v1.FinalizeVerifierEvidenceRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
-	9,  // 46: nexus.v1.FinalizeVerifierEvidenceResponse.evidence_bundle_confirmation:type_name -> nexus.v1.BuilderStorageConfirmationV1
-	62, // 47: nexus.v1.SubmitInferReceiptRequest.receipt:type_name -> task.v1.InferReceiptV3
-	64, // 48: nexus.v1.SubmitVerifyCommitRequest.commit:type_name -> task.v1.VerifyCommitV1
-	63, // 49: nexus.v1.SubmitVerifyResultRequest.receipt:type_name -> task.v1.ResultReceiptV3
-	57, // 50: nexus.v1.SubscribeOutputRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
-	18, // 51: nexus.v1.SubscribeOutputResponse.chunk:type_name -> nexus.v1.OutputChunkV1
-	19, // 52: nexus.v1.SubscribeOutputResponse.fin:type_name -> nexus.v1.OutputFinV1
-	60, // 53: nexus.v1.SubscribeOutputResponse.dispatch_result:type_name -> nexus.v1.DispatchResultHeaderV1
-	57, // 54: nexus.v1.AckOutputRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
-	57, // 55: nexus.v1.GetTaskEventsRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
-	48, // 56: nexus.v1.GetTaskEventsResponse.detail:type_name -> nexus.v1.TaskEventDetailV1
-	65, // 57: nexus.v1.TaskEventDetailV1.reject_code:type_name -> task.v1.DispatchRejectCodeV1
-	57, // 58: nexus.v1.PrepareChallengeRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
-	51, // 59: nexus.v1.PrepareChallengeResponse.estimated_bond:type_name -> nexus.v1.Coin
-	43, // 60: nexus.v1.ResumeOutputResponse.frame:type_name -> nexus.v1.SubscribeOutputResponse
-	12, // 61: nexus.v1.IngressAPI.OpenTask:input_type -> nexus.v1.OpenTaskRequest
-	42, // 62: nexus.v1.IngressAPI.SubscribeOutput:input_type -> nexus.v1.SubscribeOutputRequest
-	44, // 63: nexus.v1.IngressAPI.AckOutput:input_type -> nexus.v1.AckOutputRequest
-	52, // 64: nexus.v1.IngressAPI.GetTaskStatus:input_type -> nexus.v1.GetTaskStatusRequest
-	46, // 65: nexus.v1.IngressAPI.GetTaskEvents:input_type -> nexus.v1.GetTaskEventsRequest
-	49, // 66: nexus.v1.IngressAPI.PrepareChallenge:input_type -> nexus.v1.PrepareChallengeRequest
-	15, // 67: nexus.v1.IngressAPI.UploadTaskResultObject:input_type -> nexus.v1.UploadTaskResultObjectRequest
-	20, // 68: nexus.v1.IngressAPI.UploadTaskOutputStream:input_type -> nexus.v1.UploadTaskOutputStreamRequest
-	24, // 69: nexus.v1.IngressAPI.GetTaskDataMetadata:input_type -> nexus.v1.GetTaskDataMetadataRequest
-	26, // 70: nexus.v1.IngressAPI.FetchTaskData:input_type -> nexus.v1.FetchTaskDataRequest
-	30, // 71: nexus.v1.IngressAPI.FinalizeTaskResult:input_type -> nexus.v1.FinalizeTaskResultRequest
-	32, // 72: nexus.v1.IngressAPI.FinalizeVerifierEvidence:input_type -> nexus.v1.FinalizeVerifierEvidenceRequest
-	34, // 73: nexus.v1.IngressAPI.SubmitInferReceipt:input_type -> nexus.v1.SubmitInferReceiptRequest
-	36, // 74: nexus.v1.IngressAPI.SubmitVerifyCommit:input_type -> nexus.v1.SubmitVerifyCommitRequest
-	38, // 75: nexus.v1.IngressAPI.SubmitVerifyResult:input_type -> nexus.v1.SubmitVerifyResultRequest
-	40, // 76: nexus.v1.IngressAPI.SubmitModelSupportConfirmation:input_type -> nexus.v1.SubmitModelSupportConfirmationRequest
-	66, // 77: nexus.v1.IngressAPI.DispatchStream:input_type -> nexus.v1.DispatchStreamRequest
-	67, // 78: nexus.v1.IngressAPI.ResumeOutput:input_type -> nexus.v1.ResumeOutputRequest
-	68, // 79: nexus.v1.IngressAPI.GetDispatchRoster:input_type -> nexus.v1.GetDispatchRosterRequest
-	13, // 80: nexus.v1.IngressAPI.OpenTask:output_type -> nexus.v1.OpenTaskResponse
-	43, // 81: nexus.v1.IngressAPI.SubscribeOutput:output_type -> nexus.v1.SubscribeOutputResponse
-	45, // 82: nexus.v1.IngressAPI.AckOutput:output_type -> nexus.v1.AckOutputResponse
-	53, // 83: nexus.v1.IngressAPI.GetTaskStatus:output_type -> nexus.v1.GetTaskStatusResponse
-	47, // 84: nexus.v1.IngressAPI.GetTaskEvents:output_type -> nexus.v1.GetTaskEventsResponse
-	50, // 85: nexus.v1.IngressAPI.PrepareChallenge:output_type -> nexus.v1.PrepareChallengeResponse
-	16, // 86: nexus.v1.IngressAPI.UploadTaskResultObject:output_type -> nexus.v1.UploadTaskResultObjectResponse
-	23, // 87: nexus.v1.IngressAPI.UploadTaskOutputStream:output_type -> nexus.v1.UploadTaskOutputStreamResponse
-	25, // 88: nexus.v1.IngressAPI.GetTaskDataMetadata:output_type -> nexus.v1.GetTaskDataMetadataResponse
-	29, // 89: nexus.v1.IngressAPI.FetchTaskData:output_type -> nexus.v1.FetchTaskDataResponse
-	31, // 90: nexus.v1.IngressAPI.FinalizeTaskResult:output_type -> nexus.v1.FinalizeTaskResultResponse
-	33, // 91: nexus.v1.IngressAPI.FinalizeVerifierEvidence:output_type -> nexus.v1.FinalizeVerifierEvidenceResponse
-	35, // 92: nexus.v1.IngressAPI.SubmitInferReceipt:output_type -> nexus.v1.SubmitInferReceiptResponse
-	37, // 93: nexus.v1.IngressAPI.SubmitVerifyCommit:output_type -> nexus.v1.SubmitVerifyCommitResponse
-	39, // 94: nexus.v1.IngressAPI.SubmitVerifyResult:output_type -> nexus.v1.SubmitVerifyResultResponse
-	41, // 95: nexus.v1.IngressAPI.SubmitModelSupportConfirmation:output_type -> nexus.v1.SubmitModelSupportConfirmationResponse
-	69, // 96: nexus.v1.IngressAPI.DispatchStream:output_type -> nexus.v1.DispatchStreamResponse
-	54, // 97: nexus.v1.IngressAPI.ResumeOutput:output_type -> nexus.v1.ResumeOutputResponse
-	70, // 98: nexus.v1.IngressAPI.GetDispatchRoster:output_type -> nexus.v1.GetDispatchRosterResponse
-	80, // [80:99] is the sub-list for method output_type
-	61, // [61:80] is the sub-list for method input_type
-	61, // [61:61] is the sub-list for extension type_name
-	61, // [61:61] is the sub-list for extension extendee
-	0,  // [0:61] is the sub-list for field type_name
+	67, // 8: nexus.v1.TaskDataRequestAuthV1.session_grant:type_name -> nexus.v1.SessionGrantV1
+	68, // 9: nexus.v1.OpenTaskHeader.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
+	69, // 10: nexus.v1.OpenTaskHeader.input_tokens_attestation:type_name -> task.v1.OrderInputTokensAttestationV1
+	12, // 11: nexus.v1.OpenTaskRequest.header:type_name -> nexus.v1.OpenTaskHeader
+	7,  // 12: nexus.v1.OpenTaskResponse.input_metadata:type_name -> nexus.v1.TaskDataObjectMetadataV1
+	10, // 13: nexus.v1.OpenTaskResponse.input_confirmation:type_name -> nexus.v1.BuilderStorageConfirmationV1
+	70, // 14: nexus.v1.OpenTaskResponse.status:type_name -> nexus.v1.OpenTaskStatusV1
+	71, // 15: nexus.v1.OpenTaskResponse.dispatch_result:type_name -> nexus.v1.DispatchResultHeaderV1
+	6,  // 16: nexus.v1.UploadTaskResultObjectHeaderV1.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
+	11, // 17: nexus.v1.UploadTaskResultObjectHeaderV1.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
+	15, // 18: nexus.v1.UploadTaskResultObjectRequest.header:type_name -> nexus.v1.UploadTaskResultObjectHeaderV1
+	7,  // 19: nexus.v1.UploadTaskResultObjectResponse.metadata:type_name -> nexus.v1.TaskDataObjectMetadataV1
+	11, // 20: nexus.v1.OutputStreamHeaderV2.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
+	72, // 21: nexus.v1.OutputFinV1.finish_reason:type_name -> task.v1.FinishReasonV1
+	18, // 22: nexus.v1.UploadTaskOutputStreamRequest.header:type_name -> nexus.v1.OutputStreamHeaderV2
+	19, // 23: nexus.v1.UploadTaskOutputStreamRequest.chunk:type_name -> nexus.v1.OutputChunkV1
+	20, // 24: nexus.v1.UploadTaskOutputStreamRequest.fin:type_name -> nexus.v1.OutputFinV1
+	22, // 25: nexus.v1.UploadTaskOutputStreamResponse.progress:type_name -> nexus.v1.OutputStreamProgressV1
+	23, // 26: nexus.v1.UploadTaskOutputStreamResponse.result:type_name -> nexus.v1.OutputStreamResultV1
+	6,  // 27: nexus.v1.GetTaskDataMetadataRequest.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
+	11, // 28: nexus.v1.GetTaskDataMetadataRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
+	7,  // 29: nexus.v1.GetTaskDataMetadataResponse.metadata:type_name -> nexus.v1.TaskDataObjectMetadataV1
+	8,  // 30: nexus.v1.GetTaskDataMetadataResponse.evidence_bundle:type_name -> nexus.v1.EvidenceBundleSummaryV1
+	73, // 31: nexus.v1.GetTaskDataMetadataResponse.infer_receipt:type_name -> task.v1.InferReceiptV3
+	6,  // 32: nexus.v1.FetchTaskDataRequest.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
+	9,  // 33: nexus.v1.FetchTaskDataRequest.range:type_name -> nexus.v1.ByteRangeV1
+	11, // 34: nexus.v1.FetchTaskDataRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
+	6,  // 35: nexus.v1.FetchTaskDataHeaderV1.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
+	9,  // 36: nexus.v1.FetchTaskDataHeaderV1.served_range:type_name -> nexus.v1.ByteRangeV1
+	28, // 37: nexus.v1.FetchTaskDataResponse.header:type_name -> nexus.v1.FetchTaskDataHeaderV1
+	29, // 38: nexus.v1.FetchTaskDataResponse.chunk:type_name -> nexus.v1.FetchTaskDataChunkV1
+	73, // 39: nexus.v1.FinalizeTaskResultRequest.receipt:type_name -> task.v1.InferReceiptV3
+	11, // 40: nexus.v1.FinalizeTaskResultRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
+	66, // 41: nexus.v1.FinalizeTaskResultRequest.evidence_kind:type_name -> shared.v1.EvidenceKind
+	10, // 42: nexus.v1.FinalizeTaskResultResponse.output_confirmation:type_name -> nexus.v1.BuilderStorageConfirmationV1
+	10, // 43: nexus.v1.FinalizeTaskResultResponse.evidence_bundle_confirmations:type_name -> nexus.v1.BuilderStorageConfirmationV1
+	74, // 44: nexus.v1.FinalizeVerifierEvidenceRequest.receipt:type_name -> task.v1.ResultReceiptV3
+	11, // 45: nexus.v1.FinalizeVerifierEvidenceRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
+	10, // 46: nexus.v1.FinalizeVerifierEvidenceResponse.evidence_bundle_confirmation:type_name -> nexus.v1.BuilderStorageConfirmationV1
+	73, // 47: nexus.v1.SubmitInferReceiptRequest.receipt:type_name -> task.v1.InferReceiptV3
+	75, // 48: nexus.v1.SubmitVerifyCommitRequest.commit:type_name -> task.v1.VerifyCommitV1
+	74, // 49: nexus.v1.SubmitVerifyResultRequest.receipt:type_name -> task.v1.ResultReceiptV3
+	44, // 50: nexus.v1.NodeInventoryReportV1.gpus:type_name -> nexus.v1.GpuDeviceV1
+	43, // 51: nexus.v1.ReportNodeInventoryRequest.report:type_name -> nexus.v1.NodeInventoryReportV1
+	76, // 52: nexus.v1.BuilderNodeViewV1.last_handraise_profiles:type_name -> task.v1.DispatchProfileV1
+	43, // 53: nexus.v1.NodeInventoryEntryV1.report:type_name -> nexus.v1.NodeInventoryReportV1
+	5,  // 54: nexus.v1.NodeInventoryEntryV1.key_status:type_name -> nexus.v1.NodeInventoryKeyStatus
+	47, // 55: nexus.v1.NodeInventoryEntryV1.builder_view:type_name -> nexus.v1.BuilderNodeViewV1
+	48, // 56: nexus.v1.ListNodeInventoriesResponse.entries:type_name -> nexus.v1.NodeInventoryEntryV1
+	48, // 57: nexus.v1.GetNodeInventoryResponse.entry:type_name -> nexus.v1.NodeInventoryEntryV1
+	68, // 58: nexus.v1.SubscribeOutputRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
+	19, // 59: nexus.v1.SubscribeOutputResponse.chunk:type_name -> nexus.v1.OutputChunkV1
+	20, // 60: nexus.v1.SubscribeOutputResponse.fin:type_name -> nexus.v1.OutputFinV1
+	71, // 61: nexus.v1.SubscribeOutputResponse.dispatch_result:type_name -> nexus.v1.DispatchResultHeaderV1
+	68, // 62: nexus.v1.AckOutputRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
+	68, // 63: nexus.v1.GetTaskEventsRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
+	59, // 64: nexus.v1.GetTaskEventsResponse.detail:type_name -> nexus.v1.TaskEventDetailV1
+	77, // 65: nexus.v1.TaskEventDetailV1.reject_code:type_name -> task.v1.DispatchRejectCodeV1
+	68, // 66: nexus.v1.PrepareChallengeRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
+	62, // 67: nexus.v1.PrepareChallengeResponse.estimated_bond:type_name -> nexus.v1.Coin
+	54, // 68: nexus.v1.ResumeOutputResponse.frame:type_name -> nexus.v1.SubscribeOutputResponse
+	13, // 69: nexus.v1.IngressAPI.OpenTask:input_type -> nexus.v1.OpenTaskRequest
+	53, // 70: nexus.v1.IngressAPI.SubscribeOutput:input_type -> nexus.v1.SubscribeOutputRequest
+	55, // 71: nexus.v1.IngressAPI.AckOutput:input_type -> nexus.v1.AckOutputRequest
+	63, // 72: nexus.v1.IngressAPI.GetTaskStatus:input_type -> nexus.v1.GetTaskStatusRequest
+	57, // 73: nexus.v1.IngressAPI.GetTaskEvents:input_type -> nexus.v1.GetTaskEventsRequest
+	60, // 74: nexus.v1.IngressAPI.PrepareChallenge:input_type -> nexus.v1.PrepareChallengeRequest
+	16, // 75: nexus.v1.IngressAPI.UploadTaskResultObject:input_type -> nexus.v1.UploadTaskResultObjectRequest
+	21, // 76: nexus.v1.IngressAPI.UploadTaskOutputStream:input_type -> nexus.v1.UploadTaskOutputStreamRequest
+	25, // 77: nexus.v1.IngressAPI.GetTaskDataMetadata:input_type -> nexus.v1.GetTaskDataMetadataRequest
+	27, // 78: nexus.v1.IngressAPI.FetchTaskData:input_type -> nexus.v1.FetchTaskDataRequest
+	31, // 79: nexus.v1.IngressAPI.FinalizeTaskResult:input_type -> nexus.v1.FinalizeTaskResultRequest
+	33, // 80: nexus.v1.IngressAPI.FinalizeVerifierEvidence:input_type -> nexus.v1.FinalizeVerifierEvidenceRequest
+	35, // 81: nexus.v1.IngressAPI.SubmitInferReceipt:input_type -> nexus.v1.SubmitInferReceiptRequest
+	37, // 82: nexus.v1.IngressAPI.SubmitVerifyCommit:input_type -> nexus.v1.SubmitVerifyCommitRequest
+	39, // 83: nexus.v1.IngressAPI.SubmitVerifyResult:input_type -> nexus.v1.SubmitVerifyResultRequest
+	41, // 84: nexus.v1.IngressAPI.SubmitModelSupportConfirmation:input_type -> nexus.v1.SubmitModelSupportConfirmationRequest
+	45, // 85: nexus.v1.IngressAPI.ReportNodeInventory:input_type -> nexus.v1.ReportNodeInventoryRequest
+	49, // 86: nexus.v1.IngressAPI.ListNodeInventories:input_type -> nexus.v1.ListNodeInventoriesRequest
+	51, // 87: nexus.v1.IngressAPI.GetNodeInventory:input_type -> nexus.v1.GetNodeInventoryRequest
+	78, // 88: nexus.v1.IngressAPI.DispatchStream:input_type -> nexus.v1.DispatchStreamRequest
+	79, // 89: nexus.v1.IngressAPI.ResumeOutput:input_type -> nexus.v1.ResumeOutputRequest
+	80, // 90: nexus.v1.IngressAPI.GetDispatchRoster:input_type -> nexus.v1.GetDispatchRosterRequest
+	14, // 91: nexus.v1.IngressAPI.OpenTask:output_type -> nexus.v1.OpenTaskResponse
+	54, // 92: nexus.v1.IngressAPI.SubscribeOutput:output_type -> nexus.v1.SubscribeOutputResponse
+	56, // 93: nexus.v1.IngressAPI.AckOutput:output_type -> nexus.v1.AckOutputResponse
+	64, // 94: nexus.v1.IngressAPI.GetTaskStatus:output_type -> nexus.v1.GetTaskStatusResponse
+	58, // 95: nexus.v1.IngressAPI.GetTaskEvents:output_type -> nexus.v1.GetTaskEventsResponse
+	61, // 96: nexus.v1.IngressAPI.PrepareChallenge:output_type -> nexus.v1.PrepareChallengeResponse
+	17, // 97: nexus.v1.IngressAPI.UploadTaskResultObject:output_type -> nexus.v1.UploadTaskResultObjectResponse
+	24, // 98: nexus.v1.IngressAPI.UploadTaskOutputStream:output_type -> nexus.v1.UploadTaskOutputStreamResponse
+	26, // 99: nexus.v1.IngressAPI.GetTaskDataMetadata:output_type -> nexus.v1.GetTaskDataMetadataResponse
+	30, // 100: nexus.v1.IngressAPI.FetchTaskData:output_type -> nexus.v1.FetchTaskDataResponse
+	32, // 101: nexus.v1.IngressAPI.FinalizeTaskResult:output_type -> nexus.v1.FinalizeTaskResultResponse
+	34, // 102: nexus.v1.IngressAPI.FinalizeVerifierEvidence:output_type -> nexus.v1.FinalizeVerifierEvidenceResponse
+	36, // 103: nexus.v1.IngressAPI.SubmitInferReceipt:output_type -> nexus.v1.SubmitInferReceiptResponse
+	38, // 104: nexus.v1.IngressAPI.SubmitVerifyCommit:output_type -> nexus.v1.SubmitVerifyCommitResponse
+	40, // 105: nexus.v1.IngressAPI.SubmitVerifyResult:output_type -> nexus.v1.SubmitVerifyResultResponse
+	42, // 106: nexus.v1.IngressAPI.SubmitModelSupportConfirmation:output_type -> nexus.v1.SubmitModelSupportConfirmationResponse
+	46, // 107: nexus.v1.IngressAPI.ReportNodeInventory:output_type -> nexus.v1.ReportNodeInventoryResponse
+	50, // 108: nexus.v1.IngressAPI.ListNodeInventories:output_type -> nexus.v1.ListNodeInventoriesResponse
+	52, // 109: nexus.v1.IngressAPI.GetNodeInventory:output_type -> nexus.v1.GetNodeInventoryResponse
+	81, // 110: nexus.v1.IngressAPI.DispatchStream:output_type -> nexus.v1.DispatchStreamResponse
+	65, // 111: nexus.v1.IngressAPI.ResumeOutput:output_type -> nexus.v1.ResumeOutputResponse
+	82, // 112: nexus.v1.IngressAPI.GetDispatchRoster:output_type -> nexus.v1.GetDispatchRosterResponse
+	91, // [91:113] is the sub-list for method output_type
+	69, // [69:91] is the sub-list for method input_type
+	69, // [69:69] is the sub-list for extension type_name
+	69, // [69:69] is the sub-list for extension extendee
+	0,  // [0:69] is the sub-list for field type_name
 }
 
 func init() { file_nexus_v1_ingress_proto_init() }
@@ -5055,20 +5942,20 @@ func file_nexus_v1_ingress_proto_init() {
 		(*FetchTaskDataResponse_Header)(nil),
 		(*FetchTaskDataResponse_Chunk)(nil),
 	}
-	file_nexus_v1_ingress_proto_msgTypes[37].OneofWrappers = []any{}
-	file_nexus_v1_ingress_proto_msgTypes[38].OneofWrappers = []any{
+	file_nexus_v1_ingress_proto_msgTypes[47].OneofWrappers = []any{}
+	file_nexus_v1_ingress_proto_msgTypes[48].OneofWrappers = []any{
 		(*SubscribeOutputResponse_Chunk)(nil),
 		(*SubscribeOutputResponse_Fin)(nil),
 	}
-	file_nexus_v1_ingress_proto_msgTypes[42].OneofWrappers = []any{}
-	file_nexus_v1_ingress_proto_msgTypes[43].OneofWrappers = []any{}
+	file_nexus_v1_ingress_proto_msgTypes[52].OneofWrappers = []any{}
+	file_nexus_v1_ingress_proto_msgTypes[53].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_nexus_v1_ingress_proto_rawDesc), len(file_nexus_v1_ingress_proto_rawDesc)),
-			NumEnums:      5,
-			NumMessages:   50,
+			NumEnums:      6,
+			NumMessages:   60,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

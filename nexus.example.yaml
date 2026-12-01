@@ -220,6 +220,35 @@ support_relay:
   gas_per_confirmation: 100000
   gas_per_model: 50000
 
+# Node GPU inventory reports (IngressAPI.ReportNodeInventory / ListNodeInventories /
+# GetNodeInventory): Cortex nodes report their GPUs signed by their service key, and this Builder
+# keeps the latest report per operator for explorers. Display data only: it never enters dispatch,
+# settlement or a chain message. Disabled, the three RPCs answer UNIMPLEMENTED.
+node_inventory:
+  enabled: true
+  # Widest accepted expiry_height - issued_height of a report, in blocks (at most 14400).
+  max_validity_blocks: 1800
+  # One new report per operator per this interval; more answer NEXUS_INVENTORY_RATE_LIMITED.
+  min_report_interval: 60s
+  # ReportNodeInventory requests per source address, checked before any chain read.
+  report_rate:
+    per_second: 1
+    burst: 10
+  # The two reads are public (no API key, no IP allowlist): per source address, and over all sources.
+  read_rate:
+    per_second: 5
+    burst: 20
+  read_global_rate:
+    per_second: 50
+    burst: 100
+  # How long a service key binding read for key_status is reused.
+  key_status_ttl: 30s
+  # Binding reads one List or Get may make; entries beyond answer key_status UNSPECIFIED.
+  max_chain_queries_per_read: 50
+  # An expired report is deleted once it was received this long ago; reports of operators no longer
+  # registered are deleted too. Both by an hourly pass.
+  retention: 168h
+
 # Production security switch: dev (default, behavior unchanged) | production.
 # production rejects: non-loopback plaintext chain/hub grpc_addr;
 # private_key_hex / private_key / keystore_password / service_keystore_password in identity;

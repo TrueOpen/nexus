@@ -30,6 +30,8 @@ type session struct {
 	// bindingNonce is the authorization nonce of the CORTEX key that authenticated the binding.
 	bindingNonce uint64
 	stream       FrameStream
+	// boundAt is when the binding was accepted and the stream became the operator's.
+	boundAt time.Time
 
 	done    chan struct{}
 	endOnce sync.Once
@@ -220,6 +222,7 @@ func (h *Hub) bind(binding *nexusv1.DispatchStreamBindingV1, stream FrameStream)
 		return nil, err
 	}
 	s := newSession(operator, binding.GetStreamNonce(), binding.GetServiceAuthorizationNonce(), stream)
+	s.boundAt = h.now()
 	old := h.sessions[operator]
 	h.sessions[operator] = s
 	err := h.replayLocked(s)

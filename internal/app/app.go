@@ -25,6 +25,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/ingresstls"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
+	"github.com/TrueOpen/nexus/internal/nodeinventory"
 	"github.com/TrueOpen/nexus/internal/ops"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
 	"github.com/TrueOpen/nexus/internal/outputdelivery"
@@ -225,6 +226,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		return nil, err
 	}
 	if err := cfg.ValidateTransport(); err != nil {
+		return nil, err
+	}
+	if err := cfg.NodeInventory.Validate(); err != nil {
 		return nil, err
 	}
 	// The ingress terminates TLS itself: the certificate is created by `nexus tls init` and the operator puts the
@@ -683,6 +687,25 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	} else {
 		log.Warn("model support relay NOT served (support_relay.enabled is false or no account signer)")
 	}
+	// Node inventory reports are display data Cortex nodes sign with their service key; they are
+	// checked against the registration chain's keys and judged at the task chain's height, like
+	// standing handraises.
+	inventory, err := newNodeInventory(cfg.NodeInventory, nodeInventoryDeps{
+		ChainID: cfg.Chain.ChainID, AddressPrefix: cfg.Identity.Bech32Prefix, Height: newCachedHeight(taskChain.LatestHeight),
+		Chain: registrationChain, Keys: keyCache, Streams: streams, Handraises: dispatch.Registry, Store: store, Log: log,
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("node inventory: %w", err)
+	}
+	if inventory != nil {
+		keyEvents.inventory.Store(inventory)
+		ingressOpts = append(ingressOpts, ingress.WithNodeInventory(inventory, nodeInventoryLimits(cfg.NodeInventory)))
+		log.Info("node inventory reports enabled", "max_validity_blocks", cfg.NodeInventory.MaxValidityBlocks,
+			"min_report_interval", cfg.NodeInventory.MinReportInterval, "stored", inventory.Stored())
+	} else {
+		log.Warn("node inventory reports NOT served (node_inventory.enabled is false)")
+	}
 	ing, err := ingress.New(log, cfg.Ingress, authParams, coord, ingressOpts...)
 	if err != nil {
 		_ = store.Close()
@@ -717,6 +740,10 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if supportRelay != nil {
 		// Held confirmations resume batching before ingress takes new ones.
 		modules = insertBefore(modules, "ingress", module{"support-relay", supportRelay.Start, supportRelay.Stop})
+	}
+	if inventory != nil {
+		// Stored reports are loaded at construction; the module only prunes them.
+		modules = insertBefore(modules, "ingress", module{"node-inventory", inventory.Start, inventory.Stop})
 	}
 	// A drain request left while the daemon was down is taken before the order path resumes its
 	// orders (which would otherwise issue tickets) and before ingress takes new ones.
@@ -769,6 +796,7 @@ type serviceKeyEvents struct {
 	ring      atomic.Pointer[servicekey.Ring]
 	streams   atomic.Pointer[dispatchstream.Hub]
 	takeovers atomic.Pointer[takeover.Manager]
+	inventory atomic.Pointer[nodeinventory.Service]
 }
 
 // revoked runs when this Builder's ring finds its current key revoked.
@@ -790,6 +818,10 @@ func (k *serviceKeyEvents) observe(ev chaincli.ChainEvent) {
 	}
 	if t := k.takeovers.Load(); t != nil {
 		t.ObserveKeyEvent(ev)
+	}
+	// After the cache above: the node inventory's own caches read through it.
+	if inv := k.inventory.Load(); inv != nil {
+		inv.ObserveEvent(ev)
 	}
 }
 

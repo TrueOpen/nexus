@@ -319,6 +319,17 @@ func (h *Hub) Connected(operator string) bool {
 	return ok
 }
 
+// ConnectedSince reports when operator's current stream was bound; false when it has none.
+func (h *Hub) ConnectedSince(operator string) (time.Time, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s, ok := h.sessions[operator]
+	if !ok {
+		return time.Time{}, false
+	}
+	return s.boundAt, true
+}
+
 // Operators lists the Cortex operators with a bound stream, sorted.
 func (h *Hub) Operators() []string {
 	h.mu.Lock()
