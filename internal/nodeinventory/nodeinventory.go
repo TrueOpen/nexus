@@ -141,8 +141,11 @@ type Deps struct {
 	Keys  servicekey.Resolver
 	// Height is this Builder's chain height, the one the reports' heights are compared with.
 	Height Height
-	Store  kv.Store
-	Log    *slog.Logger
+	// Streams and Handraises, when set, give this Builder's own observation of each node.
+	Streams    StreamView
+	Handraises HandraiseView
+	Store      kv.Store
+	Log        *slog.Logger
 	// Now is the wall clock; nil means time.Now.
 	Now func() time.Time
 }
@@ -164,12 +167,17 @@ type Service struct {
 	log   *slog.Logger
 	now   func() time.Time
 	nodes *flightCache[nodeLookup]
+	// bindings keeps the service key bindings read for key_status.
+	bindings *flightCache[bindingLookup]
 
 	mu      sync.Mutex
 	records map[string]*record // operator -> latest report
 	// lastAccepted is when each operator's latest new report was accepted; it is rebuilt from the
 	// stored receive times at startup.
 	lastAccepted map[string]time.Time
+
+	stop chan struct{}
+	done chan struct{}
 }
 
 // record is one stored report; it is kept as JSON under chain id|operator in kv.NSNodeInventory.
@@ -201,6 +209,7 @@ func New(cfg Config, deps Deps) (*Service, error) {
 		s.now = time.Now
 	}
 	s.nodes = newFlightCache[nodeLookup](cfg.NodeCacheTTL, s.now)
+	s.bindings = newFlightCache[bindingLookup](cfg.KeyStatusTTL, s.now)
 	if err := s.load(); err != nil {
 		return nil, err
 	}
