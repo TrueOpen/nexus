@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	ethsecp256k1 "github.com/TrueOpen/nexus/gen/cosmosevm/crypto/v1/ethsecp256k1"
 	"log/slog"
@@ -469,7 +470,7 @@ func (c *client) QueryVerifyCommit(ctx context.Context, taskID string, verifyRou
 		TaskId: id, VerifyRound: verifyRound, VerifierOperatorAddress: verifier,
 	}))
 	if err != nil {
-		return AcceptedVerifyCommit{}, applicationQueryError("verify commit", err)
+		return AcceptedVerifyCommit{}, verifyRoundQueryError("verify commit", verifyRound, err)
 	}
 	commit := resp.Msg.GetCommit()
 	if commit == nil || !bytes.Equal(commit.GetTaskId(), id) || commit.GetVerifyRound() != verifyRound ||
@@ -497,7 +498,7 @@ func (c *client) QueryResultReceipt(ctx context.Context, taskID string, verifyRo
 		TaskId: id, VerifyRound: verifyRound, VerifierOperatorAddress: verifier,
 	}))
 	if err != nil {
-		return AcceptedResultReceipt{}, applicationQueryError("result receipt", err)
+		return AcceptedResultReceipt{}, verifyRoundQueryError("result receipt", verifyRound, err)
 	}
 	receipt := resp.Msg.GetReceipt()
 	if receipt == nil || !bytes.Equal(receipt.GetTaskId(), id) || receipt.GetVerifyRound() != verifyRound ||
@@ -563,7 +564,7 @@ func (c *client) QueryVerifierCandidateWindow(ctx context.Context, taskID string
 		TaskId: id, VerifyRound: verifyRound,
 	}))
 	if err != nil {
-		return VerifierWindow{}, applicationQueryError("verifier window", err)
+		return VerifierWindow{}, verifierWindowQueryError(err)
 	}
 	window := resp.Msg.GetWindow()
 	if window == nil || len(window.GetTaskId()) == 0 {
@@ -605,6 +606,8 @@ func (c *client) QueryProfile(ctx context.Context, modelID string, profileVersio
 		ModelID: modelID, ProfileVersion: profile.GetProfileVersion(), Status: profile.GetStatus().String(),
 		ChallengeOpenWindowBlocks: profile.GetChallengeOpenWindowBlocks(),
 		EvidenceSchemaHash:        hex.EncodeToString(profile.GetVerificationProfile().GetEvidenceSchemaHash()),
+		VerifyRatioBps:            profile.GetPricingProfile().GetVerifyRatioBps(),
+		ResourceTier:              profile.GetResourceTier(),
 	}, nil
 }
 
@@ -862,6 +865,37 @@ func (c *client) LatestHeight(ctx context.Context) (uint64, error) {
 		return 0, fmt.Errorf("query latest height: chain id %q does not match configured %q", header.GetChainId(), configured)
 	}
 	return uint64(header.GetHeight()), nil
+}
+
+// ErrVerifyRoundNotServed is the chain refusing to look up a commit or result row for a verify
+// round its query does not serve. The query answers rounds 1 and 2 of any task and every Verifier
+// panel round recorded in the task's audit row; a round above 2 that the answering node does not
+// find in that row is refused with invalid-argument, which says nothing about whether the commit
+// or result row exists.
+var ErrVerifyRoundNotServed = errors.New("the chain's query does not serve this verify round")
+
+// verifyRoundQueryError is applicationQueryError for the per-round commit and result lookups: an
+// invalid-argument answer for a round above 2 is the query's round domain, not an outage.
+func verifyRoundQueryError(kind string, verifyRound uint32, err error) error {
+	if verifyRound > 2 && connect.CodeOf(err) == connect.CodeInvalidArgument {
+		return fmt.Errorf("query %s round %d: %w", kind, verifyRound, ErrVerifyRoundNotServed)
+	}
+	return applicationQueryError(kind, err)
+}
+
+// ErrVerifierWindowNotReady is the chain declining to serve a verifier candidate window it has
+// frozen but not generated yet: the window is generated from the beacon of its window randomness
+// height, one or more blocks after the round opens, and the query answers failed-precondition
+// until then. It is the normal state of a round just opened, not an outage.
+var ErrVerifierWindowNotReady = errors.New("chaincli: the verifier candidate window is not generated yet")
+
+// verifierWindowQueryError is applicationQueryError for the verifier candidate window lookup,
+// which alone tells a window that is not generated yet (ErrVerifierWindowNotReady) apart.
+func verifierWindowQueryError(err error) error {
+	if connect.CodeOf(err) == connect.CodeFailedPrecondition {
+		return fmt.Errorf("query verifier window: %w", ErrVerifierWindowNotReady)
+	}
+	return applicationQueryError("verifier window", err)
 }
 
 func applicationQueryError(kind string, err error) error {

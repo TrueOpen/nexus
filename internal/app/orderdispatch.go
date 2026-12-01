@@ -34,6 +34,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/takeover"
 	"github.com/TrueOpen/nexus/internal/taskdata"
 	"github.com/TrueOpen/nexus/internal/taskgroup"
+	"github.com/TrueOpen/nexus/internal/workerquota"
 )
 
 // paramsRefreshInterval is how often the dispatch params are read again; a params change on chain
@@ -57,6 +58,9 @@ type orderDispatch struct {
 	// account, and OpenTask refuses new orders while it shows a pending rotation.
 	Keys handraise.ChainServiceKeys
 	Gate *recorder.Gate
+	// Quota is the Worker quota ledger the dispatcher asks before a ticket goes out; nil when the
+	// check is off or the chain client cannot read the quota.
+	Quota *workerquota.Ledger
 	// Takeovers takes over the sessions bound to other Builders that orders arrive for.
 	Takeovers *takeover.Manager
 	Attempts  *attempt.Book
@@ -186,6 +190,22 @@ type recordChain struct {
 	chaincli.TxQuerier
 }
 
+// inputTokenRuleOn reports whether the chain's input token rule is on: task params
+// verification.input_token_tolerance is not zero. Only then does the recorder forward a user's
+// input token attestation. A chain client that cannot read the parameter, like a chain without
+// the rule, answers off.
+func inputTokenRuleOn(ctx context.Context, chain chaincli.Client) (bool, error) {
+	reader, ok := chain.(chaincli.InputTokenToleranceReader)
+	if !ok {
+		return false, nil
+	}
+	tolerance, err := reader.QueryInputTokenTolerance(ctx)
+	if err != nil {
+		return false, fmt.Errorf("query task params input token tolerance: %w", err)
+	}
+	return tolerance != 0, nil
+}
+
 // newOrderDispatch reads the dispatch params and builds the order path.
 func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispatch, error) {
 	txs, ok := deps.TaskChain.(chaincli.TxQuerier)
@@ -213,6 +233,9 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 			return orderParams{}, err
 		}
 		if p.record, err = recorder.ParamsFromChain(dispatch); err != nil {
+			return orderParams{}, err
+		}
+		if p.record.ForwardInputTokens, err = inputTokenRuleOn(ctx, deps.TaskChain); err != nil {
 			return orderParams{}, err
 		}
 		p.maxPrerecordTokens = dispatch.GetMaxPrerecordOutputTokens()
@@ -267,12 +290,14 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 	if err != nil {
 		return nil, err
 	}
+	dispatcherQuota, pricing, bondFloor := workerQuota(deps, od)
 	od.Dispatcher, err = dispatcher.New(dispatcher.Config{
 		ChainID: deps.ChainID, Builder: deps.BuilderAddress, Dispatch: deps.Config, InputChunkBytes: deps.InputChunkBytes,
 		Signer: deps.Signer, Store: deps.Store, Ledger: od.Ledger, Sessions: od.Sessions,
 		Streams: deps.Direct.Streams, Handraises: deps.Direct.Registry, Drawer: deps.Direct.Drawer, Keys: od.Gate,
 		Inputs: storedInputs{deps.Inputs}, Recorder: od.Recorder, Observer: deps.Observer, Attempts: deps.Attempts, Evidence: od.Evidence,
 		Sync: od.Sync, Metrics: deps.Metrics, Draining: od.draining, Log: deps.Log,
+		Quota: dispatcherQuota, Pricing: pricing, BondFloor: bondFloor,
 	}, params.walk)
 	if err != nil {
 		return nil, err

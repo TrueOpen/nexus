@@ -21,7 +21,24 @@ type ProposalResult struct {
 	// SimulateTime is the time spent in the Simulations simulate calls made before the broadcast.
 	SimulateTime time.Duration
 	Simulations  int
+	// NoNewMember is set, with an error, when the chain refused the proposal and each of its
+	// handraises alone for adding no member to the registered union: each is recorded already
+	// (another proposer relayed it), is not applicable to this round (its slot is not in the
+	// round's window, or it is expired, out of scope, not bound to the member's current service
+	// key, or short of the eligibility or bond conditions), or the union is full. Nothing was
+	// broadcast, and proposing the same handraises again gets the same answer.
+	NoNewMember bool
 }
+
+// chainNoNewMemberRefusal is how the chain words its refusal of a handraise proposal none of whose
+// handraises adds a member to the registered union. A handraise already there is skipped, not
+// refused, and so is one that is not applicable to the round (slot outside the round's window,
+// expired, out of scope, not bound to the current service key, eligibility or bond conditions
+// not met); a proposal is refused this way when every one of its handraises is skipped, or when
+// the union is at its cap. The chain gives all of these the same error and the same code as
+// every other refusal of a proposal, and a simulation returns only the text, so the text is
+// what is matched. The refusal therefore does not say that the handraises are on chain.
+const chainNoNewMemberRefusal = "verifier proposal adds no member or exceeds the registered union cap"
 
 // ExcludedHandraise is one handraise the chain refused when simulated alone.
 type ExcludedHandraise struct {
@@ -113,8 +130,13 @@ func (s *defaultSubmitter) submitHandraiseProposal(ctx context.Context, p handra
 	}
 	if len(kept) == 0 {
 		// No handraise passes alone: the fault is not in one of them (a window not open yet,
-		// the task in another state). Nothing is broadcast; the caller retries as before.
-		return ProposalResult{}, &SubmissionError{Phase: SubmissionPrepare, Definitive: true,
+		// the task in another state). Nothing is broadcast; the caller retries as before,
+		// unless every one of them is refused for adding no member.
+		noNewMember := strings.Contains(whole.Error, chainNoNewMemberRefusal)
+		for _, e := range excluded {
+			noNewMember = noNewMember && strings.Contains(e.Reason, chainNoNewMemberRefusal)
+		}
+		return ProposalResult{NoNewMember: noNewMember}, &SubmissionError{Phase: SubmissionPrepare, Definitive: true,
 			Err: fmt.Errorf("submit %s: the chain refuses the proposal and every handraise in it: %s", p.kind, whole.Error)}
 	}
 	for _, e := range excluded {

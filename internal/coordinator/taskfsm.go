@@ -10,6 +10,7 @@ import (
 	"math"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -165,7 +166,23 @@ type taskFSM struct {
 	// anchorOnlyRound is set by reconcile when the chain's round 1 assignment selected no
 	// Verifier: the task is verified by the anchor audit alone. It is a chain fact re-read on
 	// every reconciliation, so it is not persisted.
-	anchorOnlyRound        bool
+	anchorOnlyRound bool
+	// panel is the open Verifier panel round of the task's anchor audit this Builder collects
+	// hand-raises for (panel.go); nil when there is none. panelRetired is the highest round that
+	// left the hand-raise stage here, so an older read of the chain cannot reopen it.
+	panel        *panelRoundState
+	panelRetired uint32
+	// panelExpect and panelExpectUntil are the audit row's word, at the last read, that the
+	// Worker's proof can open a panel round, now or once the open round has ended for unavailable
+	// material, and up to which height (zero: not bounded); while they hold the row is read at
+	// every block (panelPollDue). panelPolledHeight is the height of the last
+	// such read. Not persisted.
+	panelExpect       bool
+	panelExpectUntil  uint64
+	panelPolledHeight uint64
+	// panelRounds are the panel rounds of the task's audit at the last chain read, by verify
+	// round: the members whose commit and result this Builder relays. Not persisted.
+	panelRounds            map[uint32]chaincli.AnchorPanelRound
 	verifierProposalClosed bool
 	// verifierRandomnessTried records that the attempt due once the window randomness height has
 	// passed was made, so each new block does not repeat it.
@@ -191,6 +208,18 @@ type taskFSM struct {
 	// inferDeadlineHeight is the chain-height deadline for the winner's receipt, from the on-chain
 	// task (reconcile).
 	inferDeadlineHeight uint64
+	// receiptHeldSince is the height an anchor-commitment receipt began waiting for this
+	// Builder's data-ready (receiptWaitsForDataReadyLocked); 0 while none waits. Persisted, so a
+	// restart does not start the bounded hold again.
+	receiptHeldSince uint64
+	// receiptHoldBlocks and receiptHoldDeadlineMargin bound that hold; 0 takes the defaults.
+	receiptHoldBlocks         uint64
+	receiptHoldDeadlineMargin uint64
+	// receiptRelayCleared: this process knows whether the chain already holds the receipt --
+	// it accepted the receipt itself, or it has reconciled the task with the chain since it
+	// started. Until then a restored receipt is not relayed from the per-height retry, which
+	// would send again a receipt the chain may already hold.
+	receiptRelayCleared bool
 	sampleSeed          []byte // from the chain's SampleReady (sole authoritative source; nexus never derives it)
 	deadlines           types.Deadlines
 	outputHash          []byte
@@ -365,6 +394,7 @@ func (f *taskFSM) acceptInferReceipt(receipt types.InferReceiptSubmission) (bool
 	}
 	f.outputHash = receipt.OutputHash
 	f.inferReceipt = receipt
+	f.receiptRelayCleared = true
 	f.emit(EvInferReceiptReceived, 0)
 	if err := f.save(); err != nil {
 		return false, err
@@ -430,8 +460,10 @@ func (f *taskFSM) publishOpenVerify() {
 func (f *taskFSM) onInferReceiptAccepted() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.receiptRelayCleared = true
 	if !f.receiptOnChain {
 		f.receiptOnChain = true
+		f.receiptHeldSince = 0
 		f.save()
 	}
 	// Every on-chain reconcile reaches here: OPEN_VERIFY is retried until this Builder is
@@ -516,6 +548,12 @@ func (f *taskFSM) checkDataReady() {
 			f.log.Warn("data-ready check failed; will retry on the next trigger", "task_id", f.taskID, "err", err)
 		} else if ready && query.InferReceiptHash == hex.EncodeToString(f.inferReceipt.InferReceiptHash) {
 			f.dataReady = true
+			// A receipt held back for data-ready (receiptWaitsForDataReadyLocked) goes out now,
+			// unless the chain already holds it or this process cannot tell yet (a restored
+			// receipt before the first reconcile).
+			if f.anchorReceiptUnsentLocked() {
+				f.submitOpenVerifyLocked()
+			}
 			f.publishOpenVerify()
 			f.scheduleVerifierProposalLocked()
 		}
@@ -642,6 +680,9 @@ func (f *taskFSM) onWinnerRecorded(winner string, assignedSet []types.BuilderRef
 func (f *taskFSM) onVerifierHandraise(hr *taskv1.VerifierHandraiseV1) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.panelHandraiseLocked(hr) {
+		return // a hand-raise for the open Verifier panel round of an anchor audit (panel.go)
+	}
 	if f.state != types.Assigned || !bytes.Equal(hr.GetTaskId(), f.taskIDBytes()) {
 		return
 	}
@@ -971,6 +1012,11 @@ func (f *taskFSM) submitOpenVerifyLocked() {
 			"task_id", f.taskID, "handraises", len(f.verifierHR))
 		return
 	}
+	if f.receiptWaitsForDataReadyLocked() {
+		f.log.Debug("waiting for the finalized result before submitting an anchor-commitment receipt",
+			"task_id", f.taskID)
+		return
+	}
 	// OpenVerifyTx carries no sample_seed -- the chain derives the seed after OpenVerify
 	// from the aggregated future proposer-VRF beacon (SampleReady event).
 	//
@@ -1009,6 +1055,127 @@ func (f *taskFSM) submitOpenVerifyLocked() {
 	f.save()
 	f.log.Info("OpenVerifyTx submitted", "task_id", f.taskID, "verifier_handraise", len(f.verifierHR),
 		"tx_hash", hex.EncodeToString(res.TxHash))
+}
+
+// anchorEvidenceKind is shared.v1 EVIDENCE_KIND_WORKER_ANCHOR_OPENING, the commitment whose
+// presence in a receipt makes the chain verify the task by the anchor audit alone.
+const anchorEvidenceKind = 5
+
+// The bounded hold of an anchor-commitment receipt (receiptWaitsForDataReadyLocked).
+const (
+	// defaultAnchorReceiptHoldBlocks is how long the receipt waits for this Builder's data-ready
+	// before it is relayed anyway. An honest Worker finalizes its result within seconds of the
+	// receipt; this is minutes at any block time in use.
+	defaultAnchorReceiptHoldBlocks = 600
+	// defaultAnchorReceiptHoldDeadlineMargin is how far before the infer deadline (and the
+	// receipt's own expiry) the hold ends whatever its age: far above the few blocks before the
+	// deadline at which a Worker submits its receipt itself, and enough for a relay to be included
+	// and retried.
+	defaultAnchorReceiptHoldDeadlineMargin = 200
+)
+
+// receiptWaitsForDataReadyLocked holds back a receipt that carries the anchor commitment until
+// this Builder is data-ready for it, i.e. the Worker's FinalizeTaskResult succeeded here with this
+// receipt. For such a task the chain draws no Verifier, so no Verifier proposal ever states that a
+// Builder holds the result: relaying the receipt at once would let the round close and pay a
+// Worker that never delivered the output.
+//
+// The hold is a best-effort check, not a condition of payment, and it is bounded: a result that
+// failed to finalize here for a reason of this Builder's (a storage fault, a restart during the
+// upload) while it finalized on the others must not cost an honest Worker its receipt, which the
+// chain would answer with an infer timeout. After receiptHoldBlocks from the first refusal, or
+// once the infer deadline or the receipt's expiry is within receiptHoldDeadlineMargin, the receipt
+// is relayed as it is and the fact is logged as an alert. Every Builder of the task's group
+// decides for itself, so a Builder that is data-ready relays at once whatever another one holds.
+// The check is retried on every new height. It does not hold a receipt back when this Builder
+// has no task data plane to ask, or holds another input version than the accepted one (it can
+// never be data-ready then, and the input is not what the user is waiting for). Caller must hold
+// the lock.
+func (f *taskFSM) receiptWaitsForDataReadyLocked() bool {
+	if f.resultReadiness == nil || f.versionMismatch || !f.anchorReceiptLocked() {
+		return false
+	}
+	if f.dataReadyLocked() {
+		return false
+	}
+	if f.receiptHeldSince == 0 && f.observedHeight != 0 {
+		// Before a height is observed the hold has no start; it gets one at the first height.
+		f.receiptHeldSince = f.observedHeight
+		f.save()
+	}
+	if reason := f.receiptHoldOverLocked(); reason != "" {
+		f.log.Warn("relaying an anchor-commitment receipt without the finalized result on this Builder",
+			"alert", AlertAnchorReceiptRelayedWithoutResult, "task_id", f.taskID, "worker", f.winner,
+			"why", reason, "held_since", f.receiptHeldSince, "height", f.observedHeight,
+			"infer_deadline_height", f.inferDeadlineHeight)
+		return false
+	}
+	return true
+}
+
+// AlertAnchorReceiptRelayedWithoutResult names the alert logged when the bounded hold of an
+// anchor-commitment receipt ends without this Builder's data-ready.
+const AlertAnchorReceiptRelayedWithoutResult = "anchor_receipt_relayed_without_result"
+
+// receiptHoldOverLocked reports why the bounded hold has ended, or "" while it lasts. Caller must
+// hold the lock.
+func (f *taskFSM) receiptHoldOverLocked() string {
+	hold, margin := f.receiptHoldBlocks, f.receiptHoldDeadlineMargin
+	if hold == 0 {
+		hold = defaultAnchorReceiptHoldBlocks
+	}
+	if margin == 0 {
+		margin = defaultAnchorReceiptHoldDeadlineMargin
+	}
+	h := f.observedHeight
+	// On a network whose infer window is shorter than twice the margin, a fixed margin would
+	// end the hold the moment it begins. The margin is at most half of what was left of the
+	// window when the hold began, so the hold always covers the first half of it.
+	near := func(deadline uint64) (uint64, bool) {
+		if deadline == 0 {
+			return 0, false
+		}
+		m := margin
+		if f.receiptHeldSince != 0 && deadline > f.receiptHeldSince {
+			m = min(m, (deadline-f.receiptHeldSince)/2)
+		}
+		return m, h+m >= deadline
+	}
+	if f.receiptHeldSince != 0 && h >= f.receiptHeldSince+hold {
+		return fmt.Sprintf("held for %d blocks", h-f.receiptHeldSince)
+	}
+	if m, ok := near(f.inferDeadlineHeight); ok {
+		return fmt.Sprintf("the infer deadline %d is within %d blocks", f.inferDeadlineHeight, m)
+	}
+	if m, ok := near(f.inferReceipt.ExpiryHeight); ok {
+		return fmt.Sprintf("the receipt expires at %d, within %d blocks", f.inferReceipt.ExpiryHeight, m)
+	}
+	return ""
+}
+
+// anchorReceiptLocked reports whether the held receipt carries the anchor commitment. Caller must
+// hold the lock.
+func (f *taskFSM) anchorReceiptLocked() bool {
+	for _, c := range f.inferReceipt.EvidenceCommitments {
+		if c.Kind == anchorEvidenceKind {
+			return true
+		}
+	}
+	return false
+}
+
+// anchorReceiptUnsentLocked reports an anchor-commitment receipt this Builder holds, is in the
+// group to submit, and has neither submitted nor seen on chain. Caller must hold the lock.
+func (f *taskFSM) anchorReceiptUnsentLocked() bool {
+	if len(f.outputHash) == 0 || f.openVerifySubmitted || f.receiptOnChain || f.terminal || f.state != types.Assigned ||
+		!f.anchorReceiptLocked() || !f.receiptRelayCleared {
+		return false
+	}
+	set := f.assignedSet
+	if len(set) == 0 {
+		set = f.builderSet
+	}
+	return f.inProposalGroup(set) && !f.resubmitHeldLocked(&f.receiptTx)
 }
 
 // onOpenVerifyAccepted: on-chain open-verify included: record the selected Verifiers and
@@ -1127,7 +1294,7 @@ func (f *taskFSM) onSampleReady(ev chaincli.SampleReady) {
 // types sentinels.
 func (f *taskFSM) relayVerifyResult(vr *taskv1.ResultReceiptV3) (types.VerifyRelayAck, error) {
 	f.mu.Lock()
-	if err := f.verifyRelayPreconditionsLocked(vr.GetTaskId(), vr.GetVerifierOperatorAddress()); err != nil {
+	if err := f.verifyRelayPreconditionsLocked(vr.GetTaskId(), vr.GetVerifyRound(), vr.GetVerifierOperatorAddress()); err != nil {
 		f.mu.Unlock()
 		return types.VerifyRelayAck{}, err
 	}
@@ -1151,7 +1318,8 @@ func (f *taskFSM) relayVerifyResult(vr *taskv1.ResultReceiptV3) (types.VerifyRel
 func (f *taskFSM) relayVerifyCommit(commit *taskv1.VerifyCommitV1) (types.VerifyRelayAck, error) {
 	f.mu.Lock()
 	verifier := commit.GetVerifierOperatorAddress()
-	if err := f.verifyRelayPreconditionsLocked(commit.GetTaskId(), verifier); err != nil {
+	key := verifyRelayKey(commit.GetVerifyRound(), verifier)
+	if err := f.verifyRelayPreconditionsLocked(commit.GetTaskId(), commit.GetVerifyRound(), verifier); err != nil {
 		f.mu.Unlock()
 		return types.VerifyRelayAck{}, err
 	}
@@ -1159,7 +1327,7 @@ func (f *taskFSM) relayVerifyCommit(commit *taskv1.VerifyCommitV1) (types.Verify
 		f.mu.Unlock()
 		return types.VerifyRelayAck{}, fmt.Errorf("%w: verify commit fails the frozen field checks", types.ErrInvalidArgument)
 	}
-	if existing, ok := f.verifyCommits[verifier]; ok {
+	if existing, ok := f.verifyCommits[key]; ok {
 		f.mu.Unlock()
 		if proto.Equal(existing, commit) {
 			return types.VerifyRelayAck{Idempotent: true}, nil
@@ -1169,7 +1337,7 @@ func (f *taskFSM) relayVerifyCommit(commit *taskv1.VerifyCommitV1) (types.Verify
 		// waste a fee.
 		return types.VerifyRelayAck{}, fmt.Errorf("%w: a different verify commit from this verifier was already relayed", types.ErrInvalidArgument)
 	}
-	if flight, ok := f.commitFlights[verifier]; ok {
+	if flight, ok := f.commitFlights[key]; ok {
 		f.mu.Unlock()
 		return flight.join(commit, "verify commit")
 	}
@@ -1178,7 +1346,7 @@ func (f *taskFSM) relayVerifyCommit(commit *taskv1.VerifyCommitV1) (types.Verify
 		return types.VerifyRelayAck{}, fmt.Errorf("verify commit relay: submitter is not configured")
 	}
 	res, err := f.submit.SubmitVerifyCommit(context.Background(), chaincli.VerifyCommitTx{Commit: commit, Submitter: f.self})
-	flight := startRelayFlightLocked(&f.commitFlights, verifier, commit)
+	flight := startRelayFlightLocked(&f.commitFlights, key, commit)
 	f.mu.Unlock()
 
 	ack, onChain, relayErr := f.relayOutcome(f.commitRelayItem(commit), res, err)
@@ -1186,32 +1354,47 @@ func (f *taskFSM) relayVerifyCommit(commit *taskv1.VerifyCommitV1) (types.Verify
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if onChain && !f.terminal {
-		f.verifyCommits[verifier] = commit
+		f.verifyCommits[key] = commit
 		if err := f.save(); err != nil {
 			f.log.Warn("verify commit relayed but local snapshot save failed",
 				"task_id", f.taskID, "verifier", verifier, "err", err)
 		}
-		f.log.Info("verify commit relayed", "task_id", f.taskID, "verifier", verifier,
+		f.log.Info("verify commit relayed", "task_id", f.taskID, "verifier", verifier, "verify_round", commit.GetVerifyRound(),
 			"tx_hash", hex.EncodeToString(ack.TxHash), "idempotent", ack.Idempotent)
 	}
-	flight.finishLocked(f.commitFlights, verifier, ack, relayErr)
+	flight.finishLocked(f.commitFlights, key, ack, relayErr)
 	return ack, relayErr
 }
 
 // verifyRelayPreconditionsLocked are the relay preconditions: the task is in the
 // verification phase, task_id is this task, and the Verifier is in the on-chain selected
-// set. Caller must hold the lock.
-func (f *taskFSM) verifyRelayPreconditionsLocked(taskID []byte, verifier string) error {
+// set of the round: the task's Verifiers for round 1, the drawn members of a Verifier panel
+// round of the task's anchor audit for a later round. Caller must hold the lock.
+func (f *taskFSM) verifyRelayPreconditionsLocked(taskID []byte, round uint32, verifier string) error {
 	if f.state != types.Verifying {
 		return fmt.Errorf("%w: task is not in the verify stage (state %s)", types.ErrFailedPrecondition, f.state)
 	}
 	if !bytes.Equal(taskID, f.taskIDBytes()) {
 		return fmt.Errorf("%w: task_id does not match this task", types.ErrInvalidArgument)
 	}
-	if verifier == "" || !containsString(f.verifiers, verifier) {
+	switch {
+	case round == 0:
+		return fmt.Errorf("%w: verify_round is required", types.ErrInvalidArgument)
+	case uint64(round) != nodecontract.SupportedVerifyRoundV1:
+		return f.panelRelayScopeLocked(round, verifier)
+	case verifier == "" || !containsString(f.verifiers, verifier):
 		return fmt.Errorf("%w: verifier is not selected for this task", types.ErrUnauthorized)
 	}
 	return nil
+}
+
+// verifyRelayKey keys the relay state of one Verifier in one verify round: the Verifier's address
+// for round 1 (the key persisted snapshots use), the address and the round for a panel round.
+func verifyRelayKey(round uint32, verifier string) string {
+	if uint64(round) == nodecontract.SupportedVerifyRoundV1 {
+		return verifier
+	}
+	return verifier + "#" + strconv.FormatUint(uint64(round), 10)
 }
 
 // relayVerifyResultLocked relays a receipt that passed validVerifyResult on-chain via
@@ -1228,17 +1411,17 @@ func (f *taskFSM) verifyRelayPreconditionsLocked(taskID []byte, verifier string)
 // from the chain's record (relayOutcome), which also settles a redelivery after a crash
 // between broadcast and Ack.
 func (f *taskFSM) relayVerifyResultLocked(vr *taskv1.ResultReceiptV3) (types.VerifyRelayAck, error) {
-	verifier := vr.GetVerifierOperatorAddress()
-	if existing, ok := f.verifyResults[verifier]; ok && proto.Equal(existing, vr) {
+	key := verifyRelayKey(vr.GetVerifyRound(), vr.GetVerifierOperatorAddress())
+	if existing, ok := f.verifyResults[key]; ok && proto.Equal(existing, vr) {
 		f.mu.Unlock()
 		// Redelivery of the same receipt: the previous round already put it on-chain and stored it locally (e.g. the Ack was lost in flight); pass idempotently.
 		return types.VerifyRelayAck{Idempotent: true}, nil
 	}
-	if flight, ok := f.resultFlights[verifier]; ok {
+	if flight, ok := f.resultFlights[key]; ok {
 		f.mu.Unlock()
 		return flight.join(vr, "verify result")
 	}
-	if pending, ok := f.pendingResults[verifier]; ok {
+	if pending, ok := f.pendingResults[key]; ok {
 		f.mu.Unlock()
 		// Followed by reconciliation until the chain holds it. Ask the caller to come back.
 		if !proto.Equal(pending.receipt, vr) {
@@ -1253,7 +1436,7 @@ func (f *taskFSM) relayVerifyResultLocked(vr *taskv1.ResultReceiptV3) (types.Ver
 	res, err := f.submit.SubmitVerifyResult(context.Background(), chaincli.VerifyResultTx{
 		Receipt: vr, Submitter: f.self,
 	})
-	flight := startRelayFlightLocked(&f.resultFlights, verifier, vr)
+	flight := startRelayFlightLocked(&f.resultFlights, key, vr)
 	f.mu.Unlock()
 
 	ack, onChain, relayErr := f.relayOutcome(f.resultRelayItem(vr), res, err)
@@ -1265,7 +1448,7 @@ func (f *taskFSM) relayVerifyResultLocked(vr *taskv1.ResultReceiptV3) (types.Ver
 	} else if relayErr != nil && !errors.Is(relayErr, types.ErrInvalidArgument) {
 		f.followFailedRelayLocked(vr, res, err, relayErr)
 	}
-	flight.finishLocked(f.resultFlights, verifier, ack, relayErr)
+	flight.finishLocked(f.resultFlights, key, ack, relayErr)
 	return ack, relayErr
 }
 
@@ -1273,7 +1456,7 @@ func (f *taskFSM) relayVerifyResultLocked(vr *taskv1.ResultReceiptV3) (types.Ver
 // the lock.
 func (f *taskFSM) recordVerifyResultLocked(vr *taskv1.ResultReceiptV3, idempotent bool) {
 	verifier := vr.GetVerifierOperatorAddress()
-	f.verifyResults[verifier] = vr
+	f.verifyResults[verifyRelayKey(vr.GetVerifyRound(), verifier)] = vr
 	if err := f.save(); err != nil {
 		// The receipt is on-chain (the authoritative fact already holds); the local snapshot is
 		// only a cache and can be completed from in-memory state on the next save.
@@ -1281,13 +1464,13 @@ func (f *taskFSM) recordVerifyResultLocked(vr *taskv1.ResultReceiptV3, idempoten
 			"task_id", f.taskID, "verifier", verifier, "err", err)
 	}
 	f.log.Debug("verify result relayed and stored", "task_id", f.taskID,
-		"verifier", verifier, "count", len(f.verifyResults), "idempotent", idempotent)
+		"verifier", verifier, "verify_round", vr.GetVerifyRound(), "count", len(f.verifyResults), "idempotent", idempotent)
 	f.trySettle()
 }
 
 // validVerifyCommit checks each field of the frozen VerifyCommitV1 field table.
-// Membership is decided by verifyRelayPreconditionsLocked; this
-// only checks that the fields are complete.
+// The verify round and membership are decided by verifyRelayPreconditionsLocked; this
+// only checks that the fields are complete. A commit of a panel round has the same fields.
 func (f *taskFSM) validVerifyCommit(commit *taskv1.VerifyCommitV1) bool {
 	verifier := commit.GetVerifierOperatorAddress()
 	switch {
@@ -1296,9 +1479,6 @@ func (f *taskFSM) validVerifyCommit(commit *taskv1.VerifyCommitV1) bool {
 			"verifier", verifier, "schema_version", commit.GetSchemaVersion())
 	case commit.GetChainId() != f.chainID:
 		f.log.Warn("drop verify commit bound to a different chain", "task_id", f.taskID, "verifier", verifier)
-	case uint64(commit.GetVerifyRound()) != nodecontract.SupportedVerifyRoundV1:
-		f.log.Warn("drop verify commit for an unsupported verify round", "task_id", f.taskID,
-			"verifier", verifier, "verify_round", commit.GetVerifyRound())
 	case len(commit.GetCommitHash()) != 32:
 		f.log.Warn("drop verify commit without a 32-byte commit_hash", "task_id", f.taskID, "verifier", verifier)
 	case commit.GetServiceAuthorizationNonce() == 0 || commit.GetExpiryHeight() == 0 ||
@@ -1311,6 +1491,12 @@ func (f *taskFSM) validVerifyCommit(commit *taskv1.VerifyCommitV1) bool {
 }
 
 func (f *taskFSM) validVerifierHandraise(hr *taskv1.VerifierHandraiseV1) bool {
+	return f.validVerifierHandraiseRound(hr, nodecontract.SupportedVerifyRoundV1)
+}
+
+// validVerifierHandraiseRound checks a hand-raise for the given verify round: round 1 of an
+// ordinary task, or the open panel round of an anchor audit.
+func (f *taskFSM) validVerifierHandraiseRound(hr *taskv1.VerifierHandraiseV1, round uint64) bool {
 	candidate := hr.GetMember().GetOperatorAddress()
 	outputHash, receiptHash := f.acceptedReceiptHashesLocked()
 	switch {
@@ -1325,7 +1511,7 @@ func (f *taskFSM) validVerifierHandraise(hr *taskv1.VerifierHandraiseV1) bool {
 	case hr.GetDuty() != sharedv1.Duty_DUTY_VERIFIER:
 		f.log.Warn("drop verifier handraise whose duty is not DUTY_VERIFIER", "task_id", f.taskID,
 			"candidate", candidate, "duty", hr.GetDuty())
-	case uint64(hr.GetVerifyRound()) != nodecontract.SupportedVerifyRoundV1:
+	case uint64(hr.GetVerifyRound()) != round:
 		f.log.Warn("drop verifier handraise for an unsupported verify round", "task_id", f.taskID,
 			"candidate", candidate, "verify_round", hr.GetVerifyRound())
 	// The Verifier handraise binds infer_receipt_hash / output_hash; there is
@@ -1349,28 +1535,35 @@ func (f *taskFSM) validVerifierHandraise(hr *taskv1.VerifierHandraiseV1) bool {
 	return false
 }
 
+// validVerifyResult checks the fields of a ResultReceiptV3. The verify round and membership are
+// decided by verifyRelayPreconditionsLocked.
+//
+// A result of round 1 carries the logprob metric material and no proof_verdict. A result of a
+// Verifier panel round carries proof_verdict in its place, and the chain wants the metric fields
+// empty; only the presence of proof_verdict is looked at here, never its content.
 func (f *taskFSM) validVerifyResult(vr *taskv1.ResultReceiptV3) bool {
 	verifier := vr.GetVerifierOperatorAddress()
+	panelRound := uint64(vr.GetVerifyRound()) != nodecontract.SupportedVerifyRoundV1
 	switch {
 	case verifier == "":
 		f.log.Warn("drop verify result with empty verifier", "task_id", f.taskID)
-	case !containsString(f.verifiers, verifier):
-		f.log.Warn("drop verify result from non-selected verifier", "task_id", f.taskID, "verifier", verifier)
 	case vr.GetSchemaVersion() != nodecontract.ResultReceiptSchemaVersionV3:
 		f.log.Warn("drop verify result with wrong schema_version", "task_id", f.taskID,
 			"verifier", verifier, "schema_version", vr.GetSchemaVersion())
 	case vr.GetChainId() != f.chainID:
 		f.log.Warn("drop verify result bound to a different chain", "task_id", f.taskID, "verifier", verifier)
-	case uint64(vr.GetVerifyRound()) != nodecontract.SupportedVerifyRoundV1:
-		f.log.Warn("drop verify result for an unsupported verify round", "task_id", f.taskID,
+	case panelRound && vr.GetProofVerdict() == nil:
+		f.log.Warn("drop verify result of a Verifier panel round without proof_verdict", "task_id", f.taskID,
 			"verifier", verifier, "verify_round", vr.GetVerifyRound())
+	case !panelRound && vr.GetProofVerdict() != nil:
+		f.log.Warn("drop verify result of round 1 that carries proof_verdict", "task_id", f.taskID, "verifier", verifier)
 	// metric_root / metric_summary / verifier_evidence_bundle_hash are the grouping inputs
 	// for re-execution consistency; generation_params_digest binds the re-execution
 	// parameters. Missing any of them makes the consistency check impossible, so drop at the
 	// entrance and leave a diagnosable log. From ResultReceiptV2 on, result_reveal_hash is
-	// replaced by verifier_evidence_bundle_hash.
+	// replaced by verifier_evidence_bundle_hash. A panel round has no metric summary.
 	case len(vr.GetMetricRoot()) != 32 || len(vr.GetVerifierEvidenceBundleHash()) != 32 ||
-		len(vr.GetGenerationParamsDigest()) == 0 || vr.GetMetricSummary() == nil:
+		len(vr.GetGenerationParamsDigest()) == 0 || (!panelRound && vr.GetMetricSummary() == nil):
 		f.log.Warn("drop verify result without frozen metric material", "task_id", f.taskID, "verifier", verifier)
 	case vr.GetServiceAuthorizationNonce() == 0 || vr.GetExpiryHeight() == 0 ||
 		len(vr.GetServiceSignature()) != 64:
@@ -1855,7 +2048,13 @@ func (f *taskFSM) onHeight(height uint64) {
 		return
 	}
 	f.observedHeight = height
+	if f.anchorReceiptUnsentLocked() {
+		// The receipt waits for data-ready (receiptWaitsForDataReadyLocked): a check that failed,
+		// or one a restart interrupted, is asked again on every new height.
+		f.submitOpenVerifyLocked()
+	}
 	f.onHeightVerifierProposalLocked()
+	f.onHeightPanelProposalLocked()
 	f.trySettle()
 	check := f.followSubmittedTxsLocked()
 	f.mu.Unlock()
@@ -2177,4 +2376,16 @@ func validateReceiptForOpenVerify(receipt types.InferReceiptSubmission, winner s
 		return fmt.Errorf("infer receipt is missing frozen InferReceiptV2 fields")
 	}
 	return nil
+}
+
+// receiptReconciled records that this process has read the task from the chain: whether the
+// chain holds the receipt is now known (receiptOnChain), and so is the infer deadline the bounded
+// receipt hold needs. Caller does not hold the lock.
+func (f *taskFSM) receiptReconciled(inferDeadline uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.receiptRelayCleared = true
+	if inferDeadline != 0 {
+		f.inferDeadlineHeight = inferDeadline
+	}
 }

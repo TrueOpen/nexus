@@ -181,6 +181,33 @@ message SignedOrderV2 {
   uint64 signature_chain_id = 4;
 }
 
+// OrderInputTokensAttestationV1 is the user's signed statement of how many
+// input tokens an order has. TaskOrderV3 is a closed signed field list, so the
+// count travels beside the order instead of inside it: it is bound to the order
+// by order_digest and signed by the same signer as the order. Absent means the
+// user made no statement. The EIP-712 domain is name "TrueOpen Order Input
+// Tokens", version "1", and chainId = signature_chain_id. The exact type is
+// OrderInputTokens(string chainId,bytes32 orderDigest,uint64 inputTokenCount,bytes32 attestationDigest).
+// The message chainId is the TrueOpen chain's string identifier. The digest
+// field is H_FIELDS_V1("TRUEOPEN_ORDER_INPUT_TOKENS_V1", uint32_be(1), chain_id,
+// order_digest, uint64_be(input_token_count)). The signing rules and vectors
+// are in testdata/v1/task/order_input_tokens_eip712_v1.json.
+message OrderInputTokensAttestationV1 {
+  // Always 1.
+  uint32 schema_version = 1;
+  string chain_id = 2;
+  // Digest of the TaskOrderV3 the count belongs to.
+  bytes order_digest = 3;
+  // Number of input tokens after the Profile's tokenizer and chat template.
+  uint64 input_token_count = 4;
+  // Must be "eip712".
+  string signature_scheme = 5;
+  // A low-S 65-byte R || S || V signature with V 27 or 28.
+  bytes user_signature = 6;
+  // Must equal the SignedOrderV2 signature_chain_id, in 1..MaxInt64.
+  uint64 signature_chain_id = 7;
+}
+
 // ExistingTaskRefV1 addresses an already accepted task for a follow-up proposal
 // (the wire API). task_hash is an immutable conflict guard and must equal the
 // authoritative task value.

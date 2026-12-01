@@ -25,6 +25,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/attempt"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/kv"
+	"github.com/TrueOpen/nexus/internal/lograte"
 	"github.com/TrueOpen/nexus/internal/outputdelivery"
 	"github.com/TrueOpen/nexus/internal/payloadstore"
 	"github.com/TrueOpen/nexus/internal/relay"
@@ -95,6 +96,19 @@ type Coordinator struct {
 	challenge       ChallengeQuerier
 	inferReceipts   InferReceiptQuerier
 	verifierWindows VerifierWindowQuerier
+	// panels reads the Verifier panel state of anchor audits (panel.go); nil, or a chain that
+	// does not serve the query, leaves anchor-only tasks exactly as before. A chain that
+	// answered so is not asked again before panelsUnsupportedUntil (unix nanoseconds).
+	panels                 AnchorPanelQuerier
+	panelsUnsupportedUntil atomic.Int64
+	// panelQueryWarn spaces out the warning about a failed audit row read (panelQueryWarnEvery).
+	panelQueryWarn lograte.Limiter
+	// panelWindowWarn does the same for a failed read of a panel round's window.
+	panelWindowWarn lograte.Limiter
+	// panelPolling is set while the audit row reads started by a new block run (requestPanelPoll).
+	panelPolling atomic.Bool
+	// panelPollAgain is set when a block arrived while those reads ran: they run once more.
+	panelPollAgain  atomic.Bool
 	taskEvents      chaincli.TaskEventTracker
 	txQuery         TxQuerier
 	verifyState     VerifyStateQuerier
@@ -361,6 +375,7 @@ func WithTaskQuerier(query TaskQuerier) Option {
 		c.challenge, _ = query.(ChallengeQuerier)
 		c.inferReceipts, _ = query.(InferReceiptQuerier)
 		c.verifierWindows, _ = query.(VerifierWindowQuerier)
+		c.panels, _ = query.(AnchorPanelQuerier)
 		c.verifyState, _ = query.(VerifyStateQuerier)
 	}
 }
@@ -442,6 +457,8 @@ func New(log *slog.Logger, chain chaincli.Client, rl relay.Custodian, store kv.S
 		abandoned:          make(map[string]int64),
 		abandonedRetention: DefaultAbandonedTaskRetention,
 		now:                time.Now,
+		panelQueryWarn:     lograte.Limiter{Every: panelQueryWarnEvery},
+		panelWindowWarn:    lograte.Limiter{Every: panelQueryWarnEvery},
 		active:             newActiveSet(selfAddr),
 		stop:               make(chan struct{}),
 		reconcileRequests:  make(chan reconcileRequest, 512),
@@ -453,6 +470,7 @@ func New(log *slog.Logger, chain chaincli.Client, rl relay.Custodian, store kv.S
 		reconcileRetryMax:  30 * time.Second,
 	}
 	c.verifierWindows, _ = chain.(VerifierWindowQuerier)
+	c.panels, _ = chain.(AnchorPanelQuerier)
 	if query, ok := chain.(TxQuerier); ok {
 		c.txQuery = query
 	}
@@ -675,6 +693,7 @@ func (c *Coordinator) newFSM(o types.Order) *taskFSM {
 	fsm.onClose = func() {
 		c.deletePayload(orderInput(o))
 		c.retireVerifierMessages(o.TaskID)
+		c.dropPanelRound(fsm) // the open Verifier panel round, if any, is a verify round of its own
 		// The terminal marker goes first, as in recovery: Terminate may report the output
 		// finalized synchronously, and that deletes the snapshot only once the marker is durable.
 		recipient := c.removeTaskInstance(key, fsm)
@@ -963,7 +982,8 @@ func (c *Coordinator) OnInferReceipt(_ context.Context, receipt types.InferRecei
 	return nil
 }
 
-// OnVerifyCommit relays a verify commit signed by a selected Verifier.
+// OnVerifyCommit relays a verify commit signed by a selected Verifier: a Verifier of round 1, or a
+// drawn member of a Verifier panel round of the task's anchor audit.
 // The initial relay implementation trusts the Builder: after validation it is submitted on-chain as MsgBatchSubmitVerifyCommit;
 // it returns once the chain holds the commit, or with the reason it does not (see taskFSM.relayVerifyCommit).
 func (c *Coordinator) OnVerifyCommit(_ context.Context, sessionID, taskID string, commit *taskv1.VerifyCommitV1) (types.VerifyRelayAck, error) {
@@ -974,10 +994,11 @@ func (c *Coordinator) OnVerifyCommit(_ context.Context, sessionID, taskID string
 	if !ok {
 		return types.VerifyRelayAck{}, ErrTaskNotFound
 	}
+	c.refreshPanelForRelay(fsm, commit.GetVerifyRound(), commit.GetVerifierOperatorAddress())
 	return fsm.relayVerifyCommit(commit)
 }
 
-// OnVerifyResult relays a result receipt signed by a selected Verifier.
+// OnVerifyResult relays a result receipt signed by a selected Verifier (see OnVerifyCommit).
 func (c *Coordinator) OnVerifyResult(_ context.Context, sessionID, taskID string, receipt *taskv1.ResultReceiptV3) (types.VerifyRelayAck, error) {
 	if receipt == nil {
 		return types.VerifyRelayAck{}, fmt.Errorf("%w: receipt is required", types.ErrInvalidArgument)
@@ -986,6 +1007,7 @@ func (c *Coordinator) OnVerifyResult(_ context.Context, sessionID, taskID string
 	if !ok {
 		return types.VerifyRelayAck{}, ErrTaskNotFound
 	}
+	c.refreshPanelForRelay(fsm, receipt.GetVerifyRound(), receipt.GetVerifierOperatorAddress())
 	return fsm.relayVerifyResult(receipt)
 }
 
@@ -1724,6 +1746,8 @@ func (c *Coordinator) onNewBlock(rawHeight int64) {
 	c.requestDueLifecycleReconcile(height)
 	c.sweepDueDeadlines(height)
 	c.observeSettleHeight(height)
+	// After the tasks have the new height: what the poll finds is proposed against it.
+	c.requestPanelPoll(height)
 }
 
 // observeSettleHeight feeds the chain height to every task: submission windows for settlement rank >= 2 open
@@ -2139,6 +2163,9 @@ func (c *Coordinator) applyAuthoritativeTask(fsm *taskFSM, snapshot chaincli.OnC
 	}
 	if state == types.Assigned || state == types.Verifying {
 		c.limitAttemptUploads(fsm.sessionID, fsm.taskID, snapshot.Assignment.InferDeadlineHeight)
+		// The chain's view of the receipt is known from here on: a restored receipt it does
+		// not hold may be relayed again (anchorReceiptUnsentLocked).
+		fsm.receiptReconciled(snapshot.Assignment.InferDeadlineHeight)
 	}
 	// Assignment is settled only when the chain has actually fixed the verifier set; RECEIPT_COMMITTED also
 	// maps to Verifying, but Verifiers is empty then, and treating it as assignment would notify 0 verifiers.
@@ -2167,6 +2194,9 @@ func (c *Coordinator) applyAuthoritativeTask(fsm *taskFSM, snapshot chaincli.OnC
 	fsm.reconcile(snapshot)
 	_ = fsm.save()
 	fsm.mu.Unlock()
+	// After the task's own facts: a panel round exists only for a task the chain verifies by the
+	// anchor audit alone, which reconcile has just established.
+	c.fillPanelRound(fsm)
 	c.reconcileSettleSelection(fsm)
 	if currentHeight, authoritative := c.currentChainHeight(); authoritative {
 		fsm.closeSettledAtHeight(currentHeight)

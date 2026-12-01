@@ -94,6 +94,28 @@ func TestAssignmentRetiresOpenVerifyAndRetireStopsBoth(t *testing.T) {
 	b.stream.quiet(t)
 }
 
+// The OPEN_VERIFY of a Verifier panel round is kept and retired under its own verify round: retiring
+// round 1 of the task leaves it, retiring its round stops it for later streams.
+func TestRetireStopsThePanelRoundOpenVerify(t *testing.T) {
+	h := newHarness(t)
+	panel := openVerify("t1", "panel")
+	panel.GetOpenVerify().VerifyRound = 2
+	mustBroadcast(t, h, panel)
+
+	h.hub.Retire(hash32("task|t1"), 1)
+	a := h.connect(cortexA, "1")
+	if got := kindOf(a.stream.nextBusiness(t)); got != "open_verify/panel" {
+		t.Fatalf("late joiner got %s, want the panel round's OPEN_VERIFY", got)
+	}
+
+	h.hub.Retire(hash32("task|t1"), 2)
+	if n := h.hub.Backlog().Broadcasts; n != 0 {
+		t.Fatalf("retained broadcasts after retiring the panel round = %d", n)
+	}
+	b := h.connect(cortexB, "1")
+	b.stream.quiet(t)
+}
+
 func TestBroadcastCarriesOnlyVerifierMessages(t *testing.T) {
 	h := newHarness(t)
 	if err := h.hub.Broadcast(context.Background(), offer("x")); err == nil {

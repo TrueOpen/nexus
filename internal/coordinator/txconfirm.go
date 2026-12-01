@@ -188,7 +188,11 @@ func (f *taskFSM) resultRelayItem(vr *taskv1.ResultReceiptV3) relayItem {
 	}
 }
 
-// lookupRelayed reads the Verifier's item from the chain; ErrNotFound becomes found=false.
+// lookupRelayed reads the Verifier's item from the chain; ErrNotFound becomes found=false. So does
+// a round the chain's query does not serve (a round above 2 that the answering node does not find
+// among the panel rounds of the task's audit row): nothing can be looked up then, and the
+// transaction's own result decides. A redelivery of the same commit or result of a panel round is
+// answered by the chain as a no-op success, so it needs no lookup.
 func (f *taskFSM) lookupRelayed(item relayItem) (found, same bool, err error) {
 	if f.confirm == nil || f.confirm.state == nil {
 		return false, false, nil
@@ -196,7 +200,7 @@ func (f *taskFSM) lookupRelayed(item relayItem) (found, same bool, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), relayLookupTimeout)
 	defer cancel()
 	found, same, err = item.onChain(ctx, f.confirm.state)
-	if errors.Is(err, chaincli.ErrNotFound) {
+	if errors.Is(err, chaincli.ErrNotFound) || errors.Is(err, chaincli.ErrVerifyRoundNotServed) {
 		return false, false, nil
 	}
 	return found, same, err
@@ -628,7 +632,8 @@ func (f *taskFSM) broadcastPendingResultLocked(pending *pendingResult) (keep boo
 // must hold the lock.
 func (f *taskFSM) followFailedRelayLocked(vr *taskv1.ResultReceiptV3, res chaincli.TxResult, submitErr, relayErr error) {
 	verifier := vr.GetVerifierOperatorAddress()
-	if f.confirm == nil || f.terminal || f.state != types.Verifying || f.pendingResults[verifier] != nil {
+	key := verifyRelayKey(vr.GetVerifyRound(), verifier)
+	if f.confirm == nil || f.terminal || f.state != types.Verifying || f.pendingResults[key] != nil {
 		return
 	}
 	pending := &pendingResult{receipt: vr}
@@ -640,7 +645,7 @@ func (f *taskFSM) followFailedRelayLocked(vr *taskv1.ResultReceiptV3, res chainc
 	if f.pendingResults == nil {
 		f.pendingResults = make(map[string]*pendingResult)
 	}
-	f.pendingResults[verifier] = pending
+	f.pendingResults[key] = pending
 	if err := f.save(); err != nil {
 		f.log.Warn("persist pending verify result failed", "task_id", f.taskID, "verifier", verifier, "err", err)
 	}
@@ -673,9 +678,13 @@ func (f *taskFSM) resendPendingResultsLocked() bool {
 	return check
 }
 
-// resultDeadlineLocked is the last height a result can still be accepted at: the reveal deadline
-// (the verify deadline when that is unknown). Caller must hold the lock.
-func (f *taskFSM) resultDeadlineLocked() uint64 {
+// resultDeadlineLocked is the last height a result of verify round round can still be accepted at:
+// for round 1 the reveal deadline (the verify deadline when that is unknown), for a Verifier panel
+// round its vote deadline. Caller must hold the lock.
+func (f *taskFSM) resultDeadlineLocked(round uint32) uint64 {
+	if uint64(round) != nodecontract.SupportedVerifyRoundV1 {
+		return f.panelResultDeadlineLocked(round)
+	}
 	if f.deadlines.Reveal > 0 {
 		return uint64(f.deadlines.Reveal)
 	}
@@ -688,7 +697,7 @@ func (f *taskFSM) scheduleResultRetryLocked(verifier string, pending *pendingRes
 	pending.tx.hash, pending.lookup = nil, false
 	pending.tx.temporaryFailures++
 	retryAt := max(f.observedHeight, pending.tx.height) + backoffBlocks(pending.tx.temporaryFailures)
-	if deadline := f.resultDeadlineLocked(); deadline != 0 && retryAt > deadline {
+	if deadline := f.resultDeadlineLocked(pending.receipt.GetVerifyRound()); deadline != 0 && retryAt > deadline {
 		f.dropPendingResultLocked(verifier, result, "its deadline has passed")
 		return
 	}

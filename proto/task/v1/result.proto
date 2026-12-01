@@ -1,6 +1,7 @@
 syntax = "proto3";
 package task.v1;
 
+import "task/v1/anchor.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
 
@@ -89,6 +90,44 @@ message ResultReceiptV3 {
   // Reserved encryption commitment: all-zero Hash32 in plaintext Phase 0.
   bytes verifier_evidence_key_commitment = 18;
   reserved 19;
+  // Set only on a round of the anchor-audit panel, where it replaces the
+  // logprob result: metric_root, aggregate_proof_hash and
+  // verifier_evidence_bundle_hash are then all-zero Hash32, metric_summary is
+  // empty, the size and leaf count are 0, and verifier_value_root is the
+  // digest defined on ProofVerdictResultV1. Absent on every logprob round.
+  ProofVerdictResultV1 proof_verdict = 20;
+}
+
+// ProofVerdictResultV1 is the result a Verifier reveals on a round of the
+// anchor-audit panel, in place of a logprob metric summary: the verdict it
+// reached by checking the Worker's proof.
+//
+// It is carried by the same commit and reveal messages as a logprob result.
+// VerifyCommitV1 is unchanged. A ResultReceiptV3 that carries proof_verdict
+// binds it through verifier_value_root, which must equal
+//
+//   H_FIELDS_V1("TRUEOPEN_PROOF_VERDICT_RESULT_V1",
+//     chain_id, task_id, uint32_be(verify_round), verifier_operator_address_raw20,
+//     opening_hash, proof_hash, uint32_be(verdict), position_verdicts)
+//
+// where verifier_operator_address_raw20 is decoded from the canonical account
+// address, and position_verdicts is one field: uint32_be(count) followed, for
+// each entry in the frozen sampling order, by uint64_be(position) ||
+// uint32_be(verdict),
+//
+// so the existing TRUEOPEN_RESULT_COMMITMENT_V3 preimage (which contains
+// verifier_value_root and salt) commits to the verdict. The reason strings are
+// informational and are not part of the preimage.
+message ProofVerdictResultV1 {
+  // Must equal the opening hash recorded for the audit.
+  bytes opening_hash = 1;
+  // Must equal the Worker proof hash recorded for the audit.
+  bytes proof_hash = 2;
+  // PASS, REJECT or UNAVAILABLE.
+  AnchorVerdictV1 verdict = 3;
+  // PASS lists exactly the sampled positions, all PASS. REJECT lists the same
+  // positions with at least one REJECT. UNAVAILABLE has no position verdicts.
+  repeated AnchorPositionVerdictV1 verdicts = 4;
 }
 
 // ResultReceiptState is the first accepted verifier result credential keyed by
@@ -120,4 +159,7 @@ message ResultReceiptState {
   uint32 metric_leaf_count = 17;
   bytes verifier_evidence_key_commitment = 18;
   bytes verifier_value_root = 19;
+  // The revealed proof verdict of an anchor-audit panel round; absent on a
+  // logprob round.
+  ProofVerdictResultV1 proof_verdict = 20;
 }

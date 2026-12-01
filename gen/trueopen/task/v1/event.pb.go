@@ -2713,16 +2713,18 @@ func (x *EventSessionKeyUpdated) GetSetHeight() uint64 {
 // EventAnchorVerdictFinalized is emitted when an anchor audit verdict becomes
 // final (ADR-0040 v4): by validator vote, or by the verdict deadline.
 type EventAnchorVerdictFinalized struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TaskId        []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	Verdict       AnchorVerdictV1        `protobuf:"varint,2,opt,name=verdict,proto3,enum=task.v1.AnchorVerdictV1" json:"verdict,omitempty"`
-	Source        AnchorResultSourceV1   `protobuf:"varint,3,opt,name=source,proto3,enum=task.v1.AnchorResultSourceV1" json:"source,omitempty"`
-	PassPower     uint64                 `protobuf:"varint,4,opt,name=pass_power,json=passPower,proto3" json:"pass_power,omitempty"`
-	RejectPower   uint64                 `protobuf:"varint,5,opt,name=reject_power,json=rejectPower,proto3" json:"reject_power,omitempty"`
-	TotalPower    uint64                 `protobuf:"varint,6,opt,name=total_power,json=totalPower,proto3" json:"total_power,omitempty"`
-	Reason        string                 `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	TaskId      []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Verdict     AnchorVerdictV1        `protobuf:"varint,2,opt,name=verdict,proto3,enum=task.v1.AnchorVerdictV1" json:"verdict,omitempty"`
+	Source      AnchorResultSourceV1   `protobuf:"varint,3,opt,name=source,proto3,enum=task.v1.AnchorResultSourceV1" json:"source,omitempty"`
+	PassPower   uint64                 `protobuf:"varint,4,opt,name=pass_power,json=passPower,proto3" json:"pass_power,omitempty"`
+	RejectPower uint64                 `protobuf:"varint,5,opt,name=reject_power,json=rejectPower,proto3" json:"reject_power,omitempty"`
+	TotalPower  uint64                 `protobuf:"varint,6,opt,name=total_power,json=totalPower,proto3" json:"total_power,omitempty"`
+	Reason      string                 `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
+	// unavailable_power is the voting power of UNAVAILABLE votes at the verdict.
+	UnavailablePower uint64 `protobuf:"varint,8,opt,name=unavailable_power,json=unavailablePower,proto3" json:"unavailable_power,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *EventAnchorVerdictFinalized) Reset() {
@@ -2802,6 +2804,258 @@ func (x *EventAnchorVerdictFinalized) GetReason() string {
 		return x.Reason
 	}
 	return ""
+}
+
+func (x *EventAnchorVerdictFinalized) GetUnavailablePower() uint64 {
+	if x != nil {
+		return x.UnavailablePower
+	}
+	return 0
+}
+
+// EventAnchorAuditSelected is emitted when two-step sampling selects a task:
+// the Worker must record its commitment list by list_deadline_height. An
+// audit sampled in one step emits nothing here.
+type EventAnchorAuditSelected struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	TaskId                []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	WorkerOperatorAddress string                 `protobuf:"bytes,2,opt,name=worker_operator_address,json=workerOperatorAddress,proto3" json:"worker_operator_address,omitempty"`
+	SamplingMode          uint32                 `protobuf:"varint,3,opt,name=sampling_mode,json=samplingMode,proto3" json:"sampling_mode,omitempty"`
+	ListDeadlineHeight    uint64                 `protobuf:"varint,4,opt,name=list_deadline_height,json=listDeadlineHeight,proto3" json:"list_deadline_height,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *EventAnchorAuditSelected) Reset() {
+	*x = EventAnchorAuditSelected{}
+	mi := &file_task_v1_event_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventAnchorAuditSelected) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventAnchorAuditSelected) ProtoMessage() {}
+
+func (x *EventAnchorAuditSelected) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventAnchorAuditSelected.ProtoReflect.Descriptor instead.
+func (*EventAnchorAuditSelected) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *EventAnchorAuditSelected) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *EventAnchorAuditSelected) GetWorkerOperatorAddress() string {
+	if x != nil {
+		return x.WorkerOperatorAddress
+	}
+	return ""
+}
+
+func (x *EventAnchorAuditSelected) GetSamplingMode() uint32 {
+	if x != nil {
+		return x.SamplingMode
+	}
+	return 0
+}
+
+func (x *EventAnchorAuditSelected) GetListDeadlineHeight() uint64 {
+	if x != nil {
+		return x.ListDeadlineHeight
+	}
+	return 0
+}
+
+// EventAnchorCommitmentListRecorded is emitted by the transaction that records
+// the commitment list of a selected task, and again with the new heights when
+// the beacon window of the position draw is restarted.
+type EventAnchorCommitmentListRecorded struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	TaskId                []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	WorkerOperatorAddress string                 `protobuf:"bytes,2,opt,name=worker_operator_address,json=workerOperatorAddress,proto3" json:"worker_operator_address,omitempty"`
+	ListHash              []byte                 `protobuf:"bytes,3,opt,name=list_hash,json=listHash,proto3" json:"list_hash,omitempty"`
+	ListSizeBytes         uint64                 `protobuf:"varint,4,opt,name=list_size_bytes,json=listSizeBytes,proto3" json:"list_size_bytes,omitempty"`
+	// height is commitment_list_height.
+	Height                    uint64 `protobuf:"varint,5,opt,name=height,proto3" json:"height,omitempty"`
+	PositionBeaconFirstHeight uint64 `protobuf:"varint,6,opt,name=position_beacon_first_height,json=positionBeaconFirstHeight,proto3" json:"position_beacon_first_height,omitempty"`
+	PositionBeaconLastHeight  uint64 `protobuf:"varint,7,opt,name=position_beacon_last_height,json=positionBeaconLastHeight,proto3" json:"position_beacon_last_height,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
+}
+
+func (x *EventAnchorCommitmentListRecorded) Reset() {
+	*x = EventAnchorCommitmentListRecorded{}
+	mi := &file_task_v1_event_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventAnchorCommitmentListRecorded) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventAnchorCommitmentListRecorded) ProtoMessage() {}
+
+func (x *EventAnchorCommitmentListRecorded) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventAnchorCommitmentListRecorded.ProtoReflect.Descriptor instead.
+func (*EventAnchorCommitmentListRecorded) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *EventAnchorCommitmentListRecorded) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *EventAnchorCommitmentListRecorded) GetWorkerOperatorAddress() string {
+	if x != nil {
+		return x.WorkerOperatorAddress
+	}
+	return ""
+}
+
+func (x *EventAnchorCommitmentListRecorded) GetListHash() []byte {
+	if x != nil {
+		return x.ListHash
+	}
+	return nil
+}
+
+func (x *EventAnchorCommitmentListRecorded) GetListSizeBytes() uint64 {
+	if x != nil {
+		return x.ListSizeBytes
+	}
+	return 0
+}
+
+func (x *EventAnchorCommitmentListRecorded) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *EventAnchorCommitmentListRecorded) GetPositionBeaconFirstHeight() uint64 {
+	if x != nil {
+		return x.PositionBeaconFirstHeight
+	}
+	return 0
+}
+
+func (x *EventAnchorCommitmentListRecorded) GetPositionBeaconLastHeight() uint64 {
+	if x != nil {
+		return x.PositionBeaconLastHeight
+	}
+	return 0
+}
+
+// EventAnchorPositionsDrawn is emitted in EndBlock when the positions of a
+// two-step audit are drawn.
+type EventAnchorPositionsDrawn struct {
+	state                    protoimpl.MessageState `protogen:"open.v1"`
+	TaskId                   []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Positions                []uint64               `protobuf:"varint,2,rep,packed,name=positions,proto3" json:"positions,omitempty"`
+	PositionBeaconLastHeight uint64                 `protobuf:"varint,3,opt,name=position_beacon_last_height,json=positionBeaconLastHeight,proto3" json:"position_beacon_last_height,omitempty"`
+	OpeningDeadlineHeight    uint64                 `protobuf:"varint,4,opt,name=opening_deadline_height,json=openingDeadlineHeight,proto3" json:"opening_deadline_height,omitempty"`
+	ProofDeadlineHeight      uint64                 `protobuf:"varint,5,opt,name=proof_deadline_height,json=proofDeadlineHeight,proto3" json:"proof_deadline_height,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
+}
+
+func (x *EventAnchorPositionsDrawn) Reset() {
+	*x = EventAnchorPositionsDrawn{}
+	mi := &file_task_v1_event_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventAnchorPositionsDrawn) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventAnchorPositionsDrawn) ProtoMessage() {}
+
+func (x *EventAnchorPositionsDrawn) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventAnchorPositionsDrawn.ProtoReflect.Descriptor instead.
+func (*EventAnchorPositionsDrawn) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *EventAnchorPositionsDrawn) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *EventAnchorPositionsDrawn) GetPositions() []uint64 {
+	if x != nil {
+		return x.Positions
+	}
+	return nil
+}
+
+func (x *EventAnchorPositionsDrawn) GetPositionBeaconLastHeight() uint64 {
+	if x != nil {
+		return x.PositionBeaconLastHeight
+	}
+	return 0
+}
+
+func (x *EventAnchorPositionsDrawn) GetOpeningDeadlineHeight() uint64 {
+	if x != nil {
+		return x.OpeningDeadlineHeight
+	}
+	return 0
+}
+
+func (x *EventAnchorPositionsDrawn) GetProofDeadlineHeight() uint64 {
+	if x != nil {
+		return x.ProofDeadlineHeight
+	}
+	return 0
 }
 
 var File_task_v1_event_proto protoreflect.FileDescriptor
@@ -3036,7 +3290,7 @@ const file_task_v1_event_proto_rawDesc = "" +
 	"\x05spent\x18\x06 \x01(\v2\x11.shared.v1.AmountR\x05spent\x12\x1d\n" +
 	"\n" +
 	"set_height\x18\a \x01(\x04R\tsetHeightB\x17\n" +
-	"\x15_session_key_or_empty\"\x9c\x02\n" +
+	"\x15_session_key_or_empty\"\xc9\x02\n" +
 	"\x1bEventAnchorVerdictFinalized\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x122\n" +
 	"\averdict\x18\x02 \x01(\x0e2\x18.task.v1.AnchorVerdictV1R\averdict\x125\n" +
@@ -3046,7 +3300,27 @@ const file_task_v1_event_proto_rawDesc = "" +
 	"\freject_power\x18\x05 \x01(\x04R\vrejectPower\x12\x1f\n" +
 	"\vtotal_power\x18\x06 \x01(\x04R\n" +
 	"totalPower\x12\x16\n" +
-	"\x06reason\x18\a \x01(\tR\x06reason*\x8a\x01\n" +
+	"\x06reason\x18\a \x01(\tR\x06reason\x12+\n" +
+	"\x11unavailable_power\x18\b \x01(\x04R\x10unavailablePower\"\xc2\x01\n" +
+	"\x18EventAnchorAuditSelected\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x126\n" +
+	"\x17worker_operator_address\x18\x02 \x01(\tR\x15workerOperatorAddress\x12#\n" +
+	"\rsampling_mode\x18\x03 \x01(\rR\fsamplingMode\x120\n" +
+	"\x14list_deadline_height\x18\x04 \x01(\x04R\x12listDeadlineHeight\"\xd1\x02\n" +
+	"!EventAnchorCommitmentListRecorded\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x126\n" +
+	"\x17worker_operator_address\x18\x02 \x01(\tR\x15workerOperatorAddress\x12\x1b\n" +
+	"\tlist_hash\x18\x03 \x01(\fR\blistHash\x12&\n" +
+	"\x0flist_size_bytes\x18\x04 \x01(\x04R\rlistSizeBytes\x12\x16\n" +
+	"\x06height\x18\x05 \x01(\x04R\x06height\x12?\n" +
+	"\x1cposition_beacon_first_height\x18\x06 \x01(\x04R\x19positionBeaconFirstHeight\x12=\n" +
+	"\x1bposition_beacon_last_height\x18\a \x01(\x04R\x18positionBeaconLastHeight\"\xfd\x01\n" +
+	"\x19EventAnchorPositionsDrawn\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x1c\n" +
+	"\tpositions\x18\x02 \x03(\x04R\tpositions\x12=\n" +
+	"\x1bposition_beacon_last_height\x18\x03 \x01(\x04R\x18positionBeaconLastHeight\x126\n" +
+	"\x17opening_deadline_height\x18\x04 \x01(\x04R\x15openingDeadlineHeight\x122\n" +
+	"\x15proof_deadline_height\x18\x05 \x01(\x04R\x13proofDeadlineHeight*\x8a\x01\n" +
 	"\x12RevealPhaseTrigger\x12$\n" +
 	" REVEAL_PHASE_TRIGGER_UNSPECIFIED\x10\x00\x12$\n" +
 	" REVEAL_PHASE_TRIGGER_ALL_COMMITS\x10\x01\x12(\n" +
@@ -3065,7 +3339,7 @@ func file_task_v1_event_proto_rawDescGZIP() []byte {
 }
 
 var file_task_v1_event_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_task_v1_event_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
+var file_task_v1_event_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
 var file_task_v1_event_proto_goTypes = []any{
 	(RevealPhaseTrigger)(0),                    // 0: task.v1.RevealPhaseTrigger
 	(*EventSessionCreated)(nil),                // 1: task.v1.EventSessionCreated
@@ -3092,52 +3366,55 @@ var file_task_v1_event_proto_goTypes = []any{
 	(*TaskProtocolEventPayloadV1)(nil),         // 22: task.v1.TaskProtocolEventPayloadV1
 	(*EventSessionKeyUpdated)(nil),             // 23: task.v1.EventSessionKeyUpdated
 	(*EventAnchorVerdictFinalized)(nil),        // 24: task.v1.EventAnchorVerdictFinalized
-	(TaskFailureClass)(0),                      // 25: task.v1.TaskFailureClass
-	(v1.FailureClassificationSource)(0),        // 26: shared.v1.FailureClassificationSource
-	(TaskVerdict)(0),                           // 27: task.v1.TaskVerdict
-	(DeadlineKindV1)(0),                        // 28: task.v1.DeadlineKindV1
-	(DeadlineTransitionCode)(0),                // 29: task.v1.DeadlineTransitionCode
-	(*v1.Amount)(nil),                          // 30: shared.v1.Amount
-	(v1.RoundOutcomeV1)(0),                     // 31: shared.v1.RoundOutcomeV1
-	(TaskReimbursementKindV1)(0),               // 32: task.v1.TaskReimbursementKindV1
-	(*EventVerifierValueEvidenceAccepted)(nil), // 33: task.v1.EventVerifierValueEvidenceAccepted
-	(*EventDispatchRecorded)(nil),              // 34: task.v1.EventDispatchRecorded
-	(*EventSessionBuilderBound)(nil),           // 35: task.v1.EventSessionBuilderBound
-	(*EventSessionTakeoverRegistered)(nil),     // 36: task.v1.EventSessionTakeoverRegistered
-	(*EventSessionTakeoverVoided)(nil),         // 37: task.v1.EventSessionTakeoverVoided
-	(*EventDispatchCompensationClaimed)(nil),   // 38: task.v1.EventDispatchCompensationClaimed
-	(*EventDispatchCompensationPaid)(nil),      // 39: task.v1.EventDispatchCompensationPaid
-	(*EventDispatchCompensationRebutted)(nil),  // 40: task.v1.EventDispatchCompensationRebutted
-	(*EventDispatchChallengeOpened)(nil),       // 41: task.v1.EventDispatchChallengeOpened
-	(*EventDispatchChallengeResolved)(nil),     // 42: task.v1.EventDispatchChallengeResolved
-	(*EventBuilderDispatchFaultRecorded)(nil),  // 43: task.v1.EventBuilderDispatchFaultRecorded
-	(*EventSessionDeposited)(nil),              // 44: task.v1.EventSessionDeposited
-	(*EventSessionWithdrawRequested)(nil),      // 45: task.v1.EventSessionWithdrawRequested
-	(*EventSessionWithdrawEffective)(nil),      // 46: task.v1.EventSessionWithdrawEffective
-	(*EventSessionKeyChangeRequested)(nil),     // 47: task.v1.EventSessionKeyChangeRequested
-	(*EventOrderCancelRequested)(nil),          // 48: task.v1.EventOrderCancelRequested
-	(AnchorVerdictV1)(0),                       // 49: task.v1.AnchorVerdictV1
-	(AnchorResultSourceV1)(0),                  // 50: task.v1.AnchorResultSourceV1
+	(*EventAnchorAuditSelected)(nil),           // 25: task.v1.EventAnchorAuditSelected
+	(*EventAnchorCommitmentListRecorded)(nil),  // 26: task.v1.EventAnchorCommitmentListRecorded
+	(*EventAnchorPositionsDrawn)(nil),          // 27: task.v1.EventAnchorPositionsDrawn
+	(TaskFailureClass)(0),                      // 28: task.v1.TaskFailureClass
+	(v1.FailureClassificationSource)(0),        // 29: shared.v1.FailureClassificationSource
+	(TaskVerdict)(0),                           // 30: task.v1.TaskVerdict
+	(DeadlineKindV1)(0),                        // 31: task.v1.DeadlineKindV1
+	(DeadlineTransitionCode)(0),                // 32: task.v1.DeadlineTransitionCode
+	(*v1.Amount)(nil),                          // 33: shared.v1.Amount
+	(v1.RoundOutcomeV1)(0),                     // 34: shared.v1.RoundOutcomeV1
+	(TaskReimbursementKindV1)(0),               // 35: task.v1.TaskReimbursementKindV1
+	(*EventVerifierValueEvidenceAccepted)(nil), // 36: task.v1.EventVerifierValueEvidenceAccepted
+	(*EventDispatchRecorded)(nil),              // 37: task.v1.EventDispatchRecorded
+	(*EventSessionBuilderBound)(nil),           // 38: task.v1.EventSessionBuilderBound
+	(*EventSessionTakeoverRegistered)(nil),     // 39: task.v1.EventSessionTakeoverRegistered
+	(*EventSessionTakeoverVoided)(nil),         // 40: task.v1.EventSessionTakeoverVoided
+	(*EventDispatchCompensationClaimed)(nil),   // 41: task.v1.EventDispatchCompensationClaimed
+	(*EventDispatchCompensationPaid)(nil),      // 42: task.v1.EventDispatchCompensationPaid
+	(*EventDispatchCompensationRebutted)(nil),  // 43: task.v1.EventDispatchCompensationRebutted
+	(*EventDispatchChallengeOpened)(nil),       // 44: task.v1.EventDispatchChallengeOpened
+	(*EventDispatchChallengeResolved)(nil),     // 45: task.v1.EventDispatchChallengeResolved
+	(*EventBuilderDispatchFaultRecorded)(nil),  // 46: task.v1.EventBuilderDispatchFaultRecorded
+	(*EventSessionDeposited)(nil),              // 47: task.v1.EventSessionDeposited
+	(*EventSessionWithdrawRequested)(nil),      // 48: task.v1.EventSessionWithdrawRequested
+	(*EventSessionWithdrawEffective)(nil),      // 49: task.v1.EventSessionWithdrawEffective
+	(*EventSessionKeyChangeRequested)(nil),     // 50: task.v1.EventSessionKeyChangeRequested
+	(*EventOrderCancelRequested)(nil),          // 51: task.v1.EventOrderCancelRequested
+	(AnchorVerdictV1)(0),                       // 52: task.v1.AnchorVerdictV1
+	(AnchorResultSourceV1)(0),                  // 53: task.v1.AnchorResultSourceV1
 }
 var file_task_v1_event_proto_depIdxs = []int32{
 	0,  // 0: task.v1.EventRevealPhaseStarted.trigger:type_name -> task.v1.RevealPhaseTrigger
-	25, // 1: task.v1.EventTaskFailureClassUpdated.failure_class:type_name -> task.v1.TaskFailureClass
-	26, // 2: task.v1.EventTaskFailureClassUpdated.classification_source:type_name -> shared.v1.FailureClassificationSource
-	27, // 3: task.v1.EventTaskSettled.verdict:type_name -> task.v1.TaskVerdict
-	25, // 4: task.v1.EventTaskSettled.failure_class:type_name -> task.v1.TaskFailureClass
-	28, // 5: task.v1.EventDeadlineSwept.deadline_kind:type_name -> task.v1.DeadlineKindV1
-	29, // 6: task.v1.EventDeadlineSwept.transition_code:type_name -> task.v1.DeadlineTransitionCode
-	25, // 7: task.v1.EventDeadlineSwept.failure_class:type_name -> task.v1.TaskFailureClass
-	25, // 8: task.v1.EventWorkerTimeout.failure_class:type_name -> task.v1.TaskFailureClass
-	30, // 9: task.v1.EventWorkerTimeout.refund_amount:type_name -> shared.v1.Amount
-	25, // 10: task.v1.EventVerifyOpenTimeout.failure_class:type_name -> task.v1.TaskFailureClass
-	30, // 11: task.v1.EventVerifyOpenTimeout.refund_amount:type_name -> shared.v1.Amount
-	30, // 12: task.v1.EventChallengeRoundOpened.bond:type_name -> shared.v1.Amount
-	30, // 13: task.v1.EventChallengeRoundOpened.verifier_budget:type_name -> shared.v1.Amount
-	31, // 14: task.v1.EventVerificationRoundClosed.round_outcome:type_name -> shared.v1.RoundOutcomeV1
-	27, // 15: task.v1.EventVerificationRoundClosed.verdict:type_name -> task.v1.TaskVerdict
-	32, // 16: task.v1.EventTaskGasReimbursementRecorded.reimbursement_kind:type_name -> task.v1.TaskReimbursementKindV1
-	30, // 17: task.v1.EventTaskGasReimbursementRecorded.reimbursed_amount:type_name -> shared.v1.Amount
+	28, // 1: task.v1.EventTaskFailureClassUpdated.failure_class:type_name -> task.v1.TaskFailureClass
+	29, // 2: task.v1.EventTaskFailureClassUpdated.classification_source:type_name -> shared.v1.FailureClassificationSource
+	30, // 3: task.v1.EventTaskSettled.verdict:type_name -> task.v1.TaskVerdict
+	28, // 4: task.v1.EventTaskSettled.failure_class:type_name -> task.v1.TaskFailureClass
+	31, // 5: task.v1.EventDeadlineSwept.deadline_kind:type_name -> task.v1.DeadlineKindV1
+	32, // 6: task.v1.EventDeadlineSwept.transition_code:type_name -> task.v1.DeadlineTransitionCode
+	28, // 7: task.v1.EventDeadlineSwept.failure_class:type_name -> task.v1.TaskFailureClass
+	28, // 8: task.v1.EventWorkerTimeout.failure_class:type_name -> task.v1.TaskFailureClass
+	33, // 9: task.v1.EventWorkerTimeout.refund_amount:type_name -> shared.v1.Amount
+	28, // 10: task.v1.EventVerifyOpenTimeout.failure_class:type_name -> task.v1.TaskFailureClass
+	33, // 11: task.v1.EventVerifyOpenTimeout.refund_amount:type_name -> shared.v1.Amount
+	33, // 12: task.v1.EventChallengeRoundOpened.bond:type_name -> shared.v1.Amount
+	33, // 13: task.v1.EventChallengeRoundOpened.verifier_budget:type_name -> shared.v1.Amount
+	34, // 14: task.v1.EventVerificationRoundClosed.round_outcome:type_name -> shared.v1.RoundOutcomeV1
+	30, // 15: task.v1.EventVerificationRoundClosed.verdict:type_name -> task.v1.TaskVerdict
+	35, // 16: task.v1.EventTaskGasReimbursementRecorded.reimbursement_kind:type_name -> task.v1.TaskReimbursementKindV1
+	33, // 17: task.v1.EventTaskGasReimbursementRecorded.reimbursed_amount:type_name -> shared.v1.Amount
 	1,  // 18: task.v1.TaskProtocolEventPayloadV1.session_created:type_name -> task.v1.EventSessionCreated
 	2,  // 19: task.v1.TaskProtocolEventPayloadV1.order_cancelled:type_name -> task.v1.EventOrderCancelled
 	3,  // 20: task.v1.TaskProtocolEventPayloadV1.reveal_phase_started:type_name -> task.v1.EventRevealPhaseStarted
@@ -3157,29 +3434,29 @@ var file_task_v1_event_proto_depIdxs = []int32{
 	17, // 34: task.v1.TaskProtocolEventPayloadV1.verification_round_closed:type_name -> task.v1.EventVerificationRoundClosed
 	18, // 35: task.v1.TaskProtocolEventPayloadV1.task_gas_reimbursement_recorded:type_name -> task.v1.EventTaskGasReimbursementRecorded
 	19, // 36: task.v1.TaskProtocolEventPayloadV1.worker_evidence_accepted:type_name -> task.v1.EventWorkerEvidenceAccepted
-	33, // 37: task.v1.TaskProtocolEventPayloadV1.verifier_value_evidence_accepted:type_name -> task.v1.EventVerifierValueEvidenceAccepted
+	36, // 37: task.v1.TaskProtocolEventPayloadV1.verifier_value_evidence_accepted:type_name -> task.v1.EventVerifierValueEvidenceAccepted
 	20, // 38: task.v1.TaskProtocolEventPayloadV1.verifier_handraises_accepted:type_name -> task.v1.EventVerifierHandraisesAccepted
 	23, // 39: task.v1.TaskProtocolEventPayloadV1.session_key_updated:type_name -> task.v1.EventSessionKeyUpdated
 	21, // 40: task.v1.TaskProtocolEventPayloadV1.task_params_updated:type_name -> task.v1.EventTaskParamsUpdated
-	34, // 41: task.v1.TaskProtocolEventPayloadV1.dispatch_recorded:type_name -> task.v1.EventDispatchRecorded
-	35, // 42: task.v1.TaskProtocolEventPayloadV1.session_builder_bound:type_name -> task.v1.EventSessionBuilderBound
-	36, // 43: task.v1.TaskProtocolEventPayloadV1.session_takeover_registered:type_name -> task.v1.EventSessionTakeoverRegistered
-	37, // 44: task.v1.TaskProtocolEventPayloadV1.session_takeover_voided:type_name -> task.v1.EventSessionTakeoverVoided
-	38, // 45: task.v1.TaskProtocolEventPayloadV1.dispatch_compensation_claimed:type_name -> task.v1.EventDispatchCompensationClaimed
-	39, // 46: task.v1.TaskProtocolEventPayloadV1.dispatch_compensation_paid:type_name -> task.v1.EventDispatchCompensationPaid
-	40, // 47: task.v1.TaskProtocolEventPayloadV1.dispatch_compensation_rebutted:type_name -> task.v1.EventDispatchCompensationRebutted
-	41, // 48: task.v1.TaskProtocolEventPayloadV1.dispatch_challenge_opened:type_name -> task.v1.EventDispatchChallengeOpened
-	42, // 49: task.v1.TaskProtocolEventPayloadV1.dispatch_challenge_resolved:type_name -> task.v1.EventDispatchChallengeResolved
-	43, // 50: task.v1.TaskProtocolEventPayloadV1.builder_dispatch_fault_recorded:type_name -> task.v1.EventBuilderDispatchFaultRecorded
-	44, // 51: task.v1.TaskProtocolEventPayloadV1.session_deposited:type_name -> task.v1.EventSessionDeposited
-	45, // 52: task.v1.TaskProtocolEventPayloadV1.session_withdraw_requested:type_name -> task.v1.EventSessionWithdrawRequested
-	46, // 53: task.v1.TaskProtocolEventPayloadV1.session_withdraw_effective:type_name -> task.v1.EventSessionWithdrawEffective
-	47, // 54: task.v1.TaskProtocolEventPayloadV1.session_key_change_requested:type_name -> task.v1.EventSessionKeyChangeRequested
-	48, // 55: task.v1.TaskProtocolEventPayloadV1.order_cancel_requested:type_name -> task.v1.EventOrderCancelRequested
-	30, // 56: task.v1.EventSessionKeyUpdated.spend_cap:type_name -> shared.v1.Amount
-	30, // 57: task.v1.EventSessionKeyUpdated.spent:type_name -> shared.v1.Amount
-	49, // 58: task.v1.EventAnchorVerdictFinalized.verdict:type_name -> task.v1.AnchorVerdictV1
-	50, // 59: task.v1.EventAnchorVerdictFinalized.source:type_name -> task.v1.AnchorResultSourceV1
+	37, // 41: task.v1.TaskProtocolEventPayloadV1.dispatch_recorded:type_name -> task.v1.EventDispatchRecorded
+	38, // 42: task.v1.TaskProtocolEventPayloadV1.session_builder_bound:type_name -> task.v1.EventSessionBuilderBound
+	39, // 43: task.v1.TaskProtocolEventPayloadV1.session_takeover_registered:type_name -> task.v1.EventSessionTakeoverRegistered
+	40, // 44: task.v1.TaskProtocolEventPayloadV1.session_takeover_voided:type_name -> task.v1.EventSessionTakeoverVoided
+	41, // 45: task.v1.TaskProtocolEventPayloadV1.dispatch_compensation_claimed:type_name -> task.v1.EventDispatchCompensationClaimed
+	42, // 46: task.v1.TaskProtocolEventPayloadV1.dispatch_compensation_paid:type_name -> task.v1.EventDispatchCompensationPaid
+	43, // 47: task.v1.TaskProtocolEventPayloadV1.dispatch_compensation_rebutted:type_name -> task.v1.EventDispatchCompensationRebutted
+	44, // 48: task.v1.TaskProtocolEventPayloadV1.dispatch_challenge_opened:type_name -> task.v1.EventDispatchChallengeOpened
+	45, // 49: task.v1.TaskProtocolEventPayloadV1.dispatch_challenge_resolved:type_name -> task.v1.EventDispatchChallengeResolved
+	46, // 50: task.v1.TaskProtocolEventPayloadV1.builder_dispatch_fault_recorded:type_name -> task.v1.EventBuilderDispatchFaultRecorded
+	47, // 51: task.v1.TaskProtocolEventPayloadV1.session_deposited:type_name -> task.v1.EventSessionDeposited
+	48, // 52: task.v1.TaskProtocolEventPayloadV1.session_withdraw_requested:type_name -> task.v1.EventSessionWithdrawRequested
+	49, // 53: task.v1.TaskProtocolEventPayloadV1.session_withdraw_effective:type_name -> task.v1.EventSessionWithdrawEffective
+	50, // 54: task.v1.TaskProtocolEventPayloadV1.session_key_change_requested:type_name -> task.v1.EventSessionKeyChangeRequested
+	51, // 55: task.v1.TaskProtocolEventPayloadV1.order_cancel_requested:type_name -> task.v1.EventOrderCancelRequested
+	33, // 56: task.v1.EventSessionKeyUpdated.spend_cap:type_name -> shared.v1.Amount
+	33, // 57: task.v1.EventSessionKeyUpdated.spent:type_name -> shared.v1.Amount
+	52, // 58: task.v1.EventAnchorVerdictFinalized.verdict:type_name -> task.v1.AnchorVerdictV1
+	53, // 59: task.v1.EventAnchorVerdictFinalized.source:type_name -> task.v1.AnchorResultSourceV1
 	60, // [60:60] is the sub-list for method output_type
 	60, // [60:60] is the sub-list for method input_type
 	60, // [60:60] is the sub-list for extension type_name
@@ -3248,7 +3525,7 @@ func file_task_v1_event_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_event_proto_rawDesc), len(file_task_v1_event_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   24,
+			NumMessages:   27,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

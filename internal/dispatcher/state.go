@@ -11,6 +11,7 @@ import (
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/dispatchevidence"
 	"github.com/TrueOpen/nexus/internal/kv"
+	"github.com/TrueOpen/nexus/internal/opsmetrics"
 )
 
 // phase is where an order's dispatch stands.
@@ -39,6 +40,9 @@ type attemptState struct {
 	// Sent is false for a ticket whose target could not be reached when it was issued: it was
 	// never offered and timed out at once.
 	Sent bool `json:"sent"`
+	// Skip is why a ticket that was never offered was not: an opsmetrics skip reason. Empty for
+	// a ticket that was offered or whose send failed, and in states stored before it was kept.
+	Skip string `json:"skip,omitempty"`
 	// Outcome is UNSPECIFIED while the ticket is out.
 	Outcome taskv1.DispatchAttemptOutcomeV1 `json:"outcome"`
 	// Reject is the signed DispatchRejectV1 of a REJECTED attempt as received, RejectDigest its
@@ -88,6 +92,9 @@ type orderState struct {
 	TaskHash  string `json:"task_hash"`
 	// SignedOrder is the SignedOrderV2 of the version being dispatched.
 	SignedOrder []byte `json:"signed_order"`
+	// InputTokens is the user's signed OrderInputTokensAttestationV1 received with the order, if
+	// any; it goes to the chain with the order's record.
+	InputTokens []byte `json:"input_tokens_attestation,omitempty"`
 	Phase       phase  `json:"phase"`
 	FailReason  string `json:"fail_reason,omitempty"`
 
@@ -145,9 +152,12 @@ func (s *orderState) winner() *attemptState {
 
 // skipSummary tells how the order's skipped attempts ended, for a failure reason: a caller
 // must be able to tell an order nobody answered in time from one the Workers rejected.
-// Unreachable counts the tickets that were never offered.
+// Unreachable counts the tickets that were never offered because the member could not be reached.
+// A ticket never offered because of a chain rule on the Worker (paused, below the bond floor, no
+// order quota left) is counted under that rule, and named only when there is one: waiting for the
+// member to come back does not help such an order.
 func (s *orderState) skipSummary() string {
-	var timedOut, unreachable, rejected int
+	var timedOut, unreachable, rejected, paused, bondFloor, quota int
 	for i := range s.Rounds {
 		for j := range s.Rounds[i].Attempts {
 			switch a := &s.Rounds[i].Attempts[j]; {
@@ -155,12 +165,28 @@ func (s *orderState) skipSummary() string {
 				rejected++
 			case a.Outcome == outcomeTimeout && a.Sent:
 				timedOut++
-			case a.Outcome == outcomeTimeout:
+			case a.Outcome != outcomeTimeout:
+			case a.Skip == opsmetrics.SkipWorkerPaused:
+				paused++
+			case a.Skip == opsmetrics.SkipWorkerBondFloor:
+				bondFloor++
+			case a.Skip == opsmetrics.SkipWorkerQuota:
+				quota++
+			default:
 				unreachable++
 			}
 		}
 	}
-	return fmt.Sprintf("attempts: %d timed out, %d unreachable, %d rejected", timedOut, unreachable, rejected)
+	summary := fmt.Sprintf("attempts: %d timed out, %d unreachable, %d rejected", timedOut, unreachable, rejected)
+	for _, rule := range []struct {
+		count int
+		name  string
+	}{{paused, "paused on chain"}, {bondFloor, "below the Worker bond floor"}, {quota, "without order quota"}} {
+		if rule.count != 0 {
+			summary += fmt.Sprintf(", %d %s", rule.count, rule.name)
+		}
+	}
+	return summary
 }
 
 // attemptByHash finds the attempt of a ticket hash.

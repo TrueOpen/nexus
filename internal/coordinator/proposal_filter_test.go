@@ -149,6 +149,34 @@ func TestHandraiseProposalRefusedAsAWholeIsNotBroadcast(t *testing.T) {
 	}
 }
 
+// refusedNoNewMember is the chain's refusal of a proposal that adds nothing to the registered union.
+const refusedNoNewMember = "failed to execute message; message index: 0: verifier proposal adds no member or exceeds the registered union cap: invalid open verify"
+
+// A proposal whose hand-raises another Builder already put on chain is refused, and so is each of
+// its hand-raises alone, all for adding no member. Nothing is broadcast and the result says so,
+// apart from a refusal that leaves the hand-raises to be proposed later (a window not open yet).
+func TestHandraiseProposalThatAddsNoMemberIsToldApart(t *testing.T) {
+	chain := &captureChain{judge: func([]string) chaincli.SimResult { return chaincli.SimResult{Error: refusedNoNewMember} }}
+	sub, _, user := newFilterSubmitter(t, chain)
+	res, err := submitProposal(t, sub, user, filterHandraises(t, 3, 9))
+	var subErr *SubmissionError
+	if !errors.As(err, &subErr) || !subErr.Definitive || !res.NoNewMember {
+		t.Fatalf("result = %+v, err = %v; want a definitive refusal marked as adding no member", res, err)
+	}
+	if len(chain.broadcast) != 0 {
+		t.Fatalf("broadcast %d txs for a proposal that adds no member", len(chain.broadcast))
+	}
+
+	// Another refusal of every hand-raise is not marked.
+	chain = &captureChain{judge: func([]string) chaincli.SimResult {
+		return chaincli.SimResult{Error: "verifier handraise window is unavailable"}
+	}}
+	sub, _, user = newFilterSubmitter(t, chain)
+	if res, err := submitProposal(t, sub, user, filterHandraises(t, 3, 9)); err == nil || res.NoNewMember {
+		t.Fatalf("result = %+v, err = %v; want a refusal that is not marked as adding no member", res, err)
+	}
+}
+
 // A node that cannot simulate leaves the proposal broadcast as before, and it is counted.
 func TestHandraiseProposalWithoutSimulationIsBroadcast(t *testing.T) {
 	chain := &captureChain{simulateErr: chaincli.ErrNotSupportedOnChain}

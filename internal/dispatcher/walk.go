@@ -566,6 +566,10 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		skip = opsmetrics.SkipUnreachable
 	case d.cortexPending(ctx, operator, o.signed.GetOrder().GetEarliestSubmitHeight()):
 		skip = opsmetrics.SkipRotationPending
+	default:
+		// Last, so a member that is skipped anyway holds no quota. The hold covers the accept
+		// window; an accept extends it until the entry is recorded.
+		skip = d.quotaSkip(ctx, o, operator, time.Duration(timeoutMs)*time.Millisecond+quotaOfferMargin)
 	}
 	reachable := skip == ""
 	var newRound *roundState
@@ -592,6 +596,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	a := attemptState{Ticket: raw, Hash: append([]byte(nil), hash[:]...), Rank: cand.Rank, Operator: operator, DeadlineMs: deadlineMs, Tier: tier, Sent: reachable}
 	if !reachable {
 		a.Outcome = outcomeTimeout
+		a.Skip = skip
 		st.Skips++
 	}
 	round.Attempts = append(round.Attempts, a)
@@ -615,7 +620,12 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		d.syncOrder(st)
 		d.cfg.Metrics.Inc(opsmetrics.CounterSkips, skip)
 		d.cfg.Metrics.WorkerOutcome(operator, tier, opsmetrics.OutcomeUnsent)
-		d.log.Info("dispatch member unreachable; ticket timed out unsent", "session_id", st.SessionID, "order_sequence", st.Sequence, "rank", cand.Rank, "operator", operator)
+		message := "dispatch member unreachable; ticket timed out unsent"
+		if skip != opsmetrics.SkipUnreachable {
+			// The member is connected: a rule kept the order from it, which reason names.
+			message = "dispatch member not offered the order; ticket timed out unsent"
+		}
+		d.log.Info(message, "session_id", st.SessionID, "order_sequence", st.Sequence, "rank", cand.Rank, "operator", operator, "reason", skip)
 		return false, nil
 	}
 	frame := &nexusv1.DispatchStreamFrameV1{Message: &nexusv1.DispatchStreamFrameV1_Offer{Offer: &nexusv1.DispatchOfferV1{Ticket: ticket, SignedOrder: o.signed}}}
@@ -782,6 +792,7 @@ func (d *Dispatcher) fail(o *order, reason error) done {
 	}
 	st.Phase, st.FailReason = phaseFailed, reason.Error()
 	o.parked = false
+	d.quotaRelease(st)
 	if err := d.saveWithEvidence(st); err != nil {
 		d.log.Error("failed dispatch not written", "session_id", st.SessionID, "order_sequence", st.Sequence, "err", err)
 	}
@@ -841,6 +852,7 @@ func (d *Dispatcher) onBound(ctx context.Context, sessionID, builder string, bou
 // Caller holds o.mu.
 func (d *Dispatcher) voidGeneration(ctx context.Context, o *order) {
 	st := o.st
+	d.quotaRelease(st)
 	if a := st.pending(); a != nil {
 		a.Outcome = outcomeVoided
 		if o.timer != nil {

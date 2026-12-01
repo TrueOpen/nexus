@@ -57,6 +57,9 @@ const (
 	MsgSubmitAnchorOpeningProcedure = "/task.v1.Msg/SubmitAnchorOpening"
 	// MsgSubmitAnchorProofProcedure is the fully-qualified name of the Msg's SubmitAnchorProof RPC.
 	MsgSubmitAnchorProofProcedure = "/task.v1.Msg/SubmitAnchorProof"
+	// MsgSubmitAnchorCommitmentListProcedure is the fully-qualified name of the Msg's
+	// SubmitAnchorCommitmentList RPC.
+	MsgSubmitAnchorCommitmentListProcedure = "/task.v1.Msg/SubmitAnchorCommitmentList"
 	// MsgSubmitAnchorAuditResultProcedure is the fully-qualified name of the Msg's
 	// SubmitAnchorAuditResult RPC.
 	MsgSubmitAnchorAuditResultProcedure = "/task.v1.Msg/SubmitAnchorAuditResult"
@@ -66,6 +69,8 @@ const (
 	// MsgRegisterAnchorVoteKeyProcedure is the fully-qualified name of the Msg's RegisterAnchorVoteKey
 	// RPC.
 	MsgRegisterAnchorVoteKeyProcedure = "/task.v1.Msg/RegisterAnchorVoteKey"
+	// MsgReleaseAnchorBrakeProcedure is the fully-qualified name of the Msg's ReleaseAnchorBrake RPC.
+	MsgReleaseAnchorBrakeProcedure = "/task.v1.Msg/ReleaseAnchorBrake"
 	// MsgReportDataUnavailableProcedure is the fully-qualified name of the Msg's ReportDataUnavailable
 	// RPC.
 	MsgReportDataUnavailableProcedure = "/task.v1.Msg/ReportDataUnavailable"
@@ -146,12 +151,16 @@ type MsgClient interface {
 	SubmitAnchorOpening(context.Context, *connect.Request[v1.MsgSubmitAnchorOpening]) (*connect.Response[v1.MsgSubmitAnchorOpeningResponse], error)
 	// SubmitAnchorProof records the winner Worker's proof package over its opening (ADR-0040 v2).
 	SubmitAnchorProof(context.Context, *connect.Request[v1.MsgSubmitAnchorProof]) (*connect.Response[v1.MsgSubmitAnchorProofResponse], error)
+	// SubmitAnchorCommitmentList records the winner Worker's commitment-list hash for a task selected by two-step sampling.
+	SubmitAnchorCommitmentList(context.Context, *connect.Request[v1.MsgSubmitAnchorCommitmentList]) (*connect.Response[v1.MsgSubmitAnchorCommitmentListResponse], error)
 	// SubmitAnchorAuditResult records a selected Verifier's anchor audit verdicts (ADR-0040).
 	SubmitAnchorAuditResult(context.Context, *connect.Request[v1.MsgSubmitAnchorAuditResult]) (*connect.Response[v1.MsgSubmitAnchorAuditResultResponse], error)
 	// SubmitAnchorValidatorVote records a bonded validator's verdict on the Worker's anchor proof (ADR-0040 v4).
 	SubmitAnchorValidatorVote(context.Context, *connect.Request[v1.MsgSubmitAnchorValidatorVote]) (*connect.Response[v1.MsgSubmitAnchorValidatorVoteResponse], error)
 	// RegisterAnchorVoteKey delegates a validator's anchor votes to a hot vote address (ADR-0040 v6).
 	RegisterAnchorVoteKey(context.Context, *connect.Request[v1.MsgRegisterAnchorVoteKey]) (*connect.Response[v1.MsgRegisterAnchorVoteKeyResponse], error)
+	// ReleaseAnchorBrake applies or discards the effects withheld by a tripped brake.
+	ReleaseAnchorBrake(context.Context, *connect.Request[v1.MsgReleaseAnchorBrake]) (*connect.Response[v1.MsgReleaseAnchorBrakeResponse], error)
 	// ReportDataUnavailable records one selected Verifier's data-availability report.
 	ReportDataUnavailable(context.Context, *connect.Request[v1.MsgReportDataUnavailable]) (*connect.Response[v1.MsgReportDataUnavailableResponse], error)
 	// SubmitBuilderEvidence accepts one closed typed objective Builder proof.
@@ -271,6 +280,12 @@ func NewMsgClient(httpClient connect.HTTPClient, baseURL string, opts ...connect
 			connect.WithSchema(msgMethods.ByName("SubmitAnchorProof")),
 			connect.WithClientOptions(opts...),
 		),
+		submitAnchorCommitmentList: connect.NewClient[v1.MsgSubmitAnchorCommitmentList, v1.MsgSubmitAnchorCommitmentListResponse](
+			httpClient,
+			baseURL+MsgSubmitAnchorCommitmentListProcedure,
+			connect.WithSchema(msgMethods.ByName("SubmitAnchorCommitmentList")),
+			connect.WithClientOptions(opts...),
+		),
 		submitAnchorAuditResult: connect.NewClient[v1.MsgSubmitAnchorAuditResult, v1.MsgSubmitAnchorAuditResultResponse](
 			httpClient,
 			baseURL+MsgSubmitAnchorAuditResultProcedure,
@@ -287,6 +302,12 @@ func NewMsgClient(httpClient connect.HTTPClient, baseURL string, opts ...connect
 			httpClient,
 			baseURL+MsgRegisterAnchorVoteKeyProcedure,
 			connect.WithSchema(msgMethods.ByName("RegisterAnchorVoteKey")),
+			connect.WithClientOptions(opts...),
+		),
+		releaseAnchorBrake: connect.NewClient[v1.MsgReleaseAnchorBrake, v1.MsgReleaseAnchorBrakeResponse](
+			httpClient,
+			baseURL+MsgReleaseAnchorBrakeProcedure,
+			connect.WithSchema(msgMethods.ByName("ReleaseAnchorBrake")),
 			connect.WithClientOptions(opts...),
 		),
 		reportDataUnavailable: connect.NewClient[v1.MsgReportDataUnavailable, v1.MsgReportDataUnavailableResponse](
@@ -424,9 +445,11 @@ type msgClient struct {
 	submitVerifierHandraises        *connect.Client[v1.MsgSubmitVerifierHandraises, v1.MsgSubmitVerifierHandraisesResponse]
 	submitAnchorOpening             *connect.Client[v1.MsgSubmitAnchorOpening, v1.MsgSubmitAnchorOpeningResponse]
 	submitAnchorProof               *connect.Client[v1.MsgSubmitAnchorProof, v1.MsgSubmitAnchorProofResponse]
+	submitAnchorCommitmentList      *connect.Client[v1.MsgSubmitAnchorCommitmentList, v1.MsgSubmitAnchorCommitmentListResponse]
 	submitAnchorAuditResult         *connect.Client[v1.MsgSubmitAnchorAuditResult, v1.MsgSubmitAnchorAuditResultResponse]
 	submitAnchorValidatorVote       *connect.Client[v1.MsgSubmitAnchorValidatorVote, v1.MsgSubmitAnchorValidatorVoteResponse]
 	registerAnchorVoteKey           *connect.Client[v1.MsgRegisterAnchorVoteKey, v1.MsgRegisterAnchorVoteKeyResponse]
+	releaseAnchorBrake              *connect.Client[v1.MsgReleaseAnchorBrake, v1.MsgReleaseAnchorBrakeResponse]
 	reportDataUnavailable           *connect.Client[v1.MsgReportDataUnavailable, v1.MsgReportDataUnavailableResponse]
 	submitBuilderEvidence           *connect.Client[v1.MsgSubmitBuilderEvidence, v11.BuilderObjectiveEvidenceReceiptV2]
 	submitVerifyCommit              *connect.Client[v1.MsgSubmitVerifyCommit, v1.MsgSubmitVerifyCommitResponse]
@@ -499,6 +522,11 @@ func (c *msgClient) SubmitAnchorProof(ctx context.Context, req *connect.Request[
 	return c.submitAnchorProof.CallUnary(ctx, req)
 }
 
+// SubmitAnchorCommitmentList calls task.v1.Msg.SubmitAnchorCommitmentList.
+func (c *msgClient) SubmitAnchorCommitmentList(ctx context.Context, req *connect.Request[v1.MsgSubmitAnchorCommitmentList]) (*connect.Response[v1.MsgSubmitAnchorCommitmentListResponse], error) {
+	return c.submitAnchorCommitmentList.CallUnary(ctx, req)
+}
+
 // SubmitAnchorAuditResult calls task.v1.Msg.SubmitAnchorAuditResult.
 func (c *msgClient) SubmitAnchorAuditResult(ctx context.Context, req *connect.Request[v1.MsgSubmitAnchorAuditResult]) (*connect.Response[v1.MsgSubmitAnchorAuditResultResponse], error) {
 	return c.submitAnchorAuditResult.CallUnary(ctx, req)
@@ -512,6 +540,11 @@ func (c *msgClient) SubmitAnchorValidatorVote(ctx context.Context, req *connect.
 // RegisterAnchorVoteKey calls task.v1.Msg.RegisterAnchorVoteKey.
 func (c *msgClient) RegisterAnchorVoteKey(ctx context.Context, req *connect.Request[v1.MsgRegisterAnchorVoteKey]) (*connect.Response[v1.MsgRegisterAnchorVoteKeyResponse], error) {
 	return c.registerAnchorVoteKey.CallUnary(ctx, req)
+}
+
+// ReleaseAnchorBrake calls task.v1.Msg.ReleaseAnchorBrake.
+func (c *msgClient) ReleaseAnchorBrake(ctx context.Context, req *connect.Request[v1.MsgReleaseAnchorBrake]) (*connect.Response[v1.MsgReleaseAnchorBrakeResponse], error) {
+	return c.releaseAnchorBrake.CallUnary(ctx, req)
 }
 
 // ReportDataUnavailable calls task.v1.Msg.ReportDataUnavailable.
@@ -640,12 +673,16 @@ type MsgHandler interface {
 	SubmitAnchorOpening(context.Context, *connect.Request[v1.MsgSubmitAnchorOpening]) (*connect.Response[v1.MsgSubmitAnchorOpeningResponse], error)
 	// SubmitAnchorProof records the winner Worker's proof package over its opening (ADR-0040 v2).
 	SubmitAnchorProof(context.Context, *connect.Request[v1.MsgSubmitAnchorProof]) (*connect.Response[v1.MsgSubmitAnchorProofResponse], error)
+	// SubmitAnchorCommitmentList records the winner Worker's commitment-list hash for a task selected by two-step sampling.
+	SubmitAnchorCommitmentList(context.Context, *connect.Request[v1.MsgSubmitAnchorCommitmentList]) (*connect.Response[v1.MsgSubmitAnchorCommitmentListResponse], error)
 	// SubmitAnchorAuditResult records a selected Verifier's anchor audit verdicts (ADR-0040).
 	SubmitAnchorAuditResult(context.Context, *connect.Request[v1.MsgSubmitAnchorAuditResult]) (*connect.Response[v1.MsgSubmitAnchorAuditResultResponse], error)
 	// SubmitAnchorValidatorVote records a bonded validator's verdict on the Worker's anchor proof (ADR-0040 v4).
 	SubmitAnchorValidatorVote(context.Context, *connect.Request[v1.MsgSubmitAnchorValidatorVote]) (*connect.Response[v1.MsgSubmitAnchorValidatorVoteResponse], error)
 	// RegisterAnchorVoteKey delegates a validator's anchor votes to a hot vote address (ADR-0040 v6).
 	RegisterAnchorVoteKey(context.Context, *connect.Request[v1.MsgRegisterAnchorVoteKey]) (*connect.Response[v1.MsgRegisterAnchorVoteKeyResponse], error)
+	// ReleaseAnchorBrake applies or discards the effects withheld by a tripped brake.
+	ReleaseAnchorBrake(context.Context, *connect.Request[v1.MsgReleaseAnchorBrake]) (*connect.Response[v1.MsgReleaseAnchorBrakeResponse], error)
 	// ReportDataUnavailable records one selected Verifier's data-availability report.
 	ReportDataUnavailable(context.Context, *connect.Request[v1.MsgReportDataUnavailable]) (*connect.Response[v1.MsgReportDataUnavailableResponse], error)
 	// SubmitBuilderEvidence accepts one closed typed objective Builder proof.
@@ -761,6 +798,12 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 		connect.WithSchema(msgMethods.ByName("SubmitAnchorProof")),
 		connect.WithHandlerOptions(opts...),
 	)
+	msgSubmitAnchorCommitmentListHandler := connect.NewUnaryHandler(
+		MsgSubmitAnchorCommitmentListProcedure,
+		svc.SubmitAnchorCommitmentList,
+		connect.WithSchema(msgMethods.ByName("SubmitAnchorCommitmentList")),
+		connect.WithHandlerOptions(opts...),
+	)
 	msgSubmitAnchorAuditResultHandler := connect.NewUnaryHandler(
 		MsgSubmitAnchorAuditResultProcedure,
 		svc.SubmitAnchorAuditResult,
@@ -777,6 +820,12 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 		MsgRegisterAnchorVoteKeyProcedure,
 		svc.RegisterAnchorVoteKey,
 		connect.WithSchema(msgMethods.ByName("RegisterAnchorVoteKey")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgReleaseAnchorBrakeHandler := connect.NewUnaryHandler(
+		MsgReleaseAnchorBrakeProcedure,
+		svc.ReleaseAnchorBrake,
+		connect.WithSchema(msgMethods.ByName("ReleaseAnchorBrake")),
 		connect.WithHandlerOptions(opts...),
 	)
 	msgReportDataUnavailableHandler := connect.NewUnaryHandler(
@@ -921,12 +970,16 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 			msgSubmitAnchorOpeningHandler.ServeHTTP(w, r)
 		case MsgSubmitAnchorProofProcedure:
 			msgSubmitAnchorProofHandler.ServeHTTP(w, r)
+		case MsgSubmitAnchorCommitmentListProcedure:
+			msgSubmitAnchorCommitmentListHandler.ServeHTTP(w, r)
 		case MsgSubmitAnchorAuditResultProcedure:
 			msgSubmitAnchorAuditResultHandler.ServeHTTP(w, r)
 		case MsgSubmitAnchorValidatorVoteProcedure:
 			msgSubmitAnchorValidatorVoteHandler.ServeHTTP(w, r)
 		case MsgRegisterAnchorVoteKeyProcedure:
 			msgRegisterAnchorVoteKeyHandler.ServeHTTP(w, r)
+		case MsgReleaseAnchorBrakeProcedure:
+			msgReleaseAnchorBrakeHandler.ServeHTTP(w, r)
 		case MsgReportDataUnavailableProcedure:
 			msgReportDataUnavailableHandler.ServeHTTP(w, r)
 		case MsgSubmitBuilderEvidenceProcedure:
@@ -1016,6 +1069,10 @@ func (UnimplementedMsgHandler) SubmitAnchorProof(context.Context, *connect.Reque
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitAnchorProof is not implemented"))
 }
 
+func (UnimplementedMsgHandler) SubmitAnchorCommitmentList(context.Context, *connect.Request[v1.MsgSubmitAnchorCommitmentList]) (*connect.Response[v1.MsgSubmitAnchorCommitmentListResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitAnchorCommitmentList is not implemented"))
+}
+
 func (UnimplementedMsgHandler) SubmitAnchorAuditResult(context.Context, *connect.Request[v1.MsgSubmitAnchorAuditResult]) (*connect.Response[v1.MsgSubmitAnchorAuditResultResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitAnchorAuditResult is not implemented"))
 }
@@ -1026,6 +1083,10 @@ func (UnimplementedMsgHandler) SubmitAnchorValidatorVote(context.Context, *conne
 
 func (UnimplementedMsgHandler) RegisterAnchorVoteKey(context.Context, *connect.Request[v1.MsgRegisterAnchorVoteKey]) (*connect.Response[v1.MsgRegisterAnchorVoteKeyResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.RegisterAnchorVoteKey is not implemented"))
+}
+
+func (UnimplementedMsgHandler) ReleaseAnchorBrake(context.Context, *connect.Request[v1.MsgReleaseAnchorBrake]) (*connect.Response[v1.MsgReleaseAnchorBrakeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.ReleaseAnchorBrake is not implemented"))
 }
 
 func (UnimplementedMsgHandler) ReportDataUnavailable(context.Context, *connect.Request[v1.MsgReportDataUnavailable]) (*connect.Response[v1.MsgReportDataUnavailableResponse], error) {
