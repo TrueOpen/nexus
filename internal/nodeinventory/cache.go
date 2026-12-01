@@ -16,7 +16,8 @@ const maxCacheEntries = 1 << 16
 const flightTimeout = 10 * time.Second
 
 // flightCache keeps successful chain reads per key for a TTL and joins concurrent reads of one
-// key into a single query (single flight). Failed reads are not kept.
+// key into a single query (single flight). Failed reads are not kept, and neither is a read that
+// was in flight when its key was forgotten: it may have seen the state the forget is about.
 type flightCache[V any] struct {
 	ttl time.Duration
 	now func() time.Time
@@ -24,6 +25,8 @@ type flightCache[V any] struct {
 	mu      sync.Mutex
 	entries map[string]cacheEntry[V]
 	flights map[string]*flight[V]
+	// generation counts forgets; a read started before one does not store its result.
+	generation uint64
 }
 
 type cacheEntry[V any] struct {
@@ -32,9 +35,10 @@ type cacheEntry[V any] struct {
 }
 
 type flight[V any] struct {
-	done  chan struct{}
-	value V
-	err   error
+	done       chan struct{}
+	generation uint64
+	value      V
+	err        error
 }
 
 func newFlightCache[V any](ttl time.Duration, now func() time.Time) *flightCache[V] {
@@ -63,7 +67,7 @@ func (c *flightCache[V]) load(ctx context.Context, key string, read func(context
 	}
 	f, joined := c.flights[key]
 	if !joined {
-		f = &flight[V]{done: make(chan struct{})}
+		f = &flight[V]{done: make(chan struct{}), generation: c.generation}
 		c.flights[key] = f
 	}
 	c.mu.Unlock()
@@ -72,8 +76,10 @@ func (c *flightCache[V]) load(ctx context.Context, key string, read func(context
 		f.value, f.err = read(readCtx)
 		cancel()
 		c.mu.Lock()
-		delete(c.flights, key)
-		if f.err == nil {
+		if c.flights[key] == f {
+			delete(c.flights, key)
+		}
+		if f.err == nil && c.generation == f.generation {
 			c.storeLocked(key, f.value)
 		}
 		c.mu.Unlock()
@@ -88,11 +94,23 @@ func (c *flightCache[V]) load(ctx context.Context, key string, read func(context
 	}
 }
 
-// forget drops key's cached value.
+// forget drops key's cached value. A read of key already in flight still answers its callers but
+// is not cached, and later callers start a new read instead of joining it.
 func (c *flightCache[V]) forget(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.generation++
 	delete(c.entries, key)
+	delete(c.flights, key)
+}
+
+// forgetAll is forget for every key.
+func (c *flightCache[V]) forgetAll() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.generation++
+	clear(c.entries)
+	clear(c.flights)
 }
 
 func (c *flightCache[V]) storeLocked(key string, value V) {
