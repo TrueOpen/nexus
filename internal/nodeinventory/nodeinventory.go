@@ -379,13 +379,15 @@ func (s *Service) node(ctx context.Context, operator string) (chaincli.CortexNod
 // key is the store key of operator's report on this chain.
 func (s *Service) key(operator string) string { return s.cfg.ChainID + "|" + operator }
 
-// load restores this chain's stored reports and each operator's last accept time. A record that
-// no longer decodes, validates or sits under its own key is dropped.
+// load restores this chain's stored reports and each operator's last accept time. A record of
+// another chain (left by a chain this data directory served before) is deleted, and so is one that
+// no longer decodes, validates or sits under its own key.
 func (s *Service) load() error {
 	prefix := s.cfg.ChainID + "|"
-	var broken []string
+	var foreign, broken []string
 	err := s.deps.Store.Scan(kv.NSNodeInventory, func(key string, value []byte) bool {
 		if !strings.HasPrefix(key, prefix) {
+			foreign = append(foreign, key)
 			return true
 		}
 		r := &record{}
@@ -406,6 +408,14 @@ func (s *Service) load() error {
 	})
 	if err != nil {
 		return fmt.Errorf("node inventory: load: %w", err)
+	}
+	if len(foreign) > 0 {
+		s.log.Warn("node inventory: deleting stored reports of another chain", "chain_id", s.cfg.ChainID, "count", len(foreign))
+	}
+	for _, key := range foreign {
+		if err := s.deps.Store.Delete(kv.NSNodeInventory, key); err != nil {
+			return fmt.Errorf("node inventory: drop %s: %w", key, err)
+		}
 	}
 	for _, key := range broken {
 		s.log.Warn("node inventory: dropping an unreadable stored report", "key", key)

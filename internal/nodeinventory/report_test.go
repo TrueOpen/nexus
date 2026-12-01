@@ -374,8 +374,11 @@ func TestReportsSurviveRestart(t *testing.T) {
 	if _, ok := e.store.Get(kv.NSNodeInventory, testChainID+"|trueopen1broken"); ok {
 		t.Fatal("an unreadable record was kept")
 	}
-	if _, ok := e.store.Get(kv.NSNodeInventory, "trueopen-other-1|"+op.address); !ok {
-		t.Fatal("another chain's record was touched")
+	if _, ok := e.store.Get(kv.NSNodeInventory, "trueopen-other-1|"+op.address); ok {
+		t.Fatal("another chain's record was kept")
+	}
+	if _, ok := e.store.Get(kv.NSNodeInventory, testChainID+"|"+op.address); !ok {
+		t.Fatal("this chain's record was deleted")
 	}
 	if again, err := e.svc.Report(context.Background(), first); err != nil || !again.Idempotent || again.Digest != ack.Digest {
 		t.Fatalf("retry after restart = %+v, %v", again, err)
