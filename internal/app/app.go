@@ -227,6 +227,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if err := cfg.ValidateTransport(); err != nil {
 		return nil, err
 	}
+	if err := cfg.NodeInventory.Validate(); err != nil {
+		return nil, err
+	}
 	// The ingress terminates TLS itself: the certificate is created by `nexus tls init` and the operator puts the
 	// fingerprint on chain via `nexus builder register`; start only loads it and checks it against the on-chain fingerprint in the registration module.
 	// When TLS is not enabled it stays plaintext h2c.
@@ -683,6 +686,24 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	} else {
 		log.Warn("model support relay NOT served (support_relay.enabled is false or no account signer)")
 	}
+	// Node inventory reports are display data Cortex nodes sign with their service key; they are
+	// checked against the registration chain's keys and judged at the task chain's height, like
+	// standing handraises.
+	inventory, err := newNodeInventory(cfg.NodeInventory, nodeInventoryDeps{
+		ChainID: cfg.Chain.ChainID, AddressPrefix: cfg.Identity.Bech32Prefix, Height: newCachedHeight(taskChain.LatestHeight),
+		Chain: registrationChain, Keys: keyCache, Streams: streams, Handraises: dispatch.Registry, Store: store, Log: log,
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("node inventory: %w", err)
+	}
+	if inventory != nil {
+		ingressOpts = append(ingressOpts, ingress.WithNodeInventory(inventory, nodeInventoryLimits(cfg.NodeInventory)))
+		log.Info("node inventory reports enabled", "max_validity_blocks", cfg.NodeInventory.MaxValidityBlocks,
+			"min_report_interval", cfg.NodeInventory.MinReportInterval, "stored", inventory.Stored())
+	} else {
+		log.Warn("node inventory reports NOT served (node_inventory.enabled is false)")
+	}
 	ing, err := ingress.New(log, cfg.Ingress, authParams, coord, ingressOpts...)
 	if err != nil {
 		_ = store.Close()
@@ -717,6 +738,10 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if supportRelay != nil {
 		// Held confirmations resume batching before ingress takes new ones.
 		modules = insertBefore(modules, "ingress", module{"support-relay", supportRelay.Start, supportRelay.Stop})
+	}
+	if inventory != nil {
+		// Stored reports are loaded at construction; the module only prunes them.
+		modules = insertBefore(modules, "ingress", module{"node-inventory", inventory.Start, inventory.Stop})
 	}
 	// A drain request left while the daemon was down is taken before the order path resumes its
 	// orders (which would otherwise issue tickets) and before ingress takes new ones.
