@@ -19,17 +19,18 @@ const (
 
 // Start prunes the stored reports every pruneInterval until Stop.
 func (s *Service) Start(context.Context) error {
-	s.stop, s.done = make(chan struct{}), make(chan struct{})
-	go s.run(s.stop, s.done)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.stop, s.done = cancel, make(chan struct{})
+	go s.run(ctx, s.done)
 	return nil
 }
 
-// Stop ends the pruning loop.
+// Stop ends the pruning loop, cancelling a pass in progress.
 func (s *Service) Stop(ctx context.Context) error {
 	if s.stop == nil {
 		return nil
 	}
-	close(s.stop)
+	s.stop()
 	select {
 	case <-s.done:
 		return nil
@@ -38,21 +39,24 @@ func (s *Service) Stop(ctx context.Context) error {
 	}
 }
 
-func (s *Service) run(stop <-chan struct{}, done chan<- struct{}) {
+func (s *Service) run(ctx context.Context, done chan<- struct{}) {
 	defer close(done)
-	ticker := time.NewTicker(pruneInterval)
+	ticker := time.NewTicker(s.pruneEvery)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-stop:
+		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), pruneTimeout)
-			dropped, err := s.Prune(ctx)
+			pass, cancel := context.WithTimeout(ctx, pruneTimeout)
+			dropped, err := s.Prune(pass)
 			cancel()
-			if err != nil {
+			switch {
+			case ctx.Err() != nil:
+				return
+			case err != nil:
 				s.log.Warn("node inventory: pruning incomplete; the next pass retries", "dropped", dropped, "err", err)
-			} else if dropped > 0 {
+			case dropped > 0:
 				s.log.Info("node inventory: pruned stored reports", "dropped", dropped)
 			}
 		}

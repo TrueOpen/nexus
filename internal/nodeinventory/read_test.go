@@ -398,6 +398,32 @@ func TestPrune(t *testing.T) {
 	}
 }
 
+// Stop cancels a pruning pass waiting on a slow chain instead of waiting for its timeout.
+func TestStopCancelsAPruningPass(t *testing.T) {
+	e := newEnv(t)
+	e.stored(1)
+	before, _ := e.chain.reads()
+	e.chain.set(func(c *fakeChain) { c.nodeGate = make(chan struct{}) })
+	e.svc.pruneEvery = 10 * time.Millisecond
+	if err := e.svc.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if nodes, _ := e.chain.reads(); nodes > before {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := e.svc.Stop(ctx); err != nil {
+		t.Fatalf("Stop during a pruning pass = %v", err)
+	}
+	if e.svc.Stored() != 1 {
+		t.Fatal("a cancelled pass dropped a report")
+	}
+}
+
 func TestStartStop(t *testing.T) {
 	e := newEnv(t)
 	if err := e.svc.Stop(context.Background()); err != nil {

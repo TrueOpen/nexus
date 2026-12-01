@@ -176,8 +176,11 @@ type Service struct {
 	// stored receive times at startup.
 	lastAccepted map[string]time.Time
 
-	stop chan struct{}
-	done chan struct{}
+	// pruneEvery is the pruning interval (pruneInterval; shorter in tests). stop cancels the
+	// pruning loop and the pass it is running; done closes when the loop returned.
+	pruneEvery time.Duration
+	stop       context.CancelFunc
+	done       chan struct{}
 }
 
 // record is one stored report; it is kept as JSON under chain id|operator in kv.NSNodeInventory.
@@ -200,7 +203,7 @@ func New(cfg Config, deps Deps) (*Service, error) {
 	}
 	s := &Service{
 		cfg: cfg, deps: deps, log: deps.Log, now: deps.Now,
-		records: map[string]*record{}, lastAccepted: map[string]time.Time{},
+		records: map[string]*record{}, lastAccepted: map[string]time.Time{}, pruneEvery: pruneInterval,
 	}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)

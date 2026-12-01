@@ -36,8 +36,10 @@ type fakeChain struct {
 	keyErr    error
 	nodeReads int
 	keyReads  int
-	// keyGate, when set, holds every key read until it is closed.
-	keyGate chan struct{}
+	// keyGate, when set, holds every key read until it is closed; nodeGate holds every node read
+	// until it is closed or the read's context ends.
+	keyGate  chan struct{}
+	nodeGate chan struct{}
 }
 
 func newFakeChain() *fakeChain {
@@ -50,10 +52,20 @@ func (c *fakeChain) LatestHeight(context.Context) (uint64, error) {
 	return c.height, c.heightErr
 }
 
-func (c *fakeChain) QueryCortexNode(_ context.Context, operator string) (chaincli.CortexNodeState, error) {
+func (c *fakeChain) QueryCortexNode(ctx context.Context, operator string) (chaincli.CortexNodeState, error) {
+	c.mu.Lock()
+	gate := c.nodeGate
+	c.nodeReads++
+	c.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return chaincli.CortexNodeState{}, ctx.Err()
+		}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.nodeReads++
 	if c.nodeErr != nil {
 		return chaincli.CortexNodeState{}, c.nodeErr
 	}
