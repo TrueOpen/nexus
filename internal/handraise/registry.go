@@ -162,6 +162,17 @@ type Registry struct {
 	threshold RTTThresholdChange
 	history   []RTTThresholdChange // every threshold used, oldest first
 	latest    *IssuedRoot
+	// last is the last verified standing handraise per operator, for display. It survives
+	// Withdraw and expiry but not a restart: it lives in memory only.
+	last map[string]LastStanding
+}
+
+// LastStanding is what an operator's last verified standing handraise offered, and when it
+// arrived. It is display data: dispatch reads Current, never this.
+type LastStanding struct {
+	ReceivedAt    time.Time
+	Profiles      []*taskv1.DispatchProfileV1
+	FreeSlotCount uint32
 }
 
 // order is the replay order of one operator's handraises.
@@ -208,6 +219,7 @@ func New(opts Options) (*Registry, error) {
 		rtt:       map[string]uint64{},
 		outcomes:  map[string][]outcome{},
 		suspended: map[string]uint64{},
+		last:      map[string]LastStanding{},
 	}
 	if r.now == nil {
 		r.now = time.Now
@@ -271,6 +283,23 @@ func (r *Registry) Current(operator string) (*taskv1.StandingHandraiseV1, bool) 
 		return nil, false
 	}
 	return h.msg, true
+}
+
+// LastStanding returns operator's last verified standing handraise since this process started,
+// even when it was since withdrawn or expired.
+func (r *Registry) LastStanding(operator string) (LastStanding, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	last, ok := r.last[operator]
+	if !ok {
+		return LastStanding{}, false
+	}
+	profiles := make([]*taskv1.DispatchProfileV1, len(last.Profiles))
+	for i, p := range last.Profiles {
+		profiles[i] = proto.Clone(p).(*taskv1.DispatchProfileV1)
+	}
+	last.Profiles = profiles
+	return last, true
 }
 
 // Standing counts the standing handraises held.
@@ -414,6 +443,9 @@ func (r *Registry) store(operator string, got *held) error {
 	}
 	r.current[operator] = got
 	r.watermark[operator] = orderOf(got.msg)
+	r.last[operator] = LastStanding{
+		ReceivedAt: got.receivedAt, Profiles: got.msg.GetProfiles(), FreeSlotCount: got.msg.GetFreeSlotCount(),
+	}
 	return nil
 }
 

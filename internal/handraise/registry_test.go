@@ -325,3 +325,44 @@ func TestReplayRefusedAfterCurrentExpired(t *testing.T) {
 	wantCode(t, e.accept(c, e.handraise(c, 99, 9)), ErrInvalid)
 	e.mustAccept(c, e.handraise(c, 100, 6))
 }
+
+// LastStanding keeps the last verified handraise for display: a withdrawal leaves it, a refused
+// handraise does not replace it, and a restart forgets it.
+func TestLastStandingOutlivesWithdrawButNotRestart(t *testing.T) {
+	e := newEnv(t)
+	c := e.addCortex(0x11, 4)
+	if _, ok := e.reg.LastStanding(c.operator()); ok {
+		t.Fatal("LastStanding before any handraise")
+	}
+	at := e.clock.Now()
+	h := e.handraise(c, 100, 1)
+	e.mustAccept(c, h)
+	check := func(stage string) {
+		t.Helper()
+		last, ok := e.reg.LastStanding(c.operator())
+		if !ok || !last.ReceivedAt.Equal(at) || last.FreeSlotCount != h.GetFreeSlotCount() ||
+			len(last.Profiles) != 1 || !proto.Equal(last.Profiles[0], h.GetProfiles()[0]) {
+			t.Fatalf("%s: LastStanding = %+v, %v", stage, last, ok)
+		}
+	}
+	check("accepted")
+	e.clock.advance(time.Second)
+	if err := e.accept(c, h); err != nil {
+		t.Fatalf("resent handraise = %v", err)
+	}
+	check("resent")
+	forged := proto.Clone(e.handraise(c, 100, 2)).(*taskv1.StandingHandraiseV1)
+	forged.FreeSlotCount = 9
+	if err := e.accept(c, forged); err == nil {
+		t.Fatal("forged handraise accepted")
+	}
+	check("refused")
+	if !e.reg.Withdraw(c.operator()) {
+		t.Fatal("no handraise withdrawn")
+	}
+	check("withdrawn")
+	e.reg = e.open()
+	if _, ok := e.reg.LastStanding(c.operator()); ok {
+		t.Fatal("LastStanding survived a restart")
+	}
+}
