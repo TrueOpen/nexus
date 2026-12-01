@@ -79,6 +79,15 @@ const (
 	// IngressAPISubmitModelSupportConfirmationProcedure is the fully-qualified name of the IngressAPI's
 	// SubmitModelSupportConfirmation RPC.
 	IngressAPISubmitModelSupportConfirmationProcedure = "/nexus.v1.IngressAPI/SubmitModelSupportConfirmation"
+	// IngressAPIReportNodeInventoryProcedure is the fully-qualified name of the IngressAPI's
+	// ReportNodeInventory RPC.
+	IngressAPIReportNodeInventoryProcedure = "/nexus.v1.IngressAPI/ReportNodeInventory"
+	// IngressAPIListNodeInventoriesProcedure is the fully-qualified name of the IngressAPI's
+	// ListNodeInventories RPC.
+	IngressAPIListNodeInventoriesProcedure = "/nexus.v1.IngressAPI/ListNodeInventories"
+	// IngressAPIGetNodeInventoryProcedure is the fully-qualified name of the IngressAPI's
+	// GetNodeInventory RPC.
+	IngressAPIGetNodeInventoryProcedure = "/nexus.v1.IngressAPI/GetNodeInventory"
 	// IngressAPIDispatchStreamProcedure is the fully-qualified name of the IngressAPI's DispatchStream
 	// RPC.
 	IngressAPIDispatchStreamProcedure = "/nexus.v1.IngressAPI/DispatchStream"
@@ -124,6 +133,15 @@ type IngressAPIClient interface {
 	// SubmitModelSupportConfirmation queues a Cortex-signed support refresh for
 	// fee-paid batching. Acceptance is not proof of an on-chain refresh.
 	SubmitModelSupportConfirmation(context.Context, *connect.Request[v1.SubmitModelSupportConfirmationRequest]) (*connect.Response[v1.SubmitModelSupportConfirmationResponse], error)
+	// ReportNodeInventory stores a Cortex-signed, operator-reported GPU
+	// inventory. It is display data: it never enters dispatch, settlement or
+	// any chain message. Acceptance is not proof that the hardware exists.
+	ReportNodeInventory(context.Context, *connect.Request[v1.ReportNodeInventoryRequest]) (*connect.Response[v1.ReportNodeInventoryResponse], error)
+	// ListNodeInventories returns the stored signed inventories with this
+	// Builder's own unsigned observation of each node. Public read.
+	ListNodeInventories(context.Context, *connect.Request[v1.ListNodeInventoriesRequest]) (*connect.Response[v1.ListNodeInventoriesResponse], error)
+	// GetNodeInventory returns one operator's stored signed inventory.
+	GetNodeInventory(context.Context, *connect.Request[v1.GetNodeInventoryRequest]) (*connect.Response[v1.GetNodeInventoryResponse], error)
 	// DispatchStream carries authenticated, cursor-scoped Builder/Cortex messages.
 	DispatchStream(context.Context) *connect.BidiStreamForClient[v1.DispatchStreamRequest, v1.DispatchStreamResponse]
 	// ResumeOutput resumes one authenticated output attempt.
@@ -239,6 +257,24 @@ func NewIngressAPIClient(httpClient connect.HTTPClient, baseURL string, opts ...
 			connect.WithSchema(ingressAPIMethods.ByName("SubmitModelSupportConfirmation")),
 			connect.WithClientOptions(opts...),
 		),
+		reportNodeInventory: connect.NewClient[v1.ReportNodeInventoryRequest, v1.ReportNodeInventoryResponse](
+			httpClient,
+			baseURL+IngressAPIReportNodeInventoryProcedure,
+			connect.WithSchema(ingressAPIMethods.ByName("ReportNodeInventory")),
+			connect.WithClientOptions(opts...),
+		),
+		listNodeInventories: connect.NewClient[v1.ListNodeInventoriesRequest, v1.ListNodeInventoriesResponse](
+			httpClient,
+			baseURL+IngressAPIListNodeInventoriesProcedure,
+			connect.WithSchema(ingressAPIMethods.ByName("ListNodeInventories")),
+			connect.WithClientOptions(opts...),
+		),
+		getNodeInventory: connect.NewClient[v1.GetNodeInventoryRequest, v1.GetNodeInventoryResponse](
+			httpClient,
+			baseURL+IngressAPIGetNodeInventoryProcedure,
+			connect.WithSchema(ingressAPIMethods.ByName("GetNodeInventory")),
+			connect.WithClientOptions(opts...),
+		),
 		dispatchStream: connect.NewClient[v1.DispatchStreamRequest, v1.DispatchStreamResponse](
 			httpClient,
 			baseURL+IngressAPIDispatchStreamProcedure,
@@ -278,6 +314,9 @@ type ingressAPIClient struct {
 	submitVerifyCommit             *connect.Client[v1.SubmitVerifyCommitRequest, v1.SubmitVerifyCommitResponse]
 	submitVerifyResult             *connect.Client[v1.SubmitVerifyResultRequest, v1.SubmitVerifyResultResponse]
 	submitModelSupportConfirmation *connect.Client[v1.SubmitModelSupportConfirmationRequest, v1.SubmitModelSupportConfirmationResponse]
+	reportNodeInventory            *connect.Client[v1.ReportNodeInventoryRequest, v1.ReportNodeInventoryResponse]
+	listNodeInventories            *connect.Client[v1.ListNodeInventoriesRequest, v1.ListNodeInventoriesResponse]
+	getNodeInventory               *connect.Client[v1.GetNodeInventoryRequest, v1.GetNodeInventoryResponse]
 	dispatchStream                 *connect.Client[v1.DispatchStreamRequest, v1.DispatchStreamResponse]
 	resumeOutput                   *connect.Client[v1.ResumeOutputRequest, v1.ResumeOutputResponse]
 	getDispatchRoster              *connect.Client[v1.GetDispatchRosterRequest, v1.GetDispatchRosterResponse]
@@ -363,6 +402,21 @@ func (c *ingressAPIClient) SubmitModelSupportConfirmation(ctx context.Context, r
 	return c.submitModelSupportConfirmation.CallUnary(ctx, req)
 }
 
+// ReportNodeInventory calls nexus.v1.IngressAPI.ReportNodeInventory.
+func (c *ingressAPIClient) ReportNodeInventory(ctx context.Context, req *connect.Request[v1.ReportNodeInventoryRequest]) (*connect.Response[v1.ReportNodeInventoryResponse], error) {
+	return c.reportNodeInventory.CallUnary(ctx, req)
+}
+
+// ListNodeInventories calls nexus.v1.IngressAPI.ListNodeInventories.
+func (c *ingressAPIClient) ListNodeInventories(ctx context.Context, req *connect.Request[v1.ListNodeInventoriesRequest]) (*connect.Response[v1.ListNodeInventoriesResponse], error) {
+	return c.listNodeInventories.CallUnary(ctx, req)
+}
+
+// GetNodeInventory calls nexus.v1.IngressAPI.GetNodeInventory.
+func (c *ingressAPIClient) GetNodeInventory(ctx context.Context, req *connect.Request[v1.GetNodeInventoryRequest]) (*connect.Response[v1.GetNodeInventoryResponse], error) {
+	return c.getNodeInventory.CallUnary(ctx, req)
+}
+
 // DispatchStream calls nexus.v1.IngressAPI.DispatchStream.
 func (c *ingressAPIClient) DispatchStream(ctx context.Context) *connect.BidiStreamForClient[v1.DispatchStreamRequest, v1.DispatchStreamResponse] {
 	return c.dispatchStream.CallBidiStream(ctx)
@@ -413,6 +467,15 @@ type IngressAPIHandler interface {
 	// SubmitModelSupportConfirmation queues a Cortex-signed support refresh for
 	// fee-paid batching. Acceptance is not proof of an on-chain refresh.
 	SubmitModelSupportConfirmation(context.Context, *connect.Request[v1.SubmitModelSupportConfirmationRequest]) (*connect.Response[v1.SubmitModelSupportConfirmationResponse], error)
+	// ReportNodeInventory stores a Cortex-signed, operator-reported GPU
+	// inventory. It is display data: it never enters dispatch, settlement or
+	// any chain message. Acceptance is not proof that the hardware exists.
+	ReportNodeInventory(context.Context, *connect.Request[v1.ReportNodeInventoryRequest]) (*connect.Response[v1.ReportNodeInventoryResponse], error)
+	// ListNodeInventories returns the stored signed inventories with this
+	// Builder's own unsigned observation of each node. Public read.
+	ListNodeInventories(context.Context, *connect.Request[v1.ListNodeInventoriesRequest]) (*connect.Response[v1.ListNodeInventoriesResponse], error)
+	// GetNodeInventory returns one operator's stored signed inventory.
+	GetNodeInventory(context.Context, *connect.Request[v1.GetNodeInventoryRequest]) (*connect.Response[v1.GetNodeInventoryResponse], error)
 	// DispatchStream carries authenticated, cursor-scoped Builder/Cortex messages.
 	DispatchStream(context.Context, *connect.BidiStream[v1.DispatchStreamRequest, v1.DispatchStreamResponse]) error
 	// ResumeOutput resumes one authenticated output attempt.
@@ -524,6 +587,24 @@ func NewIngressAPIHandler(svc IngressAPIHandler, opts ...connect.HandlerOption) 
 		connect.WithSchema(ingressAPIMethods.ByName("SubmitModelSupportConfirmation")),
 		connect.WithHandlerOptions(opts...),
 	)
+	ingressAPIReportNodeInventoryHandler := connect.NewUnaryHandler(
+		IngressAPIReportNodeInventoryProcedure,
+		svc.ReportNodeInventory,
+		connect.WithSchema(ingressAPIMethods.ByName("ReportNodeInventory")),
+		connect.WithHandlerOptions(opts...),
+	)
+	ingressAPIListNodeInventoriesHandler := connect.NewUnaryHandler(
+		IngressAPIListNodeInventoriesProcedure,
+		svc.ListNodeInventories,
+		connect.WithSchema(ingressAPIMethods.ByName("ListNodeInventories")),
+		connect.WithHandlerOptions(opts...),
+	)
+	ingressAPIGetNodeInventoryHandler := connect.NewUnaryHandler(
+		IngressAPIGetNodeInventoryProcedure,
+		svc.GetNodeInventory,
+		connect.WithSchema(ingressAPIMethods.ByName("GetNodeInventory")),
+		connect.WithHandlerOptions(opts...),
+	)
 	ingressAPIDispatchStreamHandler := connect.NewBidiStreamHandler(
 		IngressAPIDispatchStreamProcedure,
 		svc.DispatchStream,
@@ -576,6 +657,12 @@ func NewIngressAPIHandler(svc IngressAPIHandler, opts ...connect.HandlerOption) 
 			ingressAPISubmitVerifyResultHandler.ServeHTTP(w, r)
 		case IngressAPISubmitModelSupportConfirmationProcedure:
 			ingressAPISubmitModelSupportConfirmationHandler.ServeHTTP(w, r)
+		case IngressAPIReportNodeInventoryProcedure:
+			ingressAPIReportNodeInventoryHandler.ServeHTTP(w, r)
+		case IngressAPIListNodeInventoriesProcedure:
+			ingressAPIListNodeInventoriesHandler.ServeHTTP(w, r)
+		case IngressAPIGetNodeInventoryProcedure:
+			ingressAPIGetNodeInventoryHandler.ServeHTTP(w, r)
 		case IngressAPIDispatchStreamProcedure:
 			ingressAPIDispatchStreamHandler.ServeHTTP(w, r)
 		case IngressAPIResumeOutputProcedure:
@@ -653,6 +740,18 @@ func (UnimplementedIngressAPIHandler) SubmitVerifyResult(context.Context, *conne
 
 func (UnimplementedIngressAPIHandler) SubmitModelSupportConfirmation(context.Context, *connect.Request[v1.SubmitModelSupportConfirmationRequest]) (*connect.Response[v1.SubmitModelSupportConfirmationResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nexus.v1.IngressAPI.SubmitModelSupportConfirmation is not implemented"))
+}
+
+func (UnimplementedIngressAPIHandler) ReportNodeInventory(context.Context, *connect.Request[v1.ReportNodeInventoryRequest]) (*connect.Response[v1.ReportNodeInventoryResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nexus.v1.IngressAPI.ReportNodeInventory is not implemented"))
+}
+
+func (UnimplementedIngressAPIHandler) ListNodeInventories(context.Context, *connect.Request[v1.ListNodeInventoriesRequest]) (*connect.Response[v1.ListNodeInventoriesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nexus.v1.IngressAPI.ListNodeInventories is not implemented"))
+}
+
+func (UnimplementedIngressAPIHandler) GetNodeInventory(context.Context, *connect.Request[v1.GetNodeInventoryRequest]) (*connect.Response[v1.GetNodeInventoryResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("nexus.v1.IngressAPI.GetNodeInventory is not implemented"))
 }
 
 func (UnimplementedIngressAPIHandler) DispatchStream(context.Context, *connect.BidiStream[v1.DispatchStreamRequest, v1.DispatchStreamResponse]) error {

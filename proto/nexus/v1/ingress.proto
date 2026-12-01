@@ -51,6 +51,15 @@ service IngressAPI {
   // SubmitModelSupportConfirmation queues a Cortex-signed support refresh for
   // fee-paid batching. Acceptance is not proof of an on-chain refresh.
   rpc SubmitModelSupportConfirmation(SubmitModelSupportConfirmationRequest) returns (SubmitModelSupportConfirmationResponse);
+  // ReportNodeInventory stores a Cortex-signed, operator-reported GPU
+  // inventory. It is display data: it never enters dispatch, settlement or
+  // any chain message. Acceptance is not proof that the hardware exists.
+  rpc ReportNodeInventory(ReportNodeInventoryRequest) returns (ReportNodeInventoryResponse);
+  // ListNodeInventories returns the stored signed inventories with this
+  // Builder's own unsigned observation of each node. Public read.
+  rpc ListNodeInventories(ListNodeInventoriesRequest) returns (ListNodeInventoriesResponse);
+  // GetNodeInventory returns one operator's stored signed inventory.
+  rpc GetNodeInventory(GetNodeInventoryRequest) returns (GetNodeInventoryResponse);
 
   // DispatchStream carries authenticated, cursor-scoped Builder/Cortex messages.
   rpc DispatchStream(stream DispatchStreamRequest) returns (stream DispatchStreamResponse);
@@ -844,6 +853,149 @@ message SubmitModelSupportConfirmationResponse {
   // True only if the same decoded signed material was already queued or
   // chain-accepted. Different material for the same operator/epoch conflicts.
   bool idempotent = 3;
+}
+
+// NodeInventoryReportV1 is a Cortex node's self-reported GPU inventory,
+// signed by the operator's current service key under
+// TRUEOPEN_NODE_INVENTORY_REPORT_V1 over every field except service_signature,
+// in field-number order. It is display data only. See
+// docs/NODE_INVENTORY_REPORT.md for the bounds and the Builder admission order.
+message NodeInventoryReportV1 {
+  // Must equal the receiving Builder's chain.
+  string chain_id = 1;
+  // A registered Cortex node operator.
+  string operator_address = 2;
+  // Must equal the operator's current service binding nonce.
+  uint64 service_authorization_nonce = 3;
+  // Strictly increasing per operator; orders reports together with the nonce.
+  uint64 report_sequence = 4;
+  // The chain height Cortex observed when it signed.
+  uint64 issued_height = 5;
+  // Exclusive upper bound of validity; must exceed issued_height.
+  uint64 expiry_height = 6;
+  // Empty, or an upper-case ISO 3166-1 alpha-2 code chosen by the operator.
+  string region = 7;
+  // Cortex build version, 1..64 printable ASCII bytes.
+  string cortex_version = 8;
+  // NVIDIA driver version, 0..32 printable ASCII bytes.
+  string driver_version = 9;
+  // CUDA version supported by the driver, 0..16 printable ASCII bytes.
+  string cuda_version = 10;
+  // 1..16 physical GPUs in strictly ascending, unique index order.
+  repeated GpuDeviceV1 gpus = 11;
+  // Raw64 low-S secp256k1 signature over the signing digest.
+  bytes service_signature = 12;
+}
+
+// GpuDeviceV1 is one physical GPU of a NodeInventoryReportV1.
+message GpuDeviceV1 {
+  // The driver's device index, 0..15.
+  uint32 index = 1;
+  // The product name exactly as the driver reports it, 1..64 printable ASCII
+  // bytes. Display grouping by canonical model name is a consumer concern.
+  string product_name = 2;
+  // Total device memory in MiB, 1..1048576.
+  uint64 memory_total_mib = 3;
+  // H_FIELDS_V1("TRUEOPEN_GPU_UUID_V1", lower-case GPU UUID). Lets consumers
+  // count a card shared by several operators once without publishing the UUID.
+  bytes uuid_hash = 4;
+}
+
+// ReportNodeInventoryRequest carries one signed report. The report's own
+// service signature authenticates the request.
+message ReportNodeInventoryRequest {
+  // The signed report.
+  NodeInventoryReportV1 report = 1;
+}
+
+// ReportNodeInventoryResponse acknowledges that this Builder validated and
+// stored the report. Errors acknowledge nothing.
+message ReportNodeInventoryResponse {
+  // True when the report is stored (new or idempotent).
+  bool accepted = 1;
+  // True when the same signed material was already stored.
+  bool idempotent = 2;
+  // The report signing digest, as 0x plus 64 lowercase hex digits.
+  string report_digest = 3;
+  // The report_sequence this Builder now holds for the operator; returned on
+  // NEXUS_INVENTORY_STALE so the reporter can sign a higher sequence.
+  uint64 stored_sequence = 4;
+}
+
+// NodeInventoryKeyStatus is the Builder's reading of the signing key against
+// the chain at answer time.
+enum NodeInventoryKeyStatus {
+  // NODE_INVENTORY_KEY_STATUS_UNSPECIFIED identifies the corresponding protocol value.
+  NODE_INVENTORY_KEY_STATUS_UNSPECIFIED = 0;
+  // NODE_INVENTORY_KEY_STATUS_CURRENT: the report nonce is the current binding.
+  NODE_INVENTORY_KEY_STATUS_CURRENT = 1;
+  // NODE_INVENTORY_KEY_STATUS_STALE_NONCE: the operator rotated its key since.
+  NODE_INVENTORY_KEY_STATUS_STALE_NONCE = 2;
+  // NODE_INVENTORY_KEY_STATUS_REVOKED: the signing key was revoked.
+  NODE_INVENTORY_KEY_STATUS_REVOKED = 3;
+}
+
+// BuilderNodeViewV1 is this Builder's own, unsigned observation of a node. It
+// is one Builder's statement; consumers combine several Builders.
+message BuilderNodeViewV1 {
+  // An authenticated DispatchStream from the operator is open.
+  bool stream_connected = 1;
+  // When the open stream was bound, Unix milliseconds; 0 when not connected.
+  uint64 stream_connected_since_unix_ms = 2;
+  // When the last verified standing handraise arrived, Unix milliseconds.
+  uint64 last_standing_handraise_unix_ms = 3;
+  // Profiles offered by that handraise.
+  repeated task.v1.DispatchProfileV1 last_handraise_profiles = 4;
+  // free_slot_count of that handraise.
+  uint32 last_free_slot_count = 5;
+}
+
+// NodeInventoryEntryV1 is one stored report and its Builder-side context.
+message NodeInventoryEntryV1 {
+  // The stored signed report, unchanged.
+  NodeInventoryReportV1 report = 1;
+  // The report signing digest, as 0x plus 64 lowercase hex digits.
+  string report_digest = 2;
+  // When this Builder stored the report, Unix milliseconds.
+  uint64 received_unix_ms = 3;
+  // Key status against the chain at answer time.
+  NodeInventoryKeyStatus key_status = 4;
+  // This Builder's observation of the node.
+  BuilderNodeViewV1 builder_view = 5;
+}
+
+// ListNodeInventoriesRequest pages through the stored reports.
+message ListNodeInventoriesRequest {
+  // 1..500; 0 means 100.
+  uint32 page_size = 1;
+  // Opaque token from a previous response; empty for the first page.
+  string page_token = 2;
+  // Include reports whose expiry_height has passed.
+  bool include_expired = 3;
+}
+
+// ListNodeInventoriesResponse is one page of stored reports.
+message ListNodeInventoriesResponse {
+  // Entries ordered by operator address.
+  repeated NodeInventoryEntryV1 entries = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+  // The chain height this Builder observed when answering.
+  uint64 builder_height = 3;
+}
+
+// GetNodeInventoryRequest names one operator.
+message GetNodeInventoryRequest {
+  // Canonical Bech32 operator address.
+  string operator_address = 1;
+}
+
+// GetNodeInventoryResponse returns NotFound when no report is stored.
+message GetNodeInventoryResponse {
+  // The stored entry.
+  NodeInventoryEntryV1 entry = 1;
+  // The chain height this Builder observed when answering.
+  uint64 builder_height = 2;
 }
 
 // SubscribeOutputRequest defines the SubscribeOutputRequest wire type.
