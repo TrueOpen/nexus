@@ -127,12 +127,14 @@ message VerificationParamsV1 {
   // Who audits a selected anchor task, frozen into each task at acceptance:
   // 0 and 1 = consensus-validator vote, 2 = Verifier panel.
   uint32 anchor_audit_mode = 18;
-  // Verifiers drawn per panel round and equal votes that decide it.
+  // Target size of the initial Verifier panel.
   uint32 anchor_panel_size = 19;
+  // Must equal ceil(2 * anchor_panel_size / 3) when panel mode is enabled.
+  // Each round derives its quorum from its actual number of drawn members.
   uint32 anchor_panel_threshold = 20;
-  // Blocks after the draw within which a panel member's vote is accepted.
+  // Combined window for the signed commit and reveal after assignment.
   uint64 anchor_panel_vote_window_blocks = 21;
-  // Publication period of a provisional verdict; a re-audit may be requested in it.
+  // Publication period during which MsgOpenChallengeRound may open a challenge.
   uint64 anchor_publication_window_blocks = 22;
   // Blocks after a Worker timeout within which a late submission is accepted.
   uint64 anchor_late_window_blocks = 23;
@@ -140,19 +142,14 @@ message VerificationParamsV1 {
   // slashed, and the length of that window.
   uint32 anchor_timeout_free_count = 24;
   uint64 anchor_timeout_rolling_window_blocks = 25;
-  // Share of a wrong voter's slash paid to the opener of the re-audit that
-  // overturned the verdict, in basis points of the slashable base.
-  uint32 anchor_reaudit_reward_bps = 26;
-  // Slash of a panel member whose PASS or REJECT is the opposite of the final verdict.
-  uint32 anchor_verifier_wrong_vote_slash_bps = 27;
-  // Missed-vote rule: every anchor_verifier_miss_trigger_count missed periods
-  // inside anchor_verifier_miss_window_blocks suspend the Verifier for one
-  // period; from the anchor_verifier_miss_slash_from_trigger-th such trigger
-  // in the window it is also slashed anchor_verifier_miss_slash_bps.
-  uint32 anchor_verifier_miss_trigger_count = 28;
-  uint64 anchor_verifier_miss_window_blocks = 29;
-  uint32 anchor_verifier_miss_slash_from_trigger = 30;
-  uint32 anchor_verifier_miss_slash_bps = 31;
+  // Deprecated fields remain in the parameter commitment. The panel uses
+  // verification-round fault rules and recovers opener costs from actual slashes.
+  uint32 anchor_reaudit_reward_bps = 26 [deprecated = true];
+  uint32 anchor_verifier_wrong_vote_slash_bps = 27 [deprecated = true];
+  uint32 anchor_verifier_miss_trigger_count = 28 [deprecated = true];
+  uint64 anchor_verifier_miss_window_blocks = 29 [deprecated = true];
+  uint32 anchor_verifier_miss_slash_from_trigger = 30 [deprecated = true];
+  uint32 anchor_verifier_miss_slash_bps = 31 [deprecated = true];
   // A Verifier's effective bond must be at least this multiple of the order
   // value it was drawn to audit inside anchor_verifier_allowance_window_blocks.
   uint32 anchor_verifier_bond_multiple = 32;

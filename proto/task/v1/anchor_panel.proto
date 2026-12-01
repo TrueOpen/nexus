@@ -148,53 +148,6 @@ message AnchorBrakeState {
   uint64 released_height = 12;
 }
 
-// MsgSubmitAnchorPanelVote is a drawn Verifier's vote on a selected audit
-// (anchor_audit_mode 2): PASS (the proof holds), REJECT (it does not) or
-// UNAVAILABLE (the recorded material could not be obtained). The outer Cosmos
-// signer is the current service address of a member of the named round. One
-// vote per member per round; an identical replay is a NOOP and a different
-// second vote is refused. Two equal votes decide the round.
-message MsgSubmitAnchorPanelVote {
-  bytes task_id = 1;
-  uint32 panel_round = 2;
-  // Must equal the recorded opening hash.
-  bytes opening_hash = 3;
-  // Must equal the recorded Worker proof hash.
-  bytes proof_hash = 4;
-  AnchorVerdictV1 verdict = 5;
-  // PASS and REJECT list exactly the sampled positions; empty for UNAVAILABLE.
-  repeated AnchorPositionVerdictV1 verdicts = 6;
-  string verifier_operator_address = 7;
-  string submitter_address = 8;
-}
-
-// MsgSubmitAnchorPanelVoteResponse reports the round after the vote.
-message MsgSubmitAnchorPanelVoteResponse {
-  // Result of the round; UNSPECIFIED while it is open.
-  AnchorVerdictV1 round_result = 1;
-  bool round_closed = 2;
-  shared.v1.MutationStatusV1 status = 3;
-}
-
-// MsgRequestAnchorReaudit asks for one more panel round on a provisional
-// verdict, by three Verifiers that were on no earlier panel of the task. Any
-// account may send it, once per task, while the verdict is in its publication
-// period. The re-audit fee is escrowed from the opener and refunded only if
-// the re-audit overturns the provisional verdict.
-message MsgRequestAnchorReaudit {
-  bytes task_id = 1;
-  string opener_address = 2;
-  // The opener refuses to pay more than this for the re-audit.
-  shared.v1.Amount max_fee = 3;
-}
-
-// MsgRequestAnchorReauditResponse reports the opened round and the escrowed fee.
-message MsgRequestAnchorReauditResponse {
-  uint32 panel_round = 1;
-  shared.v1.Amount fee = 2;
-  shared.v1.MutationStatusV1 status = 3;
-}
-
 // MsgReleaseAnchorBrake ends a tripped brake of one model and period: the
 // withheld slashes and forfeitures are applied or discarded. The signer is the
 // governance authority.
@@ -365,7 +318,7 @@ message EventAnchorPanelAssigned {
   uint64 vote_deadline_height = 4;
 }
 
-// EventAnchorPanelVote is emitted for every accepted panel vote.
+// EventAnchorPanelVote is emitted for every accepted panel reveal.
 message EventAnchorPanelVote {
   bytes task_id = 1;
   uint32 panel_round = 2;
@@ -384,19 +337,11 @@ message EventAnchorPanelRoundClosed {
 
 // EventAnchorProvisionalVerdict is emitted when a round gives PASS or REJECT:
 // the verdict is published and becomes final at publication_end_height unless
-// a re-audit is requested.
+// a paid challenge opens.
 message EventAnchorProvisionalVerdict {
   bytes task_id = 1;
   AnchorVerdictV1 verdict = 2;
   uint64 publication_end_height = 3;
-}
-
-// EventAnchorReauditRequested is emitted when a re-audit is paid for.
-message EventAnchorReauditRequested {
-  bytes task_id = 1;
-  string opener_address = 2;
-  uint32 panel_round = 3;
-  shared.v1.Amount fee = 4;
 }
 
 // EventAnchorWorkerTimeout is emitted when a Worker timeout is recorded for a

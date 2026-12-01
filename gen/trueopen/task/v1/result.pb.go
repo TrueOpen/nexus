@@ -436,11 +436,13 @@ func (x *ResultReceiptV3) GetProofVerdict() *ProofVerdictResultV1 {
 // binds it through verifier_value_root, which must equal
 //
 //	H_FIELDS_V1("TRUEOPEN_PROOF_VERDICT_RESULT_V1",
-//	  chain_id, task_id, uint32_be(verify_round), verifier_operator_address,
+//	  chain_id, task_id, uint32_be(verify_round), verifier_operator_address_raw20,
 //	  opening_hash, proof_hash, uint32_be(verdict), position_verdicts)
 //
-// where position_verdicts is one field: uint32_be(count) followed, for each
-// entry in message order, by uint64_be(position) || uint32_be(verdict),
+// where verifier_operator_address_raw20 is decoded from the canonical account
+// address, and position_verdicts is one field: uint32_be(count) followed, for
+// each entry in the frozen sampling order, by uint64_be(position) ||
+// uint32_be(verdict),
 //
 // so the existing TRUEOPEN_RESULT_COMMITMENT_V3 preimage (which contains
 // verifier_value_root and salt) commits to the verdict. The reason strings are
@@ -453,7 +455,8 @@ type ProofVerdictResultV1 struct {
 	ProofHash []byte `protobuf:"bytes,2,opt,name=proof_hash,json=proofHash,proto3" json:"proof_hash,omitempty"`
 	// PASS, REJECT or UNAVAILABLE.
 	Verdict AnchorVerdictV1 `protobuf:"varint,3,opt,name=verdict,proto3,enum=task.v1.AnchorVerdictV1" json:"verdict,omitempty"`
-	// PASS and REJECT list exactly the sampled positions; empty for UNAVAILABLE.
+	// PASS lists exactly the sampled positions, all PASS. REJECT lists the same
+	// positions with at least one REJECT. UNAVAILABLE has no position verdicts.
 	Verdicts      []*AnchorPositionVerdictV1 `protobuf:"bytes,4,rep,name=verdicts,proto3" json:"verdicts,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

@@ -39,11 +39,11 @@ const (
 	// The auditor could not judge the position (missing material, proof not
 	// established); attributable to the verifier, never to the Worker.
 	AnchorVerdictV1_ANCHOR_VERDICT_V1_NO_VERDICT AnchorVerdictV1 = 3
-	// Validator vote only; never the verdict of a position or of a task. The
+	// A validator vote or a panel reveal; never the verdict of a position or task. The
 	// validator could not obtain the opening, proof or manifest the Worker
 	// recorded, from the location the Worker recorded, by the time it voted.
 	//
-	// The vote is accepted only in the second half of the verdict window (from
+	// A validator vote is accepted only in the second half of the verdict window (from
 	// proof_deadline_height + (verdict_deadline_height - proof_deadline_height) / 2)
 	// and a validator may replace it with PASS or REJECT while the window is
 	// open. It is tallied in unavailable_power and never closes an audit early.
@@ -199,10 +199,7 @@ const (
 	AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_UNSPECIFIED AnchorPanelRoundKindV1 = 0
 	// First round of an attempt, opened when the Worker's proof is recorded.
 	AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_INITIAL AnchorPanelRoundKindV1 = 1
-	// Automatic second round of the same attempt, opened when the first ended
-	// without two equal votes.
-	AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_RETRY AnchorPanelRoundKindV1 = 2
-	// Round paid for by MsgRequestAnchorReaudit during the publication period.
+	// Challenge round opened with MsgOpenChallengeRound during publication.
 	AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_REAUDIT AnchorPanelRoundKindV1 = 3
 )
 
@@ -211,13 +208,11 @@ var (
 	AnchorPanelRoundKindV1_name = map[int32]string{
 		0: "ANCHOR_PANEL_ROUND_KIND_V1_UNSPECIFIED",
 		1: "ANCHOR_PANEL_ROUND_KIND_V1_INITIAL",
-		2: "ANCHOR_PANEL_ROUND_KIND_V1_RETRY",
 		3: "ANCHOR_PANEL_ROUND_KIND_V1_REAUDIT",
 	}
 	AnchorPanelRoundKindV1_value = map[string]int32{
 		"ANCHOR_PANEL_ROUND_KIND_V1_UNSPECIFIED": 0,
 		"ANCHOR_PANEL_ROUND_KIND_V1_INITIAL":     1,
-		"ANCHOR_PANEL_ROUND_KIND_V1_RETRY":       2,
 		"ANCHOR_PANEL_ROUND_KIND_V1_REAUDIT":     3,
 	}
 )
@@ -319,9 +314,9 @@ const (
 	AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_OPENING_DEADLINE AnchorTimeoutReasonV1 = 1
 	// proof_deadline_height passed without a recorded proof.
 	AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PROOF_DEADLINE AnchorTimeoutReasonV1 = 2
-	// A panel round closed with two UNAVAILABLE votes.
+	// A panel round closed with a quorum of UNAVAILABLE reveals.
 	AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_UNAVAILABLE AnchorTimeoutReasonV1 = 3
-	// The automatic retry round also closed without two equal votes.
+	// The panel could not be formed or closed without a decision.
 	AnchorTimeoutReasonV1_ANCHOR_TIMEOUT_REASON_V1_PANEL_INCONCLUSIVE AnchorTimeoutReasonV1 = 4
 	// Two-step sampling (sampling_mode 1): list_deadline_height passed without
 	// a recorded commitment list.
@@ -719,7 +714,7 @@ type AnchorPanelRoundState struct {
 	// Drawn operators in draw order.
 	Members []string                `protobuf:"bytes,7,rep,name=members,proto3" json:"members,omitempty"`
 	Votes   []*AnchorPanelVoteState `protobuf:"bytes,8,rep,name=votes,proto3" json:"votes,omitempty"`
-	// PASS, REJECT or UNAVAILABLE when two members agreed; NO_VERDICT when the
+	// PASS, REJECT or UNAVAILABLE when a quorum agreed; NO_VERDICT when the
 	// round closed without two equal votes or without a full panel; UNSPECIFIED
 	// while the round is open.
 	Result       AnchorVerdictV1 `protobuf:"varint,9,opt,name=result,proto3,enum=task.v1.AnchorVerdictV1" json:"result,omitempty"`
@@ -2970,12 +2965,11 @@ const file_task_v1_anchor_proto_rawDesc = "" +
 	",ANCHOR_RESULT_SOURCE_V1_MATERIAL_UNAVAILABLE\x10\x06\x12*\n" +
 	"&ANCHOR_RESULT_SOURCE_V1_VERIFIER_PANEL\x10\a\x12#\n" +
 	"\x1fANCHOR_RESULT_SOURCE_V1_REAUDIT\x10\b\x12(\n" +
-	"$ANCHOR_RESULT_SOURCE_V1_LATE_EXPIRED\x10\t*\xba\x01\n" +
+	"$ANCHOR_RESULT_SOURCE_V1_LATE_EXPIRED\x10\t*\xbc\x01\n" +
 	"\x16AnchorPanelRoundKindV1\x12*\n" +
 	"&ANCHOR_PANEL_ROUND_KIND_V1_UNSPECIFIED\x10\x00\x12&\n" +
-	"\"ANCHOR_PANEL_ROUND_KIND_V1_INITIAL\x10\x01\x12$\n" +
-	" ANCHOR_PANEL_ROUND_KIND_V1_RETRY\x10\x02\x12&\n" +
-	"\"ANCHOR_PANEL_ROUND_KIND_V1_REAUDIT\x10\x03*\xb1\x01\n" +
+	"\"ANCHOR_PANEL_ROUND_KIND_V1_INITIAL\x10\x01\x12&\n" +
+	"\"ANCHOR_PANEL_ROUND_KIND_V1_REAUDIT\x10\x03\"\x04\b\x02\x10\x02* ANCHOR_PANEL_ROUND_KIND_V1_RETRY*\xb1\x01\n" +
 	"\x11AnchorLateStateV1\x12$\n" +
 	" ANCHOR_LATE_STATE_V1_UNSPECIFIED\x10\x00\x12&\n" +
 	"\"ANCHOR_LATE_STATE_V1_AWAITING_LATE\x10\x01\x12'\n" +

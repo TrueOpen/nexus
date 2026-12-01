@@ -705,12 +705,14 @@ type VerificationParamsV1 struct {
 	// Who audits a selected anchor task, frozen into each task at acceptance:
 	// 0 and 1 = consensus-validator vote, 2 = Verifier panel.
 	AnchorAuditMode uint32 `protobuf:"varint,18,opt,name=anchor_audit_mode,json=anchorAuditMode,proto3" json:"anchor_audit_mode,omitempty"`
-	// Verifiers drawn per panel round and equal votes that decide it.
-	AnchorPanelSize      uint32 `protobuf:"varint,19,opt,name=anchor_panel_size,json=anchorPanelSize,proto3" json:"anchor_panel_size,omitempty"`
+	// Target size of the initial Verifier panel.
+	AnchorPanelSize uint32 `protobuf:"varint,19,opt,name=anchor_panel_size,json=anchorPanelSize,proto3" json:"anchor_panel_size,omitempty"`
+	// Must equal ceil(2 * anchor_panel_size / 3) when panel mode is enabled.
+	// Each round derives its quorum from its actual number of drawn members.
 	AnchorPanelThreshold uint32 `protobuf:"varint,20,opt,name=anchor_panel_threshold,json=anchorPanelThreshold,proto3" json:"anchor_panel_threshold,omitempty"`
-	// Blocks after the draw within which a panel member's vote is accepted.
+	// Combined window for the signed commit and reveal after assignment.
 	AnchorPanelVoteWindowBlocks uint64 `protobuf:"varint,21,opt,name=anchor_panel_vote_window_blocks,json=anchorPanelVoteWindowBlocks,proto3" json:"anchor_panel_vote_window_blocks,omitempty"`
-	// Publication period of a provisional verdict; a re-audit may be requested in it.
+	// Publication period during which MsgOpenChallengeRound may open a challenge.
 	AnchorPublicationWindowBlocks uint64 `protobuf:"varint,22,opt,name=anchor_publication_window_blocks,json=anchorPublicationWindowBlocks,proto3" json:"anchor_publication_window_blocks,omitempty"`
 	// Blocks after a Worker timeout within which a late submission is accepted.
 	AnchorLateWindowBlocks uint64 `protobuf:"varint,23,opt,name=anchor_late_window_blocks,json=anchorLateWindowBlocks,proto3" json:"anchor_late_window_blocks,omitempty"`
@@ -718,19 +720,21 @@ type VerificationParamsV1 struct {
 	// slashed, and the length of that window.
 	AnchorTimeoutFreeCount           uint32 `protobuf:"varint,24,opt,name=anchor_timeout_free_count,json=anchorTimeoutFreeCount,proto3" json:"anchor_timeout_free_count,omitempty"`
 	AnchorTimeoutRollingWindowBlocks uint64 `protobuf:"varint,25,opt,name=anchor_timeout_rolling_window_blocks,json=anchorTimeoutRollingWindowBlocks,proto3" json:"anchor_timeout_rolling_window_blocks,omitempty"`
-	// Share of a wrong voter's slash paid to the opener of the re-audit that
-	// overturned the verdict, in basis points of the slashable base.
+	// Deprecated fields remain in the parameter commitment. The panel uses
+	// verification-round fault rules and recovers opener costs from actual slashes.
+	//
+	// Deprecated: Marked as deprecated in task/v1/params.proto.
 	AnchorReauditRewardBps uint32 `protobuf:"varint,26,opt,name=anchor_reaudit_reward_bps,json=anchorReauditRewardBps,proto3" json:"anchor_reaudit_reward_bps,omitempty"`
-	// Slash of a panel member whose PASS or REJECT is the opposite of the final verdict.
+	// Deprecated: Marked as deprecated in task/v1/params.proto.
 	AnchorVerifierWrongVoteSlashBps uint32 `protobuf:"varint,27,opt,name=anchor_verifier_wrong_vote_slash_bps,json=anchorVerifierWrongVoteSlashBps,proto3" json:"anchor_verifier_wrong_vote_slash_bps,omitempty"`
-	// Missed-vote rule: every anchor_verifier_miss_trigger_count missed periods
-	// inside anchor_verifier_miss_window_blocks suspend the Verifier for one
-	// period; from the anchor_verifier_miss_slash_from_trigger-th such trigger
-	// in the window it is also slashed anchor_verifier_miss_slash_bps.
-	AnchorVerifierMissTriggerCount     uint32 `protobuf:"varint,28,opt,name=anchor_verifier_miss_trigger_count,json=anchorVerifierMissTriggerCount,proto3" json:"anchor_verifier_miss_trigger_count,omitempty"`
-	AnchorVerifierMissWindowBlocks     uint64 `protobuf:"varint,29,opt,name=anchor_verifier_miss_window_blocks,json=anchorVerifierMissWindowBlocks,proto3" json:"anchor_verifier_miss_window_blocks,omitempty"`
+	// Deprecated: Marked as deprecated in task/v1/params.proto.
+	AnchorVerifierMissTriggerCount uint32 `protobuf:"varint,28,opt,name=anchor_verifier_miss_trigger_count,json=anchorVerifierMissTriggerCount,proto3" json:"anchor_verifier_miss_trigger_count,omitempty"`
+	// Deprecated: Marked as deprecated in task/v1/params.proto.
+	AnchorVerifierMissWindowBlocks uint64 `protobuf:"varint,29,opt,name=anchor_verifier_miss_window_blocks,json=anchorVerifierMissWindowBlocks,proto3" json:"anchor_verifier_miss_window_blocks,omitempty"`
+	// Deprecated: Marked as deprecated in task/v1/params.proto.
 	AnchorVerifierMissSlashFromTrigger uint32 `protobuf:"varint,30,opt,name=anchor_verifier_miss_slash_from_trigger,json=anchorVerifierMissSlashFromTrigger,proto3" json:"anchor_verifier_miss_slash_from_trigger,omitempty"`
-	AnchorVerifierMissSlashBps         uint32 `protobuf:"varint,31,opt,name=anchor_verifier_miss_slash_bps,json=anchorVerifierMissSlashBps,proto3" json:"anchor_verifier_miss_slash_bps,omitempty"`
+	// Deprecated: Marked as deprecated in task/v1/params.proto.
+	AnchorVerifierMissSlashBps uint32 `protobuf:"varint,31,opt,name=anchor_verifier_miss_slash_bps,json=anchorVerifierMissSlashBps,proto3" json:"anchor_verifier_miss_slash_bps,omitempty"`
 	// A Verifier's effective bond must be at least this multiple of the order
 	// value it was drawn to audit inside anchor_verifier_allowance_window_blocks.
 	AnchorVerifierBondMultiple          uint32 `protobuf:"varint,32,opt,name=anchor_verifier_bond_multiple,json=anchorVerifierBondMultiple,proto3" json:"anchor_verifier_bond_multiple,omitempty"`
@@ -922,6 +926,7 @@ func (x *VerificationParamsV1) GetAnchorTimeoutRollingWindowBlocks() uint64 {
 	return 0
 }
 
+// Deprecated: Marked as deprecated in task/v1/params.proto.
 func (x *VerificationParamsV1) GetAnchorReauditRewardBps() uint32 {
 	if x != nil {
 		return x.AnchorReauditRewardBps
@@ -929,6 +934,7 @@ func (x *VerificationParamsV1) GetAnchorReauditRewardBps() uint32 {
 	return 0
 }
 
+// Deprecated: Marked as deprecated in task/v1/params.proto.
 func (x *VerificationParamsV1) GetAnchorVerifierWrongVoteSlashBps() uint32 {
 	if x != nil {
 		return x.AnchorVerifierWrongVoteSlashBps
@@ -936,6 +942,7 @@ func (x *VerificationParamsV1) GetAnchorVerifierWrongVoteSlashBps() uint32 {
 	return 0
 }
 
+// Deprecated: Marked as deprecated in task/v1/params.proto.
 func (x *VerificationParamsV1) GetAnchorVerifierMissTriggerCount() uint32 {
 	if x != nil {
 		return x.AnchorVerifierMissTriggerCount
@@ -943,6 +950,7 @@ func (x *VerificationParamsV1) GetAnchorVerifierMissTriggerCount() uint32 {
 	return 0
 }
 
+// Deprecated: Marked as deprecated in task/v1/params.proto.
 func (x *VerificationParamsV1) GetAnchorVerifierMissWindowBlocks() uint64 {
 	if x != nil {
 		return x.AnchorVerifierMissWindowBlocks
@@ -950,6 +958,7 @@ func (x *VerificationParamsV1) GetAnchorVerifierMissWindowBlocks() uint64 {
 	return 0
 }
 
+// Deprecated: Marked as deprecated in task/v1/params.proto.
 func (x *VerificationParamsV1) GetAnchorVerifierMissSlashFromTrigger() uint32 {
 	if x != nil {
 		return x.AnchorVerifierMissSlashFromTrigger
@@ -957,6 +966,7 @@ func (x *VerificationParamsV1) GetAnchorVerifierMissSlashFromTrigger() uint32 {
 	return 0
 }
 
+// Deprecated: Marked as deprecated in task/v1/params.proto.
 func (x *VerificationParamsV1) GetAnchorVerifierMissSlashBps() uint32 {
 	if x != nil {
 		return x.AnchorVerifierMissSlashBps
@@ -2131,7 +2141,7 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"\ak_stake\x18\t \x01(\rR\x06kStake\x127\n" +
 	"\x18candidate_weight_ppm_max\x18\n" +
 	" \x01(\rR\x15candidateWeightPpmMax\x12U\n" +
-	"(max_weighted_draw_attempts_per_selection\x18\v \x01(\rR#maxWeightedDrawAttemptsPerSelection\"\xb1\x13\n" +
+	"(max_weighted_draw_attempts_per_selection\x18\v \x01(\rR#maxWeightedDrawAttemptsPerSelection\"\xc9\x13\n" +
 	"\x14VerificationParamsV1\x12B\n" +
 	"\x1eworker_infer_timeout_slash_bps\x18\x01 \x01(\rR\x1aworkerInferTimeoutSlashBps\x12D\n" +
 	"\x1fresult_reveal_missing_slash_bps\x18\x04 \x01(\rR\x1bresultRevealMissingSlashBps\x125\n" +
@@ -2151,13 +2161,13 @@ const file_task_v1_params_proto_rawDesc = "" +
 	" anchor_publication_window_blocks\x18\x16 \x01(\x04R\x1danchorPublicationWindowBlocks\x129\n" +
 	"\x19anchor_late_window_blocks\x18\x17 \x01(\x04R\x16anchorLateWindowBlocks\x129\n" +
 	"\x19anchor_timeout_free_count\x18\x18 \x01(\rR\x16anchorTimeoutFreeCount\x12N\n" +
-	"$anchor_timeout_rolling_window_blocks\x18\x19 \x01(\x04R anchorTimeoutRollingWindowBlocks\x129\n" +
-	"\x19anchor_reaudit_reward_bps\x18\x1a \x01(\rR\x16anchorReauditRewardBps\x12M\n" +
-	"$anchor_verifier_wrong_vote_slash_bps\x18\x1b \x01(\rR\x1fanchorVerifierWrongVoteSlashBps\x12J\n" +
-	"\"anchor_verifier_miss_trigger_count\x18\x1c \x01(\rR\x1eanchorVerifierMissTriggerCount\x12J\n" +
-	"\"anchor_verifier_miss_window_blocks\x18\x1d \x01(\x04R\x1eanchorVerifierMissWindowBlocks\x12S\n" +
-	"'anchor_verifier_miss_slash_from_trigger\x18\x1e \x01(\rR\"anchorVerifierMissSlashFromTrigger\x12B\n" +
-	"\x1eanchor_verifier_miss_slash_bps\x18\x1f \x01(\rR\x1aanchorVerifierMissSlashBps\x12A\n" +
+	"$anchor_timeout_rolling_window_blocks\x18\x19 \x01(\x04R anchorTimeoutRollingWindowBlocks\x12=\n" +
+	"\x19anchor_reaudit_reward_bps\x18\x1a \x01(\rB\x02\x18\x01R\x16anchorReauditRewardBps\x12Q\n" +
+	"$anchor_verifier_wrong_vote_slash_bps\x18\x1b \x01(\rB\x02\x18\x01R\x1fanchorVerifierWrongVoteSlashBps\x12N\n" +
+	"\"anchor_verifier_miss_trigger_count\x18\x1c \x01(\rB\x02\x18\x01R\x1eanchorVerifierMissTriggerCount\x12N\n" +
+	"\"anchor_verifier_miss_window_blocks\x18\x1d \x01(\x04B\x02\x18\x01R\x1eanchorVerifierMissWindowBlocks\x12W\n" +
+	"'anchor_verifier_miss_slash_from_trigger\x18\x1e \x01(\rB\x02\x18\x01R\"anchorVerifierMissSlashFromTrigger\x12F\n" +
+	"\x1eanchor_verifier_miss_slash_bps\x18\x1f \x01(\rB\x02\x18\x01R\x1aanchorVerifierMissSlashBps\x12A\n" +
 	"\x1danchor_verifier_bond_multiple\x18  \x01(\rR\x1aanchorVerifierBondMultiple\x12T\n" +
 	"'anchor_verifier_allowance_window_blocks\x18! \x01(\x04R#anchorVerifierAllowanceWindowBlocks\x123\n" +
 	"\x16anchor_brake_min_cases\x18\" \x01(\rR\x13anchorBrakeMinCases\x12=\n" +

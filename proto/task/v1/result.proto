@@ -107,11 +107,13 @@ message ResultReceiptV3 {
 // binds it through verifier_value_root, which must equal
 //
 //   H_FIELDS_V1("TRUEOPEN_PROOF_VERDICT_RESULT_V1",
-//     chain_id, task_id, uint32_be(verify_round), verifier_operator_address,
+//     chain_id, task_id, uint32_be(verify_round), verifier_operator_address_raw20,
 //     opening_hash, proof_hash, uint32_be(verdict), position_verdicts)
 //
-// where position_verdicts is one field: uint32_be(count) followed, for each
-// entry in message order, by uint64_be(position) || uint32_be(verdict),
+// where verifier_operator_address_raw20 is decoded from the canonical account
+// address, and position_verdicts is one field: uint32_be(count) followed, for
+// each entry in the frozen sampling order, by uint64_be(position) ||
+// uint32_be(verdict),
 //
 // so the existing TRUEOPEN_RESULT_COMMITMENT_V3 preimage (which contains
 // verifier_value_root and salt) commits to the verdict. The reason strings are
@@ -123,7 +125,8 @@ message ProofVerdictResultV1 {
   bytes proof_hash = 2;
   // PASS, REJECT or UNAVAILABLE.
   AnchorVerdictV1 verdict = 3;
-  // PASS and REJECT list exactly the sampled positions; empty for UNAVAILABLE.
+  // PASS lists exactly the sampled positions, all PASS. REJECT lists the same
+  // positions with at least one REJECT. UNAVAILABLE has no position verdicts.
   repeated AnchorPositionVerdictV1 verdicts = 4;
 }
 

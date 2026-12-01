@@ -751,304 +751,6 @@ func (x *AnchorBrakeState) GetReleasedHeight() uint64 {
 	return 0
 }
 
-// MsgSubmitAnchorPanelVote is a drawn Verifier's vote on a selected audit
-// (anchor_audit_mode 2): PASS (the proof holds), REJECT (it does not) or
-// UNAVAILABLE (the recorded material could not be obtained). The outer Cosmos
-// signer is the current service address of a member of the named round. One
-// vote per member per round; an identical replay is a NOOP and a different
-// second vote is refused. Two equal votes decide the round.
-type MsgSubmitAnchorPanelVote struct {
-	state      protoimpl.MessageState `protogen:"open.v1"`
-	TaskId     []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	PanelRound uint32                 `protobuf:"varint,2,opt,name=panel_round,json=panelRound,proto3" json:"panel_round,omitempty"`
-	// Must equal the recorded opening hash.
-	OpeningHash []byte `protobuf:"bytes,3,opt,name=opening_hash,json=openingHash,proto3" json:"opening_hash,omitempty"`
-	// Must equal the recorded Worker proof hash.
-	ProofHash []byte          `protobuf:"bytes,4,opt,name=proof_hash,json=proofHash,proto3" json:"proof_hash,omitempty"`
-	Verdict   AnchorVerdictV1 `protobuf:"varint,5,opt,name=verdict,proto3,enum=task.v1.AnchorVerdictV1" json:"verdict,omitempty"`
-	// PASS and REJECT list exactly the sampled positions; empty for UNAVAILABLE.
-	Verdicts                []*AnchorPositionVerdictV1 `protobuf:"bytes,6,rep,name=verdicts,proto3" json:"verdicts,omitempty"`
-	VerifierOperatorAddress string                     `protobuf:"bytes,7,opt,name=verifier_operator_address,json=verifierOperatorAddress,proto3" json:"verifier_operator_address,omitempty"`
-	SubmitterAddress        string                     `protobuf:"bytes,8,opt,name=submitter_address,json=submitterAddress,proto3" json:"submitter_address,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
-}
-
-func (x *MsgSubmitAnchorPanelVote) Reset() {
-	*x = MsgSubmitAnchorPanelVote{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[6]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MsgSubmitAnchorPanelVote) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MsgSubmitAnchorPanelVote) ProtoMessage() {}
-
-func (x *MsgSubmitAnchorPanelVote) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[6]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MsgSubmitAnchorPanelVote.ProtoReflect.Descriptor instead.
-func (*MsgSubmitAnchorPanelVote) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{6}
-}
-
-func (x *MsgSubmitAnchorPanelVote) GetTaskId() []byte {
-	if x != nil {
-		return x.TaskId
-	}
-	return nil
-}
-
-func (x *MsgSubmitAnchorPanelVote) GetPanelRound() uint32 {
-	if x != nil {
-		return x.PanelRound
-	}
-	return 0
-}
-
-func (x *MsgSubmitAnchorPanelVote) GetOpeningHash() []byte {
-	if x != nil {
-		return x.OpeningHash
-	}
-	return nil
-}
-
-func (x *MsgSubmitAnchorPanelVote) GetProofHash() []byte {
-	if x != nil {
-		return x.ProofHash
-	}
-	return nil
-}
-
-func (x *MsgSubmitAnchorPanelVote) GetVerdict() AnchorVerdictV1 {
-	if x != nil {
-		return x.Verdict
-	}
-	return AnchorVerdictV1_ANCHOR_VERDICT_V1_UNSPECIFIED
-}
-
-func (x *MsgSubmitAnchorPanelVote) GetVerdicts() []*AnchorPositionVerdictV1 {
-	if x != nil {
-		return x.Verdicts
-	}
-	return nil
-}
-
-func (x *MsgSubmitAnchorPanelVote) GetVerifierOperatorAddress() string {
-	if x != nil {
-		return x.VerifierOperatorAddress
-	}
-	return ""
-}
-
-func (x *MsgSubmitAnchorPanelVote) GetSubmitterAddress() string {
-	if x != nil {
-		return x.SubmitterAddress
-	}
-	return ""
-}
-
-// MsgSubmitAnchorPanelVoteResponse reports the round after the vote.
-type MsgSubmitAnchorPanelVoteResponse struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Result of the round; UNSPECIFIED while it is open.
-	RoundResult   AnchorVerdictV1     `protobuf:"varint,1,opt,name=round_result,json=roundResult,proto3,enum=task.v1.AnchorVerdictV1" json:"round_result,omitempty"`
-	RoundClosed   bool                `protobuf:"varint,2,opt,name=round_closed,json=roundClosed,proto3" json:"round_closed,omitempty"`
-	Status        v1.MutationStatusV1 `protobuf:"varint,3,opt,name=status,proto3,enum=shared.v1.MutationStatusV1" json:"status,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *MsgSubmitAnchorPanelVoteResponse) Reset() {
-	*x = MsgSubmitAnchorPanelVoteResponse{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[7]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MsgSubmitAnchorPanelVoteResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MsgSubmitAnchorPanelVoteResponse) ProtoMessage() {}
-
-func (x *MsgSubmitAnchorPanelVoteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[7]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MsgSubmitAnchorPanelVoteResponse.ProtoReflect.Descriptor instead.
-func (*MsgSubmitAnchorPanelVoteResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{7}
-}
-
-func (x *MsgSubmitAnchorPanelVoteResponse) GetRoundResult() AnchorVerdictV1 {
-	if x != nil {
-		return x.RoundResult
-	}
-	return AnchorVerdictV1_ANCHOR_VERDICT_V1_UNSPECIFIED
-}
-
-func (x *MsgSubmitAnchorPanelVoteResponse) GetRoundClosed() bool {
-	if x != nil {
-		return x.RoundClosed
-	}
-	return false
-}
-
-func (x *MsgSubmitAnchorPanelVoteResponse) GetStatus() v1.MutationStatusV1 {
-	if x != nil {
-		return x.Status
-	}
-	return v1.MutationStatusV1(0)
-}
-
-// MsgRequestAnchorReaudit asks for one more panel round on a provisional
-// verdict, by three Verifiers that were on no earlier panel of the task. Any
-// account may send it, once per task, while the verdict is in its publication
-// period. The re-audit fee is escrowed from the opener and refunded only if
-// the re-audit overturns the provisional verdict.
-type MsgRequestAnchorReaudit struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TaskId        []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	OpenerAddress string                 `protobuf:"bytes,2,opt,name=opener_address,json=openerAddress,proto3" json:"opener_address,omitempty"`
-	// The opener refuses to pay more than this for the re-audit.
-	MaxFee        *v1.Amount `protobuf:"bytes,3,opt,name=max_fee,json=maxFee,proto3" json:"max_fee,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *MsgRequestAnchorReaudit) Reset() {
-	*x = MsgRequestAnchorReaudit{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[8]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MsgRequestAnchorReaudit) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MsgRequestAnchorReaudit) ProtoMessage() {}
-
-func (x *MsgRequestAnchorReaudit) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[8]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MsgRequestAnchorReaudit.ProtoReflect.Descriptor instead.
-func (*MsgRequestAnchorReaudit) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{8}
-}
-
-func (x *MsgRequestAnchorReaudit) GetTaskId() []byte {
-	if x != nil {
-		return x.TaskId
-	}
-	return nil
-}
-
-func (x *MsgRequestAnchorReaudit) GetOpenerAddress() string {
-	if x != nil {
-		return x.OpenerAddress
-	}
-	return ""
-}
-
-func (x *MsgRequestAnchorReaudit) GetMaxFee() *v1.Amount {
-	if x != nil {
-		return x.MaxFee
-	}
-	return nil
-}
-
-// MsgRequestAnchorReauditResponse reports the opened round and the escrowed fee.
-type MsgRequestAnchorReauditResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	PanelRound    uint32                 `protobuf:"varint,1,opt,name=panel_round,json=panelRound,proto3" json:"panel_round,omitempty"`
-	Fee           *v1.Amount             `protobuf:"bytes,2,opt,name=fee,proto3" json:"fee,omitempty"`
-	Status        v1.MutationStatusV1    `protobuf:"varint,3,opt,name=status,proto3,enum=shared.v1.MutationStatusV1" json:"status,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *MsgRequestAnchorReauditResponse) Reset() {
-	*x = MsgRequestAnchorReauditResponse{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[9]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *MsgRequestAnchorReauditResponse) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*MsgRequestAnchorReauditResponse) ProtoMessage() {}
-
-func (x *MsgRequestAnchorReauditResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[9]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use MsgRequestAnchorReauditResponse.ProtoReflect.Descriptor instead.
-func (*MsgRequestAnchorReauditResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{9}
-}
-
-func (x *MsgRequestAnchorReauditResponse) GetPanelRound() uint32 {
-	if x != nil {
-		return x.PanelRound
-	}
-	return 0
-}
-
-func (x *MsgRequestAnchorReauditResponse) GetFee() *v1.Amount {
-	if x != nil {
-		return x.Fee
-	}
-	return nil
-}
-
-func (x *MsgRequestAnchorReauditResponse) GetStatus() v1.MutationStatusV1 {
-	if x != nil {
-		return x.Status
-	}
-	return v1.MutationStatusV1(0)
-}
-
 // MsgReleaseAnchorBrake ends a tripped brake of one model and period: the
 // withheld slashes and forfeitures are applied or discarded. The signer is the
 // governance authority.
@@ -1065,7 +767,7 @@ type MsgReleaseAnchorBrake struct {
 
 func (x *MsgReleaseAnchorBrake) Reset() {
 	*x = MsgReleaseAnchorBrake{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[10]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1077,7 +779,7 @@ func (x *MsgReleaseAnchorBrake) String() string {
 func (*MsgReleaseAnchorBrake) ProtoMessage() {}
 
 func (x *MsgReleaseAnchorBrake) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[10]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1090,7 +792,7 @@ func (x *MsgReleaseAnchorBrake) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgReleaseAnchorBrake.ProtoReflect.Descriptor instead.
 func (*MsgReleaseAnchorBrake) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{10}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *MsgReleaseAnchorBrake) GetAuthority() string {
@@ -1132,7 +834,7 @@ type MsgReleaseAnchorBrakeResponse struct {
 
 func (x *MsgReleaseAnchorBrakeResponse) Reset() {
 	*x = MsgReleaseAnchorBrakeResponse{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[11]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1144,7 +846,7 @@ func (x *MsgReleaseAnchorBrakeResponse) String() string {
 func (*MsgReleaseAnchorBrakeResponse) ProtoMessage() {}
 
 func (x *MsgReleaseAnchorBrakeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[11]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1157,7 +859,7 @@ func (x *MsgReleaseAnchorBrakeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgReleaseAnchorBrakeResponse.ProtoReflect.Descriptor instead.
 func (*MsgReleaseAnchorBrakeResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{11}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *MsgReleaseAnchorBrakeResponse) GetResolvedEffects() uint32 {
@@ -1189,7 +891,7 @@ type QueryAnchorPanelAssignmentsRequest struct {
 
 func (x *QueryAnchorPanelAssignmentsRequest) Reset() {
 	*x = QueryAnchorPanelAssignmentsRequest{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[12]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1201,7 +903,7 @@ func (x *QueryAnchorPanelAssignmentsRequest) String() string {
 func (*QueryAnchorPanelAssignmentsRequest) ProtoMessage() {}
 
 func (x *QueryAnchorPanelAssignmentsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[12]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1214,7 +916,7 @@ func (x *QueryAnchorPanelAssignmentsRequest) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use QueryAnchorPanelAssignmentsRequest.ProtoReflect.Descriptor instead.
 func (*QueryAnchorPanelAssignmentsRequest) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{12}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *QueryAnchorPanelAssignmentsRequest) GetVerifierOperatorAddress() string {
@@ -1250,7 +952,7 @@ type QueryAnchorPanelAssignmentsResponse struct {
 
 func (x *QueryAnchorPanelAssignmentsResponse) Reset() {
 	*x = QueryAnchorPanelAssignmentsResponse{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[13]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1262,7 +964,7 @@ func (x *QueryAnchorPanelAssignmentsResponse) String() string {
 func (*QueryAnchorPanelAssignmentsResponse) ProtoMessage() {}
 
 func (x *QueryAnchorPanelAssignmentsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[13]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1275,7 +977,7 @@ func (x *QueryAnchorPanelAssignmentsResponse) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use QueryAnchorPanelAssignmentsResponse.ProtoReflect.Descriptor instead.
 func (*QueryAnchorPanelAssignmentsResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{13}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *QueryAnchorPanelAssignmentsResponse) GetAssignments() []*AnchorPanelAssignmentV1 {
@@ -1308,7 +1010,7 @@ type QueryAnchorAuditsUnderReviewRequest struct {
 
 func (x *QueryAnchorAuditsUnderReviewRequest) Reset() {
 	*x = QueryAnchorAuditsUnderReviewRequest{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[14]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1320,7 +1022,7 @@ func (x *QueryAnchorAuditsUnderReviewRequest) String() string {
 func (*QueryAnchorAuditsUnderReviewRequest) ProtoMessage() {}
 
 func (x *QueryAnchorAuditsUnderReviewRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[14]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1333,7 +1035,7 @@ func (x *QueryAnchorAuditsUnderReviewRequest) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use QueryAnchorAuditsUnderReviewRequest.ProtoReflect.Descriptor instead.
 func (*QueryAnchorAuditsUnderReviewRequest) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{14}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *QueryAnchorAuditsUnderReviewRequest) GetStartAfter() []byte {
@@ -1362,7 +1064,7 @@ type QueryAnchorAuditsUnderReviewResponse struct {
 
 func (x *QueryAnchorAuditsUnderReviewResponse) Reset() {
 	*x = QueryAnchorAuditsUnderReviewResponse{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[15]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1374,7 +1076,7 @@ func (x *QueryAnchorAuditsUnderReviewResponse) String() string {
 func (*QueryAnchorAuditsUnderReviewResponse) ProtoMessage() {}
 
 func (x *QueryAnchorAuditsUnderReviewResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[15]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1387,7 +1089,7 @@ func (x *QueryAnchorAuditsUnderReviewResponse) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use QueryAnchorAuditsUnderReviewResponse.ProtoReflect.Descriptor instead.
 func (*QueryAnchorAuditsUnderReviewResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{15}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *QueryAnchorAuditsUnderReviewResponse) GetAudits() []*AnchorAuditState {
@@ -1414,7 +1116,7 @@ type QueryWorkerLateSubmissionsRequest struct {
 
 func (x *QueryWorkerLateSubmissionsRequest) Reset() {
 	*x = QueryWorkerLateSubmissionsRequest{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[16]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1426,7 +1128,7 @@ func (x *QueryWorkerLateSubmissionsRequest) String() string {
 func (*QueryWorkerLateSubmissionsRequest) ProtoMessage() {}
 
 func (x *QueryWorkerLateSubmissionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[16]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1439,7 +1141,7 @@ func (x *QueryWorkerLateSubmissionsRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use QueryWorkerLateSubmissionsRequest.ProtoReflect.Descriptor instead.
 func (*QueryWorkerLateSubmissionsRequest) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{16}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *QueryWorkerLateSubmissionsRequest) GetWorkerOperatorAddress() string {
@@ -1463,7 +1165,7 @@ type WorkerLateSubmissionV1 struct {
 
 func (x *WorkerLateSubmissionV1) Reset() {
 	*x = WorkerLateSubmissionV1{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[17]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1475,7 +1177,7 @@ func (x *WorkerLateSubmissionV1) String() string {
 func (*WorkerLateSubmissionV1) ProtoMessage() {}
 
 func (x *WorkerLateSubmissionV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[17]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1488,7 +1190,7 @@ func (x *WorkerLateSubmissionV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WorkerLateSubmissionV1.ProtoReflect.Descriptor instead.
 func (*WorkerLateSubmissionV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{17}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *WorkerLateSubmissionV1) GetTaskId() []byte {
@@ -1537,7 +1239,7 @@ type QueryWorkerLateSubmissionsResponse struct {
 
 func (x *QueryWorkerLateSubmissionsResponse) Reset() {
 	*x = QueryWorkerLateSubmissionsResponse{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[18]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1549,7 +1251,7 @@ func (x *QueryWorkerLateSubmissionsResponse) String() string {
 func (*QueryWorkerLateSubmissionsResponse) ProtoMessage() {}
 
 func (x *QueryWorkerLateSubmissionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[18]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1562,7 +1264,7 @@ func (x *QueryWorkerLateSubmissionsResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use QueryWorkerLateSubmissionsResponse.ProtoReflect.Descriptor instead.
 func (*QueryWorkerLateSubmissionsResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{18}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *QueryWorkerLateSubmissionsResponse) GetSubmissions() []*WorkerLateSubmissionV1 {
@@ -1583,7 +1285,7 @@ type QueryWorkerBatchRequest struct {
 
 func (x *QueryWorkerBatchRequest) Reset() {
 	*x = QueryWorkerBatchRequest{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[19]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1595,7 +1297,7 @@ func (x *QueryWorkerBatchRequest) String() string {
 func (*QueryWorkerBatchRequest) ProtoMessage() {}
 
 func (x *QueryWorkerBatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[19]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1608,7 +1310,7 @@ func (x *QueryWorkerBatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryWorkerBatchRequest.ProtoReflect.Descriptor instead.
 func (*QueryWorkerBatchRequest) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{19}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *QueryWorkerBatchRequest) GetOperatorAddress() string {
@@ -1635,7 +1337,7 @@ type QueryWorkerBatchResponse struct {
 
 func (x *QueryWorkerBatchResponse) Reset() {
 	*x = QueryWorkerBatchResponse{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[20]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1647,7 +1349,7 @@ func (x *QueryWorkerBatchResponse) String() string {
 func (*QueryWorkerBatchResponse) ProtoMessage() {}
 
 func (x *QueryWorkerBatchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[20]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1660,7 +1362,7 @@ func (x *QueryWorkerBatchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryWorkerBatchResponse.ProtoReflect.Descriptor instead.
 func (*QueryWorkerBatchResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{20}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *QueryWorkerBatchResponse) GetBatch() *WorkerBatchState {
@@ -1684,7 +1386,7 @@ type QueryWorkerBatchesRequest struct {
 
 func (x *QueryWorkerBatchesRequest) Reset() {
 	*x = QueryWorkerBatchesRequest{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[21]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1696,7 +1398,7 @@ func (x *QueryWorkerBatchesRequest) String() string {
 func (*QueryWorkerBatchesRequest) ProtoMessage() {}
 
 func (x *QueryWorkerBatchesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[21]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1709,7 +1411,7 @@ func (x *QueryWorkerBatchesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryWorkerBatchesRequest.ProtoReflect.Descriptor instead.
 func (*QueryWorkerBatchesRequest) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{21}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *QueryWorkerBatchesRequest) GetOperatorAddress() string {
@@ -1745,7 +1447,7 @@ type QueryWorkerBatchesResponse struct {
 
 func (x *QueryWorkerBatchesResponse) Reset() {
 	*x = QueryWorkerBatchesResponse{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[22]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1757,7 +1459,7 @@ func (x *QueryWorkerBatchesResponse) String() string {
 func (*QueryWorkerBatchesResponse) ProtoMessage() {}
 
 func (x *QueryWorkerBatchesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[22]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1770,7 +1472,7 @@ func (x *QueryWorkerBatchesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryWorkerBatchesResponse.ProtoReflect.Descriptor instead.
 func (*QueryWorkerBatchesResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{22}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *QueryWorkerBatchesResponse) GetBatches() []*WorkerBatchState {
@@ -1802,7 +1504,7 @@ type QueryWorkerBatchTasksRequest struct {
 
 func (x *QueryWorkerBatchTasksRequest) Reset() {
 	*x = QueryWorkerBatchTasksRequest{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[23]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1814,7 +1516,7 @@ func (x *QueryWorkerBatchTasksRequest) String() string {
 func (*QueryWorkerBatchTasksRequest) ProtoMessage() {}
 
 func (x *QueryWorkerBatchTasksRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[23]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1827,7 +1529,7 @@ func (x *QueryWorkerBatchTasksRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryWorkerBatchTasksRequest.ProtoReflect.Descriptor instead.
 func (*QueryWorkerBatchTasksRequest) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{23}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *QueryWorkerBatchTasksRequest) GetOperatorAddress() string {
@@ -1870,7 +1572,7 @@ type QueryWorkerBatchTasksResponse struct {
 
 func (x *QueryWorkerBatchTasksResponse) Reset() {
 	*x = QueryWorkerBatchTasksResponse{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[24]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1882,7 +1584,7 @@ func (x *QueryWorkerBatchTasksResponse) String() string {
 func (*QueryWorkerBatchTasksResponse) ProtoMessage() {}
 
 func (x *QueryWorkerBatchTasksResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[24]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1895,7 +1597,7 @@ func (x *QueryWorkerBatchTasksResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryWorkerBatchTasksResponse.ProtoReflect.Descriptor instead.
 func (*QueryWorkerBatchTasksResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{24}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *QueryWorkerBatchTasksResponse) GetTasks() []*WorkerBatchTaskState {
@@ -1922,7 +1624,7 @@ type QueryVerifierAuditStandingRequest struct {
 
 func (x *QueryVerifierAuditStandingRequest) Reset() {
 	*x = QueryVerifierAuditStandingRequest{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[25]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1934,7 +1636,7 @@ func (x *QueryVerifierAuditStandingRequest) String() string {
 func (*QueryVerifierAuditStandingRequest) ProtoMessage() {}
 
 func (x *QueryVerifierAuditStandingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[25]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1947,7 +1649,7 @@ func (x *QueryVerifierAuditStandingRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use QueryVerifierAuditStandingRequest.ProtoReflect.Descriptor instead.
 func (*QueryVerifierAuditStandingRequest) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{25}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *QueryVerifierAuditStandingRequest) GetOperatorAddress() string {
@@ -1971,7 +1673,7 @@ type QueryVerifierAuditStandingResponse struct {
 
 func (x *QueryVerifierAuditStandingResponse) Reset() {
 	*x = QueryVerifierAuditStandingResponse{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[26]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1983,7 +1685,7 @@ func (x *QueryVerifierAuditStandingResponse) String() string {
 func (*QueryVerifierAuditStandingResponse) ProtoMessage() {}
 
 func (x *QueryVerifierAuditStandingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[26]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1996,7 +1698,7 @@ func (x *QueryVerifierAuditStandingResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use QueryVerifierAuditStandingResponse.ProtoReflect.Descriptor instead.
 func (*QueryVerifierAuditStandingResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{26}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *QueryVerifierAuditStandingResponse) GetStanding() *VerifierAuditStandingState {
@@ -2024,7 +1726,7 @@ type QueryAnchorBrakeRequest struct {
 
 func (x *QueryAnchorBrakeRequest) Reset() {
 	*x = QueryAnchorBrakeRequest{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[27]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2036,7 +1738,7 @@ func (x *QueryAnchorBrakeRequest) String() string {
 func (*QueryAnchorBrakeRequest) ProtoMessage() {}
 
 func (x *QueryAnchorBrakeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[27]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2049,7 +1751,7 @@ func (x *QueryAnchorBrakeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryAnchorBrakeRequest.ProtoReflect.Descriptor instead.
 func (*QueryAnchorBrakeRequest) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{27}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *QueryAnchorBrakeRequest) GetModelId() []byte {
@@ -2076,7 +1778,7 @@ type QueryAnchorBrakeResponse struct {
 
 func (x *QueryAnchorBrakeResponse) Reset() {
 	*x = QueryAnchorBrakeResponse{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[28]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2088,7 +1790,7 @@ func (x *QueryAnchorBrakeResponse) String() string {
 func (*QueryAnchorBrakeResponse) ProtoMessage() {}
 
 func (x *QueryAnchorBrakeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[28]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2101,7 +1803,7 @@ func (x *QueryAnchorBrakeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryAnchorBrakeResponse.ProtoReflect.Descriptor instead.
 func (*QueryAnchorBrakeResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{28}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *QueryAnchorBrakeResponse) GetBrake() *AnchorBrakeState {
@@ -2128,7 +1830,7 @@ type EventAnchorProofRecorded struct {
 
 func (x *EventAnchorProofRecorded) Reset() {
 	*x = EventAnchorProofRecorded{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[29]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2140,7 +1842,7 @@ func (x *EventAnchorProofRecorded) String() string {
 func (*EventAnchorProofRecorded) ProtoMessage() {}
 
 func (x *EventAnchorProofRecorded) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[29]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2153,7 +1855,7 @@ func (x *EventAnchorProofRecorded) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventAnchorProofRecorded.ProtoReflect.Descriptor instead.
 func (*EventAnchorProofRecorded) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{29}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *EventAnchorProofRecorded) GetTaskId() []byte {
@@ -2212,7 +1914,7 @@ type EventAnchorPanelRoundOpened struct {
 
 func (x *EventAnchorPanelRoundOpened) Reset() {
 	*x = EventAnchorPanelRoundOpened{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[30]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2224,7 +1926,7 @@ func (x *EventAnchorPanelRoundOpened) String() string {
 func (*EventAnchorPanelRoundOpened) ProtoMessage() {}
 
 func (x *EventAnchorPanelRoundOpened) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[30]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2237,7 +1939,7 @@ func (x *EventAnchorPanelRoundOpened) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventAnchorPanelRoundOpened.ProtoReflect.Descriptor instead.
 func (*EventAnchorPanelRoundOpened) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{30}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *EventAnchorPanelRoundOpened) GetTaskId() []byte {
@@ -2281,7 +1983,7 @@ type EventAnchorPanelAssigned struct {
 
 func (x *EventAnchorPanelAssigned) Reset() {
 	*x = EventAnchorPanelAssigned{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[31]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2293,7 +1995,7 @@ func (x *EventAnchorPanelAssigned) String() string {
 func (*EventAnchorPanelAssigned) ProtoMessage() {}
 
 func (x *EventAnchorPanelAssigned) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[31]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2306,7 +2008,7 @@ func (x *EventAnchorPanelAssigned) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventAnchorPanelAssigned.ProtoReflect.Descriptor instead.
 func (*EventAnchorPanelAssigned) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{31}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *EventAnchorPanelAssigned) GetTaskId() []byte {
@@ -2337,7 +2039,7 @@ func (x *EventAnchorPanelAssigned) GetVoteDeadlineHeight() uint64 {
 	return 0
 }
 
-// EventAnchorPanelVote is emitted for every accepted panel vote.
+// EventAnchorPanelVote is emitted for every accepted panel reveal.
 type EventAnchorPanelVote struct {
 	state                   protoimpl.MessageState `protogen:"open.v1"`
 	TaskId                  []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
@@ -2350,7 +2052,7 @@ type EventAnchorPanelVote struct {
 
 func (x *EventAnchorPanelVote) Reset() {
 	*x = EventAnchorPanelVote{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[32]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2362,7 +2064,7 @@ func (x *EventAnchorPanelVote) String() string {
 func (*EventAnchorPanelVote) ProtoMessage() {}
 
 func (x *EventAnchorPanelVote) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[32]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2375,7 +2077,7 @@ func (x *EventAnchorPanelVote) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventAnchorPanelVote.ProtoReflect.Descriptor instead.
 func (*EventAnchorPanelVote) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{32}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *EventAnchorPanelVote) GetTaskId() []byte {
@@ -2420,7 +2122,7 @@ type EventAnchorPanelRoundClosed struct {
 
 func (x *EventAnchorPanelRoundClosed) Reset() {
 	*x = EventAnchorPanelRoundClosed{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[33]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2432,7 +2134,7 @@ func (x *EventAnchorPanelRoundClosed) String() string {
 func (*EventAnchorPanelRoundClosed) ProtoMessage() {}
 
 func (x *EventAnchorPanelRoundClosed) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[33]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2445,7 +2147,7 @@ func (x *EventAnchorPanelRoundClosed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventAnchorPanelRoundClosed.ProtoReflect.Descriptor instead.
 func (*EventAnchorPanelRoundClosed) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{33}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *EventAnchorPanelRoundClosed) GetTaskId() []byte {
@@ -2478,7 +2180,7 @@ func (x *EventAnchorPanelRoundClosed) GetVoteCount() uint32 {
 
 // EventAnchorProvisionalVerdict is emitted when a round gives PASS or REJECT:
 // the verdict is published and becomes final at publication_end_height unless
-// a re-audit is requested.
+// a paid challenge opens.
 type EventAnchorProvisionalVerdict struct {
 	state                protoimpl.MessageState `protogen:"open.v1"`
 	TaskId               []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
@@ -2490,7 +2192,7 @@ type EventAnchorProvisionalVerdict struct {
 
 func (x *EventAnchorProvisionalVerdict) Reset() {
 	*x = EventAnchorProvisionalVerdict{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[34]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2502,7 +2204,7 @@ func (x *EventAnchorProvisionalVerdict) String() string {
 func (*EventAnchorProvisionalVerdict) ProtoMessage() {}
 
 func (x *EventAnchorProvisionalVerdict) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[34]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2515,7 +2217,7 @@ func (x *EventAnchorProvisionalVerdict) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventAnchorProvisionalVerdict.ProtoReflect.Descriptor instead.
 func (*EventAnchorProvisionalVerdict) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{34}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *EventAnchorProvisionalVerdict) GetTaskId() []byte {
@@ -2539,75 +2241,6 @@ func (x *EventAnchorProvisionalVerdict) GetPublicationEndHeight() uint64 {
 	return 0
 }
 
-// EventAnchorReauditRequested is emitted when a re-audit is paid for.
-type EventAnchorReauditRequested struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	TaskId        []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	OpenerAddress string                 `protobuf:"bytes,2,opt,name=opener_address,json=openerAddress,proto3" json:"opener_address,omitempty"`
-	PanelRound    uint32                 `protobuf:"varint,3,opt,name=panel_round,json=panelRound,proto3" json:"panel_round,omitempty"`
-	Fee           *v1.Amount             `protobuf:"bytes,4,opt,name=fee,proto3" json:"fee,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *EventAnchorReauditRequested) Reset() {
-	*x = EventAnchorReauditRequested{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[35]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *EventAnchorReauditRequested) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*EventAnchorReauditRequested) ProtoMessage() {}
-
-func (x *EventAnchorReauditRequested) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[35]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use EventAnchorReauditRequested.ProtoReflect.Descriptor instead.
-func (*EventAnchorReauditRequested) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{35}
-}
-
-func (x *EventAnchorReauditRequested) GetTaskId() []byte {
-	if x != nil {
-		return x.TaskId
-	}
-	return nil
-}
-
-func (x *EventAnchorReauditRequested) GetOpenerAddress() string {
-	if x != nil {
-		return x.OpenerAddress
-	}
-	return ""
-}
-
-func (x *EventAnchorReauditRequested) GetPanelRound() uint32 {
-	if x != nil {
-		return x.PanelRound
-	}
-	return 0
-}
-
-func (x *EventAnchorReauditRequested) GetFee() *v1.Amount {
-	if x != nil {
-		return x.Fee
-	}
-	return nil
-}
-
 // EventAnchorWorkerTimeout is emitted when a Worker timeout is recorded for a
 // selected audit in panel mode.
 type EventAnchorWorkerTimeout struct {
@@ -2627,7 +2260,7 @@ type EventAnchorWorkerTimeout struct {
 
 func (x *EventAnchorWorkerTimeout) Reset() {
 	*x = EventAnchorWorkerTimeout{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[36]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2639,7 +2272,7 @@ func (x *EventAnchorWorkerTimeout) String() string {
 func (*EventAnchorWorkerTimeout) ProtoMessage() {}
 
 func (x *EventAnchorWorkerTimeout) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[36]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2652,7 +2285,7 @@ func (x *EventAnchorWorkerTimeout) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventAnchorWorkerTimeout.ProtoReflect.Descriptor instead.
 func (*EventAnchorWorkerTimeout) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{36}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *EventAnchorWorkerTimeout) GetTaskId() []byte {
@@ -2709,7 +2342,7 @@ type EventAnchorLateSubmitted struct {
 
 func (x *EventAnchorLateSubmitted) Reset() {
 	*x = EventAnchorLateSubmitted{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[37]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2721,7 +2354,7 @@ func (x *EventAnchorLateSubmitted) String() string {
 func (*EventAnchorLateSubmitted) ProtoMessage() {}
 
 func (x *EventAnchorLateSubmitted) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[37]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2734,7 +2367,7 @@ func (x *EventAnchorLateSubmitted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventAnchorLateSubmitted.ProtoReflect.Descriptor instead.
 func (*EventAnchorLateSubmitted) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{37}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *EventAnchorLateSubmitted) GetTaskId() []byte {
@@ -2771,7 +2404,7 @@ type EventAnchorLateExpired struct {
 
 func (x *EventAnchorLateExpired) Reset() {
 	*x = EventAnchorLateExpired{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[38]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2783,7 +2416,7 @@ func (x *EventAnchorLateExpired) String() string {
 func (*EventAnchorLateExpired) ProtoMessage() {}
 
 func (x *EventAnchorLateExpired) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[38]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2796,7 +2429,7 @@ func (x *EventAnchorLateExpired) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventAnchorLateExpired.ProtoReflect.Descriptor instead.
 func (*EventAnchorLateExpired) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{38}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *EventAnchorLateExpired) GetTaskId() []byte {
@@ -2832,7 +2465,7 @@ type EventWorkerBatchQueued struct {
 
 func (x *EventWorkerBatchQueued) Reset() {
 	*x = EventWorkerBatchQueued{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[39]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2844,7 +2477,7 @@ func (x *EventWorkerBatchQueued) String() string {
 func (*EventWorkerBatchQueued) ProtoMessage() {}
 
 func (x *EventWorkerBatchQueued) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[39]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2857,7 +2490,7 @@ func (x *EventWorkerBatchQueued) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventWorkerBatchQueued.ProtoReflect.Descriptor instead.
 func (*EventWorkerBatchQueued) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{39}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *EventWorkerBatchQueued) GetOperatorAddress() string {
@@ -2894,7 +2527,7 @@ type EventWorkerBatchSettled struct {
 
 func (x *EventWorkerBatchSettled) Reset() {
 	*x = EventWorkerBatchSettled{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[40]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2906,7 +2539,7 @@ func (x *EventWorkerBatchSettled) String() string {
 func (*EventWorkerBatchSettled) ProtoMessage() {}
 
 func (x *EventWorkerBatchSettled) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[40]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2919,7 +2552,7 @@ func (x *EventWorkerBatchSettled) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventWorkerBatchSettled.ProtoReflect.Descriptor instead.
 func (*EventWorkerBatchSettled) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{40}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *EventWorkerBatchSettled) GetOperatorAddress() string {
@@ -2965,7 +2598,7 @@ type EventWorkerBatchForfeited struct {
 
 func (x *EventWorkerBatchForfeited) Reset() {
 	*x = EventWorkerBatchForfeited{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[41]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2977,7 +2610,7 @@ func (x *EventWorkerBatchForfeited) String() string {
 func (*EventWorkerBatchForfeited) ProtoMessage() {}
 
 func (x *EventWorkerBatchForfeited) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[41]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2990,7 +2623,7 @@ func (x *EventWorkerBatchForfeited) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventWorkerBatchForfeited.ProtoReflect.Descriptor instead.
 func (*EventWorkerBatchForfeited) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{41}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *EventWorkerBatchForfeited) GetOperatorAddress() string {
@@ -3042,7 +2675,7 @@ type EventAnchorBrakeTripped struct {
 
 func (x *EventAnchorBrakeTripped) Reset() {
 	*x = EventAnchorBrakeTripped{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[42]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3054,7 +2687,7 @@ func (x *EventAnchorBrakeTripped) String() string {
 func (*EventAnchorBrakeTripped) ProtoMessage() {}
 
 func (x *EventAnchorBrakeTripped) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[42]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3067,7 +2700,7 @@ func (x *EventAnchorBrakeTripped) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventAnchorBrakeTripped.ProtoReflect.Descriptor instead.
 func (*EventAnchorBrakeTripped) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{42}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *EventAnchorBrakeTripped) GetModelId() []byte {
@@ -3118,7 +2751,7 @@ type EventAnchorBrakeReleased struct {
 
 func (x *EventAnchorBrakeReleased) Reset() {
 	*x = EventAnchorBrakeReleased{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[43]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3130,7 +2763,7 @@ func (x *EventAnchorBrakeReleased) String() string {
 func (*EventAnchorBrakeReleased) ProtoMessage() {}
 
 func (x *EventAnchorBrakeReleased) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[43]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3143,7 +2776,7 @@ func (x *EventAnchorBrakeReleased) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventAnchorBrakeReleased.ProtoReflect.Descriptor instead.
 func (*EventAnchorBrakeReleased) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{43}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *EventAnchorBrakeReleased) GetModelId() []byte {
@@ -3188,7 +2821,7 @@ type EventWorkerDispatchPaused struct {
 
 func (x *EventWorkerDispatchPaused) Reset() {
 	*x = EventWorkerDispatchPaused{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[44]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3200,7 +2833,7 @@ func (x *EventWorkerDispatchPaused) String() string {
 func (*EventWorkerDispatchPaused) ProtoMessage() {}
 
 func (x *EventWorkerDispatchPaused) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[44]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3213,7 +2846,7 @@ func (x *EventWorkerDispatchPaused) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventWorkerDispatchPaused.ProtoReflect.Descriptor instead.
 func (*EventWorkerDispatchPaused) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{44}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *EventWorkerDispatchPaused) GetOperatorAddress() string {
@@ -3250,7 +2883,7 @@ type EventWorkerDispatchResumed struct {
 
 func (x *EventWorkerDispatchResumed) Reset() {
 	*x = EventWorkerDispatchResumed{}
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[45]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3262,7 +2895,7 @@ func (x *EventWorkerDispatchResumed) String() string {
 func (*EventWorkerDispatchResumed) ProtoMessage() {}
 
 func (x *EventWorkerDispatchResumed) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_anchor_panel_proto_msgTypes[45]
+	mi := &file_task_v1_anchor_panel_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3275,7 +2908,7 @@ func (x *EventWorkerDispatchResumed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventWorkerDispatchResumed.ProtoReflect.Descriptor instead.
 func (*EventWorkerDispatchResumed) Descriptor() ([]byte, []int) {
-	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{45}
+	return file_task_v1_anchor_panel_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *EventWorkerDispatchResumed) GetOperatorAddress() string {
@@ -3357,31 +2990,7 @@ const file_task_v1_anchor_panel_proto_rawDesc = "" +
 	"\breleased\x18\n" +
 	" \x01(\bR\breleased\x12\x18\n" +
 	"\aapplied\x18\v \x01(\bR\aapplied\x12'\n" +
-	"\x0freleased_height\x18\f \x01(\x04R\x0ereleasedHeight\"\xf1\x02\n" +
-	"\x18MsgSubmitAnchorPanelVote\x12\x17\n" +
-	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x1f\n" +
-	"\vpanel_round\x18\x02 \x01(\rR\n" +
-	"panelRound\x12!\n" +
-	"\fopening_hash\x18\x03 \x01(\fR\vopeningHash\x12\x1d\n" +
-	"\n" +
-	"proof_hash\x18\x04 \x01(\fR\tproofHash\x122\n" +
-	"\averdict\x18\x05 \x01(\x0e2\x18.task.v1.AnchorVerdictV1R\averdict\x12<\n" +
-	"\bverdicts\x18\x06 \x03(\v2 .task.v1.AnchorPositionVerdictV1R\bverdicts\x12:\n" +
-	"\x19verifier_operator_address\x18\a \x01(\tR\x17verifierOperatorAddress\x12+\n" +
-	"\x11submitter_address\x18\b \x01(\tR\x10submitterAddress\"\xb7\x01\n" +
-	" MsgSubmitAnchorPanelVoteResponse\x12;\n" +
-	"\fround_result\x18\x01 \x01(\x0e2\x18.task.v1.AnchorVerdictV1R\vroundResult\x12!\n" +
-	"\fround_closed\x18\x02 \x01(\bR\vroundClosed\x123\n" +
-	"\x06status\x18\x03 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06status\"\x85\x01\n" +
-	"\x17MsgRequestAnchorReaudit\x12\x17\n" +
-	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12%\n" +
-	"\x0eopener_address\x18\x02 \x01(\tR\ropenerAddress\x12*\n" +
-	"\amax_fee\x18\x03 \x01(\v2\x11.shared.v1.AmountR\x06maxFee\"\x9c\x01\n" +
-	"\x1fMsgRequestAnchorReauditResponse\x12\x1f\n" +
-	"\vpanel_round\x18\x01 \x01(\rR\n" +
-	"panelRound\x12#\n" +
-	"\x03fee\x18\x02 \x01(\v2\x11.shared.v1.AmountR\x03fee\x123\n" +
-	"\x06status\x18\x03 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06status\"~\n" +
+	"\x0freleased_height\x18\f \x01(\x04R\x0ereleasedHeight\"~\n" +
 	"\x15MsgReleaseAnchorBrake\x12\x1c\n" +
 	"\tauthority\x18\x01 \x01(\tR\tauthority\x12\x19\n" +
 	"\bmodel_id\x18\x02 \x01(\fR\amodelId\x12\x16\n" +
@@ -3485,13 +3094,7 @@ const file_task_v1_anchor_panel_proto_rawDesc = "" +
 	"\x1dEventAnchorProvisionalVerdict\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x122\n" +
 	"\averdict\x18\x02 \x01(\x0e2\x18.task.v1.AnchorVerdictV1R\averdict\x124\n" +
-	"\x16publication_end_height\x18\x03 \x01(\x04R\x14publicationEndHeight\"\xa3\x01\n" +
-	"\x1bEventAnchorReauditRequested\x12\x17\n" +
-	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12%\n" +
-	"\x0eopener_address\x18\x02 \x01(\tR\ropenerAddress\x12\x1f\n" +
-	"\vpanel_round\x18\x03 \x01(\rR\n" +
-	"panelRound\x12#\n" +
-	"\x03fee\x18\x04 \x01(\v2\x11.shared.v1.AmountR\x03fee\"\x9b\x02\n" +
+	"\x16publication_end_height\x18\x03 \x01(\x04R\x14publicationEndHeight\"\x9b\x02\n" +
 	"\x18EventAnchorWorkerTimeout\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x126\n" +
 	"\x17worker_operator_address\x18\x02 \x01(\tR\x15workerOperatorAddress\x126\n" +
@@ -3565,7 +3168,7 @@ func file_task_v1_anchor_panel_proto_rawDescGZIP() []byte {
 }
 
 var file_task_v1_anchor_panel_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_task_v1_anchor_panel_proto_msgTypes = make([]protoimpl.MessageInfo, 46)
+var file_task_v1_anchor_panel_proto_msgTypes = make([]protoimpl.MessageInfo, 41)
 var file_task_v1_anchor_panel_proto_goTypes = []any{
 	(WorkerBatchStatusV1)(0),                     // 0: task.v1.WorkerBatchStatusV1
 	(*AnchorPanelAssignmentV1)(nil),              // 1: task.v1.AnchorPanelAssignmentV1
@@ -3574,96 +3177,82 @@ var file_task_v1_anchor_panel_proto_goTypes = []any{
 	(*WorkerTimeoutLedgerState)(nil),             // 4: task.v1.WorkerTimeoutLedgerState
 	(*VerifierAuditStandingState)(nil),           // 5: task.v1.VerifierAuditStandingState
 	(*AnchorBrakeState)(nil),                     // 6: task.v1.AnchorBrakeState
-	(*MsgSubmitAnchorPanelVote)(nil),             // 7: task.v1.MsgSubmitAnchorPanelVote
-	(*MsgSubmitAnchorPanelVoteResponse)(nil),     // 8: task.v1.MsgSubmitAnchorPanelVoteResponse
-	(*MsgRequestAnchorReaudit)(nil),              // 9: task.v1.MsgRequestAnchorReaudit
-	(*MsgRequestAnchorReauditResponse)(nil),      // 10: task.v1.MsgRequestAnchorReauditResponse
-	(*MsgReleaseAnchorBrake)(nil),                // 11: task.v1.MsgReleaseAnchorBrake
-	(*MsgReleaseAnchorBrakeResponse)(nil),        // 12: task.v1.MsgReleaseAnchorBrakeResponse
-	(*QueryAnchorPanelAssignmentsRequest)(nil),   // 13: task.v1.QueryAnchorPanelAssignmentsRequest
-	(*QueryAnchorPanelAssignmentsResponse)(nil),  // 14: task.v1.QueryAnchorPanelAssignmentsResponse
-	(*QueryAnchorAuditsUnderReviewRequest)(nil),  // 15: task.v1.QueryAnchorAuditsUnderReviewRequest
-	(*QueryAnchorAuditsUnderReviewResponse)(nil), // 16: task.v1.QueryAnchorAuditsUnderReviewResponse
-	(*QueryWorkerLateSubmissionsRequest)(nil),    // 17: task.v1.QueryWorkerLateSubmissionsRequest
-	(*WorkerLateSubmissionV1)(nil),               // 18: task.v1.WorkerLateSubmissionV1
-	(*QueryWorkerLateSubmissionsResponse)(nil),   // 19: task.v1.QueryWorkerLateSubmissionsResponse
-	(*QueryWorkerBatchRequest)(nil),              // 20: task.v1.QueryWorkerBatchRequest
-	(*QueryWorkerBatchResponse)(nil),             // 21: task.v1.QueryWorkerBatchResponse
-	(*QueryWorkerBatchesRequest)(nil),            // 22: task.v1.QueryWorkerBatchesRequest
-	(*QueryWorkerBatchesResponse)(nil),           // 23: task.v1.QueryWorkerBatchesResponse
-	(*QueryWorkerBatchTasksRequest)(nil),         // 24: task.v1.QueryWorkerBatchTasksRequest
-	(*QueryWorkerBatchTasksResponse)(nil),        // 25: task.v1.QueryWorkerBatchTasksResponse
-	(*QueryVerifierAuditStandingRequest)(nil),    // 26: task.v1.QueryVerifierAuditStandingRequest
-	(*QueryVerifierAuditStandingResponse)(nil),   // 27: task.v1.QueryVerifierAuditStandingResponse
-	(*QueryAnchorBrakeRequest)(nil),              // 28: task.v1.QueryAnchorBrakeRequest
-	(*QueryAnchorBrakeResponse)(nil),             // 29: task.v1.QueryAnchorBrakeResponse
-	(*EventAnchorProofRecorded)(nil),             // 30: task.v1.EventAnchorProofRecorded
-	(*EventAnchorPanelRoundOpened)(nil),          // 31: task.v1.EventAnchorPanelRoundOpened
-	(*EventAnchorPanelAssigned)(nil),             // 32: task.v1.EventAnchorPanelAssigned
-	(*EventAnchorPanelVote)(nil),                 // 33: task.v1.EventAnchorPanelVote
-	(*EventAnchorPanelRoundClosed)(nil),          // 34: task.v1.EventAnchorPanelRoundClosed
-	(*EventAnchorProvisionalVerdict)(nil),        // 35: task.v1.EventAnchorProvisionalVerdict
-	(*EventAnchorReauditRequested)(nil),          // 36: task.v1.EventAnchorReauditRequested
-	(*EventAnchorWorkerTimeout)(nil),             // 37: task.v1.EventAnchorWorkerTimeout
-	(*EventAnchorLateSubmitted)(nil),             // 38: task.v1.EventAnchorLateSubmitted
-	(*EventAnchorLateExpired)(nil),               // 39: task.v1.EventAnchorLateExpired
-	(*EventWorkerBatchQueued)(nil),               // 40: task.v1.EventWorkerBatchQueued
-	(*EventWorkerBatchSettled)(nil),              // 41: task.v1.EventWorkerBatchSettled
-	(*EventWorkerBatchForfeited)(nil),            // 42: task.v1.EventWorkerBatchForfeited
-	(*EventAnchorBrakeTripped)(nil),              // 43: task.v1.EventAnchorBrakeTripped
-	(*EventAnchorBrakeReleased)(nil),             // 44: task.v1.EventAnchorBrakeReleased
-	(*EventWorkerDispatchPaused)(nil),            // 45: task.v1.EventWorkerDispatchPaused
-	(*EventWorkerDispatchResumed)(nil),           // 46: task.v1.EventWorkerDispatchResumed
-	(AnchorPanelRoundKindV1)(0),                  // 47: task.v1.AnchorPanelRoundKindV1
-	(*AnchorAuditState)(nil),                     // 48: task.v1.AnchorAuditState
-	(*v1.Amount)(nil),                            // 49: shared.v1.Amount
-	(AnchorVerdictV1)(0),                         // 50: task.v1.AnchorVerdictV1
-	(*AnchorPositionVerdictV1)(nil),              // 51: task.v1.AnchorPositionVerdictV1
-	(v1.MutationStatusV1)(0),                     // 52: shared.v1.MutationStatusV1
-	(AnchorTimeoutReasonV1)(0),                   // 53: task.v1.AnchorTimeoutReasonV1
-	(AnchorLateStateV1)(0),                       // 54: task.v1.AnchorLateStateV1
+	(*MsgReleaseAnchorBrake)(nil),                // 7: task.v1.MsgReleaseAnchorBrake
+	(*MsgReleaseAnchorBrakeResponse)(nil),        // 8: task.v1.MsgReleaseAnchorBrakeResponse
+	(*QueryAnchorPanelAssignmentsRequest)(nil),   // 9: task.v1.QueryAnchorPanelAssignmentsRequest
+	(*QueryAnchorPanelAssignmentsResponse)(nil),  // 10: task.v1.QueryAnchorPanelAssignmentsResponse
+	(*QueryAnchorAuditsUnderReviewRequest)(nil),  // 11: task.v1.QueryAnchorAuditsUnderReviewRequest
+	(*QueryAnchorAuditsUnderReviewResponse)(nil), // 12: task.v1.QueryAnchorAuditsUnderReviewResponse
+	(*QueryWorkerLateSubmissionsRequest)(nil),    // 13: task.v1.QueryWorkerLateSubmissionsRequest
+	(*WorkerLateSubmissionV1)(nil),               // 14: task.v1.WorkerLateSubmissionV1
+	(*QueryWorkerLateSubmissionsResponse)(nil),   // 15: task.v1.QueryWorkerLateSubmissionsResponse
+	(*QueryWorkerBatchRequest)(nil),              // 16: task.v1.QueryWorkerBatchRequest
+	(*QueryWorkerBatchResponse)(nil),             // 17: task.v1.QueryWorkerBatchResponse
+	(*QueryWorkerBatchesRequest)(nil),            // 18: task.v1.QueryWorkerBatchesRequest
+	(*QueryWorkerBatchesResponse)(nil),           // 19: task.v1.QueryWorkerBatchesResponse
+	(*QueryWorkerBatchTasksRequest)(nil),         // 20: task.v1.QueryWorkerBatchTasksRequest
+	(*QueryWorkerBatchTasksResponse)(nil),        // 21: task.v1.QueryWorkerBatchTasksResponse
+	(*QueryVerifierAuditStandingRequest)(nil),    // 22: task.v1.QueryVerifierAuditStandingRequest
+	(*QueryVerifierAuditStandingResponse)(nil),   // 23: task.v1.QueryVerifierAuditStandingResponse
+	(*QueryAnchorBrakeRequest)(nil),              // 24: task.v1.QueryAnchorBrakeRequest
+	(*QueryAnchorBrakeResponse)(nil),             // 25: task.v1.QueryAnchorBrakeResponse
+	(*EventAnchorProofRecorded)(nil),             // 26: task.v1.EventAnchorProofRecorded
+	(*EventAnchorPanelRoundOpened)(nil),          // 27: task.v1.EventAnchorPanelRoundOpened
+	(*EventAnchorPanelAssigned)(nil),             // 28: task.v1.EventAnchorPanelAssigned
+	(*EventAnchorPanelVote)(nil),                 // 29: task.v1.EventAnchorPanelVote
+	(*EventAnchorPanelRoundClosed)(nil),          // 30: task.v1.EventAnchorPanelRoundClosed
+	(*EventAnchorProvisionalVerdict)(nil),        // 31: task.v1.EventAnchorProvisionalVerdict
+	(*EventAnchorWorkerTimeout)(nil),             // 32: task.v1.EventAnchorWorkerTimeout
+	(*EventAnchorLateSubmitted)(nil),             // 33: task.v1.EventAnchorLateSubmitted
+	(*EventAnchorLateExpired)(nil),               // 34: task.v1.EventAnchorLateExpired
+	(*EventWorkerBatchQueued)(nil),               // 35: task.v1.EventWorkerBatchQueued
+	(*EventWorkerBatchSettled)(nil),              // 36: task.v1.EventWorkerBatchSettled
+	(*EventWorkerBatchForfeited)(nil),            // 37: task.v1.EventWorkerBatchForfeited
+	(*EventAnchorBrakeTripped)(nil),              // 38: task.v1.EventAnchorBrakeTripped
+	(*EventAnchorBrakeReleased)(nil),             // 39: task.v1.EventAnchorBrakeReleased
+	(*EventWorkerDispatchPaused)(nil),            // 40: task.v1.EventWorkerDispatchPaused
+	(*EventWorkerDispatchResumed)(nil),           // 41: task.v1.EventWorkerDispatchResumed
+	(AnchorPanelRoundKindV1)(0),                  // 42: task.v1.AnchorPanelRoundKindV1
+	(*AnchorAuditState)(nil),                     // 43: task.v1.AnchorAuditState
+	(*v1.Amount)(nil),                            // 44: shared.v1.Amount
+	(v1.MutationStatusV1)(0),                     // 45: shared.v1.MutationStatusV1
+	(AnchorTimeoutReasonV1)(0),                   // 46: task.v1.AnchorTimeoutReasonV1
+	(AnchorLateStateV1)(0),                       // 47: task.v1.AnchorLateStateV1
+	(AnchorVerdictV1)(0),                         // 48: task.v1.AnchorVerdictV1
 }
 var file_task_v1_anchor_panel_proto_depIdxs = []int32{
-	47, // 0: task.v1.AnchorPanelAssignmentV1.kind:type_name -> task.v1.AnchorPanelRoundKindV1
-	48, // 1: task.v1.AnchorPanelAssignmentV1.audit:type_name -> task.v1.AnchorAuditState
+	42, // 0: task.v1.AnchorPanelAssignmentV1.kind:type_name -> task.v1.AnchorPanelRoundKindV1
+	43, // 1: task.v1.AnchorPanelAssignmentV1.audit:type_name -> task.v1.AnchorAuditState
 	0,  // 2: task.v1.WorkerBatchState.status:type_name -> task.v1.WorkerBatchStatusV1
-	49, // 3: task.v1.WorkerBatchState.worker_due:type_name -> shared.v1.Amount
-	49, // 4: task.v1.WorkerBatchState.forfeited_amount:type_name -> shared.v1.Amount
-	49, // 5: task.v1.WorkerBatchTaskState.worker_net:type_name -> shared.v1.Amount
-	49, // 6: task.v1.VerifierAuditStandingState.audited_value:type_name -> shared.v1.Amount
-	50, // 7: task.v1.MsgSubmitAnchorPanelVote.verdict:type_name -> task.v1.AnchorVerdictV1
-	51, // 8: task.v1.MsgSubmitAnchorPanelVote.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
-	50, // 9: task.v1.MsgSubmitAnchorPanelVoteResponse.round_result:type_name -> task.v1.AnchorVerdictV1
-	52, // 10: task.v1.MsgSubmitAnchorPanelVoteResponse.status:type_name -> shared.v1.MutationStatusV1
-	49, // 11: task.v1.MsgRequestAnchorReaudit.max_fee:type_name -> shared.v1.Amount
-	49, // 12: task.v1.MsgRequestAnchorReauditResponse.fee:type_name -> shared.v1.Amount
-	52, // 13: task.v1.MsgRequestAnchorReauditResponse.status:type_name -> shared.v1.MutationStatusV1
-	52, // 14: task.v1.MsgReleaseAnchorBrakeResponse.status:type_name -> shared.v1.MutationStatusV1
-	1,  // 15: task.v1.QueryAnchorPanelAssignmentsResponse.assignments:type_name -> task.v1.AnchorPanelAssignmentV1
-	48, // 16: task.v1.QueryAnchorAuditsUnderReviewResponse.audits:type_name -> task.v1.AnchorAuditState
-	53, // 17: task.v1.WorkerLateSubmissionV1.timeout_reason:type_name -> task.v1.AnchorTimeoutReasonV1
-	54, // 18: task.v1.WorkerLateSubmissionV1.late_state:type_name -> task.v1.AnchorLateStateV1
-	18, // 19: task.v1.QueryWorkerLateSubmissionsResponse.submissions:type_name -> task.v1.WorkerLateSubmissionV1
-	2,  // 20: task.v1.QueryWorkerBatchResponse.batch:type_name -> task.v1.WorkerBatchState
-	2,  // 21: task.v1.QueryWorkerBatchesResponse.batches:type_name -> task.v1.WorkerBatchState
-	3,  // 22: task.v1.QueryWorkerBatchTasksResponse.tasks:type_name -> task.v1.WorkerBatchTaskState
-	5,  // 23: task.v1.QueryVerifierAuditStandingResponse.standing:type_name -> task.v1.VerifierAuditStandingState
-	49, // 24: task.v1.QueryVerifierAuditStandingResponse.allowance_limit:type_name -> shared.v1.Amount
-	6,  // 25: task.v1.QueryAnchorBrakeResponse.brake:type_name -> task.v1.AnchorBrakeState
-	47, // 26: task.v1.EventAnchorPanelRoundOpened.kind:type_name -> task.v1.AnchorPanelRoundKindV1
-	50, // 27: task.v1.EventAnchorPanelVote.verdict:type_name -> task.v1.AnchorVerdictV1
-	50, // 28: task.v1.EventAnchorPanelRoundClosed.result:type_name -> task.v1.AnchorVerdictV1
-	50, // 29: task.v1.EventAnchorProvisionalVerdict.verdict:type_name -> task.v1.AnchorVerdictV1
-	49, // 30: task.v1.EventAnchorReauditRequested.fee:type_name -> shared.v1.Amount
-	53, // 31: task.v1.EventAnchorWorkerTimeout.reason:type_name -> task.v1.AnchorTimeoutReasonV1
-	49, // 32: task.v1.EventWorkerBatchQueued.worker_due:type_name -> shared.v1.Amount
-	49, // 33: task.v1.EventWorkerBatchSettled.paid:type_name -> shared.v1.Amount
-	0,  // 34: task.v1.EventWorkerBatchForfeited.status:type_name -> task.v1.WorkerBatchStatusV1
-	35, // [35:35] is the sub-list for method output_type
-	35, // [35:35] is the sub-list for method input_type
-	35, // [35:35] is the sub-list for extension type_name
-	35, // [35:35] is the sub-list for extension extendee
-	0,  // [0:35] is the sub-list for field type_name
+	44, // 3: task.v1.WorkerBatchState.worker_due:type_name -> shared.v1.Amount
+	44, // 4: task.v1.WorkerBatchState.forfeited_amount:type_name -> shared.v1.Amount
+	44, // 5: task.v1.WorkerBatchTaskState.worker_net:type_name -> shared.v1.Amount
+	44, // 6: task.v1.VerifierAuditStandingState.audited_value:type_name -> shared.v1.Amount
+	45, // 7: task.v1.MsgReleaseAnchorBrakeResponse.status:type_name -> shared.v1.MutationStatusV1
+	1,  // 8: task.v1.QueryAnchorPanelAssignmentsResponse.assignments:type_name -> task.v1.AnchorPanelAssignmentV1
+	43, // 9: task.v1.QueryAnchorAuditsUnderReviewResponse.audits:type_name -> task.v1.AnchorAuditState
+	46, // 10: task.v1.WorkerLateSubmissionV1.timeout_reason:type_name -> task.v1.AnchorTimeoutReasonV1
+	47, // 11: task.v1.WorkerLateSubmissionV1.late_state:type_name -> task.v1.AnchorLateStateV1
+	14, // 12: task.v1.QueryWorkerLateSubmissionsResponse.submissions:type_name -> task.v1.WorkerLateSubmissionV1
+	2,  // 13: task.v1.QueryWorkerBatchResponse.batch:type_name -> task.v1.WorkerBatchState
+	2,  // 14: task.v1.QueryWorkerBatchesResponse.batches:type_name -> task.v1.WorkerBatchState
+	3,  // 15: task.v1.QueryWorkerBatchTasksResponse.tasks:type_name -> task.v1.WorkerBatchTaskState
+	5,  // 16: task.v1.QueryVerifierAuditStandingResponse.standing:type_name -> task.v1.VerifierAuditStandingState
+	44, // 17: task.v1.QueryVerifierAuditStandingResponse.allowance_limit:type_name -> shared.v1.Amount
+	6,  // 18: task.v1.QueryAnchorBrakeResponse.brake:type_name -> task.v1.AnchorBrakeState
+	42, // 19: task.v1.EventAnchorPanelRoundOpened.kind:type_name -> task.v1.AnchorPanelRoundKindV1
+	48, // 20: task.v1.EventAnchorPanelVote.verdict:type_name -> task.v1.AnchorVerdictV1
+	48, // 21: task.v1.EventAnchorPanelRoundClosed.result:type_name -> task.v1.AnchorVerdictV1
+	48, // 22: task.v1.EventAnchorProvisionalVerdict.verdict:type_name -> task.v1.AnchorVerdictV1
+	46, // 23: task.v1.EventAnchorWorkerTimeout.reason:type_name -> task.v1.AnchorTimeoutReasonV1
+	44, // 24: task.v1.EventWorkerBatchQueued.worker_due:type_name -> shared.v1.Amount
+	44, // 25: task.v1.EventWorkerBatchSettled.paid:type_name -> shared.v1.Amount
+	0,  // 26: task.v1.EventWorkerBatchForfeited.status:type_name -> task.v1.WorkerBatchStatusV1
+	27, // [27:27] is the sub-list for method output_type
+	27, // [27:27] is the sub-list for method input_type
+	27, // [27:27] is the sub-list for extension type_name
+	27, // [27:27] is the sub-list for extension extendee
+	0,  // [0:27] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_anchor_panel_proto_init() }
@@ -3678,7 +3267,7 @@ func file_task_v1_anchor_panel_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_anchor_panel_proto_rawDesc), len(file_task_v1_anchor_panel_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   46,
+			NumMessages:   41,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
