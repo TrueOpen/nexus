@@ -354,3 +354,29 @@ func TestKeepaliveTickEndsAStreamWhoseBindingKeyIsGone(t *testing.T) {
 		})
 	}
 }
+
+// ConnectedSince is the bind time of the operator's current stream: a replacing stream restarts
+// it, and a Cortex without a stream has none.
+func TestConnectedSinceIsTheCurrentStreamsBindTime(t *testing.T) {
+	h := newHarness(t)
+	if _, ok := h.hub.ConnectedSince(cortexA); ok {
+		t.Fatal("ConnectedSince before any stream")
+	}
+	first := h.clock.Now()
+	old := h.connect(cortexA, "1")
+	if since, ok := h.hub.ConnectedSince(cortexA); !ok || !since.Equal(first) {
+		t.Fatalf("ConnectedSince = %v, %v; want %v", since, ok, first)
+	}
+	h.clock.advance(time.Minute)
+	current := h.connect(cortexA, "2")
+	old.wait(t)
+	if since, ok := h.hub.ConnectedSince(cortexA); !ok || !since.Equal(first.Add(time.Minute)) {
+		t.Fatalf("ConnectedSince after replacement = %v, %v", since, ok)
+	}
+	current.stream.close()
+	current.wait(t)
+	h.waitConn(cortexA, false)
+	if _, ok := h.hub.ConnectedSince(cortexA); ok {
+		t.Fatal("ConnectedSince after the stream ended")
+	}
+}
