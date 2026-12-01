@@ -239,8 +239,8 @@ func TestPanelRoundDropsWorkerPriorMembersAndOtherRounds(t *testing.T) {
 }
 
 // AnchorPanelRoundKindV1 as the chain produces it: the panel round and the round after a late
-// submission are INITIAL (they differ by attempt), the challenge round is REAUDIT. RETRY is on the
-// wire and never produced: a panel round without a decision ends the audit.
+// submission are INITIAL (they differ by attempt), the challenge round is REAUDIT. Value 2 is
+// reserved: a panel round without a decision ends the audit.
 const (
 	panelKindInitial   = 1
 	panelKindChallenge = 3
