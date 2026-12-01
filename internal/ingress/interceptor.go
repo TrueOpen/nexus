@@ -62,11 +62,12 @@ func (l rpcLogger) emit(procedure, peer string, start time.Time, err error) {
 	l.log.Info("rpc", attrs...)
 }
 
-// apiKeyInterceptor validates the api-key header. Empty keys = disabled.
+// apiKeyInterceptor validates the api-key header. Empty keys = disabled. Public procedures
+// (isPublicProcedure) need no key.
 func apiKeyInterceptor(keys map[string]struct{}) connect.UnaryInterceptorFunc {
 	return func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			if len(keys) == 0 {
+			if len(keys) == 0 || isPublicProcedure(req.Spec().Procedure) {
 				return next(ctx, req)
 			}
 			if !middleware.ValidKey(keys, req.Header().Get(middleware.HeaderAPIKey)) {
@@ -77,11 +78,12 @@ func apiKeyInterceptor(keys map[string]struct{}) connect.UnaryInterceptorFunc {
 	}
 }
 
-// ipWhitelistInterceptor only admits RPCs whose peer IP matches the allowlist. Empty allowed = disabled.
+// ipWhitelistInterceptor only admits RPCs whose peer IP matches the allowlist. Empty allowed =
+// disabled. Public procedures (isPublicProcedure) are admitted from anywhere.
 func ipWhitelistInterceptor(allowed []*net.IPNet) connect.UnaryInterceptorFunc {
 	return func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			if len(allowed) == 0 {
+			if len(allowed) == 0 || isPublicProcedure(req.Spec().Procedure) {
 				return next(ctx, req)
 			}
 			host, _, err := net.SplitHostPort(req.Peer().Addr)
