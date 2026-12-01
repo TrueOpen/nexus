@@ -25,6 +25,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/ingresstls"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
+	"github.com/TrueOpen/nexus/internal/nodeinventory"
 	"github.com/TrueOpen/nexus/internal/ops"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
 	"github.com/TrueOpen/nexus/internal/outputdelivery"
@@ -698,6 +699,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		return nil, fmt.Errorf("node inventory: %w", err)
 	}
 	if inventory != nil {
+		keyEvents.inventory.Store(inventory)
 		ingressOpts = append(ingressOpts, ingress.WithNodeInventory(inventory, nodeInventoryLimits(cfg.NodeInventory)))
 		log.Info("node inventory reports enabled", "max_validity_blocks", cfg.NodeInventory.MaxValidityBlocks,
 			"min_report_interval", cfg.NodeInventory.MinReportInterval, "stored", inventory.Stored())
@@ -794,6 +796,7 @@ type serviceKeyEvents struct {
 	ring      atomic.Pointer[servicekey.Ring]
 	streams   atomic.Pointer[dispatchstream.Hub]
 	takeovers atomic.Pointer[takeover.Manager]
+	inventory atomic.Pointer[nodeinventory.Service]
 }
 
 // revoked runs when this Builder's ring finds its current key revoked.
@@ -815,6 +818,10 @@ func (k *serviceKeyEvents) observe(ev chaincli.ChainEvent) {
 	}
 	if t := k.takeovers.Load(); t != nil {
 		t.ObserveKeyEvent(ev)
+	}
+	// After the cache above: the node inventory's own caches read through it.
+	if inv := k.inventory.Load(); inv != nil {
+		inv.ObserveEvent(ev)
 	}
 }
 

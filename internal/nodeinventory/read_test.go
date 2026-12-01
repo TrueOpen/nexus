@@ -13,6 +13,7 @@ import (
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/handraise"
 	"github.com/TrueOpen/nexus/internal/hash32text"
 	"github.com/TrueOpen/nexus/internal/kv"
@@ -407,5 +408,87 @@ func TestStartStop(t *testing.T) {
 	}
 	if err := e.svc.Stop(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// key_status follows key events at once, however long its cache keeps bindings: after a rotation
+// the old report is STALE_NONCE and a report under the new nonce CURRENT, and after a revocation
+// the report is REVOKED. The events go first to the shared service key cache and then to the
+// node inventory, as the Builder delivers them.
+func TestKeyStatusFollowsKeyEvents(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.cfg.KeyStatusTTL = 10 * time.Minute
+	keys := servicekey.NewCache(e.chain, time.Minute)
+	e.deps.Keys = keys
+	e.svc = e.open()
+	observe := func(code string, typed chaincli.TypedEvent) {
+		ev := chaincli.ChainEvent{Type: chaincli.EventHubOperational, EventCode: code, Typed: typed}
+		keys.ObserveEvent(ev)
+		e.svc.ObserveEvent(ev)
+	}
+	op := newOperator(t, e.chain, bytes.Repeat([]byte{0x41}, 20), 2, 5)
+	if _, err := e.svc.Report(ctx, op.report(t, 1)); err != nil {
+		t.Fatal(err)
+	}
+	status := func(stage string, want nexusv1.NodeInventoryKeyStatus) {
+		t.Helper()
+		got, err := e.svc.Get(ctx, op.address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.GetEntry().GetKeyStatus() != want {
+			t.Fatalf("%s: key_status = %v, want %v", stage, got.GetEntry().GetKeyStatus(), want)
+		}
+	}
+	status("reported", nexusv1.NodeInventoryKeyStatus_NODE_INVENTORY_KEY_STATUS_CURRENT)
+
+	rotated := op
+	rotated.nonce++
+	rotated.register(e.chain, servicekey.StatusActive)
+	observe("SERVICE_KEY_ROTATED", chaincli.ServiceKeyRotated{Operator: op.address})
+	status("rotated", nexusv1.NodeInventoryKeyStatus_NODE_INVENTORY_KEY_STATUS_STALE_NONCE)
+
+	e.clock.advance(time.Minute)
+	if _, err := e.svc.Report(ctx, rotated.report(t, 2)); err != nil {
+		t.Fatal(err)
+	}
+	status("re-signed", nexusv1.NodeInventoryKeyStatus_NODE_INVENTORY_KEY_STATUS_CURRENT)
+
+	rotated.register(e.chain, servicekey.StatusRevoked)
+	observe("SERVICE_KEY_REVOKED", chaincli.ServiceKeyRevoked{Operator: op.address})
+	status("revoked", nexusv1.NodeInventoryKeyStatus_NODE_INVENTORY_KEY_STATUS_REVOKED)
+
+	// An event without a readable operator drops every cached binding.
+	rotated.register(e.chain, servicekey.StatusActive)
+	observe("SERVICE_KEY_ROTATED", nil)
+	status("unreadable event", nexusv1.NodeInventoryKeyStatus_NODE_INVENTORY_KEY_STATUS_CURRENT)
+}
+
+// Accepting a report drops the operator's cached binding, so a report under a nonce newer than the
+// cached one shows CURRENT at once instead of UNSPECIFIED until the cache expires, even when no key
+// event arrived.
+func TestKeyStatusAfterANewerReportWithoutAnEvent(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	e.cfg.KeyStatusTTL = 10 * time.Minute
+	e.svc = e.open()
+	op := newOperator(t, e.chain, bytes.Repeat([]byte{0x42}, 20), 2, 5)
+	if _, err := e.svc.Report(ctx, op.report(t, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.svc.Get(ctx, op.address); err != nil ||
+		got.GetEntry().GetKeyStatus() != nexusv1.NodeInventoryKeyStatus_NODE_INVENTORY_KEY_STATUS_CURRENT {
+		t.Fatalf("first report = %v, %v", got, err)
+	}
+	op.nonce++
+	op.register(e.chain, servicekey.StatusActive)
+	e.clock.advance(time.Minute)
+	if _, err := e.svc.Report(ctx, op.report(t, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := e.svc.Get(ctx, op.address); err != nil ||
+		got.GetEntry().GetKeyStatus() != nexusv1.NodeInventoryKeyStatus_NODE_INVENTORY_KEY_STATUS_CURRENT {
+		t.Fatalf("report under the new nonce = %v, %v", got, err)
 	}
 }

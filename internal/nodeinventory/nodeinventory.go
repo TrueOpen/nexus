@@ -316,6 +316,8 @@ func (s *Service) admit(operator string, msg *nexusv1.NodeInventoryReportV1, raw
 	}
 	s.records[operator] = r
 	s.lastAccepted[operator] = now
+	// A cached binding may predate the key this report was just verified under.
+	s.bindings.forget(operator)
 	return Ack{Digest: digest, StoredSequence: msg.GetReportSequence()}, nil
 }
 

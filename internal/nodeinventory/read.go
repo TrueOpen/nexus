@@ -13,6 +13,7 @@ import (
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/handraise"
 	"github.com/TrueOpen/nexus/internal/hash32text"
 	"github.com/TrueOpen/nexus/internal/servicekey"
@@ -164,6 +165,23 @@ func (s *Service) keyStatus(ctx context.Context, operator string, nonce uint64, 
 		return nexusv1.NodeInventoryKeyStatus_NODE_INVENTORY_KEY_STATUS_CURRENT
 	}
 	return nexusv1.NodeInventoryKeyStatus_NODE_INVENTORY_KEY_STATUS_UNSPECIFIED
+}
+
+// ObserveEvent drops the cached Cortex node rows and key_status bindings a chain event made stale:
+// a service key rotation, a registered rotation or a revocation drops its operator's, or every
+// operator's when the event names none. It runs after the shared service key cache saw the event,
+// so the reads that follow see the new binding.
+func (s *Service) ObserveEvent(ev chaincli.ChainEvent) {
+	operator, ok := servicekey.KeyEventOperator(ev)
+	switch {
+	case !ok:
+	case operator == "":
+		s.bindings.forgetAll()
+		s.nodes.forgetAll()
+	default:
+		s.bindings.forget(operator)
+		s.nodes.forget(operator)
+	}
 }
 
 // builderView is this Builder's own, unsigned observation of operator's node.
