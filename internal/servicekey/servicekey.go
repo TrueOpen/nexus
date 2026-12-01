@@ -66,6 +66,15 @@ func Current(
 	return publicKey, state, nil
 }
 
+// Binding is the read-only form of the current binding check for display: the operator's current
+// binding when it is ACTIVE or REVOKED, consistent and self-verifying, with the same errors as
+// Current. It grants nothing; callers that authorize or verify live requests use Current.
+func Binding(
+	ctx context.Context, resolver Resolver, addressPrefix, participantType, operator string,
+) ([]byte, chaincli.ServiceKeyState, error) {
+	return binding(ctx, resolver, addressPrefix, participantType, operator)
+}
+
 // binding is Current without the ACTIVE requirement: the current binding of a known status
 // (ACTIVE or REVOKED), consistent and self-verifying. A REVOKED binding grants nothing live; it
 // only names the generation that signed what came before.
