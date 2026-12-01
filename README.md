@@ -313,6 +313,71 @@ account signer and `support_relay.enabled` (default on); otherwise the RPC is `U
   never while a sent transaction could still land it. A batch the Hub refuses is split until the
   failing confirmation stands alone; that one is dropped.
 
+## Node inventory reports
+
+`IngressAPI.ReportNodeInventory` lets a Cortex node publish the GPUs of its host
+(`nexus.v1.NodeInventoryReportV1`), signed by its operator's current service key. This Builder keeps
+the latest report of each operator and serves it to anyone through `ListNodeInventories` and
+`GetNodeInventory`, so explorers can collect reports from every Builder and verify each against the
+chain themselves. A report is **display data**: it never enters dispatch, settlement or a chain
+message, and accepting it is not proof that the hardware exists. With `node_inventory.enabled`
+false the three RPCs answer `Unimplemented`.
+
+- Admission, in order: the stateless bounds of the contract (validity window at most
+  `max_validity_blocks`), the report's `chain_id` equal to this Builder's chain, a registered Cortex
+  operator, its current ACTIVE service key with the report's `service_authorization_nonce` as its
+  binding nonce (never a key the caller presents, never a previous one), the signature over the
+  `TRUEOPEN_NODE_INVENTORY_REPORT_V1` digest, `issued_height` at most 20 blocks above this Builder's
+  height and `expiry_height` above it. Then `(service_authorization_nonce, report_sequence)` is
+  compared with the stored report: the same digest is an idempotent retry (`idempotent=true`, never
+  rate limited), a greater key replaces it, an equal key with other content conflicts, a smaller key
+  is stale. One new report per operator is accepted per `min_report_interval`.
+- What is stored, under `data_dir`: per operator, the **canonical re-encoding** of the decoded report
+  (deterministic protobuf encoding of the message the RPC layer decoded, not the bytes received),
+  its signing digest and the receive time. A duplicate singular field or a wrong wire type is
+  resolved by the decoder before admission; a report with unknown fields is refused. The signing
+  digest is computed field by field, so it is the same for the received and the stored encoding.
+- Errors (the message starts with the reason code; an error stores nothing):
+
+  | Reason | Code |
+  | --- | --- |
+  | `NEXUS_INVENTORY_MALFORMED` (outside the contract's bounds, bad page token or address) | `INVALID_ARGUMENT` |
+  | `NEXUS_INVENTORY_WRONG_CHAIN` | `INVALID_ARGUMENT` |
+  | `NEXUS_INVENTORY_UNKNOWN_OPERATOR` (not a registered Cortex node) | `FAILED_PRECONDITION` |
+  | `NEXUS_INVENTORY_NONCE_MISMATCH` (key rotated or revoked: re-sign with the current key) | `FAILED_PRECONDITION` |
+  | `NEXUS_INVENTORY_BAD_SIGNATURE` | `PERMISSION_DENIED` |
+  | `NEXUS_INVENTORY_HEIGHT_AHEAD` (`issued_height` more than 20 blocks ahead) | `FAILED_PRECONDITION` |
+  | `NEXUS_INVENTORY_EXPIRED` (`expiry_height` not above this Builder's height) | `FAILED_PRECONDITION` |
+  | `NEXUS_INVENTORY_CONFLICT` | `INVALID_ARGUMENT` |
+  | `NEXUS_INVENTORY_STALE` (detail: `ReportNodeInventoryResponse.stored_sequence`) | `FAILED_PRECONDITION` |
+  | `NEXUS_INVENTORY_RATE_LIMITED` (per operator, or per source address) | `RESOURCE_EXHAUSTED` |
+  | `NEXUS_INVENTORY_READ_RATE_LIMITED` | `RESOURCE_EXHAUSTED` |
+  | `NEXUS_INVENTORY_NOT_FOUND` (`GetNodeInventory`) | `NOT_FOUND` |
+  | chain state not readable | `UNAVAILABLE` |
+
+- Access: `ReportNodeInventory` goes through the API key and IP allowlist like every other Cortex
+  call, is authenticated by the report's own signature and is rate limited per source address
+  (`report_rate`) before any chain read; its Cortex node and service key reads are cached briefly.
+  `ListNodeInventories` and `GetNodeInventory` are public: they need no API key and are served
+  outside the IP allowlist, rate limited per source address (`read_rate`) and over all sources
+  (`read_global_rate`).
+- Reads: entries are ordered by operator address; `page_size` is 1..500 (0 means 100); expired
+  reports are listed only with `include_expired` (`GetNodeInventory` returns them). `key_status` is
+  the report's nonce read against the operator's current binding: `CURRENT`, `STALE_NONCE` after a
+  rotation, `REVOKED`, or `UNSPECIFIED` when the read fails. A binding read is reused for
+  `key_status_ttl`, shared between concurrent requests, and one request makes at most
+  `max_chain_queries_per_read` of them; entries beyond answer `UNSPECIFIED`.
+- `builder_view` is this Builder's own, unsigned observation: whether the operator's dispatch stream
+  is open and since when, and the time, Profiles and free slot count of its last verified standing
+  handraise. The last handraise is kept in memory only: after a restart those fields are 0 until the
+  node's next handraise, and they are always 0 without direct dispatch.
+- Retention: an hourly pass deletes the reports that expired and were received more than
+  `retention` ago, and the reports of operators the chain no longer holds as Cortex nodes.
+- Configuration (`node_inventory`): `enabled` (true), `max_validity_blocks` (1800; at most 14400,
+  a larger value stops startup), `min_report_interval` (60s), `report_rate` (1/s, burst 10),
+  `read_rate` (5/s, burst 20), `read_global_rate` (50/s, burst 100), `key_status_ttl` (30s),
+  `max_chain_queries_per_read` (50), `retention` (168h). See `nexus.example.yaml`.
+
 ## Configuration (environment variables)
 
 The recommended way is to copy the example YAML and start. `nexus start` automatically loads
@@ -793,6 +858,7 @@ internal/coordinator orchestration core: verify and settle stages (InferReceipt 
 internal/chaincli    node interaction (gRPC query/broadcast + resumable TaskEventService subscription + standalone height polling)
 internal/relay       custody of the selected Worker's signed InferReceipt (never payload blobs), written through to kv
 internal/supportrelay Cortex model support confirmations: validation, persistent queue, MsgBatchConfirmModelSupport batches
+internal/nodeinventory Cortex node GPU inventory reports: admission, latest report per operator, public reads, pruning
 internal/kv          local persistence (Pebble)
 internal/drain       service key rotation drain: stops new work, reports what remains
 internal/ops         readiness, diagnostics, public dispatch statistics, operator files under <data_dir>/ops
