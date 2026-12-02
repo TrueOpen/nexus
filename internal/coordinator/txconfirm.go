@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -154,7 +155,11 @@ type relayItem struct {
 }
 
 func (f *taskFSM) commitRelayItem(commit *taskv1.VerifyCommitV1) relayItem {
-	taskID, round, verifier := f.taskID, commit.GetVerifyRound(), commit.GetVerifierOperatorAddress()
+	return commitRelayItemFor(f.taskID, commit)
+}
+
+func commitRelayItemFor(taskID string, commit *taskv1.VerifyCommitV1) relayItem {
+	round, verifier := commit.GetVerifyRound(), commit.GetVerifierOperatorAddress()
 	return relayItem{
 		kind: "verify commit", msgKind: "MsgBatchSubmitVerifyCommit", verifier: verifier,
 		// The chain keeps the first commit per Verifier and round; the commitment itself is
@@ -170,7 +175,11 @@ func (f *taskFSM) commitRelayItem(commit *taskv1.VerifyCommitV1) relayItem {
 }
 
 func (f *taskFSM) resultRelayItem(vr *taskv1.ResultReceiptV3) relayItem {
-	taskID, round, verifier := f.taskID, vr.GetVerifyRound(), vr.GetVerifierOperatorAddress()
+	return resultRelayItemFor(f.taskID, vr)
+}
+
+func resultRelayItemFor(taskID string, vr *taskv1.ResultReceiptV3) relayItem {
+	round, verifier := vr.GetVerifyRound(), vr.GetVerifierOperatorAddress()
 	return relayItem{
 		kind: "verify result", msgKind: "MsgBatchSubmitVerifyResult", verifier: verifier,
 		// The chain keeps the first receipt per Verifier and round, with its
@@ -194,12 +203,16 @@ func (f *taskFSM) resultRelayItem(vr *taskv1.ResultReceiptV3) relayItem {
 // transaction's own result decides. A redelivery of the same commit or result of a panel round is
 // answered by the chain as a no-op success, so it needs no lookup.
 func (f *taskFSM) lookupRelayed(item relayItem) (found, same bool, err error) {
-	if f.confirm == nil || f.confirm.state == nil {
+	return lookupRelayedItem(f.confirm, item)
+}
+
+func lookupRelayedItem(confirm *txConfirm, item relayItem) (found, same bool, err error) {
+	if confirm == nil || confirm.state == nil {
 		return false, false, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), relayLookupTimeout)
 	defer cancel()
-	found, same, err = item.onChain(ctx, f.confirm.state)
+	found, same, err = item.onChain(ctx, confirm.state)
 	if errors.Is(err, chaincli.ErrNotFound) || errors.Is(err, chaincli.ErrVerifyRoundNotServed) {
 		return false, false, nil
 	}
@@ -219,45 +232,49 @@ func (f *taskFSM) lookupRelayed(item relayItem) (found, same bool, err error) {
 //   - no block result within the wait: the chain's stored item decides as above if there is
 //     one, otherwise it is temporary and nothing is recorded.
 func (f *taskFSM) relayOutcome(item relayItem, res chaincli.TxResult, submitErr error) (ack types.VerifyRelayAck, onChain bool, err error) {
+	return relayOutcomeFor(f.log, f.confirm, f.taskID, item, res, submitErr)
+}
+
+func relayOutcomeFor(log *slog.Logger, confirm *txConfirm, taskID string, item relayItem, res chaincli.TxResult, submitErr error) (ack types.VerifyRelayAck, onChain bool, err error) {
 	var refused chaincli.TxResult
 	checkTx := false
 	switch {
 	case submitErr != nil:
 		var submission *SubmissionError
 		if !errors.As(submitErr, &submission) || !submission.Definitive {
-			f.log.Warn(item.kind+" relay failed; the verifier may retry", "task_id", f.taskID,
+			log.Warn(item.kind+" relay failed; the verifier may retry", "task_id", taskID,
 				"verifier", item.verifier, "err", submitErr)
 			return types.VerifyRelayAck{}, false, submitErr
 		}
-		if submission.Phase != SubmissionBroadcast || f.confirm == nil {
-			f.log.Warn(item.kind+" rejected on chain", "task_id", f.taskID, "verifier", item.verifier, "err", submitErr)
+		if submission.Phase != SubmissionBroadcast || confirm == nil {
+			log.Warn(item.kind+" rejected on chain", "task_id", taskID, "verifier", item.verifier, "err", submitErr)
 			return types.VerifyRelayAck{}, false, fmt.Errorf("%w: %s rejected on chain: %v", types.ErrInvalidArgument, item.kind, submitErr)
 		}
 		refused, checkTx = submission.Result, true
-	case f.confirm == nil:
+	case confirm == nil:
 		return types.VerifyRelayAck{TxHash: res.TxHash}, true, nil
 	default:
-		result, err := chaincli.WaitTx(context.Background(), f.log, f.confirm.txs, res.TxHash, chaincli.TxWait{
-			Kind: item.msgKind, TaskID: f.taskID, Interval: f.confirm.interval, Timeout: f.confirm.wait,
+		result, err := chaincli.WaitTx(context.Background(), log, confirm.txs, res.TxHash, chaincli.TxWait{
+			Kind: item.msgKind, TaskID: taskID, Interval: confirm.interval, Timeout: confirm.wait,
 		})
 		if err == nil && result.Code == 0 {
 			return types.VerifyRelayAck{TxHash: res.TxHash}, true, nil
 		}
 		if err != nil {
-			found, same, lookupErr := f.lookupRelayed(item)
-			if ack, decided, relayErr := f.relayOnChainOutcome(item, found, same, lookupErr); decided {
+			found, same, lookupErr := lookupRelayedItem(confirm, item)
+			if ack, decided, relayErr := relayOnChainOutcomeFor(log, taskID, item, found, same, lookupErr); decided {
 				return ack, relayErr == nil, relayErr
 			}
-			f.log.Warn(item.kind+" has no block result within the wait; the verifier may retry",
-				"task_id", f.taskID, "verifier", item.verifier, "tx_hash", hex.EncodeToString(res.TxHash),
-				"wait", f.confirm.wait, "err", err)
+			log.Warn(item.kind+" has no block result within the wait; the verifier may retry",
+				"task_id", taskID, "verifier", item.verifier, "tx_hash", hex.EncodeToString(res.TxHash),
+				"wait", confirm.wait, "err", err)
 			return types.VerifyRelayAck{}, false, fmt.Errorf("%w: %s: %v", errRelayUnconfirmed, item.kind, err)
 		}
 		refused = result
 	}
 
-	found, same, lookupErr := f.lookupRelayed(item)
-	if ack, decided, relayErr := f.relayOnChainOutcome(item, found, same, lookupErr); decided {
+	found, same, lookupErr := lookupRelayedItem(confirm, item)
+	if ack, decided, relayErr := relayOnChainOutcomeFor(log, taskID, item, found, same, lookupErr); decided {
 		return ack, relayErr == nil, relayErr
 	}
 	stage := "block execution"
@@ -267,32 +284,36 @@ func (f *taskFSM) relayOutcome(item relayItem, res chaincli.TxResult, submitErr 
 	refusal := fmt.Sprintf("%s refused in %s (code %d, codespace %q): %s", item.kind, stage,
 		refused.Code, refused.Codespace, chaincli.TruncateRawLog(refused.RawLog))
 	if lookupErr != nil {
-		f.log.Warn(item.kind+" refused and the chain record could not be read; the verifier may retry",
-			"task_id", f.taskID, "verifier", item.verifier, "code", refused.Code,
+		log.Warn(item.kind+" refused and the chain record could not be read; the verifier may retry",
+			"task_id", taskID, "verifier", item.verifier, "code", refused.Code,
 			"codespace", refused.Codespace, "err", lookupErr)
 		return types.VerifyRelayAck{}, false, fmt.Errorf("%w: %s; chain record unreadable: %v", errRelayTemporary, refusal, lookupErr)
 	}
 	if !temporaryTxFailure(refused) {
-		f.log.Warn(item.kind+" rejected on chain as invalid", "task_id", f.taskID, "verifier", item.verifier,
+		log.Warn(item.kind+" rejected on chain as invalid", "task_id", taskID, "verifier", item.verifier,
 			"stage", stage, "code", refused.Code, "codespace", refused.Codespace,
 			"raw_log", chaincli.TruncateRawLog(refused.RawLog))
 		return types.VerifyRelayAck{}, false, fmt.Errorf("%w: %s", types.ErrInvalidArgument, refusal)
 	}
-	f.log.Warn(item.kind+" failed on chain temporarily; the verifier may retry", "task_id", f.taskID,
+	log.Warn(item.kind+" failed on chain temporarily; the verifier may retry", "task_id", taskID,
 		"verifier", item.verifier, "stage", stage, "code", refused.Code, "codespace", refused.Codespace)
 	return types.VerifyRelayAck{}, false, fmt.Errorf("%w: %s", errRelayTemporary, refusal)
 }
 
 // relayOnChainOutcome decides a relay from the Verifier's item already on chain, if there is one.
 func (f *taskFSM) relayOnChainOutcome(item relayItem, found, same bool, lookupErr error) (ack types.VerifyRelayAck, decided bool, err error) {
+	return relayOnChainOutcomeFor(f.log, f.taskID, item, found, same, lookupErr)
+}
+
+func relayOnChainOutcomeFor(log *slog.Logger, taskID string, item relayItem, found, same bool, lookupErr error) (ack types.VerifyRelayAck, decided bool, err error) {
 	switch {
 	case lookupErr != nil || !found:
 		return types.VerifyRelayAck{}, false, nil
 	case same:
-		f.log.Info(item.kind+" already on chain with the same content", "task_id", f.taskID, "verifier", item.verifier)
+		log.Info(item.kind+" already on chain with the same content", "task_id", taskID, "verifier", item.verifier)
 		return types.VerifyRelayAck{Idempotent: true}, true, nil
 	default:
-		f.log.Warn(item.kind+" differs from the one already on chain", "task_id", f.taskID, "verifier", item.verifier)
+		log.Warn(item.kind+" differs from the one already on chain", "task_id", taskID, "verifier", item.verifier)
 		return types.VerifyRelayAck{}, true, fmt.Errorf("%w: a different %s from this verifier is already on chain", types.ErrInvalidArgument, item.kind)
 	}
 }

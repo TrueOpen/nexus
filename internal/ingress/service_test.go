@@ -387,6 +387,7 @@ type fakeHandler struct {
 	inferReceiptErr     error
 	lastVerifyCommit    *taskv1.VerifyCommitV1
 	lastVerifyResult    *taskv1.ResultReceiptV3
+	lastVerifySessionID string
 	verifyRelayAck      types.VerifyRelayAck
 	verifyRelayErr      error
 	authorizedRequester string
@@ -433,12 +434,14 @@ func (f *fakeHandler) OnInferReceipt(_ context.Context, receipt types.InferRecei
 	return f.inferReceiptErr
 }
 
-func (f *fakeHandler) OnVerifyCommit(_ context.Context, _, _ string, commit *taskv1.VerifyCommitV1) (types.VerifyRelayAck, error) {
+func (f *fakeHandler) OnVerifyCommit(_ context.Context, sessionID, _ string, commit *taskv1.VerifyCommitV1) (types.VerifyRelayAck, error) {
+	f.lastVerifySessionID = sessionID
 	f.lastVerifyCommit = commit
 	return f.verifyRelayAck, f.verifyRelayErr
 }
 
-func (f *fakeHandler) OnVerifyResult(_ context.Context, _, _ string, receipt *taskv1.ResultReceiptV3) (types.VerifyRelayAck, error) {
+func (f *fakeHandler) OnVerifyResult(_ context.Context, sessionID, _ string, receipt *taskv1.ResultReceiptV3) (types.VerifyRelayAck, error) {
+	f.lastVerifySessionID = sessionID
 	f.lastVerifyResult = receipt
 	return f.verifyRelayAck, f.verifyRelayErr
 }

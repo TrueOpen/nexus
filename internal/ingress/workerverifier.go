@@ -121,11 +121,12 @@ func (s *service) SubmitVerifyCommit(
 		commit.GetVerifierOperatorAddress(), digest[:], commit.GetServiceSignature()); err != nil {
 		return nil, mapRoleSignatureErr(err)
 	}
-	sessionID, err := s.h.SessionForTask(ctx, hex.EncodeToString(commit.GetTaskId()))
-	if err != nil {
+	taskID := hex.EncodeToString(commit.GetTaskId())
+	sessionID, err := s.h.SessionForTask(ctx, taskID)
+	if err != nil && !errors.Is(err, types.ErrTaskNotFound) {
 		return nil, mapVerifyRelayErr(err)
 	}
-	ack, err := s.h.OnVerifyCommit(ctx, sessionID, hex.EncodeToString(commit.GetTaskId()), commit)
+	ack, err := s.h.OnVerifyCommit(ctx, sessionID, taskID, commit)
 	if err != nil {
 		return nil, mapVerifyRelayErr(err)
 	}
@@ -164,7 +165,7 @@ func (s *service) SubmitVerifyResult(
 	}
 	taskID := hex.EncodeToString(receipt.GetTaskId())
 	sessionID, err := s.h.SessionForTask(ctx, taskID)
-	if err != nil {
+	if err != nil && !errors.Is(err, types.ErrTaskNotFound) {
 		return nil, mapVerifyRelayErr(err)
 	}
 	ack, err := s.h.OnVerifyResult(ctx, sessionID, taskID, receipt)

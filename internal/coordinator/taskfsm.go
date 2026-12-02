@@ -1472,18 +1472,22 @@ func (f *taskFSM) recordVerifyResultLocked(vr *taskv1.ResultReceiptV3, idempoten
 // The verify round and membership are decided by verifyRelayPreconditionsLocked; this
 // only checks that the fields are complete. A commit of a panel round has the same fields.
 func (f *taskFSM) validVerifyCommit(commit *taskv1.VerifyCommitV1) bool {
+	return validVerifyCommitFields(f.log, f.chainID, f.taskID, commit)
+}
+
+func validVerifyCommitFields(log *slog.Logger, chainID, taskID string, commit *taskv1.VerifyCommitV1) bool {
 	verifier := commit.GetVerifierOperatorAddress()
 	switch {
 	case commit.GetSchemaVersion() != 1:
-		f.log.Warn("drop verify commit with wrong schema_version", "task_id", f.taskID,
+		log.Warn("drop verify commit with wrong schema_version", "task_id", taskID,
 			"verifier", verifier, "schema_version", commit.GetSchemaVersion())
-	case commit.GetChainId() != f.chainID:
-		f.log.Warn("drop verify commit bound to a different chain", "task_id", f.taskID, "verifier", verifier)
+	case commit.GetChainId() != chainID:
+		log.Warn("drop verify commit bound to a different chain", "task_id", taskID, "verifier", verifier)
 	case len(commit.GetCommitHash()) != 32:
-		f.log.Warn("drop verify commit without a 32-byte commit_hash", "task_id", f.taskID, "verifier", verifier)
+		log.Warn("drop verify commit without a 32-byte commit_hash", "task_id", taskID, "verifier", verifier)
 	case commit.GetServiceAuthorizationNonce() == 0 || commit.GetExpiryHeight() == 0 ||
 		len(commit.GetServiceSignature()) != 64:
-		f.log.Warn("drop verify commit without required frozen fields", "task_id", f.taskID, "verifier", verifier)
+		log.Warn("drop verify commit without required frozen fields", "task_id", taskID, "verifier", verifier)
 	default:
 		return true
 	}
@@ -1542,21 +1546,25 @@ func (f *taskFSM) validVerifierHandraiseRound(hr *taskv1.VerifierHandraiseV1, ro
 // Verifier panel round carries proof_verdict in its place, and the chain wants the metric fields
 // empty; only the presence of proof_verdict is looked at here, never its content.
 func (f *taskFSM) validVerifyResult(vr *taskv1.ResultReceiptV3) bool {
-	verifier := vr.GetVerifierOperatorAddress()
 	panelRound := uint64(vr.GetVerifyRound()) != nodecontract.SupportedVerifyRoundV1
+	return validVerifyResultFields(f.log, f.chainID, f.taskID, vr, panelRound)
+}
+
+func validVerifyResultFields(log *slog.Logger, chainID, taskID string, vr *taskv1.ResultReceiptV3, panelRound bool) bool {
+	verifier := vr.GetVerifierOperatorAddress()
 	switch {
 	case verifier == "":
-		f.log.Warn("drop verify result with empty verifier", "task_id", f.taskID)
+		log.Warn("drop verify result with empty verifier", "task_id", taskID)
 	case vr.GetSchemaVersion() != nodecontract.ResultReceiptSchemaVersionV3:
-		f.log.Warn("drop verify result with wrong schema_version", "task_id", f.taskID,
+		log.Warn("drop verify result with wrong schema_version", "task_id", taskID,
 			"verifier", verifier, "schema_version", vr.GetSchemaVersion())
-	case vr.GetChainId() != f.chainID:
-		f.log.Warn("drop verify result bound to a different chain", "task_id", f.taskID, "verifier", verifier)
+	case vr.GetChainId() != chainID:
+		log.Warn("drop verify result bound to a different chain", "task_id", taskID, "verifier", verifier)
 	case panelRound && vr.GetProofVerdict() == nil:
-		f.log.Warn("drop verify result of a Verifier panel round without proof_verdict", "task_id", f.taskID,
+		log.Warn("drop verify result of a Verifier panel round without proof_verdict", "task_id", taskID,
 			"verifier", verifier, "verify_round", vr.GetVerifyRound())
 	case !panelRound && vr.GetProofVerdict() != nil:
-		f.log.Warn("drop verify result of round 1 that carries proof_verdict", "task_id", f.taskID, "verifier", verifier)
+		log.Warn("drop verify result of round 1 that carries proof_verdict", "task_id", taskID, "verifier", verifier)
 	// metric_root / metric_summary / verifier_evidence_bundle_hash are the grouping inputs
 	// for re-execution consistency; generation_params_digest binds the re-execution
 	// parameters. Missing any of them makes the consistency check impossible, so drop at the
@@ -1564,10 +1572,10 @@ func (f *taskFSM) validVerifyResult(vr *taskv1.ResultReceiptV3) bool {
 	// replaced by verifier_evidence_bundle_hash. A panel round has no metric summary.
 	case len(vr.GetMetricRoot()) != 32 || len(vr.GetVerifierEvidenceBundleHash()) != 32 ||
 		len(vr.GetGenerationParamsDigest()) == 0 || (!panelRound && vr.GetMetricSummary() == nil):
-		f.log.Warn("drop verify result without frozen metric material", "task_id", f.taskID, "verifier", verifier)
+		log.Warn("drop verify result without frozen metric material", "task_id", taskID, "verifier", verifier)
 	case vr.GetServiceAuthorizationNonce() == 0 || vr.GetExpiryHeight() == 0 ||
 		len(vr.GetServiceSignature()) != 64:
-		f.log.Warn("drop verify result without required frozen fields", "task_id", f.taskID, "verifier", verifier)
+		log.Warn("drop verify result without required frozen fields", "task_id", taskID, "verifier", verifier)
 	default:
 		return true
 	}

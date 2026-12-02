@@ -280,9 +280,15 @@ func (c *client) QueryTaskBuilders(ctx context.Context, key TaskKey) (TaskBuilde
 	if err := key.Validate(); err != nil {
 		return TaskBuilderSelectionState{}, err
 	}
-	taskID, err := nodecontract.Hash32Bytes("task_id", key.TaskID)
+	return c.QueryTaskBuildersByID(ctx, key.TaskID)
+}
+
+// QueryTaskBuildersByID reads the task's frozen Task Builder selection by task_id without
+// requiring a local session_id.
+func (c *client) QueryTaskBuildersByID(ctx context.Context, taskIDHex string) (TaskBuilderSelectionState, error) {
+	taskID, err := nodecontract.Hash32Bytes("task_id", taskIDHex)
 	if err != nil {
-		return TaskBuilderSelectionState{}, fmt.Errorf("query task builders task=%q: %w", key.TaskID, err)
+		return TaskBuilderSelectionState{}, fmt.Errorf("query task builders task=%q: %w", taskIDHex, err)
 	}
 	resp, err := c.taskQuery.TaskBuilders(ctx, connect.NewRequest(&taskv1.QueryTaskBuildersRequest{TaskId: taskID}))
 	if err != nil {
@@ -295,7 +301,7 @@ func (c *client) QueryTaskBuilders(ctx context.Context, key TaskKey) (TaskBuilde
 	if selection == nil || len(selection.GetTaskId()) == 0 {
 		return TaskBuilderSelectionState{}, ErrNotFound
 	}
-	if hex.EncodeToString(selection.GetTaskId()) != key.TaskID {
+	if hex.EncodeToString(selection.GetTaskId()) != taskIDHex {
 		return TaskBuilderSelectionState{}, fmt.Errorf("query task builders: response task_id does not match request")
 	}
 	builders := make([]string, 0, len(selection.GetSelectedTaskBuilders()))
@@ -311,7 +317,7 @@ func (c *client) QueryTaskBuilders(ctx context.Context, key TaskKey) (TaskBuilde
 		builders = append(builders, builder)
 	}
 	return TaskBuilderSelectionState{
-		TaskID:           key.TaskID,
+		TaskID:           taskIDHex,
 		SelectedBuilders: builders,
 		SelectedCount:    selection.GetSelectedTaskBuilderCount(),
 		CreatedHeight:    selection.GetCreatedHeight(),
@@ -971,8 +977,17 @@ func (c *client) QueryTask(ctx context.Context, key TaskKey) (OnChainTask, error
 	if err := key.Validate(); err != nil {
 		return OnChainTask{}, err
 	}
+	return c.queryTask(ctx, key)
+}
+
+// QueryTaskByID reads on-chain task state by task_id without requiring a local session_id.
+func (c *client) QueryTaskByID(ctx context.Context, taskID string) (OnChainTask, error) {
+	return c.queryTask(ctx, TaskKey{TaskID: taskID})
+}
+
+func (c *client) queryTask(ctx context.Context, key TaskKey) (OnChainTask, error) {
 	// The wire QueryTaskRequest has only `1=task_id:Hash32`: session is no
-	// longer a query key, so we can only assert consistency against the returned core.session_id.
+	// longer a query key, so when key.SessionID is set we assert consistency against the returned core.session_id.
 	taskID, err := nodecontract.Hash32Bytes("task_id", key.TaskID)
 	if err != nil {
 		return OnChainTask{}, fmt.Errorf("query task session=%q task=%q: %w", key.SessionID, key.TaskID, err)
@@ -1067,15 +1082,20 @@ func (c *client) mapTask(ctx context.Context, key TaskKey, response *taskv1.Quer
 	if hex.EncodeToString(core.GetTaskId()) != key.TaskID {
 		return OnChainTask{}, fmt.Errorf("query task: core key does not match request")
 	}
-	if len(core.GetSessionId()) != 0 && hex.EncodeToString(core.GetSessionId()) != key.SessionID {
-		return OnChainTask{}, fmt.Errorf("query task: core session does not match request")
+	sessionID := key.SessionID
+	if len(core.GetSessionId()) != 0 {
+		gotSession := hex.EncodeToString(core.GetSessionId())
+		if sessionID != "" && gotSession != sessionID {
+			return OnChainTask{}, fmt.Errorf("query task: core session does not match request")
+		}
+		sessionID = gotSession
 	}
 	state, err := mapTaskPhase(core.GetTaskPhase())
 	if err != nil {
 		return OnChainTask{}, err
 	}
 	result := OnChainTask{
-		SessionID: key.SessionID, TaskID: key.TaskID,
+		SessionID: sessionID, TaskID: key.TaskID,
 		Status: enumShortName("TASK_PHASE_", core.GetTaskPhase()), State: state,
 		ReceiptAccepted: core.GetReceiptStatus() == taskv1.ReceiptStatus_RECEIPT_STATUS_RECEIPT_ACCEPTED,
 		Assignment: TaskAssignmentState{
@@ -1191,8 +1211,13 @@ func mapTerminalTask(key TaskKey, summary *taskv1.TaskTerminalSummaryState) (OnC
 	if hex.EncodeToString(summary.GetTaskId()) != key.TaskID {
 		return OnChainTask{}, fmt.Errorf("query task: terminal summary key does not match request")
 	}
-	if len(summary.GetSessionId()) != 0 && hex.EncodeToString(summary.GetSessionId()) != key.SessionID {
-		return OnChainTask{}, fmt.Errorf("query task: terminal summary session does not match request")
+	sessionID := key.SessionID
+	if len(summary.GetSessionId()) != 0 {
+		gotSession := hex.EncodeToString(summary.GetSessionId())
+		if sessionID != "" && gotSession != sessionID {
+			return OnChainTask{}, fmt.Errorf("query task: terminal summary session does not match request")
+		}
+		sessionID = gotSession
 	}
 	state, err := mapTaskPhase(summary.GetTerminalPhase())
 	if err != nil {
@@ -1202,7 +1227,7 @@ func mapTerminalTask(key TaskKey, summary *taskv1.TaskTerminalSummaryState) (OnC
 		return OnChainTask{}, fmt.Errorf("query task: terminal summary carries non-terminal phase %s", summary.GetTerminalPhase())
 	}
 	result := OnChainTask{
-		SessionID: key.SessionID, TaskID: key.TaskID,
+		SessionID: sessionID, TaskID: key.TaskID,
 		Status: enumShortName("TASK_PHASE_", summary.GetTerminalPhase()), State: state,
 		Winner:      summary.GetWinnerWorker(),
 		TaskVerdict: mapTaskVerdict(summary.GetVerdict()),

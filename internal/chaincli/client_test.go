@@ -541,6 +541,15 @@ func TestQueryTaskBuildersReturnsFrozenOrder(t *testing.T) {
 	if _, err := c.QueryTaskBuilders(context.Background(), TaskKey{SessionID: "session-1", TaskID: taskID}); err == nil {
 		t.Fatal("task_id mismatch must be refused")
 	}
+
+	fake.builders.Selection.TaskId = raw
+	gotByID, err := c.QueryTaskBuildersByID(context.Background(), taskID)
+	if err != nil || len(gotByID.SelectedBuilders) != 1 || gotByID.SelectedBuilders[0] != "builder-1" {
+		t.Fatalf("QueryTaskBuildersByID = %+v, err = %v", gotByID, err)
+	}
+	if _, err := c.QueryTaskBuildersByID(context.Background(), "not-hex"); err == nil {
+		t.Fatal("invalid task_id must be refused")
+	}
 }
 
 func TestQuerySettlementBuilderGraceBlocksReadsHubParams(t *testing.T) {
@@ -652,6 +661,7 @@ type recordTaskQuery struct {
 	taskv1connect.QueryClient
 	request           *taskv1.QueryTaskRequest
 	response          *taskv1.QueryTaskResponse
+	responseErr       error
 	buildersRequest   *taskv1.QueryTaskBuildersRequest
 	builders          *taskv1.QueryTaskBuildersResponse
 	params            *taskv1.QueryTaskParamsResponse
@@ -727,6 +737,9 @@ func (q *recordLatestBlock) GetLatestBlock(context.Context, *connect.Request[cmt
 
 func (q *recordTaskQuery) Task(_ context.Context, req *connect.Request[taskv1.QueryTaskRequest]) (*connect.Response[taskv1.QueryTaskResponse], error) {
 	q.request = req.Msg
+	if q.responseErr != nil {
+		return nil, q.responseErr
+	}
 	return connect.NewResponse(q.response), nil
 }
 
@@ -1251,6 +1264,60 @@ func TestQueryEpochLengthBlocks(t *testing.T) {
 		if err != nil || got != tt.want {
 			t.Fatalf("epoch_length_blocks %d: got %d, %v; want %d", tt.set, got, err, tt.want)
 		}
+	}
+}
+
+// QueryTaskByID resolves active and compacted tasks by task_id alone and populates SessionID from
+// the on-chain row.
+func TestQueryTaskByID(t *testing.T) {
+	fake := &recordTaskQuery{
+		response: &taskv1.QueryTaskResponse{
+			Task: &taskv1.TaskViewV1{
+				Value: &taskv1.TaskViewV1_Active{
+					Active: &taskv1.TaskActiveBundleV1{
+						Core: &taskv1.TaskCoreState{
+							SessionId: testSessionIDBytes,
+							TaskId:    testTaskIDBytes,
+							TaskPhase: taskv1.TaskPhase_TASK_PHASE_COMMITTING,
+						},
+						Round1VerifierAssignment: &taskv1.VerifierAssignmentState{
+							TaskId:      testTaskIDBytes,
+							VerifyRound: 1,
+							SelectedVerifiers: []*taskv1.SelectedVerifierV1{
+								{OperatorAddress: "trueopen1v1"},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+	c := &client{taskQuery: fake}
+	got, err := c.QueryTaskByID(context.Background(), testTaskIDHex)
+	if err != nil {
+		t.Fatalf("QueryTaskByID active: %v", err)
+	}
+	if got.SessionID != testSessionIDHex || got.TaskID != testTaskIDHex || got.State != types.Verifying || len(got.Verifiers) != 1 {
+		t.Fatalf("active = %+v", got)
+	}
+
+	fake.response = terminalResponse(&taskv1.TaskTerminalSummaryState{
+		SessionId:     testSessionIDBytes,
+		TaskId:        testTaskIDBytes,
+		TerminalPhase: taskv1.TaskPhase_TASK_PHASE_SETTLED,
+		Verdict:       taskv1.TaskVerdict_TASK_VERDICT_PASS,
+	})
+	term, err := c.QueryTaskByID(context.Background(), testTaskIDHex)
+	if err != nil {
+		t.Fatalf("QueryTaskByID terminal: %v", err)
+	}
+	if term.SessionID != testSessionIDHex || term.State != types.Settled || !term.Compacted {
+		t.Fatalf("terminal = %+v", term)
+	}
+
+	fake.responseErr = connect.NewError(connect.CodeNotFound, errors.New("missing"))
+	if _, err := c.QueryTaskByID(context.Background(), testTaskIDHex); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("not found err = %v; want ErrNotFound", err)
 	}
 }
 
