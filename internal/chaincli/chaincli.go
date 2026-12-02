@@ -250,6 +250,13 @@ func (c *stubClient) QueryTaskBuilders(_ context.Context, key TaskKey) (TaskBuil
 	return TaskBuilderSelectionState{TaskID: key.TaskID}, ErrNotFound
 }
 
+func (c *stubClient) QueryTaskBuildersByID(_ context.Context, taskID string) (TaskBuilderSelectionState, error) {
+	if taskID == "" {
+		return TaskBuilderSelectionState{}, ErrInvalidTaskKey
+	}
+	return TaskBuilderSelectionState{TaskID: taskID}, ErrNotFound
+}
+
 // QueryTaskMaxVerifyRound has no chain to ask in stub mode; callers fail closed.
 func (c *stubClient) QueryTaskMaxVerifyRound(context.Context, string) (uint32, error) {
 	return 0, ErrNotFound
@@ -337,6 +344,13 @@ func (c *stubClient) QueryTask(_ context.Context, key TaskKey) (OnChainTask, err
 	}
 	c.log.Debug("query task (stub)", "session_id", key.SessionID, "task_id", key.TaskID)
 	return OnChainTask{SessionID: key.SessionID, TaskID: key.TaskID}, nil
+}
+
+func (c *stubClient) QueryTaskByID(_ context.Context, taskID string) (OnChainTask, error) {
+	if taskID == "" {
+		return OnChainTask{}, ErrInvalidTaskKey
+	}
+	return OnChainTask{TaskID: taskID}, ErrNotFound
 }
 
 func (c *stubClient) QuerySettlementBuildFacts(_ context.Context, key TaskKey) (SettlementBuildFacts, error) {

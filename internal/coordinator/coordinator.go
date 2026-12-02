@@ -87,15 +87,17 @@ type payloadCleanupRecord struct {
 func taskKey(sessionID, taskID string) string { return sessionID + "|" + taskID }
 
 type Coordinator struct {
-	log             *slog.Logger
-	chain           chaincli.Client
-	protocolEvents  <-chan chaincli.ChainEvent
-	chainID         string
-	query           TaskQuerier
-	settlementFacts SettlementFactsQuerier
-	challenge       ChallengeQuerier
-	inferReceipts   InferReceiptQuerier
-	verifierWindows VerifierWindowQuerier
+	log              *slog.Logger
+	chain            chaincli.Client
+	protocolEvents   <-chan chaincli.ChainEvent
+	chainID          string
+	query            TaskQuerier
+	taskByID         TaskByIDQuerier
+	taskBuildersByID TaskBuildersByIDQuerier
+	settlementFacts  SettlementFactsQuerier
+	challenge        ChallengeQuerier
+	inferReceipts    InferReceiptQuerier
+	verifierWindows  VerifierWindowQuerier
 	// panels reads the Verifier panel state of anchor audits (panel.go); nil, or a chain that
 	// does not serve the query, leaves anchor-only tasks exactly as before. A chain that
 	// answered so is not asked again before panelsUnsupportedUntil (unix nanoseconds).
@@ -125,6 +127,7 @@ type Coordinator struct {
 	relay            relay.Custodian
 	kv               kv.Store
 	submit           Submitter
+	extRelay         *externalVerifyRelay
 	outputs          outputdelivery.Manager
 	payloads         payloadstore.Store
 	resultReadiness  ResultReadiness
@@ -371,6 +374,12 @@ func WithServiceKey(keys *servicekey.Ring) Option {
 func WithTaskQuerier(query TaskQuerier) Option {
 	return func(c *Coordinator) {
 		c.query = query
+		c.taskByID, _ = query.(TaskByIDQuerier)
+		if c.selection == nil {
+			if builders, ok := query.(TaskBuildersByIDQuerier); ok {
+				c.taskBuildersByID = builders
+			}
+		}
 		c.settlementFacts, _ = query.(SettlementFactsQuerier)
 		c.challenge, _ = query.(ChallengeQuerier)
 		c.inferReceipts, _ = query.(InferReceiptQuerier)
@@ -389,7 +398,10 @@ func WithHeightQuerier(query HeightQuerier) Option {
 }
 
 func WithBuilderSelectionQuerier(query BuilderSelectionQuerier) Option {
-	return func(c *Coordinator) { c.selection = query }
+	return func(c *Coordinator) {
+		c.selection = query
+		c.taskBuildersByID, _ = query.(TaskBuildersByIDQuerier)
+	}
 }
 
 func WithProtocolEventSource(events <-chan chaincli.ChainEvent) Option {
@@ -447,6 +459,7 @@ func New(log *slog.Logger, chain chaincli.Client, rl relay.Custodian, store kv.S
 		relay:              rl,
 		kv:                 store,
 		submit:             newDefaultSubmitter(log, chain),
+		extRelay:           newExternalVerifyRelay(),
 		tasks:              make(map[string]*taskFSM),
 		trackedTasks:       make(map[string]chaincli.TaskKey),
 		acceptedOutputs:    make(map[string][]byte),
@@ -471,6 +484,8 @@ func New(log *slog.Logger, chain chaincli.Client, rl relay.Custodian, store kv.S
 	}
 	c.verifierWindows, _ = chain.(VerifierWindowQuerier)
 	c.panels, _ = chain.(AnchorPanelQuerier)
+	c.taskByID, _ = chain.(TaskByIDQuerier)
+	c.taskBuildersByID, _ = chain.(TaskBuildersByIDQuerier)
 	if query, ok := chain.(TxQuerier); ok {
 		c.txQuery = query
 	}
@@ -984,31 +999,49 @@ func (c *Coordinator) OnInferReceipt(_ context.Context, receipt types.InferRecei
 
 // OnVerifyCommit relays a verify commit signed by a selected Verifier: a Verifier of round 1, or a
 // drawn member of a Verifier panel round of the task's anchor audit.
+// When this Builder did not receive the order (no local FSM), it falls back to on-chain task state
+// if this Builder is a selected Task Builder for the task.
 // The initial relay implementation trusts the Builder: after validation it is submitted on-chain as MsgBatchSubmitVerifyCommit;
 // it returns once the chain holds the commit, or with the reason it does not (see taskFSM.relayVerifyCommit).
-func (c *Coordinator) OnVerifyCommit(_ context.Context, sessionID, taskID string, commit *taskv1.VerifyCommitV1) (types.VerifyRelayAck, error) {
+func (c *Coordinator) OnVerifyCommit(ctx context.Context, sessionID, taskID string, commit *taskv1.VerifyCommitV1) (types.VerifyRelayAck, error) {
 	if commit == nil {
 		return types.VerifyRelayAck{}, fmt.Errorf("%w: commit is required", types.ErrInvalidArgument)
 	}
-	fsm, ok := c.getFSM(sessionID, taskID)
-	if !ok {
-		return types.VerifyRelayAck{}, ErrTaskNotFound
+	if sessionID == "" {
+		s, err := c.SessionForTask(ctx, taskID)
+		if err != nil && !errors.Is(err, types.ErrTaskNotFound) {
+			return types.VerifyRelayAck{}, err
+		}
+		sessionID = s
 	}
-	c.refreshPanelForRelay(fsm, commit.GetVerifyRound(), commit.GetVerifierOperatorAddress())
-	return fsm.relayVerifyCommit(commit)
+	if sessionID != "" {
+		if fsm, ok := c.getFSM(sessionID, taskID); ok {
+			c.refreshPanelForRelay(fsm, commit.GetVerifyRound(), commit.GetVerifierOperatorAddress())
+			return fsm.relayVerifyCommit(commit)
+		}
+	}
+	return c.relayExternalVerifyCommit(ctx, taskID, commit)
 }
 
 // OnVerifyResult relays a result receipt signed by a selected Verifier (see OnVerifyCommit).
-func (c *Coordinator) OnVerifyResult(_ context.Context, sessionID, taskID string, receipt *taskv1.ResultReceiptV3) (types.VerifyRelayAck, error) {
+func (c *Coordinator) OnVerifyResult(ctx context.Context, sessionID, taskID string, receipt *taskv1.ResultReceiptV3) (types.VerifyRelayAck, error) {
 	if receipt == nil {
 		return types.VerifyRelayAck{}, fmt.Errorf("%w: receipt is required", types.ErrInvalidArgument)
 	}
-	fsm, ok := c.getFSM(sessionID, taskID)
-	if !ok {
-		return types.VerifyRelayAck{}, ErrTaskNotFound
+	if sessionID == "" {
+		s, err := c.SessionForTask(ctx, taskID)
+		if err != nil && !errors.Is(err, types.ErrTaskNotFound) {
+			return types.VerifyRelayAck{}, err
+		}
+		sessionID = s
 	}
-	c.refreshPanelForRelay(fsm, receipt.GetVerifyRound(), receipt.GetVerifierOperatorAddress())
-	return fsm.relayVerifyResult(receipt)
+	if sessionID != "" {
+		if fsm, ok := c.getFSM(sessionID, taskID); ok {
+			c.refreshPanelForRelay(fsm, receipt.GetVerifyRound(), receipt.GetVerifierOperatorAddress())
+			return fsm.relayVerifyResult(receipt)
+		}
+	}
+	return c.relayExternalVerifyResult(ctx, taskID, receipt)
 }
 
 // validateInferReceiptShape checks the minimal semantic fields of a submitted InferReceipt.

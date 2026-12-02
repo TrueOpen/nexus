@@ -291,7 +291,9 @@ func TestSubmitInferReceiptMapsHandlerErrors(t *testing.T) {
 	}
 }
 
-// The session is looked up by task_id: the request does not carry it. A lookup miss is NotFound; one must not be invented.
+// The session is looked up by task_id: the request does not carry it. A local lookup miss
+// (ErrTaskNotFound) still forwards with an empty session_id so a non-receiving Task Builder can
+// relay from on-chain state; a genuine storage error fails as Unavailable.
 func TestRelayResolvesSessionFromTaskID(t *testing.T) {
 	verifier := mustSigner(t, workerKeyHex)
 	taskID := relayTaskID("session-lookup")
@@ -306,8 +308,8 @@ func TestRelayResolvesSessionFromTaskID(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SubmitVerifyCommit: %v", err)
 		}
-		if fake.lastVerifyCommit == nil {
-			t.Fatal("commit was not relayed")
+		if fake.lastVerifyCommit == nil || fake.lastVerifySessionID != "sess-from-index" {
+			t.Fatalf("commit = %v, sessionID = %q; want sess-from-index", fake.lastVerifyCommit != nil, fake.lastVerifySessionID)
 		}
 		// commit_key in the acknowledgement is the primary key of the Keeper CommitState;
 		// Cortex requires a non-zero Hash32, whereas an empty string used to be returned.
@@ -320,14 +322,61 @@ func TestRelayResolvesSessionFromTaskID(t *testing.T) {
 		}
 	})
 
-	t.Run("unknown task", func(t *testing.T) {
-		client := newTestClient(t, &fakeHandler{sessionForTaskErr: types.ErrTaskNotFound}, auth)
+	t.Run("local miss falls through for non-receiving relay", func(t *testing.T) {
+		fake := &fakeHandler{
+			sessionForTaskErr: types.ErrTaskNotFound,
+			verifyRelayAck:    types.VerifyRelayAck{TxHash: []byte{2}},
+		}
+		client := newTestClient(t, fake, auth)
+		resp, err := client.SubmitVerifyCommit(context.Background(), connect.NewRequest(
+			&nexusv1.SubmitVerifyCommitRequest{
+				Commit: validCommit(t, taskID, verifier.Address(), alternateKeyHex),
+			}))
+		if err != nil {
+			t.Fatalf("SubmitVerifyCommit: %v", err)
+		}
+		if !resp.Msg.GetRelayAccepted() || fake.lastVerifyCommit == nil || fake.lastVerifySessionID != "" {
+			t.Fatalf("resp = %+v, sessionID = %q; want accepted with empty sessionID", resp.Msg, fake.lastVerifySessionID)
+		}
+
+		resResp, err := client.SubmitVerifyResult(context.Background(), connect.NewRequest(
+			&nexusv1.SubmitVerifyResultRequest{
+				Receipt: validResultReceipt(t, taskID, verifier.Address(), alternateKeyHex),
+			}))
+		if err != nil {
+			t.Fatalf("SubmitVerifyResult: %v", err)
+		}
+		if !resResp.Msg.GetRelayAccepted() || fake.lastVerifyResult == nil || fake.lastVerifySessionID != "" {
+			t.Fatalf("result resp = %+v, sessionID = %q; want accepted with empty sessionID", resResp.Msg, fake.lastVerifySessionID)
+		}
+	})
+
+	t.Run("unknown task on chain", func(t *testing.T) {
+		client := newTestClient(t, &fakeHandler{
+			sessionForTaskErr: types.ErrTaskNotFound,
+			verifyRelayErr:    types.ErrTaskNotFound,
+		}, auth)
 		_, err := client.SubmitVerifyCommit(context.Background(), connect.NewRequest(
 			&nexusv1.SubmitVerifyCommitRequest{
 				Commit: validCommit(t, taskID, verifier.Address(), alternateKeyHex),
 			}))
 		if connect.CodeOf(err) != connect.CodeNotFound {
 			t.Fatalf("code = %v, err = %v; want NotFound", connect.CodeOf(err), err)
+		}
+	})
+
+	t.Run("session index storage error fails without relay", func(t *testing.T) {
+		fake := &fakeHandler{sessionForTaskErr: errors.New("pebble read error")}
+		client := newTestClient(t, fake, auth)
+		_, err := client.SubmitVerifyCommit(context.Background(), connect.NewRequest(
+			&nexusv1.SubmitVerifyCommitRequest{
+				Commit: validCommit(t, taskID, verifier.Address(), alternateKeyHex),
+			}))
+		if connect.CodeOf(err) != connect.CodeUnavailable {
+			t.Fatalf("code = %v, err = %v; want Unavailable", connect.CodeOf(err), err)
+		}
+		if fake.lastVerifyCommit != nil {
+			t.Fatal("commit must not be relayed after a storage read error")
 		}
 	})
 }
