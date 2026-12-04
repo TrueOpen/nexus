@@ -35,11 +35,26 @@ message CandidateProfileWeightInputV1 {
   bool profile_support_fresh = 3;
   shared.v1.Amount min_stake_snapshot = 4;
   bool inference_capable = 5;
+  // Performance bucket of this profile: model, resource tier and
+  // verification mode (TRUEOPEN_PERF_BUCKET_V1).
+  bytes bucket_id = 6;
+  // Method-version-2 performance scores of this member in the bucket, newbie
+  // adjustment applied, frozen at capture. Zero for a duty the member cannot
+  // serve: the Worker score needs inference_capable; the Verifier score needs
+  // verification capability in a logprob bucket and audit capability in an
+  // anchor-audit bucket, whose tasks draw no logprob Verifier. Written from the
+  // shadow period on; read only when the snapshot header's weight_rule_version
+  // is 2.
+  uint32 worker_performance_ppm = 7;
+  uint32 verifier_performance_ppm = 8;
 }
 // CandidateWeightInputsV1 defines the canonical CandidateWeightInputsV1 fields.
 message CandidateWeightInputsV1 {
   shared.v1.Amount active_bond = 1;
   shared.v1.Amount available_bond = 2;
+  // Weight rule 1 inputs. They stay 1,000,000 and method version 1 under every
+  // rule; rule 2 reads the per-profile scores and per-duty penalty factors
+  // instead, and does not read candidate_jail_factor_ppm.
   uint32 performance_score_ppm = 3;
   uint32 performance_method_version = 4;
   uint32 candidate_jail_factor_ppm = 5;
@@ -48,6 +63,13 @@ message CandidateWeightInputsV1 {
   bool unbonding = 7;
   bool tombstoned = 8;
   repeated CandidateProfileWeightInputV1 profiles = 9;
+  // Penalty factors per duty, replacing candidate_jail_factor_ppm when the
+  // snapshot header's weight_rule_version is 2.
+  uint32 worker_penalty_factor_ppm = 10;
+  uint32 verifier_penalty_factor_ppm = 11;
+  // Effective active bond above zero. Selects the dispatch class when the
+  // snapshot header's stakeless_admission is true.
+  bool staked = 12;
 }
 // CandidatePoolSnapshotMemberViewV1 reads only the frozen snapshot. With a
 // model/profile selector, fields 6/7 are projections of the matching profiles[]
@@ -57,6 +79,14 @@ message CandidateWeightInputsV1 {
 // profile_support_fresh=false and zero
 // candidate_weight/min_stake_snapshot. Missing weight_inputs on an in-pool member
 // is an invalid snapshot, not permission to read current bond/support state.
+//
+// candidate_weight follows the formula of the header's weight_rule_version
+// (rule 2: dispatch.CandidateWeightV2). It is zero when the member is
+// unbonding or tombstoned, the profile is not inference-capable or its support
+// is not fresh, or, unless the header's stakeless_admission is true, the
+// active or available bond is below the profile's min_stake_snapshot; under
+// rule 1 also when candidate_jail_factor_ppm is zero. Otherwise it is at least
+// 1, so a non-zero weight still marks an eligible Worker under both rules.
 message CandidatePoolSnapshotMemberViewV1 {
   bool in_pool = 1;
   uint32 slot = 2;

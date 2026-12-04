@@ -360,10 +360,12 @@ func (x *ModelSupportDeactivateCursorState) GetDeactivatedCount() uint64 {
 
 // ModelSupportState is the single operator/model support row.
 type ModelSupportState struct {
-	state                  protoimpl.MessageState     `protogen:"open.v1"`
-	OperatorAddress        string                     `protobuf:"bytes,1,opt,name=operator_address,json=operatorAddress,proto3" json:"operator_address,omitempty"`
-	ModelId                []byte                     `protobuf:"bytes,2,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
-	DeclaredSupport        bool                       `protobuf:"varint,4,opt,name=declared_support,json=declaredSupport,proto3" json:"declared_support,omitempty"`
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	OperatorAddress string                 `protobuf:"bytes,1,opt,name=operator_address,json=operatorAddress,proto3" json:"operator_address,omitempty"`
+	ModelId         []byte                 `protobuf:"bytes,2,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
+	DeclaredSupport bool                   `protobuf:"varint,4,opt,name=declared_support,json=declaredSupport,proto3" json:"declared_support,omitempty"`
+	// Counted toward the model's ACTIVE threshold and reward eligibility. With
+	// stakeless admission candidacy no longer requires it.
 	SupportActive          bool                       `protobuf:"varint,5,opt,name=support_active,json=supportActive,proto3" json:"support_active,omitempty"`
 	ActivationKind         ModelSupportActivationKind `protobuf:"varint,6,opt,name=activation_kind,json=activationKind,proto3,enum=hub.v1.ModelSupportActivationKind" json:"activation_kind,omitempty"`
 	FirstActivationDuty    v1.Duty                    `protobuf:"varint,7,opt,name=first_activation_duty,json=firstActivationDuty,proto3,enum=shared.v1.Duty" json:"first_activation_duty,omitempty"`

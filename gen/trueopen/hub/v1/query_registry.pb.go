@@ -2778,11 +2778,887 @@ func (x *ServiceLifecycleViewV1) GetBond() *ServiceBondState {
 	return nil
 }
 
+// QueryPerformanceCounterRequest selects one counter row.
+type QueryPerformanceCounterRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	OperatorAddress string                 `protobuf:"bytes,1,opt,name=operator_address,json=operatorAddress,proto3" json:"operator_address,omitempty"`
+	BucketId        []byte                 `protobuf:"bytes,2,opt,name=bucket_id,json=bucketId,proto3" json:"bucket_id,omitempty"`
+	Duty            v1.Duty                `protobuf:"varint,3,opt,name=duty,proto3,enum=shared.v1.Duty" json:"duty,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *QueryPerformanceCounterRequest) Reset() {
+	*x = QueryPerformanceCounterRequest{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryPerformanceCounterRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryPerformanceCounterRequest) ProtoMessage() {}
+
+func (x *QueryPerformanceCounterRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryPerformanceCounterRequest.ProtoReflect.Descriptor instead.
+func (*QueryPerformanceCounterRequest) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *QueryPerformanceCounterRequest) GetOperatorAddress() string {
+	if x != nil {
+		return x.OperatorAddress
+	}
+	return ""
+}
+
+func (x *QueryPerformanceCounterRequest) GetBucketId() []byte {
+	if x != nil {
+		return x.BucketId
+	}
+	return nil
+}
+
+func (x *QueryPerformanceCounterRequest) GetDuty() v1.Duty {
+	if x != nil {
+		return x.Duty
+	}
+	return v1.Duty(0)
+}
+
+// QueryPerformanceCounterResponse returns the stored row.
+type QueryPerformanceCounterResponse struct {
+	state   protoimpl.MessageState   `protogen:"open.v1"`
+	Counter *PerformanceCounterState `protobuf:"bytes,1,opt,name=counter,proto3" json:"counter,omitempty"`
+	// The counting day at the query height. Slots are not cleared when a row
+	// goes idle, so a reader sums only slots dated in
+	// [current_day - 6, current_day] (reliability: [current_day - 29, current_day]).
+	CurrentDay    uint64 `protobuf:"varint,2,opt,name=current_day,json=currentDay,proto3" json:"current_day,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryPerformanceCounterResponse) Reset() {
+	*x = QueryPerformanceCounterResponse{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryPerformanceCounterResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryPerformanceCounterResponse) ProtoMessage() {}
+
+func (x *QueryPerformanceCounterResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryPerformanceCounterResponse.ProtoReflect.Descriptor instead.
+func (*QueryPerformanceCounterResponse) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *QueryPerformanceCounterResponse) GetCounter() *PerformanceCounterState {
+	if x != nil {
+		return x.Counter
+	}
+	return nil
+}
+
+func (x *QueryPerformanceCounterResponse) GetCurrentDay() uint64 {
+	if x != nil {
+		return x.CurrentDay
+	}
+	return 0
+}
+
+// QueryPerformanceScorePreviewRequest selects a node, a profile and a duty.
+type QueryPerformanceScorePreviewRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	OperatorAddress string                 `protobuf:"bytes,1,opt,name=operator_address,json=operatorAddress,proto3" json:"operator_address,omitempty"`
+	ModelId         []byte                 `protobuf:"bytes,2,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
+	ProfileVersion  uint32                 `protobuf:"varint,3,opt,name=profile_version,json=profileVersion,proto3" json:"profile_version,omitempty"`
+	Duty            v1.Duty                `protobuf:"varint,4,opt,name=duty,proto3,enum=shared.v1.Duty" json:"duty,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *QueryPerformanceScorePreviewRequest) Reset() {
+	*x = QueryPerformanceScorePreviewRequest{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryPerformanceScorePreviewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryPerformanceScorePreviewRequest) ProtoMessage() {}
+
+func (x *QueryPerformanceScorePreviewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryPerformanceScorePreviewRequest.ProtoReflect.Descriptor instead.
+func (*QueryPerformanceScorePreviewRequest) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *QueryPerformanceScorePreviewRequest) GetOperatorAddress() string {
+	if x != nil {
+		return x.OperatorAddress
+	}
+	return ""
+}
+
+func (x *QueryPerformanceScorePreviewRequest) GetModelId() []byte {
+	if x != nil {
+		return x.ModelId
+	}
+	return nil
+}
+
+func (x *QueryPerformanceScorePreviewRequest) GetProfileVersion() uint32 {
+	if x != nil {
+		return x.ProfileVersion
+	}
+	return 0
+}
+
+func (x *QueryPerformanceScorePreviewRequest) GetDuty() v1.Duty {
+	if x != nil {
+		return x.Duty
+	}
+	return v1.Duty(0)
+}
+
+// QueryPerformanceScorePreviewResponse lists the four item scores in fixed
+// order (Worker: reject rate, speed, volume, seniority; Verifier: reliability,
+// response, audited, seniority), the combined score and the score after
+// newbie protection.
+type QueryPerformanceScorePreviewResponse struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	BucketId []byte                 `protobuf:"bytes,1,opt,name=bucket_id,json=bucketId,proto3" json:"bucket_id,omitempty"`
+	// Four item scores with the floor applied, in order reject rate, speed,
+	// volume, seniority for a Worker and reliability, response, audited volume,
+	// seniority for a Verifier. Their weighted sum is performance_ppm.
+	ItemScoresPpm     []uint32 `protobuf:"varint,2,rep,packed,name=item_scores_ppm,json=itemScoresPpm,proto3" json:"item_scores_ppm,omitempty"`
+	PerformancePpm    uint32   `protobuf:"varint,3,opt,name=performance_ppm,json=performancePpm,proto3" json:"performance_ppm,omitempty"`
+	NewbieAdjustedPpm uint32   `protobuf:"varint,4,opt,name=newbie_adjusted_ppm,json=newbieAdjustedPpm,proto3" json:"newbie_adjusted_ppm,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *QueryPerformanceScorePreviewResponse) Reset() {
+	*x = QueryPerformanceScorePreviewResponse{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryPerformanceScorePreviewResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryPerformanceScorePreviewResponse) ProtoMessage() {}
+
+func (x *QueryPerformanceScorePreviewResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryPerformanceScorePreviewResponse.ProtoReflect.Descriptor instead.
+func (*QueryPerformanceScorePreviewResponse) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *QueryPerformanceScorePreviewResponse) GetBucketId() []byte {
+	if x != nil {
+		return x.BucketId
+	}
+	return nil
+}
+
+func (x *QueryPerformanceScorePreviewResponse) GetItemScoresPpm() []uint32 {
+	if x != nil {
+		return x.ItemScoresPpm
+	}
+	return nil
+}
+
+func (x *QueryPerformanceScorePreviewResponse) GetPerformancePpm() uint32 {
+	if x != nil {
+		return x.PerformancePpm
+	}
+	return 0
+}
+
+func (x *QueryPerformanceScorePreviewResponse) GetNewbieAdjustedPpm() uint32 {
+	if x != nil {
+		return x.NewbieAdjustedPpm
+	}
+	return 0
+}
+
+// QueryPerformanceScoresRequest pages the performance counter rows.
+type QueryPerformanceScoresRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Page          *v1.QueryPageRequestV1 `protobuf:"bytes,1,opt,name=page,proto3" json:"page,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryPerformanceScoresRequest) Reset() {
+	*x = QueryPerformanceScoresRequest{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[55]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryPerformanceScoresRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryPerformanceScoresRequest) ProtoMessage() {}
+
+func (x *QueryPerformanceScoresRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[55]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryPerformanceScoresRequest.ProtoReflect.Descriptor instead.
+func (*QueryPerformanceScoresRequest) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{55}
+}
+
+func (x *QueryPerformanceScoresRequest) GetPage() *v1.QueryPageRequestV1 {
+	if x != nil {
+		return x.Page
+	}
+	return nil
+}
+
+// PerformanceScoreEntryV1 is one counter row's scores, computed from live
+// counters and bucket totals for reference. Dispatch reads the values frozen
+// into snapshot members instead.
+type PerformanceScoreEntryV1 struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	OperatorAddress string                 `protobuf:"bytes,1,opt,name=operator_address,json=operatorAddress,proto3" json:"operator_address,omitempty"`
+	BucketId        []byte                 `protobuf:"bytes,2,opt,name=bucket_id,json=bucketId,proto3" json:"bucket_id,omitempty"`
+	Duty            v1.Duty                `protobuf:"varint,3,opt,name=duty,proto3,enum=shared.v1.Duty" json:"duty,omitempty"`
+	// Same order and meaning as QueryPerformanceScorePreviewResponse.
+	ItemScoresPpm     []uint32 `protobuf:"varint,4,rep,packed,name=item_scores_ppm,json=itemScoresPpm,proto3" json:"item_scores_ppm,omitempty"`
+	PerformancePpm    uint32   `protobuf:"varint,5,opt,name=performance_ppm,json=performancePpm,proto3" json:"performance_ppm,omitempty"`
+	NewbieAdjustedPpm uint32   `protobuf:"varint,6,opt,name=newbie_adjusted_ppm,json=newbieAdjustedPpm,proto3" json:"newbie_adjusted_ppm,omitempty"`
+	// The duty's current penalty factor; 1000000 without a penalty.
+	PenaltyFactorPpm uint32 `protobuf:"varint,7,opt,name=penalty_factor_ppm,json=penaltyFactorPpm,proto3" json:"penalty_factor_ppm,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *PerformanceScoreEntryV1) Reset() {
+	*x = PerformanceScoreEntryV1{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PerformanceScoreEntryV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PerformanceScoreEntryV1) ProtoMessage() {}
+
+func (x *PerformanceScoreEntryV1) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PerformanceScoreEntryV1.ProtoReflect.Descriptor instead.
+func (*PerformanceScoreEntryV1) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *PerformanceScoreEntryV1) GetOperatorAddress() string {
+	if x != nil {
+		return x.OperatorAddress
+	}
+	return ""
+}
+
+func (x *PerformanceScoreEntryV1) GetBucketId() []byte {
+	if x != nil {
+		return x.BucketId
+	}
+	return nil
+}
+
+func (x *PerformanceScoreEntryV1) GetDuty() v1.Duty {
+	if x != nil {
+		return x.Duty
+	}
+	return v1.Duty(0)
+}
+
+func (x *PerformanceScoreEntryV1) GetItemScoresPpm() []uint32 {
+	if x != nil {
+		return x.ItemScoresPpm
+	}
+	return nil
+}
+
+func (x *PerformanceScoreEntryV1) GetPerformancePpm() uint32 {
+	if x != nil {
+		return x.PerformancePpm
+	}
+	return 0
+}
+
+func (x *PerformanceScoreEntryV1) GetNewbieAdjustedPpm() uint32 {
+	if x != nil {
+		return x.NewbieAdjustedPpm
+	}
+	return 0
+}
+
+func (x *PerformanceScoreEntryV1) GetPenaltyFactorPpm() uint32 {
+	if x != nil {
+		return x.PenaltyFactorPpm
+	}
+	return 0
+}
+
+// QueryPerformanceScoresResponse is one page of counter rows with their scores.
+type QueryPerformanceScoresResponse struct {
+	state         protoimpl.MessageState     `protogen:"open.v1"`
+	Entries       []*PerformanceScoreEntryV1 `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	Page          *v1.QueryPageResponseV1    `protobuf:"bytes,2,opt,name=page,proto3" json:"page,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryPerformanceScoresResponse) Reset() {
+	*x = QueryPerformanceScoresResponse{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[57]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryPerformanceScoresResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryPerformanceScoresResponse) ProtoMessage() {}
+
+func (x *QueryPerformanceScoresResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[57]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryPerformanceScoresResponse.ProtoReflect.Descriptor instead.
+func (*QueryPerformanceScoresResponse) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{57}
+}
+
+func (x *QueryPerformanceScoresResponse) GetEntries() []*PerformanceScoreEntryV1 {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+func (x *QueryPerformanceScoresResponse) GetPage() *v1.QueryPageResponseV1 {
+	if x != nil {
+		return x.Page
+	}
+	return nil
+}
+
+// QueryPerformanceBucketTotalsRequest selects one bucket and duty.
+type QueryPerformanceBucketTotalsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BucketId      []byte                 `protobuf:"bytes,1,opt,name=bucket_id,json=bucketId,proto3" json:"bucket_id,omitempty"`
+	Duty          v1.Duty                `protobuf:"varint,2,opt,name=duty,proto3,enum=shared.v1.Duty" json:"duty,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryPerformanceBucketTotalsRequest) Reset() {
+	*x = QueryPerformanceBucketTotalsRequest{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryPerformanceBucketTotalsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryPerformanceBucketTotalsRequest) ProtoMessage() {}
+
+func (x *QueryPerformanceBucketTotalsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryPerformanceBucketTotalsRequest.ProtoReflect.Descriptor instead.
+func (*QueryPerformanceBucketTotalsRequest) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *QueryPerformanceBucketTotalsRequest) GetBucketId() []byte {
+	if x != nil {
+		return x.BucketId
+	}
+	return nil
+}
+
+func (x *QueryPerformanceBucketTotalsRequest) GetDuty() v1.Duty {
+	if x != nil {
+		return x.Duty
+	}
+	return v1.Duty(0)
+}
+
+// QueryPerformanceBucketTotalsResponse returns the stored totals.
+type QueryPerformanceBucketTotalsResponse struct {
+	state  protoimpl.MessageState        `protogen:"open.v1"`
+	Totals *PerformanceBucketTotalsState `protobuf:"bytes,1,opt,name=totals,proto3" json:"totals,omitempty"`
+	// The counting day at the query height; sum only slots dated in
+	// [current_day - 6, current_day].
+	CurrentDay    uint64 `protobuf:"varint,2,opt,name=current_day,json=currentDay,proto3" json:"current_day,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryPerformanceBucketTotalsResponse) Reset() {
+	*x = QueryPerformanceBucketTotalsResponse{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryPerformanceBucketTotalsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryPerformanceBucketTotalsResponse) ProtoMessage() {}
+
+func (x *QueryPerformanceBucketTotalsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryPerformanceBucketTotalsResponse.ProtoReflect.Descriptor instead.
+func (*QueryPerformanceBucketTotalsResponse) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{59}
+}
+
+func (x *QueryPerformanceBucketTotalsResponse) GetTotals() *PerformanceBucketTotalsState {
+	if x != nil {
+		return x.Totals
+	}
+	return nil
+}
+
+func (x *QueryPerformanceBucketTotalsResponse) GetCurrentDay() uint64 {
+	if x != nil {
+		return x.CurrentDay
+	}
+	return 0
+}
+
+// QueryPerformanceBucketIDRequest selects one profile.
+type QueryPerformanceBucketIDRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	ModelId        []byte                 `protobuf:"bytes,1,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
+	ProfileVersion uint32                 `protobuf:"varint,2,opt,name=profile_version,json=profileVersion,proto3" json:"profile_version,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *QueryPerformanceBucketIDRequest) Reset() {
+	*x = QueryPerformanceBucketIDRequest{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryPerformanceBucketIDRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryPerformanceBucketIDRequest) ProtoMessage() {}
+
+func (x *QueryPerformanceBucketIDRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryPerformanceBucketIDRequest.ProtoReflect.Descriptor instead.
+func (*QueryPerformanceBucketIDRequest) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *QueryPerformanceBucketIDRequest) GetModelId() []byte {
+	if x != nil {
+		return x.ModelId
+	}
+	return nil
+}
+
+func (x *QueryPerformanceBucketIDRequest) GetProfileVersion() uint32 {
+	if x != nil {
+		return x.ProfileVersion
+	}
+	return 0
+}
+
+// QueryPerformanceBucketIDResponse returns the bucket and its verification
+// mode (1 = logprob verification, 2 = anchor audit).
+type QueryPerformanceBucketIDResponse struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	BucketId         []byte                 `protobuf:"bytes,1,opt,name=bucket_id,json=bucketId,proto3" json:"bucket_id,omitempty"`
+	VerificationMode uint32                 `protobuf:"varint,2,opt,name=verification_mode,json=verificationMode,proto3" json:"verification_mode,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *QueryPerformanceBucketIDResponse) Reset() {
+	*x = QueryPerformanceBucketIDResponse{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryPerformanceBucketIDResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryPerformanceBucketIDResponse) ProtoMessage() {}
+
+func (x *QueryPerformanceBucketIDResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryPerformanceBucketIDResponse.ProtoReflect.Descriptor instead.
+func (*QueryPerformanceBucketIDResponse) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{61}
+}
+
+func (x *QueryPerformanceBucketIDResponse) GetBucketId() []byte {
+	if x != nil {
+		return x.BucketId
+	}
+	return nil
+}
+
+func (x *QueryPerformanceBucketIDResponse) GetVerificationMode() uint32 {
+	if x != nil {
+		return x.VerificationMode
+	}
+	return 0
+}
+
+// QueryPenaltyStateRequest selects one node.
+type QueryPenaltyStateRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	OperatorAddress string                 `protobuf:"bytes,1,opt,name=operator_address,json=operatorAddress,proto3" json:"operator_address,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *QueryPenaltyStateRequest) Reset() {
+	*x = QueryPenaltyStateRequest{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[62]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryPenaltyStateRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryPenaltyStateRequest) ProtoMessage() {}
+
+func (x *QueryPenaltyStateRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[62]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryPenaltyStateRequest.ProtoReflect.Descriptor instead.
+func (*QueryPenaltyStateRequest) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{62}
+}
+
+func (x *QueryPenaltyStateRequest) GetOperatorAddress() string {
+	if x != nil {
+		return x.OperatorAddress
+	}
+	return ""
+}
+
+// QueryPenaltyStateResponse returns the stored rows (empty when the node has
+// no penalty) and the factor per duty (1,000,000 without a penalty).
+type QueryPenaltyStateResponse struct {
+	state                    protoimpl.MessageState `protogen:"open.v1"`
+	States                   []*PenaltyState        `protobuf:"bytes,1,rep,name=states,proto3" json:"states,omitempty"`
+	WorkerPenaltyFactorPpm   uint32                 `protobuf:"varint,2,opt,name=worker_penalty_factor_ppm,json=workerPenaltyFactorPpm,proto3" json:"worker_penalty_factor_ppm,omitempty"`
+	VerifierPenaltyFactorPpm uint32                 `protobuf:"varint,3,opt,name=verifier_penalty_factor_ppm,json=verifierPenaltyFactorPpm,proto3" json:"verifier_penalty_factor_ppm,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
+}
+
+func (x *QueryPenaltyStateResponse) Reset() {
+	*x = QueryPenaltyStateResponse{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[63]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryPenaltyStateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryPenaltyStateResponse) ProtoMessage() {}
+
+func (x *QueryPenaltyStateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[63]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryPenaltyStateResponse.ProtoReflect.Descriptor instead.
+func (*QueryPenaltyStateResponse) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{63}
+}
+
+func (x *QueryPenaltyStateResponse) GetStates() []*PenaltyState {
+	if x != nil {
+		return x.States
+	}
+	return nil
+}
+
+func (x *QueryPenaltyStateResponse) GetWorkerPenaltyFactorPpm() uint32 {
+	if x != nil {
+		return x.WorkerPenaltyFactorPpm
+	}
+	return 0
+}
+
+func (x *QueryPenaltyStateResponse) GetVerifierPenaltyFactorPpm() uint32 {
+	if x != nil {
+		return x.VerifierPenaltyFactorPpm
+	}
+	return 0
+}
+
+// QueryCandidateSlotWaitlistRequest pages the waitlist.
+type QueryCandidateSlotWaitlistRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Page          *v1.QueryPageRequestV1 `protobuf:"bytes,1,opt,name=page,proto3" json:"page,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryCandidateSlotWaitlistRequest) Reset() {
+	*x = QueryCandidateSlotWaitlistRequest{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[64]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryCandidateSlotWaitlistRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryCandidateSlotWaitlistRequest) ProtoMessage() {}
+
+func (x *QueryCandidateSlotWaitlistRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[64]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryCandidateSlotWaitlistRequest.ProtoReflect.Descriptor instead.
+func (*QueryCandidateSlotWaitlistRequest) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{64}
+}
+
+func (x *QueryCandidateSlotWaitlistRequest) GetPage() *v1.QueryPageRequestV1 {
+	if x != nil {
+		return x.Page
+	}
+	return nil
+}
+
+// QueryCandidateSlotWaitlistResponse returns waitlist entries in key order.
+type QueryCandidateSlotWaitlistResponse struct {
+	state         protoimpl.MessageState        `protogen:"open.v1"`
+	Entries       []*CandidateSlotWaitlistState `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	Page          *v1.QueryPageResponseV1       `protobuf:"bytes,2,opt,name=page,proto3" json:"page,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryCandidateSlotWaitlistResponse) Reset() {
+	*x = QueryCandidateSlotWaitlistResponse{}
+	mi := &file_hub_v1_query_registry_proto_msgTypes[65]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryCandidateSlotWaitlistResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryCandidateSlotWaitlistResponse) ProtoMessage() {}
+
+func (x *QueryCandidateSlotWaitlistResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_query_registry_proto_msgTypes[65]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryCandidateSlotWaitlistResponse.ProtoReflect.Descriptor instead.
+func (*QueryCandidateSlotWaitlistResponse) Descriptor() ([]byte, []int) {
+	return file_hub_v1_query_registry_proto_rawDescGZIP(), []int{65}
+}
+
+func (x *QueryCandidateSlotWaitlistResponse) GetEntries() []*CandidateSlotWaitlistState {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+func (x *QueryCandidateSlotWaitlistResponse) GetPage() *v1.QueryPageResponseV1 {
+	if x != nil {
+		return x.Page
+	}
+	return nil
+}
+
 var File_hub_v1_query_registry_proto protoreflect.FileDescriptor
 
 const file_hub_v1_query_registry_proto_rawDesc = "" +
 	"\n" +
-	"\x1bhub/v1/query_registry.proto\x12\x06hub.v1\x1a\x13hub/v1/beacon.proto\x1a\x14hub/v1/builder.proto\x1a\x1bhub/v1/candidate_pool.proto\x1a\x13hub/v1/common.proto\x1a\x1ahub/v1/daily_support.proto\x1a\x12hub/v1/fault.proto\x1a hub/v1/model_profile_state.proto\x1a\x13hub/v1/params.proto\x1a!hub/v1/participant_identity.proto\x1a\x13hub/v1/reward.proto\x1a\x19hub/v1/service_bond.proto\x1a\x16shared/v1/common.proto\x1a\x1ashared/v1/query_page.proto\"\x17\n" +
+	"\x1bhub/v1/query_registry.proto\x12\x06hub.v1\x1a\x13hub/v1/beacon.proto\x1a\x14hub/v1/builder.proto\x1a\x1bhub/v1/candidate_pool.proto\x1a\x13hub/v1/common.proto\x1a\x1ahub/v1/daily_support.proto\x1a\x12hub/v1/fault.proto\x1a hub/v1/model_profile_state.proto\x1a\x13hub/v1/params.proto\x1a!hub/v1/participant_identity.proto\x1a\x18hub/v1/performance.proto\x1a\x13hub/v1/reward.proto\x1a\x19hub/v1/service_bond.proto\x1a\x16shared/v1/common.proto\x1a\x1ashared/v1/query_page.proto\"\x17\n" +
 	"\x15QueryHubParamsRequest\"u\n" +
 	"\x16QueryHubParamsResponse\x12+\n" +
 	"\x06params\x18\x01 \x01(\v2\x13.hub.v1.HubParamsV2R\x06params\x12.\n" +
@@ -2946,7 +3822,62 @@ const file_hub_v1_query_registry_proto_rawDesc = "" +
 	"\x16ServiceLifecycleViewV1\x120\n" +
 	"\x04node\x18\x01 \x01(\v2\x17.hub.v1.CortexNodeStateH\x00R\x04node\x88\x01\x01\x12,\n" +
 	"\x04bond\x18\x02 \x01(\v2\x18.hub.v1.ServiceBondStateR\x04bondB\a\n" +
-	"\x05_nodeB5Z3github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1b\x06proto3"
+	"\x05_node\"\x8d\x01\n" +
+	"\x1eQueryPerformanceCounterRequest\x12)\n" +
+	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\x12\x1b\n" +
+	"\tbucket_id\x18\x02 \x01(\fR\bbucketId\x12#\n" +
+	"\x04duty\x18\x03 \x01(\x0e2\x0f.shared.v1.DutyR\x04duty\"}\n" +
+	"\x1fQueryPerformanceCounterResponse\x129\n" +
+	"\acounter\x18\x01 \x01(\v2\x1f.hub.v1.PerformanceCounterStateR\acounter\x12\x1f\n" +
+	"\vcurrent_day\x18\x02 \x01(\x04R\n" +
+	"currentDay\"\xb9\x01\n" +
+	"#QueryPerformanceScorePreviewRequest\x12)\n" +
+	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\x12\x19\n" +
+	"\bmodel_id\x18\x02 \x01(\fR\amodelId\x12'\n" +
+	"\x0fprofile_version\x18\x03 \x01(\rR\x0eprofileVersion\x12#\n" +
+	"\x04duty\x18\x04 \x01(\x0e2\x0f.shared.v1.DutyR\x04duty\"\xc4\x01\n" +
+	"$QueryPerformanceScorePreviewResponse\x12\x1b\n" +
+	"\tbucket_id\x18\x01 \x01(\fR\bbucketId\x12&\n" +
+	"\x0fitem_scores_ppm\x18\x02 \x03(\rR\ritemScoresPpm\x12'\n" +
+	"\x0fperformance_ppm\x18\x03 \x01(\rR\x0eperformancePpm\x12.\n" +
+	"\x13newbie_adjusted_ppm\x18\x04 \x01(\rR\x11newbieAdjustedPpm\"R\n" +
+	"\x1dQueryPerformanceScoresRequest\x121\n" +
+	"\x04page\x18\x01 \x01(\v2\x1d.shared.v1.QueryPageRequestV1R\x04page\"\xb5\x02\n" +
+	"\x17PerformanceScoreEntryV1\x12)\n" +
+	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\x12\x1b\n" +
+	"\tbucket_id\x18\x02 \x01(\fR\bbucketId\x12#\n" +
+	"\x04duty\x18\x03 \x01(\x0e2\x0f.shared.v1.DutyR\x04duty\x12&\n" +
+	"\x0fitem_scores_ppm\x18\x04 \x03(\rR\ritemScoresPpm\x12'\n" +
+	"\x0fperformance_ppm\x18\x05 \x01(\rR\x0eperformancePpm\x12.\n" +
+	"\x13newbie_adjusted_ppm\x18\x06 \x01(\rR\x11newbieAdjustedPpm\x12,\n" +
+	"\x12penalty_factor_ppm\x18\a \x01(\rR\x10penaltyFactorPpm\"\x8f\x01\n" +
+	"\x1eQueryPerformanceScoresResponse\x129\n" +
+	"\aentries\x18\x01 \x03(\v2\x1f.hub.v1.PerformanceScoreEntryV1R\aentries\x122\n" +
+	"\x04page\x18\x02 \x01(\v2\x1e.shared.v1.QueryPageResponseV1R\x04page\"g\n" +
+	"#QueryPerformanceBucketTotalsRequest\x12\x1b\n" +
+	"\tbucket_id\x18\x01 \x01(\fR\bbucketId\x12#\n" +
+	"\x04duty\x18\x02 \x01(\x0e2\x0f.shared.v1.DutyR\x04duty\"\x85\x01\n" +
+	"$QueryPerformanceBucketTotalsResponse\x12<\n" +
+	"\x06totals\x18\x01 \x01(\v2$.hub.v1.PerformanceBucketTotalsStateR\x06totals\x12\x1f\n" +
+	"\vcurrent_day\x18\x02 \x01(\x04R\n" +
+	"currentDay\"e\n" +
+	"\x1fQueryPerformanceBucketIDRequest\x12\x19\n" +
+	"\bmodel_id\x18\x01 \x01(\fR\amodelId\x12'\n" +
+	"\x0fprofile_version\x18\x02 \x01(\rR\x0eprofileVersion\"l\n" +
+	" QueryPerformanceBucketIDResponse\x12\x1b\n" +
+	"\tbucket_id\x18\x01 \x01(\fR\bbucketId\x12+\n" +
+	"\x11verification_mode\x18\x02 \x01(\rR\x10verificationMode\"E\n" +
+	"\x18QueryPenaltyStateRequest\x12)\n" +
+	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\"\xc3\x01\n" +
+	"\x19QueryPenaltyStateResponse\x12,\n" +
+	"\x06states\x18\x01 \x03(\v2\x14.hub.v1.PenaltyStateR\x06states\x129\n" +
+	"\x19worker_penalty_factor_ppm\x18\x02 \x01(\rR\x16workerPenaltyFactorPpm\x12=\n" +
+	"\x1bverifier_penalty_factor_ppm\x18\x03 \x01(\rR\x18verifierPenaltyFactorPpm\"V\n" +
+	"!QueryCandidateSlotWaitlistRequest\x121\n" +
+	"\x04page\x18\x01 \x01(\v2\x1d.shared.v1.QueryPageRequestV1R\x04page\"\x96\x01\n" +
+	"\"QueryCandidateSlotWaitlistResponse\x12<\n" +
+	"\aentries\x18\x01 \x03(\v2\".hub.v1.CandidateSlotWaitlistStateR\aentries\x122\n" +
+	"\x04page\x18\x02 \x01(\v2\x1e.shared.v1.QueryPageResponseV1R\x04pageB5Z3github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1b\x06proto3"
 
 var (
 	file_hub_v1_query_registry_proto_rawDescOnce sync.Once
@@ -2960,134 +3891,167 @@ func file_hub_v1_query_registry_proto_rawDescGZIP() []byte {
 	return file_hub_v1_query_registry_proto_rawDescData
 }
 
-var file_hub_v1_query_registry_proto_msgTypes = make([]protoimpl.MessageInfo, 51)
+var file_hub_v1_query_registry_proto_msgTypes = make([]protoimpl.MessageInfo, 66)
 var file_hub_v1_query_registry_proto_goTypes = []any{
-	(*QueryHubParamsRequest)(nil),              // 0: hub.v1.QueryHubParamsRequest
-	(*QueryHubParamsResponse)(nil),             // 1: hub.v1.QueryHubParamsResponse
-	(*QueryBeaconRequest)(nil),                 // 2: hub.v1.QueryBeaconRequest
-	(*QueryBeaconResponse)(nil),                // 3: hub.v1.QueryBeaconResponse
-	(*QueryBuilderSetRequest)(nil),             // 4: hub.v1.QueryBuilderSetRequest
-	(*QueryBuilderSetResponse)(nil),            // 5: hub.v1.QueryBuilderSetResponse
-	(*BuilderSetViewV1)(nil),                   // 6: hub.v1.BuilderSetViewV1
-	(*QueryBuilderRequest)(nil),                // 7: hub.v1.QueryBuilderRequest
-	(*QueryBuilderResponse)(nil),               // 8: hub.v1.QueryBuilderResponse
-	(*QueryBuildersRequest)(nil),               // 9: hub.v1.QueryBuildersRequest
-	(*QueryBuildersResponse)(nil),              // 10: hub.v1.QueryBuildersResponse
-	(*QueryFaultRequest)(nil),                  // 11: hub.v1.QueryFaultRequest
-	(*QueryFaultResponse)(nil),                 // 12: hub.v1.QueryFaultResponse
-	(*QueryEarningsRequest)(nil),               // 13: hub.v1.QueryEarningsRequest
-	(*QueryEarningsResponse)(nil),              // 14: hub.v1.QueryEarningsResponse
-	(*QueryModelRequest)(nil),                  // 15: hub.v1.QueryModelRequest
-	(*QueryModelResponse)(nil),                 // 16: hub.v1.QueryModelResponse
-	(*QueryModelsRequest)(nil),                 // 17: hub.v1.QueryModelsRequest
-	(*QueryModelsResponse)(nil),                // 18: hub.v1.QueryModelsResponse
-	(*QueryProfileRequest)(nil),                // 19: hub.v1.QueryProfileRequest
-	(*QueryProfileResponse)(nil),               // 20: hub.v1.QueryProfileResponse
-	(*QueryCortexNodeRequest)(nil),             // 21: hub.v1.QueryCortexNodeRequest
-	(*QueryCortexNodeResponse)(nil),            // 22: hub.v1.QueryCortexNodeResponse
-	(*QueryServiceBondRequest)(nil),            // 23: hub.v1.QueryServiceBondRequest
-	(*QueryServiceBondResponse)(nil),           // 24: hub.v1.QueryServiceBondResponse
-	(*QueryWorkerQuotaRequest)(nil),            // 25: hub.v1.QueryWorkerQuotaRequest
-	(*QueryWorkerQuotaResponse)(nil),           // 26: hub.v1.QueryWorkerQuotaResponse
-	(*QueryServiceUnbondingsRequest)(nil),      // 27: hub.v1.QueryServiceUnbondingsRequest
-	(*QueryServiceUnbondingsResponse)(nil),     // 28: hub.v1.QueryServiceUnbondingsResponse
-	(*QueryCurrentServiceKeyRequest)(nil),      // 29: hub.v1.QueryCurrentServiceKeyRequest
-	(*QueryCurrentServiceKeyResponse)(nil),     // 30: hub.v1.QueryCurrentServiceKeyResponse
-	(*QueryServiceDescriptorRequest)(nil),      // 31: hub.v1.QueryServiceDescriptorRequest
-	(*QueryServiceDescriptorResponse)(nil),     // 32: hub.v1.QueryServiceDescriptorResponse
-	(*QueryModelCapabilityRequest)(nil),        // 33: hub.v1.QueryModelCapabilityRequest
-	(*QueryModelCapabilityResponse)(nil),       // 34: hub.v1.QueryModelCapabilityResponse
-	(*QueryModelSupportRequest)(nil),           // 35: hub.v1.QueryModelSupportRequest
-	(*QueryModelSupportResponse)(nil),          // 36: hub.v1.QueryModelSupportResponse
-	(*QueryDailySupportRequest)(nil),           // 37: hub.v1.QueryDailySupportRequest
-	(*QueryDailySupportResponse)(nil),          // 38: hub.v1.QueryDailySupportResponse
-	(*QueryServiceLifecycleRequest)(nil),       // 39: hub.v1.QueryServiceLifecycleRequest
-	(*QueryServiceLifecycleResponse)(nil),      // 40: hub.v1.QueryServiceLifecycleResponse
-	(*QueryCurrentCandidatePoolRequest)(nil),   // 41: hub.v1.QueryCurrentCandidatePoolRequest
-	(*QueryCurrentCandidatePoolResponse)(nil),  // 42: hub.v1.QueryCurrentCandidatePoolResponse
-	(*QueryCandidatePoolSnapshotRequest)(nil),  // 43: hub.v1.QueryCandidatePoolSnapshotRequest
-	(*QueryCandidatePoolSnapshotResponse)(nil), // 44: hub.v1.QueryCandidatePoolSnapshotResponse
-	(*QueryCandidatePoolMemberRequest)(nil),    // 45: hub.v1.QueryCandidatePoolMemberRequest
-	(*QueryCandidatePoolMemberResponse)(nil),   // 46: hub.v1.QueryCandidatePoolMemberResponse
-	(*QueryCandidatePoolMembersRequest)(nil),   // 47: hub.v1.QueryCandidatePoolMembersRequest
-	(*QueryCandidatePoolMembersResponse)(nil),  // 48: hub.v1.QueryCandidatePoolMembersResponse
-	(*CurrentServiceKeyViewV1)(nil),            // 49: hub.v1.CurrentServiceKeyViewV1
-	(*ServiceLifecycleViewV1)(nil),             // 50: hub.v1.ServiceLifecycleViewV1
-	(*HubParamsV2)(nil),                        // 51: hub.v1.HubParamsV2
-	(*HubParamsMetaState)(nil),                 // 52: hub.v1.HubParamsMetaState
-	(*BeaconState)(nil),                        // 53: hub.v1.BeaconState
-	(v1.StoredBodyStatus)(0),                   // 54: shared.v1.StoredBodyStatus
-	(*BuilderState)(nil),                       // 55: hub.v1.BuilderState
-	(*v1.QueryPageRequestV1)(nil),              // 56: shared.v1.QueryPageRequestV1
-	(*v1.QueryPageResponseV1)(nil),             // 57: shared.v1.QueryPageResponseV1
-	(*RoleFaultState)(nil),                     // 58: hub.v1.RoleFaultState
-	(*SlashSummaryState)(nil),                  // 59: hub.v1.SlashSummaryState
-	(*EarningsState)(nil),                      // 60: hub.v1.EarningsState
-	(*ModelState)(nil),                         // 61: hub.v1.ModelState
-	(*ProfileState)(nil),                       // 62: hub.v1.ProfileState
-	(*CortexNodeState)(nil),                    // 63: hub.v1.CortexNodeState
-	(*ServiceBondState)(nil),                   // 64: hub.v1.ServiceBondState
-	(UnbondingStatus)(0),                       // 65: hub.v1.UnbondingStatus
-	(*UnbondingState)(nil),                     // 66: hub.v1.UnbondingState
-	(v1.ParticipantType)(0),                    // 67: shared.v1.ParticipantType
-	(*ServiceDescriptorState)(nil),             // 68: hub.v1.ServiceDescriptorState
-	(*ModelCapabilityState)(nil),               // 69: hub.v1.ModelCapabilityState
-	(*ModelSupportState)(nil),                  // 70: hub.v1.ModelSupportState
-	(*DailySupportState)(nil),                  // 71: hub.v1.DailySupportState
-	(*CandidatePoolSnapshotViewV1)(nil),        // 72: hub.v1.CandidatePoolSnapshotViewV1
-	(*CandidatePoolMemberViewV1)(nil),          // 73: hub.v1.CandidatePoolMemberViewV1
-	(ServiceKeyStatus)(0),                      // 74: hub.v1.ServiceKeyStatus
-	(*PendingServiceKeyRotationState)(nil),     // 75: hub.v1.PendingServiceKeyRotationState
+	(*QueryHubParamsRequest)(nil),                // 0: hub.v1.QueryHubParamsRequest
+	(*QueryHubParamsResponse)(nil),               // 1: hub.v1.QueryHubParamsResponse
+	(*QueryBeaconRequest)(nil),                   // 2: hub.v1.QueryBeaconRequest
+	(*QueryBeaconResponse)(nil),                  // 3: hub.v1.QueryBeaconResponse
+	(*QueryBuilderSetRequest)(nil),               // 4: hub.v1.QueryBuilderSetRequest
+	(*QueryBuilderSetResponse)(nil),              // 5: hub.v1.QueryBuilderSetResponse
+	(*BuilderSetViewV1)(nil),                     // 6: hub.v1.BuilderSetViewV1
+	(*QueryBuilderRequest)(nil),                  // 7: hub.v1.QueryBuilderRequest
+	(*QueryBuilderResponse)(nil),                 // 8: hub.v1.QueryBuilderResponse
+	(*QueryBuildersRequest)(nil),                 // 9: hub.v1.QueryBuildersRequest
+	(*QueryBuildersResponse)(nil),                // 10: hub.v1.QueryBuildersResponse
+	(*QueryFaultRequest)(nil),                    // 11: hub.v1.QueryFaultRequest
+	(*QueryFaultResponse)(nil),                   // 12: hub.v1.QueryFaultResponse
+	(*QueryEarningsRequest)(nil),                 // 13: hub.v1.QueryEarningsRequest
+	(*QueryEarningsResponse)(nil),                // 14: hub.v1.QueryEarningsResponse
+	(*QueryModelRequest)(nil),                    // 15: hub.v1.QueryModelRequest
+	(*QueryModelResponse)(nil),                   // 16: hub.v1.QueryModelResponse
+	(*QueryModelsRequest)(nil),                   // 17: hub.v1.QueryModelsRequest
+	(*QueryModelsResponse)(nil),                  // 18: hub.v1.QueryModelsResponse
+	(*QueryProfileRequest)(nil),                  // 19: hub.v1.QueryProfileRequest
+	(*QueryProfileResponse)(nil),                 // 20: hub.v1.QueryProfileResponse
+	(*QueryCortexNodeRequest)(nil),               // 21: hub.v1.QueryCortexNodeRequest
+	(*QueryCortexNodeResponse)(nil),              // 22: hub.v1.QueryCortexNodeResponse
+	(*QueryServiceBondRequest)(nil),              // 23: hub.v1.QueryServiceBondRequest
+	(*QueryServiceBondResponse)(nil),             // 24: hub.v1.QueryServiceBondResponse
+	(*QueryWorkerQuotaRequest)(nil),              // 25: hub.v1.QueryWorkerQuotaRequest
+	(*QueryWorkerQuotaResponse)(nil),             // 26: hub.v1.QueryWorkerQuotaResponse
+	(*QueryServiceUnbondingsRequest)(nil),        // 27: hub.v1.QueryServiceUnbondingsRequest
+	(*QueryServiceUnbondingsResponse)(nil),       // 28: hub.v1.QueryServiceUnbondingsResponse
+	(*QueryCurrentServiceKeyRequest)(nil),        // 29: hub.v1.QueryCurrentServiceKeyRequest
+	(*QueryCurrentServiceKeyResponse)(nil),       // 30: hub.v1.QueryCurrentServiceKeyResponse
+	(*QueryServiceDescriptorRequest)(nil),        // 31: hub.v1.QueryServiceDescriptorRequest
+	(*QueryServiceDescriptorResponse)(nil),       // 32: hub.v1.QueryServiceDescriptorResponse
+	(*QueryModelCapabilityRequest)(nil),          // 33: hub.v1.QueryModelCapabilityRequest
+	(*QueryModelCapabilityResponse)(nil),         // 34: hub.v1.QueryModelCapabilityResponse
+	(*QueryModelSupportRequest)(nil),             // 35: hub.v1.QueryModelSupportRequest
+	(*QueryModelSupportResponse)(nil),            // 36: hub.v1.QueryModelSupportResponse
+	(*QueryDailySupportRequest)(nil),             // 37: hub.v1.QueryDailySupportRequest
+	(*QueryDailySupportResponse)(nil),            // 38: hub.v1.QueryDailySupportResponse
+	(*QueryServiceLifecycleRequest)(nil),         // 39: hub.v1.QueryServiceLifecycleRequest
+	(*QueryServiceLifecycleResponse)(nil),        // 40: hub.v1.QueryServiceLifecycleResponse
+	(*QueryCurrentCandidatePoolRequest)(nil),     // 41: hub.v1.QueryCurrentCandidatePoolRequest
+	(*QueryCurrentCandidatePoolResponse)(nil),    // 42: hub.v1.QueryCurrentCandidatePoolResponse
+	(*QueryCandidatePoolSnapshotRequest)(nil),    // 43: hub.v1.QueryCandidatePoolSnapshotRequest
+	(*QueryCandidatePoolSnapshotResponse)(nil),   // 44: hub.v1.QueryCandidatePoolSnapshotResponse
+	(*QueryCandidatePoolMemberRequest)(nil),      // 45: hub.v1.QueryCandidatePoolMemberRequest
+	(*QueryCandidatePoolMemberResponse)(nil),     // 46: hub.v1.QueryCandidatePoolMemberResponse
+	(*QueryCandidatePoolMembersRequest)(nil),     // 47: hub.v1.QueryCandidatePoolMembersRequest
+	(*QueryCandidatePoolMembersResponse)(nil),    // 48: hub.v1.QueryCandidatePoolMembersResponse
+	(*CurrentServiceKeyViewV1)(nil),              // 49: hub.v1.CurrentServiceKeyViewV1
+	(*ServiceLifecycleViewV1)(nil),               // 50: hub.v1.ServiceLifecycleViewV1
+	(*QueryPerformanceCounterRequest)(nil),       // 51: hub.v1.QueryPerformanceCounterRequest
+	(*QueryPerformanceCounterResponse)(nil),      // 52: hub.v1.QueryPerformanceCounterResponse
+	(*QueryPerformanceScorePreviewRequest)(nil),  // 53: hub.v1.QueryPerformanceScorePreviewRequest
+	(*QueryPerformanceScorePreviewResponse)(nil), // 54: hub.v1.QueryPerformanceScorePreviewResponse
+	(*QueryPerformanceScoresRequest)(nil),        // 55: hub.v1.QueryPerformanceScoresRequest
+	(*PerformanceScoreEntryV1)(nil),              // 56: hub.v1.PerformanceScoreEntryV1
+	(*QueryPerformanceScoresResponse)(nil),       // 57: hub.v1.QueryPerformanceScoresResponse
+	(*QueryPerformanceBucketTotalsRequest)(nil),  // 58: hub.v1.QueryPerformanceBucketTotalsRequest
+	(*QueryPerformanceBucketTotalsResponse)(nil), // 59: hub.v1.QueryPerformanceBucketTotalsResponse
+	(*QueryPerformanceBucketIDRequest)(nil),      // 60: hub.v1.QueryPerformanceBucketIDRequest
+	(*QueryPerformanceBucketIDResponse)(nil),     // 61: hub.v1.QueryPerformanceBucketIDResponse
+	(*QueryPenaltyStateRequest)(nil),             // 62: hub.v1.QueryPenaltyStateRequest
+	(*QueryPenaltyStateResponse)(nil),            // 63: hub.v1.QueryPenaltyStateResponse
+	(*QueryCandidateSlotWaitlistRequest)(nil),    // 64: hub.v1.QueryCandidateSlotWaitlistRequest
+	(*QueryCandidateSlotWaitlistResponse)(nil),   // 65: hub.v1.QueryCandidateSlotWaitlistResponse
+	(*HubParamsV2)(nil),                          // 66: hub.v1.HubParamsV2
+	(*HubParamsMetaState)(nil),                   // 67: hub.v1.HubParamsMetaState
+	(*BeaconState)(nil),                          // 68: hub.v1.BeaconState
+	(v1.StoredBodyStatus)(0),                     // 69: shared.v1.StoredBodyStatus
+	(*BuilderState)(nil),                         // 70: hub.v1.BuilderState
+	(*v1.QueryPageRequestV1)(nil),                // 71: shared.v1.QueryPageRequestV1
+	(*v1.QueryPageResponseV1)(nil),               // 72: shared.v1.QueryPageResponseV1
+	(*RoleFaultState)(nil),                       // 73: hub.v1.RoleFaultState
+	(*SlashSummaryState)(nil),                    // 74: hub.v1.SlashSummaryState
+	(*EarningsState)(nil),                        // 75: hub.v1.EarningsState
+	(*ModelState)(nil),                           // 76: hub.v1.ModelState
+	(*ProfileState)(nil),                         // 77: hub.v1.ProfileState
+	(*CortexNodeState)(nil),                      // 78: hub.v1.CortexNodeState
+	(*ServiceBondState)(nil),                     // 79: hub.v1.ServiceBondState
+	(UnbondingStatus)(0),                         // 80: hub.v1.UnbondingStatus
+	(*UnbondingState)(nil),                       // 81: hub.v1.UnbondingState
+	(v1.ParticipantType)(0),                      // 82: shared.v1.ParticipantType
+	(*ServiceDescriptorState)(nil),               // 83: hub.v1.ServiceDescriptorState
+	(*ModelCapabilityState)(nil),                 // 84: hub.v1.ModelCapabilityState
+	(*ModelSupportState)(nil),                    // 85: hub.v1.ModelSupportState
+	(*DailySupportState)(nil),                    // 86: hub.v1.DailySupportState
+	(*CandidatePoolSnapshotViewV1)(nil),          // 87: hub.v1.CandidatePoolSnapshotViewV1
+	(*CandidatePoolMemberViewV1)(nil),            // 88: hub.v1.CandidatePoolMemberViewV1
+	(ServiceKeyStatus)(0),                        // 89: hub.v1.ServiceKeyStatus
+	(*PendingServiceKeyRotationState)(nil),       // 90: hub.v1.PendingServiceKeyRotationState
+	(v1.Duty)(0),                                 // 91: shared.v1.Duty
+	(*PerformanceCounterState)(nil),              // 92: hub.v1.PerformanceCounterState
+	(*PerformanceBucketTotalsState)(nil),         // 93: hub.v1.PerformanceBucketTotalsState
+	(*PenaltyState)(nil),                         // 94: hub.v1.PenaltyState
+	(*CandidateSlotWaitlistState)(nil),           // 95: hub.v1.CandidateSlotWaitlistState
 }
 var file_hub_v1_query_registry_proto_depIdxs = []int32{
-	51, // 0: hub.v1.QueryHubParamsResponse.params:type_name -> hub.v1.HubParamsV2
-	52, // 1: hub.v1.QueryHubParamsResponse.meta:type_name -> hub.v1.HubParamsMetaState
-	53, // 2: hub.v1.QueryBeaconResponse.beacon:type_name -> hub.v1.BeaconState
+	66, // 0: hub.v1.QueryHubParamsResponse.params:type_name -> hub.v1.HubParamsV2
+	67, // 1: hub.v1.QueryHubParamsResponse.meta:type_name -> hub.v1.HubParamsMetaState
+	68, // 2: hub.v1.QueryBeaconResponse.beacon:type_name -> hub.v1.BeaconState
 	6,  // 3: hub.v1.QueryBuilderSetResponse.set:type_name -> hub.v1.BuilderSetViewV1
-	54, // 4: hub.v1.BuilderSetViewV1.body_status:type_name -> shared.v1.StoredBodyStatus
-	55, // 5: hub.v1.QueryBuilderResponse.builder:type_name -> hub.v1.BuilderState
-	56, // 6: hub.v1.QueryBuildersRequest.page:type_name -> shared.v1.QueryPageRequestV1
-	55, // 7: hub.v1.QueryBuildersResponse.builders:type_name -> hub.v1.BuilderState
-	57, // 8: hub.v1.QueryBuildersResponse.page:type_name -> shared.v1.QueryPageResponseV1
-	58, // 9: hub.v1.QueryFaultResponse.fault:type_name -> hub.v1.RoleFaultState
-	59, // 10: hub.v1.QueryFaultResponse.slash_summary:type_name -> hub.v1.SlashSummaryState
-	60, // 11: hub.v1.QueryEarningsResponse.earnings:type_name -> hub.v1.EarningsState
-	61, // 12: hub.v1.QueryModelResponse.model:type_name -> hub.v1.ModelState
-	56, // 13: hub.v1.QueryModelsRequest.page:type_name -> shared.v1.QueryPageRequestV1
-	61, // 14: hub.v1.QueryModelsResponse.models:type_name -> hub.v1.ModelState
-	57, // 15: hub.v1.QueryModelsResponse.page:type_name -> shared.v1.QueryPageResponseV1
-	62, // 16: hub.v1.QueryProfileResponse.profile:type_name -> hub.v1.ProfileState
-	63, // 17: hub.v1.QueryCortexNodeResponse.node:type_name -> hub.v1.CortexNodeState
-	64, // 18: hub.v1.QueryServiceBondResponse.bond:type_name -> hub.v1.ServiceBondState
-	65, // 19: hub.v1.QueryServiceUnbondingsRequest.status:type_name -> hub.v1.UnbondingStatus
-	56, // 20: hub.v1.QueryServiceUnbondingsRequest.page:type_name -> shared.v1.QueryPageRequestV1
-	66, // 21: hub.v1.QueryServiceUnbondingsResponse.entries:type_name -> hub.v1.UnbondingState
-	57, // 22: hub.v1.QueryServiceUnbondingsResponse.page:type_name -> shared.v1.QueryPageResponseV1
-	67, // 23: hub.v1.QueryCurrentServiceKeyRequest.participant_type:type_name -> shared.v1.ParticipantType
+	69, // 4: hub.v1.BuilderSetViewV1.body_status:type_name -> shared.v1.StoredBodyStatus
+	70, // 5: hub.v1.QueryBuilderResponse.builder:type_name -> hub.v1.BuilderState
+	71, // 6: hub.v1.QueryBuildersRequest.page:type_name -> shared.v1.QueryPageRequestV1
+	70, // 7: hub.v1.QueryBuildersResponse.builders:type_name -> hub.v1.BuilderState
+	72, // 8: hub.v1.QueryBuildersResponse.page:type_name -> shared.v1.QueryPageResponseV1
+	73, // 9: hub.v1.QueryFaultResponse.fault:type_name -> hub.v1.RoleFaultState
+	74, // 10: hub.v1.QueryFaultResponse.slash_summary:type_name -> hub.v1.SlashSummaryState
+	75, // 11: hub.v1.QueryEarningsResponse.earnings:type_name -> hub.v1.EarningsState
+	76, // 12: hub.v1.QueryModelResponse.model:type_name -> hub.v1.ModelState
+	71, // 13: hub.v1.QueryModelsRequest.page:type_name -> shared.v1.QueryPageRequestV1
+	76, // 14: hub.v1.QueryModelsResponse.models:type_name -> hub.v1.ModelState
+	72, // 15: hub.v1.QueryModelsResponse.page:type_name -> shared.v1.QueryPageResponseV1
+	77, // 16: hub.v1.QueryProfileResponse.profile:type_name -> hub.v1.ProfileState
+	78, // 17: hub.v1.QueryCortexNodeResponse.node:type_name -> hub.v1.CortexNodeState
+	79, // 18: hub.v1.QueryServiceBondResponse.bond:type_name -> hub.v1.ServiceBondState
+	80, // 19: hub.v1.QueryServiceUnbondingsRequest.status:type_name -> hub.v1.UnbondingStatus
+	71, // 20: hub.v1.QueryServiceUnbondingsRequest.page:type_name -> shared.v1.QueryPageRequestV1
+	81, // 21: hub.v1.QueryServiceUnbondingsResponse.entries:type_name -> hub.v1.UnbondingState
+	72, // 22: hub.v1.QueryServiceUnbondingsResponse.page:type_name -> shared.v1.QueryPageResponseV1
+	82, // 23: hub.v1.QueryCurrentServiceKeyRequest.participant_type:type_name -> shared.v1.ParticipantType
 	49, // 24: hub.v1.QueryCurrentServiceKeyResponse.binding:type_name -> hub.v1.CurrentServiceKeyViewV1
-	67, // 25: hub.v1.QueryServiceDescriptorRequest.participant_type:type_name -> shared.v1.ParticipantType
-	68, // 26: hub.v1.QueryServiceDescriptorResponse.descriptor:type_name -> hub.v1.ServiceDescriptorState
-	69, // 27: hub.v1.QueryModelCapabilityResponse.capability:type_name -> hub.v1.ModelCapabilityState
-	70, // 28: hub.v1.QueryModelSupportResponse.support:type_name -> hub.v1.ModelSupportState
-	71, // 29: hub.v1.QueryDailySupportResponse.support:type_name -> hub.v1.DailySupportState
+	82, // 25: hub.v1.QueryServiceDescriptorRequest.participant_type:type_name -> shared.v1.ParticipantType
+	83, // 26: hub.v1.QueryServiceDescriptorResponse.descriptor:type_name -> hub.v1.ServiceDescriptorState
+	84, // 27: hub.v1.QueryModelCapabilityResponse.capability:type_name -> hub.v1.ModelCapabilityState
+	85, // 28: hub.v1.QueryModelSupportResponse.support:type_name -> hub.v1.ModelSupportState
+	86, // 29: hub.v1.QueryDailySupportResponse.support:type_name -> hub.v1.DailySupportState
 	50, // 30: hub.v1.QueryServiceLifecycleResponse.lifecycle:type_name -> hub.v1.ServiceLifecycleViewV1
-	72, // 31: hub.v1.QueryCurrentCandidatePoolResponse.snapshot:type_name -> hub.v1.CandidatePoolSnapshotViewV1
-	72, // 32: hub.v1.QueryCandidatePoolSnapshotResponse.snapshot:type_name -> hub.v1.CandidatePoolSnapshotViewV1
-	73, // 33: hub.v1.QueryCandidatePoolMemberResponse.member:type_name -> hub.v1.CandidatePoolMemberViewV1
-	56, // 34: hub.v1.QueryCandidatePoolMembersRequest.page:type_name -> shared.v1.QueryPageRequestV1
-	73, // 35: hub.v1.QueryCandidatePoolMembersResponse.members:type_name -> hub.v1.CandidatePoolMemberViewV1
-	57, // 36: hub.v1.QueryCandidatePoolMembersResponse.page:type_name -> shared.v1.QueryPageResponseV1
-	67, // 37: hub.v1.CurrentServiceKeyViewV1.participant_type:type_name -> shared.v1.ParticipantType
-	74, // 38: hub.v1.CurrentServiceKeyViewV1.cortex_service_key_status:type_name -> hub.v1.ServiceKeyStatus
-	74, // 39: hub.v1.CurrentServiceKeyViewV1.builder_service_key_status:type_name -> hub.v1.ServiceKeyStatus
-	75, // 40: hub.v1.CurrentServiceKeyViewV1.pending_rotation:type_name -> hub.v1.PendingServiceKeyRotationState
-	63, // 41: hub.v1.ServiceLifecycleViewV1.node:type_name -> hub.v1.CortexNodeState
-	64, // 42: hub.v1.ServiceLifecycleViewV1.bond:type_name -> hub.v1.ServiceBondState
-	43, // [43:43] is the sub-list for method output_type
-	43, // [43:43] is the sub-list for method input_type
-	43, // [43:43] is the sub-list for extension type_name
-	43, // [43:43] is the sub-list for extension extendee
-	0,  // [0:43] is the sub-list for field type_name
+	87, // 31: hub.v1.QueryCurrentCandidatePoolResponse.snapshot:type_name -> hub.v1.CandidatePoolSnapshotViewV1
+	87, // 32: hub.v1.QueryCandidatePoolSnapshotResponse.snapshot:type_name -> hub.v1.CandidatePoolSnapshotViewV1
+	88, // 33: hub.v1.QueryCandidatePoolMemberResponse.member:type_name -> hub.v1.CandidatePoolMemberViewV1
+	71, // 34: hub.v1.QueryCandidatePoolMembersRequest.page:type_name -> shared.v1.QueryPageRequestV1
+	88, // 35: hub.v1.QueryCandidatePoolMembersResponse.members:type_name -> hub.v1.CandidatePoolMemberViewV1
+	72, // 36: hub.v1.QueryCandidatePoolMembersResponse.page:type_name -> shared.v1.QueryPageResponseV1
+	82, // 37: hub.v1.CurrentServiceKeyViewV1.participant_type:type_name -> shared.v1.ParticipantType
+	89, // 38: hub.v1.CurrentServiceKeyViewV1.cortex_service_key_status:type_name -> hub.v1.ServiceKeyStatus
+	89, // 39: hub.v1.CurrentServiceKeyViewV1.builder_service_key_status:type_name -> hub.v1.ServiceKeyStatus
+	90, // 40: hub.v1.CurrentServiceKeyViewV1.pending_rotation:type_name -> hub.v1.PendingServiceKeyRotationState
+	78, // 41: hub.v1.ServiceLifecycleViewV1.node:type_name -> hub.v1.CortexNodeState
+	79, // 42: hub.v1.ServiceLifecycleViewV1.bond:type_name -> hub.v1.ServiceBondState
+	91, // 43: hub.v1.QueryPerformanceCounterRequest.duty:type_name -> shared.v1.Duty
+	92, // 44: hub.v1.QueryPerformanceCounterResponse.counter:type_name -> hub.v1.PerformanceCounterState
+	91, // 45: hub.v1.QueryPerformanceScorePreviewRequest.duty:type_name -> shared.v1.Duty
+	71, // 46: hub.v1.QueryPerformanceScoresRequest.page:type_name -> shared.v1.QueryPageRequestV1
+	91, // 47: hub.v1.PerformanceScoreEntryV1.duty:type_name -> shared.v1.Duty
+	56, // 48: hub.v1.QueryPerformanceScoresResponse.entries:type_name -> hub.v1.PerformanceScoreEntryV1
+	72, // 49: hub.v1.QueryPerformanceScoresResponse.page:type_name -> shared.v1.QueryPageResponseV1
+	91, // 50: hub.v1.QueryPerformanceBucketTotalsRequest.duty:type_name -> shared.v1.Duty
+	93, // 51: hub.v1.QueryPerformanceBucketTotalsResponse.totals:type_name -> hub.v1.PerformanceBucketTotalsState
+	94, // 52: hub.v1.QueryPenaltyStateResponse.states:type_name -> hub.v1.PenaltyState
+	71, // 53: hub.v1.QueryCandidateSlotWaitlistRequest.page:type_name -> shared.v1.QueryPageRequestV1
+	95, // 54: hub.v1.QueryCandidateSlotWaitlistResponse.entries:type_name -> hub.v1.CandidateSlotWaitlistState
+	72, // 55: hub.v1.QueryCandidateSlotWaitlistResponse.page:type_name -> shared.v1.QueryPageResponseV1
+	56, // [56:56] is the sub-list for method output_type
+	56, // [56:56] is the sub-list for method input_type
+	56, // [56:56] is the sub-list for extension type_name
+	56, // [56:56] is the sub-list for extension extendee
+	0,  // [0:56] is the sub-list for field type_name
 }
 
 func init() { file_hub_v1_query_registry_proto_init() }
@@ -3104,6 +4068,7 @@ func file_hub_v1_query_registry_proto_init() {
 	file_hub_v1_model_profile_state_proto_init()
 	file_hub_v1_params_proto_init()
 	file_hub_v1_participant_identity_proto_init()
+	file_hub_v1_performance_proto_init()
 	file_hub_v1_reward_proto_init()
 	file_hub_v1_service_bond_proto_init()
 	file_hub_v1_query_registry_proto_msgTypes[4].OneofWrappers = []any{
@@ -3122,7 +4087,7 @@ func file_hub_v1_query_registry_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hub_v1_query_registry_proto_rawDesc), len(file_hub_v1_query_registry_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   51,
+			NumMessages:   66,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

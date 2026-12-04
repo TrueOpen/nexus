@@ -118,16 +118,28 @@ message ResultReceiptV3 {
 // so the existing TRUEOPEN_RESULT_COMMITMENT_V3 preimage (which contains
 // verifier_value_root and salt) commits to the verdict. The reason strings are
 // informational and are not part of the preimage.
+//
+// An abstention (verdict NO_VERDICT, commitment schema version 3 only) appends
+// uint32_be(abstain_reason) as a ninth field. Every other verdict keeps the
+// eight fields above, so its digest is unchanged.
 message ProofVerdictResultV1 {
   // Must equal the opening hash recorded for the audit.
   bytes opening_hash = 1;
-  // Must equal the Worker proof hash recorded for the audit.
+  // Must equal the Worker proof hash recorded for the audit. For commitment
+  // schema version 3 that is the opening hash.
   bytes proof_hash = 2;
-  // PASS, REJECT or UNAVAILABLE.
+  // PASS, REJECT or UNAVAILABLE. For commitment schema version 3 also
+  // NO_VERDICT, an abstention.
   AnchorVerdictV1 verdict = 3;
   // PASS lists exactly the sampled positions, all PASS. REJECT lists the same
-  // positions with at least one REJECT. UNAVAILABLE has no position verdicts.
+  // positions with at least one REJECT; for commitment schema version 3 each
+  // REJECT position verdict is PASS, REJECT or NO_VERDICT, and none needs to
+  // be REJECT; the entries name the audit's two raw values in recorded order,
+  // equal values included. UNAVAILABLE and an abstention have no position
+  // verdicts.
   repeated AnchorPositionVerdictV1 verdicts = 4;
+  // Set exactly when verdict is NO_VERDICT.
+  AnchorAbstainReasonV1 abstain_reason = 5;
 }
 
 // ResultReceiptState is the first accepted verifier result credential keyed by

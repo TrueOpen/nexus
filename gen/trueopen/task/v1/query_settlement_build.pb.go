@@ -912,9 +912,12 @@ func (x *QuerySettlementRequest) GetTaskId() []byte {
 
 // QuerySettlementResponse returns state and the byte-identical reconstructed plan.
 type QuerySettlementResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Settlement    *TaskSettlementState   `protobuf:"bytes,1,opt,name=settlement,proto3" json:"settlement,omitempty"`
-	Plan          *SettlementPlanV1      `protobuf:"bytes,2,opt,name=plan,proto3" json:"plan,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Settlement *TaskSettlementState   `protobuf:"bytes,1,opt,name=settlement,proto3" json:"settlement,omitempty"`
+	Plan       *SettlementPlanV1      `protobuf:"bytes,2,opt,name=plan,proto3" json:"plan,omitempty"`
+	// Where every amount of the plan went; the same list as the settled event.
+	// Available until the task is compacted, like the rest of this response.
+	Items         []*SettlementItemV1 `protobuf:"bytes,3,rep,name=items,proto3" json:"items,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -959,6 +962,13 @@ func (x *QuerySettlementResponse) GetSettlement() *TaskSettlementState {
 func (x *QuerySettlementResponse) GetPlan() *SettlementPlanV1 {
 	if x != nil {
 		return x.Plan
+	}
+	return nil
+}
+
+func (x *QuerySettlementResponse) GetItems() []*SettlementItemV1 {
+	if x != nil {
+		return x.Items
 	}
 	return nil
 }
@@ -1219,12 +1229,13 @@ const file_task_v1_query_settlement_build_proto_rawDesc = "" +
 	"\x1cQuerySettlementFactsResponse\x12;\n" +
 	"\x05facts\x18\x01 \x01(\v2%.task.v1.SettlementFactsRetainedStateR\x05facts\"1\n" +
 	"\x16QuerySettlementRequest\x12\x17\n" +
-	"\atask_id\x18\x01 \x01(\fR\x06taskId\"\x86\x01\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\"\xb7\x01\n" +
 	"\x17QuerySettlementResponse\x12<\n" +
 	"\n" +
 	"settlement\x18\x01 \x01(\v2\x1c.task.v1.TaskSettlementStateR\n" +
 	"settlement\x12-\n" +
-	"\x04plan\x18\x02 \x01(\v2\x19.task.v1.SettlementPlanV1R\x04plan\"[\n" +
+	"\x04plan\x18\x02 \x01(\v2\x19.task.v1.SettlementPlanV1R\x04plan\x12/\n" +
+	"\x05items\x18\x03 \x03(\v2\x19.task.v1.SettlementItemV1R\x05items\"[\n" +
 	"\x1dQueryVerificationRoundRequest\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12!\n" +
 	"\fverify_round\x18\x02 \x01(\rR\vverifyRound\"W\n" +
@@ -1286,8 +1297,9 @@ var file_task_v1_query_settlement_build_proto_goTypes = []any{
 	(*SettlementFactsRetainedState)(nil),         // 32: task.v1.SettlementFactsRetainedState
 	(*TaskSettlementState)(nil),                  // 33: task.v1.TaskSettlementState
 	(*SettlementPlanV1)(nil),                     // 34: task.v1.SettlementPlanV1
-	(*VerificationRoundState)(nil),               // 35: task.v1.VerificationRoundState
-	(*TaskGasReimbursementV1)(nil),               // 36: task.v1.TaskGasReimbursementV1
+	(*SettlementItemV1)(nil),                     // 35: task.v1.SettlementItemV1
+	(*VerificationRoundState)(nil),               // 36: task.v1.VerificationRoundState
+	(*TaskGasReimbursementV1)(nil),               // 37: task.v1.TaskGasReimbursementV1
 }
 var file_task_v1_query_settlement_build_proto_depIdxs = []int32{
 	22, // 0: task.v1.QueryInferReceiptResponse.receipt:type_name -> task.v1.InferReceiptState
@@ -1303,15 +1315,16 @@ var file_task_v1_query_settlement_build_proto_depIdxs = []int32{
 	32, // 10: task.v1.QuerySettlementFactsResponse.facts:type_name -> task.v1.SettlementFactsRetainedState
 	33, // 11: task.v1.QuerySettlementResponse.settlement:type_name -> task.v1.TaskSettlementState
 	34, // 12: task.v1.QuerySettlementResponse.plan:type_name -> task.v1.SettlementPlanV1
-	35, // 13: task.v1.QueryVerificationRoundResponse.round:type_name -> task.v1.VerificationRoundState
-	28, // 14: task.v1.QueryTaskGasReimbursementsRequest.page:type_name -> shared.v1.QueryPageRequestV1
-	36, // 15: task.v1.QueryTaskGasReimbursementsResponse.items:type_name -> task.v1.TaskGasReimbursementV1
-	30, // 16: task.v1.QueryTaskGasReimbursementsResponse.page:type_name -> shared.v1.QueryPageResponseV1
-	17, // [17:17] is the sub-list for method output_type
-	17, // [17:17] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	35, // 13: task.v1.QuerySettlementResponse.items:type_name -> task.v1.SettlementItemV1
+	36, // 14: task.v1.QueryVerificationRoundResponse.round:type_name -> task.v1.VerificationRoundState
+	28, // 15: task.v1.QueryTaskGasReimbursementsRequest.page:type_name -> shared.v1.QueryPageRequestV1
+	37, // 16: task.v1.QueryTaskGasReimbursementsResponse.items:type_name -> task.v1.TaskGasReimbursementV1
+	30, // 17: task.v1.QueryTaskGasReimbursementsResponse.page:type_name -> shared.v1.QueryPageResponseV1
+	18, // [18:18] is the sub-list for method output_type
+	18, // [18:18] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_query_settlement_build_proto_init() }

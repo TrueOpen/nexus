@@ -76,6 +76,9 @@ enum TaskDataObjectKind {
   // TASK_DATA_OBJECT_KIND_INPUT identifies the corresponding protocol value.
   TASK_DATA_OBJECT_KIND_INPUT = 1;
   // TASK_DATA_OBJECT_KIND_OUTPUT identifies the corresponding protocol value.
+  // For a task of anchor commitment schema version 3 it is the delivered file
+  // (PNG or MP4), uploaded whole through UploadTaskResultObject; its
+  // content_hash is the receipt's output_hash.
   TASK_DATA_OBJECT_KIND_OUTPUT = 2;
   // TASK_DATA_OBJECT_KIND_EVIDENCE_MANIFEST identifies the corresponding protocol value.
   TASK_DATA_OBJECT_KIND_EVIDENCE_MANIFEST = 3;
@@ -570,12 +573,35 @@ message OpenTaskResponse {
 }
 
 // The upload body includes size_bytes and media_type.
+//
+// A task of anchor commitment schema version 3 uploads its delivered file
+// whole here as OUTPUT, with media_type image/png for IMAGE_GENERATION or
+// video/mp4 for VIDEO_GENERATION, and carries
+// infer_receipt and output_file_path in the same header. The Builder accepts
+// the receipt only after the file's SHA-256 and size equal its output_hash and
+// output_size_bytes and output_file_path links the file to the receipt's
+// anchor root; it then submits the receipt and releases the file once the
+// chain has accepted it (docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 4).
+// Both fields stay outside TRUEOPEN_TASK_DATA_UPLOAD_BODY_V2: the receipt
+// carries the Worker's own signature and the path is checked against it.
+// Every other upload leaves both empty. The Worker uploads to the dispatch
+// Builder before the dispatch record is accepted and to every Task Builder
+// after it; the dispatch Builder is always the first Task Builder. Before the
+// record, the dispatch Builder accepts the upload only when the receipt's
+// task_hash and dispatch_ticket_hash name its live dispatch attempt, holds the
+// receipt until the record is accepted, and discards both if the record is
+// refused or the attempt replaced.
 // UploadTaskResultObjectHeaderV1 defines the UploadTaskResultObjectHeaderV1 wire type.
 message UploadTaskResultObjectHeaderV1 {
   TaskDataObjectRefV1 object_ref = 1;
   uint64 size_bytes = 2;
   string media_type = 3;
   TaskDataRequestAuthV1 request_auth = 4;
+  // The Worker-signed receipt of the delivered file.
+  task.v1.InferReceiptV3 infer_receipt = 5;
+  // Audit path of the delivered file's leaf in the anchor commitment tree:
+  // sibling hashes, 32 bytes each, from the leaf up, at most 64.
+  repeated bytes output_file_path = 6;
 }
 
 // UploadTaskResultObjectRequest defines the UploadTaskResultObjectRequest wire type.
@@ -592,6 +618,17 @@ message UploadTaskResultObjectResponse {
   bool accepted = 1;
   bool idempotent = 2;
   TaskDataObjectMetadataV1 metadata = 3;
+  // Set only when the Builder accepted the delivered file of a task of anchor
+  // commitment schema version 3 after its checks: its signed confirmation
+  // over the verified OUTPUT object, which stays STORED in metadata until the
+  // chain accepts the receipt and READY after. A retry of the same object and
+  // receipt is idempotent and returns the same confirmation; another
+  // output_hash or receipt for the task is refused once one is accepted. The
+  // confirmation is off-chain evidence of delivery: nothing on chain reads
+  // it, and if no Task Builder submits the receipt the task still fails as a
+  // Worker timeout. Absent for every other upload, whose confirmations come
+  // from FinalizeTaskResult.
+  BuilderStorageConfirmationV1 output_confirmation = 4;
 }
 
 //

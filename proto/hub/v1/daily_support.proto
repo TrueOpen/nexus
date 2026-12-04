@@ -61,6 +61,8 @@ message ModelSupportState {
   string operator_address = 1;
   bytes model_id = 2;
   bool declared_support = 4;
+  // Counted toward the model's ACTIVE threshold and reward eligibility. With
+  // stakeless admission candidacy no longer requires it.
   bool support_active = 5;
   ModelSupportActivationKind activation_kind = 6;
   shared.v1.Duty first_activation_duty = 7;

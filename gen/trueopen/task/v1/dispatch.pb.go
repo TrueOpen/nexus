@@ -149,6 +149,12 @@ const (
 	DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_EXPIRED DispatchRejectReasonV1 = 3
 	// INVALID_TICKET is the invalid ticket value.
 	DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_INVALID_TICKET DispatchRejectReasonV1 = 4
+	// LIABILITY_EXHAUSTED means the Worker cannot reserve the liability this
+	// order needs: a bonded Worker's available bond is below the order's
+	// required liability, or an unbonded Worker is at the in-flight duty cap.
+	// The chain checks the claim at record height and counts the reject only
+	// when it does not hold.
+	DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_LIABILITY_EXHAUSTED DispatchRejectReasonV1 = 5
 )
 
 // Enum value maps for DispatchRejectReasonV1.
@@ -159,6 +165,7 @@ var (
 		2: "DISPATCH_REJECT_REASON_V1_PROFILE_UNAVAILABLE",
 		3: "DISPATCH_REJECT_REASON_V1_EXPIRED",
 		4: "DISPATCH_REJECT_REASON_V1_INVALID_TICKET",
+		5: "DISPATCH_REJECT_REASON_V1_LIABILITY_EXHAUSTED",
 	}
 	DispatchRejectReasonV1_value = map[string]int32{
 		"DISPATCH_REJECT_REASON_V1_UNSPECIFIED":         0,
@@ -166,6 +173,7 @@ var (
 		"DISPATCH_REJECT_REASON_V1_PROFILE_UNAVAILABLE": 2,
 		"DISPATCH_REJECT_REASON_V1_EXPIRED":             3,
 		"DISPATCH_REJECT_REASON_V1_INVALID_TICKET":      4,
+		"DISPATCH_REJECT_REASON_V1_LIABILITY_EXHAUSTED": 5,
 	}
 )
 
@@ -456,6 +464,9 @@ const (
 	DispatchWinnerIneligibleReasonV1_DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNBONDING DispatchWinnerIneligibleReasonV1 = 3
 	// TOMBSTONED is the tombstoned value.
 	DispatchWinnerIneligibleReasonV1_DISPATCH_WINNER_INELIGIBLE_REASON_V1_TOMBSTONED DispatchWinnerIneligibleReasonV1 = 4
+	// UNSTAKED_INFLIGHT_FULL means a winner with no bond is already at the
+	// in-flight duty cap and cannot take another duty.
+	DispatchWinnerIneligibleReasonV1_DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNSTAKED_INFLIGHT_FULL DispatchWinnerIneligibleReasonV1 = 5
 )
 
 // Enum value maps for DispatchWinnerIneligibleReasonV1.
@@ -466,6 +477,7 @@ var (
 		2: "DISPATCH_WINNER_INELIGIBLE_REASON_V1_LIABILITY_INSUFFICIENT",
 		3: "DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNBONDING",
 		4: "DISPATCH_WINNER_INELIGIBLE_REASON_V1_TOMBSTONED",
+		5: "DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNSTAKED_INFLIGHT_FULL",
 	}
 	DispatchWinnerIneligibleReasonV1_value = map[string]int32{
 		"DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNSPECIFIED":            0,
@@ -473,6 +485,7 @@ var (
 		"DISPATCH_WINNER_INELIGIBLE_REASON_V1_LIABILITY_INSUFFICIENT": 2,
 		"DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNBONDING":              3,
 		"DISPATCH_WINNER_INELIGIBLE_REASON_V1_TOMBSTONED":             4,
+		"DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNSTAKED_INFLIGHT_FULL": 5,
 	}
 )
 
@@ -588,6 +601,9 @@ const (
 	// session's next expected sequence. It was not consumed; resend the same
 	// sequence after the earlier sequences are recorded.
 	DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_SEQUENCE_NOT_NEXT DispatchRejectCodeV1 = 38
+	// A dispatch attempt's reject_reason does not match its outcome: a
+	// rejected attempt must carry a reason and every other outcome must not.
+	DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID DispatchRejectCodeV1 = 39
 )
 
 // Enum value maps for DispatchRejectCodeV1.
@@ -631,6 +647,7 @@ var (
 		35: "DISPATCH_REJECT_CODE_V1_LIABILITY_RESERVATION_FAILED",
 		36: "DISPATCH_REJECT_CODE_V1_CHALLENGE_DUPLICATE",
 		38: "DISPATCH_REJECT_CODE_V1_SEQUENCE_NOT_NEXT",
+		39: "DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID",
 	}
 	DispatchRejectCodeV1_value = map[string]int32{
 		"DISPATCH_REJECT_CODE_V1_UNSPECIFIED":                         0,
@@ -671,6 +688,7 @@ var (
 		"DISPATCH_REJECT_CODE_V1_LIABILITY_RESERVATION_FAILED":        35,
 		"DISPATCH_REJECT_CODE_V1_CHALLENGE_DUPLICATE":                 36,
 		"DISPATCH_REJECT_CODE_V1_SEQUENCE_NOT_NEXT":                   38,
+		"DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID":               39,
 	}
 )
 
@@ -1629,9 +1647,15 @@ type DispatchAttemptV1 struct {
 	Member               *CandidateMemberRefV1    `protobuf:"bytes,3,opt,name=member,proto3" json:"member,omitempty"`
 	Outcome              DispatchAttemptOutcomeV1 `protobuf:"varint,4,opt,name=outcome,proto3,enum=task.v1.DispatchAttemptOutcomeV1" json:"outcome,omitempty"`
 	RejectDigestOrZero32 []byte                   `protobuf:"bytes,5,opt,name=reject_digest_or_zero32,json=rejectDigestOrZero32,proto3" json:"reject_digest_or_zero32,omitempty"`
-	TimeoutTierOrZero    uint32                   `protobuf:"varint,6,opt,name=timeout_tier_or_zero,json=timeoutTierOrZero,proto3" json:"timeout_tier_or_zero,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// For a TIMEOUT attempt, the wait the Builder actually applied, in
+	// milliseconds (its RTT to the candidate plus the configured margin); zero
+	// for every other outcome. The field name predates the margin rule.
+	TimeoutTierOrZero uint32 `protobuf:"varint,6,opt,name=timeout_tier_or_zero,json=timeoutTierOrZero,proto3" json:"timeout_tier_or_zero,omitempty"`
+	// The reason copied from the Worker's signed DispatchRejectV1. Required
+	// when outcome is REJECTED and UNSPECIFIED otherwise.
+	RejectReason  DispatchRejectReasonV1 `protobuf:"varint,7,opt,name=reject_reason,json=rejectReason,proto3,enum=task.v1.DispatchRejectReasonV1" json:"reject_reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DispatchAttemptV1) Reset() {
@@ -1706,6 +1730,13 @@ func (x *DispatchAttemptV1) GetTimeoutTierOrZero() uint32 {
 	return 0
 }
 
+func (x *DispatchAttemptV1) GetRejectReason() DispatchRejectReasonV1 {
+	if x != nil {
+		return x.RejectReason
+	}
+	return DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_UNSPECIFIED
+}
+
 // DispatchRoundV1 defines the canonical DispatchRoundV1 fields.
 type DispatchRoundV1 struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
@@ -1713,8 +1744,15 @@ type DispatchRoundV1 struct {
 	HandraiseRootDigest []byte                 `protobuf:"bytes,2,opt,name=handraise_root_digest,json=handraiseRootDigest,proto3" json:"handraise_root_digest,omitempty"`
 	RosterHash          []byte                 `protobuf:"bytes,3,opt,name=roster_hash,json=rosterHash,proto3" json:"roster_hash,omitempty"`
 	Attempts            []*DispatchAttemptV1   `protobuf:"bytes,4,rep,name=attempts,proto3" json:"attempts,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// The dispatch pass of the round when the snapshot header's
+	// stakeless_admission is true: 1 = bonded members with quota left,
+	// 2 = bonded members whose period quota is used up, 3 = members with no bond.
+	// Passes never decrease across rounds, ranks increase strictly within a pass
+	// and never repeat in a record, and a round's roster holds only members of its
+	// pass. Zero for every round otherwise.
+	Pass          uint32 `protobuf:"varint,5,opt,name=pass,proto3" json:"pass,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DispatchRoundV1) Reset() {
@@ -1773,6 +1811,13 @@ func (x *DispatchRoundV1) GetAttempts() []*DispatchAttemptV1 {
 		return x.Attempts
 	}
 	return nil
+}
+
+func (x *DispatchRoundV1) GetPass() uint32 {
+	if x != nil {
+		return x.Pass
+	}
+	return 0
 }
 
 // DispatchRecordV1 defines the canonical DispatchRecordV1 fields.
@@ -2489,20 +2534,22 @@ const file_task_v1_dispatch_proto_rawDesc = "" +
 	"\x16sticky_anchor_sequence\x18\x16 \x01(\x04R\x14stickyAnchorSequence\x12(\n" +
 	"\x10sticky_run_count\x18\x17 \x01(\rR\x0estickyRunCount\x12:\n" +
 	"\x19builder_service_signature\x18\x19 \x01(\fR\x17builderServiceSignature\x12>\n" +
-	"\x1bservice_authorization_nonce\x18\x1b \x01(\x04R\x19serviceAuthorizationNonceJ\x04\b\x18\x10\x19J\x04\b\x1a\x10\x1bR\x0esticky_applied\"\xb5\x02\n" +
+	"\x1bservice_authorization_nonce\x18\x1b \x01(\x04R\x19serviceAuthorizationNonceJ\x04\b\x18\x10\x19J\x04\b\x1a\x10\x1bR\x0esticky_applied\"\xfb\x02\n" +
 	"\x11DispatchAttemptV1\x120\n" +
 	"\x14dispatch_ticket_hash\x18\x01 \x01(\fR\x12dispatchTicketHash\x12\x12\n" +
 	"\x04rank\x18\x02 \x01(\rR\x04rank\x125\n" +
 	"\x06member\x18\x03 \x01(\v2\x1d.task.v1.CandidateMemberRefV1R\x06member\x12;\n" +
 	"\aoutcome\x18\x04 \x01(\x0e2!.task.v1.DispatchAttemptOutcomeV1R\aoutcome\x125\n" +
 	"\x17reject_digest_or_zero32\x18\x05 \x01(\fR\x14rejectDigestOrZero32\x12/\n" +
-	"\x14timeout_tier_or_zero\x18\x06 \x01(\rR\x11timeoutTierOrZero\"\xc5\x01\n" +
+	"\x14timeout_tier_or_zero\x18\x06 \x01(\rR\x11timeoutTierOrZero\x12D\n" +
+	"\rreject_reason\x18\a \x01(\x0e2\x1f.task.v1.DispatchRejectReasonV1R\frejectReason\"\xd9\x01\n" +
 	"\x0fDispatchRoundV1\x12%\n" +
 	"\x0edispatch_round\x18\x01 \x01(\rR\rdispatchRound\x122\n" +
 	"\x15handraise_root_digest\x18\x02 \x01(\fR\x13handraiseRootDigest\x12\x1f\n" +
 	"\vroster_hash\x18\x03 \x01(\fR\n" +
 	"rosterHash\x126\n" +
-	"\battempts\x18\x04 \x03(\v2\x1a.task.v1.DispatchAttemptV1R\battempts\"\xa9\a\n" +
+	"\battempts\x18\x04 \x03(\v2\x1a.task.v1.DispatchAttemptV1R\battempts\x12\x12\n" +
+	"\x04pass\x18\x05 \x01(\rR\x04pass\"\xa9\a\n" +
 	"\x10DispatchRecordV1\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x19\n" +
 	"\bchain_id\x18\x02 \x01(\tR\achainId\x12\x17\n" +
@@ -2567,13 +2614,14 @@ const file_task_v1_dispatch_proto_rawDesc = "" +
 	"$DISPATCH_ATTEMPT_OUTCOME_V1_REJECTED\x10\x02\x12'\n" +
 	"#DISPATCH_ATTEMPT_OUTCOME_V1_TIMEOUT\x10\x03\x12&\n" +
 	"\"DISPATCH_ATTEMPT_OUTCOME_V1_VOIDED\x10\x04\x12'\n" +
-	"#DISPATCH_ATTEMPT_OUTCOME_V1_REVOKED\x10\x05*\xf6\x01\n" +
+	"#DISPATCH_ATTEMPT_OUTCOME_V1_REVOKED\x10\x05*\xa9\x02\n" +
 	"\x16DispatchRejectReasonV1\x12)\n" +
 	"%DISPATCH_REJECT_REASON_V1_UNSPECIFIED\x10\x00\x12)\n" +
 	"%DISPATCH_REJECT_REASON_V1_NO_CAPACITY\x10\x01\x121\n" +
 	"-DISPATCH_REJECT_REASON_V1_PROFILE_UNAVAILABLE\x10\x02\x12%\n" +
 	"!DISPATCH_REJECT_REASON_V1_EXPIRED\x10\x03\x12,\n" +
-	"(DISPATCH_REJECT_REASON_V1_INVALID_TICKET\x10\x04*\x9c\x02\n" +
+	"(DISPATCH_REJECT_REASON_V1_INVALID_TICKET\x10\x04\x121\n" +
+	"-DISPATCH_REJECT_REASON_V1_LIABILITY_EXHAUSTED\x10\x05*\x9c\x02\n" +
 	"\x13AdmitRejectReasonV1\x12&\n" +
 	"\"ADMIT_REJECT_REASON_V1_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bADMIT_REJECT_REASON_V1_NONE\x10\x01\x12-\n" +
@@ -2597,13 +2645,14 @@ const file_task_v1_dispatch_proto_rawDesc = "" +
 	"1DISPATCH_COMPENSATION_CLAIM_STATUS_V1_UNSPECIFIED\x10\x00\x12:\n" +
 	"6DISPATCH_COMPENSATION_CLAIM_STATUS_V1_PENDING_REBUTTAL\x10\x01\x12.\n" +
 	"*DISPATCH_COMPENSATION_CLAIM_STATUS_V1_PAID\x10\x02\x123\n" +
-	"/DISPATCH_COMPENSATION_CLAIM_STATUS_V1_DISMISSED\x10\x03*\xbe\x02\n" +
+	"/DISPATCH_COMPENSATION_CLAIM_STATUS_V1_DISMISSED\x10\x03*\xff\x02\n" +
 	" DispatchWinnerIneligibleReasonV1\x124\n" +
 	"0DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNSPECIFIED\x10\x00\x12:\n" +
 	"6DISPATCH_WINNER_INELIGIBLE_REASON_V1_BOND_INSUFFICIENT\x10\x01\x12?\n" +
 	";DISPATCH_WINNER_INELIGIBLE_REASON_V1_LIABILITY_INSUFFICIENT\x10\x02\x122\n" +
 	".DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNBONDING\x10\x03\x123\n" +
-	"/DISPATCH_WINNER_INELIGIBLE_REASON_V1_TOMBSTONED\x10\x04*\xeb\x0f\n" +
+	"/DISPATCH_WINNER_INELIGIBLE_REASON_V1_TOMBSTONED\x10\x04\x12?\n" +
+	";DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNSTAKED_INFLIGHT_FULL\x10\x05*\x9e\x10\n" +
 	"\x14DispatchRejectCodeV1\x12'\n" +
 	"#DISPATCH_REJECT_CODE_V1_UNSPECIFIED\x10\x00\x12-\n" +
 	")DISPATCH_REJECT_CODE_V1_BUILDER_NOT_BOUND\x10\x01\x123\n" +
@@ -2643,7 +2692,8 @@ const file_task_v1_dispatch_proto_rawDesc = "" +
 	",DISPATCH_REJECT_CODE_V1_ORDER_SEQUENCE_LIMIT\x10\"\x128\n" +
 	"4DISPATCH_REJECT_CODE_V1_LIABILITY_RESERVATION_FAILED\x10#\x12/\n" +
 	"+DISPATCH_REJECT_CODE_V1_CHALLENGE_DUPLICATE\x10$\x12-\n" +
-	")DISPATCH_REJECT_CODE_V1_SEQUENCE_NOT_NEXT\x10&\"\x04\b%\x10%*4DISPATCH_REJECT_CODE_V1_SERVICE_KEY_ROTATION_PENDINGB7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
+	")DISPATCH_REJECT_CODE_V1_SEQUENCE_NOT_NEXT\x10&\x121\n" +
+	"-DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID\x10'\"\x04\b%\x10%*4DISPATCH_REJECT_CODE_V1_SERVICE_KEY_ROTATION_PENDINGB7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
 
 var (
 	file_task_v1_dispatch_proto_rawDescOnce sync.Once
@@ -2703,24 +2753,25 @@ var file_task_v1_dispatch_proto_depIdxs = []int32{
 	27, // 9: task.v1.DispatchTicketV1.target:type_name -> task.v1.CandidateMemberRefV1
 	27, // 10: task.v1.DispatchAttemptV1.member:type_name -> task.v1.CandidateMemberRefV1
 	1,  // 11: task.v1.DispatchAttemptV1.outcome:type_name -> task.v1.DispatchAttemptOutcomeV1
-	19, // 12: task.v1.DispatchRoundV1.attempts:type_name -> task.v1.DispatchAttemptV1
-	0,  // 13: task.v1.DispatchRecordV1.randomness_scheme:type_name -> task.v1.DispatchRandomnessSchemeV1
-	20, // 14: task.v1.DispatchRecordV1.rounds:type_name -> task.v1.DispatchRoundV1
-	27, // 15: task.v1.DispatchAcceptV1.member:type_name -> task.v1.CandidateMemberRefV1
-	27, // 16: task.v1.DispatchRejectV1.member:type_name -> task.v1.CandidateMemberRefV1
-	2,  // 17: task.v1.DispatchRejectV1.reject_reason:type_name -> task.v1.DispatchRejectReasonV1
-	28, // 18: task.v1.DispatchEntryV1.signed_order:type_name -> task.v1.SignedOrderV2
-	21, // 19: task.v1.DispatchEntryV1.record:type_name -> task.v1.DispatchRecordV1
-	18, // 20: task.v1.DispatchEntryV1.winner_ticket:type_name -> task.v1.DispatchTicketV1
-	22, // 21: task.v1.DispatchEntryV1.accept:type_name -> task.v1.DispatchAcceptV1
-	28, // 22: task.v1.TakeoverEntryV1.signed_order:type_name -> task.v1.SignedOrderV2
-	24, // 23: task.v1.DispatchRecordEntryV1.dispatch:type_name -> task.v1.DispatchEntryV1
-	25, // 24: task.v1.DispatchRecordEntryV1.takeover:type_name -> task.v1.TakeoverEntryV1
-	25, // [25:25] is the sub-list for method output_type
-	25, // [25:25] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	2,  // 12: task.v1.DispatchAttemptV1.reject_reason:type_name -> task.v1.DispatchRejectReasonV1
+	19, // 13: task.v1.DispatchRoundV1.attempts:type_name -> task.v1.DispatchAttemptV1
+	0,  // 14: task.v1.DispatchRecordV1.randomness_scheme:type_name -> task.v1.DispatchRandomnessSchemeV1
+	20, // 15: task.v1.DispatchRecordV1.rounds:type_name -> task.v1.DispatchRoundV1
+	27, // 16: task.v1.DispatchAcceptV1.member:type_name -> task.v1.CandidateMemberRefV1
+	27, // 17: task.v1.DispatchRejectV1.member:type_name -> task.v1.CandidateMemberRefV1
+	2,  // 18: task.v1.DispatchRejectV1.reject_reason:type_name -> task.v1.DispatchRejectReasonV1
+	28, // 19: task.v1.DispatchEntryV1.signed_order:type_name -> task.v1.SignedOrderV2
+	21, // 20: task.v1.DispatchEntryV1.record:type_name -> task.v1.DispatchRecordV1
+	18, // 21: task.v1.DispatchEntryV1.winner_ticket:type_name -> task.v1.DispatchTicketV1
+	22, // 22: task.v1.DispatchEntryV1.accept:type_name -> task.v1.DispatchAcceptV1
+	28, // 23: task.v1.TakeoverEntryV1.signed_order:type_name -> task.v1.SignedOrderV2
+	24, // 24: task.v1.DispatchRecordEntryV1.dispatch:type_name -> task.v1.DispatchEntryV1
+	25, // 25: task.v1.DispatchRecordEntryV1.takeover:type_name -> task.v1.TakeoverEntryV1
+	26, // [26:26] is the sub-list for method output_type
+	26, // [26:26] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_dispatch_proto_init() }

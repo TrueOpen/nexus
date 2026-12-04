@@ -86,4 +86,7 @@ message TaskLiabilityReservationState {
   bytes candidate_pool_snapshot_id = 9;
   uint32 slot = 10;
   uint64 slot_version = 11;
+  // Verifier duty of an anchor-audit panel member. Selects the penalty
+  // recovery units this duty earns when released without a fault.
+  bool audit_panel = 12;
 }

@@ -263,6 +263,95 @@ func (TaskReimbursementKindV1) EnumDescriptor() ([]byte, []int) {
 	return file_task_v1_settlement_proto_rawDescGZIP(), []int{2}
 }
 
+// SettlementItemKindV1 names where one amount of a settled task went. Items
+// are listed in ascending kind order.
+type SettlementItemKindV1 int32
+
+const (
+	// Unset; rejected.
+	SettlementItemKindV1_SETTLEMENT_ITEM_KIND_V1_UNSPECIFIED SettlementItemKindV1 = 0
+	// The Worker's inference net. Under fee rule 3 it is
+	// (worker_gross - worker_verify_share_gross) -
+	// (worker_maintenance - worker_verify_share_maintenance); under fee rule 2 it
+	// is the whole worker_net.
+	SettlementItemKindV1_SETTLEMENT_ITEM_KIND_V1_WORKER_INFERENCE SettlementItemKindV1 = 1
+	// The verify share paid to the Worker of an anchor-only task, net of its
+	// maintenance. Fee rule 3 only.
+	SettlementItemKindV1_SETTLEMENT_ITEM_KIND_V1_WORKER_VERIFY_SHARE SettlementItemKindV1 = 2
+	// One Verifier payout net, one item per payout in plan order.
+	SettlementItemKindV1_SETTLEMENT_ITEM_KIND_V1_VERIFIER_FEE SettlementItemKindV1 = 3
+	// The routing fee, to routing_fee_payee. Fee rule 3 only.
+	SettlementItemKindV1_SETTLEMENT_ITEM_KIND_V1_ROUTING_FEE SettlementItemKindV1 = 4
+	// The model revenue, to model_revenue_payee. Fee rule 3 only.
+	SettlementItemKindV1_SETTLEMENT_ITEM_KIND_V1_MODEL_REVENUE SettlementItemKindV1 = 5
+	// One gas reimbursement, to its fee_payer, one item per reimbursement in
+	// plan order.
+	SettlementItemKindV1_SETTLEMENT_ITEM_KIND_V1_GAS_REIMBURSEMENT SettlementItemKindV1 = 6
+	// Maintenance sent to the treasury, maintenance_fee - unpaid_seat_total. No
+	// beneficiary.
+	SettlementItemKindV1_SETTLEMENT_ITEM_KIND_V1_NETWORK_FEE SettlementItemKindV1 = 7
+	// Seats of panel members that did not vote, sent to the treasury. No
+	// beneficiary. Fee rule 3 only.
+	SettlementItemKindV1_SETTLEMENT_ITEM_KIND_V1_UNPAID_SEAT SettlementItemKindV1 = 8
+	// The refund, which stays in the session balance of the session owner.
+	SettlementItemKindV1_SETTLEMENT_ITEM_KIND_V1_REFUND SettlementItemKindV1 = 9
+)
+
+// Enum value maps for SettlementItemKindV1.
+var (
+	SettlementItemKindV1_name = map[int32]string{
+		0: "SETTLEMENT_ITEM_KIND_V1_UNSPECIFIED",
+		1: "SETTLEMENT_ITEM_KIND_V1_WORKER_INFERENCE",
+		2: "SETTLEMENT_ITEM_KIND_V1_WORKER_VERIFY_SHARE",
+		3: "SETTLEMENT_ITEM_KIND_V1_VERIFIER_FEE",
+		4: "SETTLEMENT_ITEM_KIND_V1_ROUTING_FEE",
+		5: "SETTLEMENT_ITEM_KIND_V1_MODEL_REVENUE",
+		6: "SETTLEMENT_ITEM_KIND_V1_GAS_REIMBURSEMENT",
+		7: "SETTLEMENT_ITEM_KIND_V1_NETWORK_FEE",
+		8: "SETTLEMENT_ITEM_KIND_V1_UNPAID_SEAT",
+		9: "SETTLEMENT_ITEM_KIND_V1_REFUND",
+	}
+	SettlementItemKindV1_value = map[string]int32{
+		"SETTLEMENT_ITEM_KIND_V1_UNSPECIFIED":         0,
+		"SETTLEMENT_ITEM_KIND_V1_WORKER_INFERENCE":    1,
+		"SETTLEMENT_ITEM_KIND_V1_WORKER_VERIFY_SHARE": 2,
+		"SETTLEMENT_ITEM_KIND_V1_VERIFIER_FEE":        3,
+		"SETTLEMENT_ITEM_KIND_V1_ROUTING_FEE":         4,
+		"SETTLEMENT_ITEM_KIND_V1_MODEL_REVENUE":       5,
+		"SETTLEMENT_ITEM_KIND_V1_GAS_REIMBURSEMENT":   6,
+		"SETTLEMENT_ITEM_KIND_V1_NETWORK_FEE":         7,
+		"SETTLEMENT_ITEM_KIND_V1_UNPAID_SEAT":         8,
+		"SETTLEMENT_ITEM_KIND_V1_REFUND":              9,
+	}
+)
+
+func (x SettlementItemKindV1) Enum() *SettlementItemKindV1 {
+	p := new(SettlementItemKindV1)
+	*p = x
+	return p
+}
+
+func (x SettlementItemKindV1) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SettlementItemKindV1) Descriptor() protoreflect.EnumDescriptor {
+	return file_task_v1_settlement_proto_enumTypes[3].Descriptor()
+}
+
+func (SettlementItemKindV1) Type() protoreflect.EnumType {
+	return &file_task_v1_settlement_proto_enumTypes[3]
+}
+
+func (x SettlementItemKindV1) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SettlementItemKindV1.Descriptor instead.
+func (SettlementItemKindV1) EnumDescriptor() ([]byte, []int) {
+	return file_task_v1_settlement_proto_rawDescGZIP(), []int{3}
+}
+
 // ConsensusClusterMemberV1 is one accepted result in the unique threshold
 // cluster. Members are ordered by selected_verifier_index.
 // ConsensusClusterMemberV1 defines the ConsensusClusterMemberV1 wire type.
@@ -854,6 +943,11 @@ func (x *TaskGasReimbursementV1) GetAcceptedHeight() uint64 {
 
 // SettlementPlanV1 is the complete immutable transfer plan applied at Task
 // finality. Callers never submit it.
+//
+// A fee rule 2 plan commits under TRUEOPEN_SETTLEMENT_PLAN_V1 over fields 1-19,
+// and fields 20-28 must be zero or empty. A fee rule 3 plan commits under
+// TRUEOPEN_SETTLEMENT_PLAN_V2 over fields 1-19 followed by fields 20-28, and
+// both payees must be present.
 // SettlementPlanV1 defines the SettlementPlanV1 wire type.
 type SettlementPlanV1 struct {
 	state                  protoimpl.MessageState    `protogen:"open.v1"`
@@ -876,8 +970,31 @@ type SettlementPlanV1 struct {
 	SettlementFactsHash    []byte                    `protobuf:"bytes,17,opt,name=settlement_facts_hash,json=settlementFactsHash,proto3" json:"settlement_facts_hash,omitempty"`
 	TaskRoundSummaryHash   []byte                    `protobuf:"bytes,18,opt,name=task_round_summary_hash,json=taskRoundSummaryHash,proto3" json:"task_round_summary_hash,omitempty"`
 	SettlementBillHash     []byte                    `protobuf:"bytes,19,opt,name=settlement_bill_hash,json=settlementBillHash,proto3" json:"settlement_bill_hash,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// The verify share paid to the Worker of an anchor-only task, already
+	// included in worker_gross. Its maintenance is computed on its own and is
+	// already included in worker_maintenance.
+	WorkerVerifyShareGross       *v1.Amount `protobuf:"bytes,20,opt,name=worker_verify_share_gross,json=workerVerifyShareGross,proto3" json:"worker_verify_share_gross,omitempty"`
+	WorkerVerifyShareMaintenance *v1.Amount `protobuf:"bytes,21,opt,name=worker_verify_share_maintenance,json=workerVerifyShareMaintenance,proto3" json:"worker_verify_share_maintenance,omitempty"`
+	// Seats of anchor-audit panel members that did not vote, already included in
+	// maintenance_fee and sent to the treasury with it.
+	UnpaidSeatTotal *v1.Amount `protobuf:"bytes,22,opt,name=unpaid_seat_total,json=unpaidSeatTotal,proto3" json:"unpaid_seat_total,omitempty"`
+	// The routing fee and the model revenue are floor(charge_base * bps / 10000)
+	// with charge_base = worker_gross - worker_verify_share_gross, the inference
+	// part of the Worker's payable gross. Both are charged exactly when the Worker
+	// is paid for the inference: the verdict is PASS and the Worker is not
+	// falsified. For an anchor audit the verdict it leaves the task with decides:
+	// an audit that ends without a verdict yet pays the Worker leaves the task
+	// PASS and charges both, and one that settles the task NO_CONSENSUS charges
+	// neither. Neither fee pays maintenance, and the rates and payees are the
+	// admission snapshots.
+	RoutingFeeBps     uint32     `protobuf:"varint,23,opt,name=routing_fee_bps,json=routingFeeBps,proto3" json:"routing_fee_bps,omitempty"`
+	RoutingFeePayee   string     `protobuf:"bytes,24,opt,name=routing_fee_payee,json=routingFeePayee,proto3" json:"routing_fee_payee,omitempty"`
+	RoutingFee        *v1.Amount `protobuf:"bytes,25,opt,name=routing_fee,json=routingFee,proto3" json:"routing_fee,omitempty"`
+	ModelRevenueBps   uint32     `protobuf:"varint,26,opt,name=model_revenue_bps,json=modelRevenueBps,proto3" json:"model_revenue_bps,omitempty"`
+	ModelRevenuePayee string     `protobuf:"bytes,27,opt,name=model_revenue_payee,json=modelRevenuePayee,proto3" json:"model_revenue_payee,omitempty"`
+	ModelRevenue      *v1.Amount `protobuf:"bytes,28,opt,name=model_revenue,json=modelRevenue,proto3" json:"model_revenue,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *SettlementPlanV1) Reset() {
@@ -1043,6 +1160,151 @@ func (x *SettlementPlanV1) GetSettlementBillHash() []byte {
 	return nil
 }
 
+func (x *SettlementPlanV1) GetWorkerVerifyShareGross() *v1.Amount {
+	if x != nil {
+		return x.WorkerVerifyShareGross
+	}
+	return nil
+}
+
+func (x *SettlementPlanV1) GetWorkerVerifyShareMaintenance() *v1.Amount {
+	if x != nil {
+		return x.WorkerVerifyShareMaintenance
+	}
+	return nil
+}
+
+func (x *SettlementPlanV1) GetUnpaidSeatTotal() *v1.Amount {
+	if x != nil {
+		return x.UnpaidSeatTotal
+	}
+	return nil
+}
+
+func (x *SettlementPlanV1) GetRoutingFeeBps() uint32 {
+	if x != nil {
+		return x.RoutingFeeBps
+	}
+	return 0
+}
+
+func (x *SettlementPlanV1) GetRoutingFeePayee() string {
+	if x != nil {
+		return x.RoutingFeePayee
+	}
+	return ""
+}
+
+func (x *SettlementPlanV1) GetRoutingFee() *v1.Amount {
+	if x != nil {
+		return x.RoutingFee
+	}
+	return nil
+}
+
+func (x *SettlementPlanV1) GetModelRevenueBps() uint32 {
+	if x != nil {
+		return x.ModelRevenueBps
+	}
+	return 0
+}
+
+func (x *SettlementPlanV1) GetModelRevenuePayee() string {
+	if x != nil {
+		return x.ModelRevenuePayee
+	}
+	return ""
+}
+
+func (x *SettlementPlanV1) GetModelRevenue() *v1.Amount {
+	if x != nil {
+		return x.ModelRevenue
+	}
+	return nil
+}
+
+// SettlementItemV1 is one amount of a settled task. The list is a pure function
+// of the SettlementPlanV1, the Worker and session owner addresses and
+// TaskSettlementState.worker_net_held_for_batch; it is not committed by any
+// hash. Items with a zero amount are omitted, and the amounts sum to
+// original_reserved_amount. Under fee rule 2 only kinds 1, 3, 6, 7 and 9
+// appear: worker_net and maintenance_fee are not split.
+//
+// QuerySettlement serves the list while the task's settlement row exists. Once
+// the task is compacted, EventTaskSettled.items is the record; an indexer that
+// kept a QuerySettlement response can still check its plan against
+// TaskTerminalSummaryState.settlement_plan_hash.
+type SettlementItemV1 struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Kind  SettlementItemKindV1   `protobuf:"varint,1,opt,name=kind,proto3,enum=task.v1.SettlementItemKindV1" json:"kind,omitempty"`
+	// Empty for NETWORK_FEE and UNPAID_SEAT.
+	Beneficiary string     `protobuf:"bytes,2,opt,name=beneficiary,proto3" json:"beneficiary,omitempty"`
+	Amount      *v1.Amount `protobuf:"bytes,3,opt,name=amount,proto3" json:"amount,omitempty"`
+	// Set on the two Worker kinds when the Worker's net was held for its batch
+	// settlement rather than credited with the task. False on every other kind.
+	HeldForBatch  bool `protobuf:"varint,4,opt,name=held_for_batch,json=heldForBatch,proto3" json:"held_for_batch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SettlementItemV1) Reset() {
+	*x = SettlementItemV1{}
+	mi := &file_task_v1_settlement_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SettlementItemV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SettlementItemV1) ProtoMessage() {}
+
+func (x *SettlementItemV1) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_settlement_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SettlementItemV1.ProtoReflect.Descriptor instead.
+func (*SettlementItemV1) Descriptor() ([]byte, []int) {
+	return file_task_v1_settlement_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *SettlementItemV1) GetKind() SettlementItemKindV1 {
+	if x != nil {
+		return x.Kind
+	}
+	return SettlementItemKindV1_SETTLEMENT_ITEM_KIND_V1_UNSPECIFIED
+}
+
+func (x *SettlementItemV1) GetBeneficiary() string {
+	if x != nil {
+		return x.Beneficiary
+	}
+	return ""
+}
+
+func (x *SettlementItemV1) GetAmount() *v1.Amount {
+	if x != nil {
+		return x.Amount
+	}
+	return nil
+}
+
+func (x *SettlementItemV1) GetHeldForBatch() bool {
+	if x != nil {
+		return x.HeldForBatch
+	}
+	return false
+}
+
 // VerifierPayoutState is the Task-owned payout receipt keyed by
 // (task_id, selected_verifier_index).
 // VerifierPayoutState defines the VerifierPayoutState wire type.
@@ -1061,7 +1323,7 @@ type VerifierPayoutState struct {
 
 func (x *VerifierPayoutState) Reset() {
 	*x = VerifierPayoutState{}
-	mi := &file_task_v1_settlement_proto_msgTypes[7]
+	mi := &file_task_v1_settlement_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1073,7 +1335,7 @@ func (x *VerifierPayoutState) String() string {
 func (*VerifierPayoutState) ProtoMessage() {}
 
 func (x *VerifierPayoutState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_settlement_proto_msgTypes[7]
+	mi := &file_task_v1_settlement_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1086,7 +1348,7 @@ func (x *VerifierPayoutState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifierPayoutState.ProtoReflect.Descriptor instead.
 func (*VerifierPayoutState) Descriptor() ([]byte, []int) {
-	return file_task_v1_settlement_proto_rawDescGZIP(), []int{7}
+	return file_task_v1_settlement_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *VerifierPayoutState) GetTaskId() []byte {
@@ -1170,13 +1432,30 @@ type TaskSettlementState struct {
 	SettlementPlanHash          []byte                 `protobuf:"bytes,27,opt,name=settlement_plan_hash,json=settlementPlanHash,proto3" json:"settlement_plan_hash,omitempty"`
 	// Sum of TaskGasReimbursementV1.reimbursed_amount, frozen at settlement.
 	GasReimbursedTotal *v1.Amount `protobuf:"bytes,28,opt,name=gas_reimbursed_total,json=gasReimbursedTotal,proto3" json:"gas_reimbursed_total,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Fields 29-37 copy SettlementPlanV1 fields 20-28 so the plan can be rebuilt
+	// byte for byte; they are zero or empty under fee rule 2.
+	WorkerVerifyShareGross       *v1.Amount `protobuf:"bytes,29,opt,name=worker_verify_share_gross,json=workerVerifyShareGross,proto3" json:"worker_verify_share_gross,omitempty"`
+	WorkerVerifyShareMaintenance *v1.Amount `protobuf:"bytes,30,opt,name=worker_verify_share_maintenance,json=workerVerifyShareMaintenance,proto3" json:"worker_verify_share_maintenance,omitempty"`
+	UnpaidSeatTotal              *v1.Amount `protobuf:"bytes,31,opt,name=unpaid_seat_total,json=unpaidSeatTotal,proto3" json:"unpaid_seat_total,omitempty"`
+	RoutingFeeBps                uint32     `protobuf:"varint,32,opt,name=routing_fee_bps,json=routingFeeBps,proto3" json:"routing_fee_bps,omitempty"`
+	RoutingFeePayee              string     `protobuf:"bytes,33,opt,name=routing_fee_payee,json=routingFeePayee,proto3" json:"routing_fee_payee,omitempty"`
+	RoutingFee                   *v1.Amount `protobuf:"bytes,34,opt,name=routing_fee,json=routingFee,proto3" json:"routing_fee,omitempty"`
+	ModelRevenueBps              uint32     `protobuf:"varint,35,opt,name=model_revenue_bps,json=modelRevenueBps,proto3" json:"model_revenue_bps,omitempty"`
+	ModelRevenuePayee            string     `protobuf:"bytes,36,opt,name=model_revenue_payee,json=modelRevenuePayee,proto3" json:"model_revenue_payee,omitempty"`
+	ModelRevenue                 *v1.Amount `protobuf:"bytes,37,opt,name=model_revenue,json=modelRevenue,proto3" json:"model_revenue,omitempty"`
+	// True when this task is a member of a Worker batch, so the Worker's net was
+	// held for the batch settlement instead of being credited with the task
+	// (the held amount may be zero). It is not part of the plan; it lets
+	// QuerySettlement derive the same SettlementItemV1 list as the settled
+	// event. Rows written before the field existed read false.
+	WorkerNetHeldForBatch bool `protobuf:"varint,38,opt,name=worker_net_held_for_batch,json=workerNetHeldForBatch,proto3" json:"worker_net_held_for_batch,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *TaskSettlementState) Reset() {
 	*x = TaskSettlementState{}
-	mi := &file_task_v1_settlement_proto_msgTypes[8]
+	mi := &file_task_v1_settlement_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1188,7 +1467,7 @@ func (x *TaskSettlementState) String() string {
 func (*TaskSettlementState) ProtoMessage() {}
 
 func (x *TaskSettlementState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_settlement_proto_msgTypes[8]
+	mi := &file_task_v1_settlement_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1201,7 +1480,7 @@ func (x *TaskSettlementState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskSettlementState.ProtoReflect.Descriptor instead.
 func (*TaskSettlementState) Descriptor() ([]byte, []int) {
-	return file_task_v1_settlement_proto_rawDescGZIP(), []int{8}
+	return file_task_v1_settlement_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *TaskSettlementState) GetTaskId() []byte {
@@ -1400,6 +1679,76 @@ func (x *TaskSettlementState) GetGasReimbursedTotal() *v1.Amount {
 	return nil
 }
 
+func (x *TaskSettlementState) GetWorkerVerifyShareGross() *v1.Amount {
+	if x != nil {
+		return x.WorkerVerifyShareGross
+	}
+	return nil
+}
+
+func (x *TaskSettlementState) GetWorkerVerifyShareMaintenance() *v1.Amount {
+	if x != nil {
+		return x.WorkerVerifyShareMaintenance
+	}
+	return nil
+}
+
+func (x *TaskSettlementState) GetUnpaidSeatTotal() *v1.Amount {
+	if x != nil {
+		return x.UnpaidSeatTotal
+	}
+	return nil
+}
+
+func (x *TaskSettlementState) GetRoutingFeeBps() uint32 {
+	if x != nil {
+		return x.RoutingFeeBps
+	}
+	return 0
+}
+
+func (x *TaskSettlementState) GetRoutingFeePayee() string {
+	if x != nil {
+		return x.RoutingFeePayee
+	}
+	return ""
+}
+
+func (x *TaskSettlementState) GetRoutingFee() *v1.Amount {
+	if x != nil {
+		return x.RoutingFee
+	}
+	return nil
+}
+
+func (x *TaskSettlementState) GetModelRevenueBps() uint32 {
+	if x != nil {
+		return x.ModelRevenueBps
+	}
+	return 0
+}
+
+func (x *TaskSettlementState) GetModelRevenuePayee() string {
+	if x != nil {
+		return x.ModelRevenuePayee
+	}
+	return ""
+}
+
+func (x *TaskSettlementState) GetModelRevenue() *v1.Amount {
+	if x != nil {
+		return x.ModelRevenue
+	}
+	return nil
+}
+
+func (x *TaskSettlementState) GetWorkerNetHeldForBatch() bool {
+	if x != nil {
+		return x.WorkerNetHeldForBatch
+	}
+	return false
+}
+
 // SettlementFactsRetainedState keeps the fixed audit inputs needed after
 // settlement while detailed result rows remain subject to cleanup.
 // SettlementFactsRetainedState defines the SettlementFactsRetainedState wire type.
@@ -1439,7 +1788,7 @@ type SettlementFactsRetainedState struct {
 
 func (x *SettlementFactsRetainedState) Reset() {
 	*x = SettlementFactsRetainedState{}
-	mi := &file_task_v1_settlement_proto_msgTypes[9]
+	mi := &file_task_v1_settlement_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1451,7 +1800,7 @@ func (x *SettlementFactsRetainedState) String() string {
 func (*SettlementFactsRetainedState) ProtoMessage() {}
 
 func (x *SettlementFactsRetainedState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_settlement_proto_msgTypes[9]
+	mi := &file_task_v1_settlement_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1464,7 +1813,7 @@ func (x *SettlementFactsRetainedState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SettlementFactsRetainedState.ProtoReflect.Descriptor instead.
 func (*SettlementFactsRetainedState) Descriptor() ([]byte, []int) {
-	return file_task_v1_settlement_proto_rawDescGZIP(), []int{9}
+	return file_task_v1_settlement_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *SettlementFactsRetainedState) GetTaskId() []byte {
@@ -1692,7 +2041,7 @@ type TaskFailureClassState struct {
 
 func (x *TaskFailureClassState) Reset() {
 	*x = TaskFailureClassState{}
-	mi := &file_task_v1_settlement_proto_msgTypes[10]
+	mi := &file_task_v1_settlement_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1704,7 +2053,7 @@ func (x *TaskFailureClassState) String() string {
 func (*TaskFailureClassState) ProtoMessage() {}
 
 func (x *TaskFailureClassState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_settlement_proto_msgTypes[10]
+	mi := &file_task_v1_settlement_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1717,7 +2066,7 @@ func (x *TaskFailureClassState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskFailureClassState.ProtoReflect.Descriptor instead.
 func (*TaskFailureClassState) Descriptor() ([]byte, []int) {
-	return file_task_v1_settlement_proto_rawDescGZIP(), []int{10}
+	return file_task_v1_settlement_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *TaskFailureClassState) GetTaskId() []byte {
@@ -1906,7 +2255,7 @@ const file_task_v1_settlement_proto_rawDesc = "" +
 	"\x11reimbursed_amount\x18\t \x01(\v2\x11.shared.v1.AmountR\x10reimbursedAmount\x12,\n" +
 	"\x12fee_policy_version\x18\n" +
 	" \x01(\x04R\x10feePolicyVersion\x12'\n" +
-	"\x0faccepted_height\x18\v \x01(\x04R\x0eacceptedHeight\"\x9a\b\n" +
+	"\x0faccepted_height\x18\v \x01(\x04R\x0eacceptedHeight\"\x9d\f\n" +
 	"\x10SettlementPlanV1\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12#\n" +
 	"\rsettlement_id\x18\x02 \x01(\fR\fsettlementId\x12(\n" +
@@ -1928,7 +2277,22 @@ const file_task_v1_settlement_proto_rawDesc = "" +
 	"\x18original_reserved_amount\x18\x10 \x01(\v2\x11.shared.v1.AmountR\x16originalReservedAmount\x122\n" +
 	"\x15settlement_facts_hash\x18\x11 \x01(\fR\x13settlementFactsHash\x125\n" +
 	"\x17task_round_summary_hash\x18\x12 \x01(\fR\x14taskRoundSummaryHash\x120\n" +
-	"\x14settlement_bill_hash\x18\x13 \x01(\fR\x12settlementBillHash\"\xb9\x02\n" +
+	"\x14settlement_bill_hash\x18\x13 \x01(\fR\x12settlementBillHash\x12L\n" +
+	"\x19worker_verify_share_gross\x18\x14 \x01(\v2\x11.shared.v1.AmountR\x16workerVerifyShareGross\x12X\n" +
+	"\x1fworker_verify_share_maintenance\x18\x15 \x01(\v2\x11.shared.v1.AmountR\x1cworkerVerifyShareMaintenance\x12=\n" +
+	"\x11unpaid_seat_total\x18\x16 \x01(\v2\x11.shared.v1.AmountR\x0funpaidSeatTotal\x12&\n" +
+	"\x0frouting_fee_bps\x18\x17 \x01(\rR\rroutingFeeBps\x12*\n" +
+	"\x11routing_fee_payee\x18\x18 \x01(\tR\x0froutingFeePayee\x122\n" +
+	"\vrouting_fee\x18\x19 \x01(\v2\x11.shared.v1.AmountR\n" +
+	"routingFee\x12*\n" +
+	"\x11model_revenue_bps\x18\x1a \x01(\rR\x0fmodelRevenueBps\x12.\n" +
+	"\x13model_revenue_payee\x18\x1b \x01(\tR\x11modelRevenuePayee\x126\n" +
+	"\rmodel_revenue\x18\x1c \x01(\v2\x11.shared.v1.AmountR\fmodelRevenue\"\xb8\x01\n" +
+	"\x10SettlementItemV1\x121\n" +
+	"\x04kind\x18\x01 \x01(\x0e2\x1d.task.v1.SettlementItemKindV1R\x04kind\x12 \n" +
+	"\vbeneficiary\x18\x02 \x01(\tR\vbeneficiary\x12)\n" +
+	"\x06amount\x18\x03 \x01(\v2\x11.shared.v1.AmountR\x06amount\x12$\n" +
+	"\x0eheld_for_batch\x18\x04 \x01(\bR\fheldForBatch\"\xb9\x02\n" +
 	"\x13VerifierPayoutState\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12#\n" +
 	"\rsettlement_id\x18\x02 \x01(\fR\fsettlementId\x12)\n" +
@@ -1936,7 +2300,7 @@ const file_task_v1_settlement_proto_rawDesc = "" +
 	"\x17selected_verifier_index\x18\x04 \x01(\rR\x15selectedVerifierIndex\x12'\n" +
 	"\x05gross\x18\x05 \x01(\v2\x11.shared.v1.AmountR\x05gross\x123\n" +
 	"\vmaintenance\x18\x06 \x01(\v2\x11.shared.v1.AmountR\vmaintenance\x12#\n" +
-	"\x03net\x18\a \x01(\v2\x11.shared.v1.AmountR\x03net\"\xa7\f\n" +
+	"\x03net\x18\a \x01(\v2\x11.shared.v1.AmountR\x03net\"\xe4\x10\n" +
 	"\x13TaskSettlementState\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12#\n" +
 	"\rsettlement_id\x18\x02 \x01(\fR\fsettlementId\x12(\n" +
@@ -1967,7 +2331,18 @@ const file_task_v1_settlement_proto_rawDesc = "" +
 	"\x17task_round_summary_hash\x18\x19 \x01(\fR\x14taskRoundSummaryHash\x12B\n" +
 	"\x1esettlement_bill_hash_or_zero32\x18\x1a \x01(\fR\x1asettlementBillHashOrZero32\x120\n" +
 	"\x14settlement_plan_hash\x18\x1b \x01(\fR\x12settlementPlanHash\x12C\n" +
-	"\x14gas_reimbursed_total\x18\x1c \x01(\v2\x11.shared.v1.AmountR\x12gasReimbursedTotalB\x1a\n" +
+	"\x14gas_reimbursed_total\x18\x1c \x01(\v2\x11.shared.v1.AmountR\x12gasReimbursedTotal\x12L\n" +
+	"\x19worker_verify_share_gross\x18\x1d \x01(\v2\x11.shared.v1.AmountR\x16workerVerifyShareGross\x12X\n" +
+	"\x1fworker_verify_share_maintenance\x18\x1e \x01(\v2\x11.shared.v1.AmountR\x1cworkerVerifyShareMaintenance\x12=\n" +
+	"\x11unpaid_seat_total\x18\x1f \x01(\v2\x11.shared.v1.AmountR\x0funpaidSeatTotal\x12&\n" +
+	"\x0frouting_fee_bps\x18  \x01(\rR\rroutingFeeBps\x12*\n" +
+	"\x11routing_fee_payee\x18! \x01(\tR\x0froutingFeePayee\x122\n" +
+	"\vrouting_fee\x18\" \x01(\v2\x11.shared.v1.AmountR\n" +
+	"routingFee\x12*\n" +
+	"\x11model_revenue_bps\x18# \x01(\rR\x0fmodelRevenueBps\x12.\n" +
+	"\x13model_revenue_payee\x18$ \x01(\tR\x11modelRevenuePayee\x126\n" +
+	"\rmodel_revenue\x18% \x01(\v2\x11.shared.v1.AmountR\fmodelRevenue\x128\n" +
+	"\x19worker_net_held_for_batch\x18& \x01(\bR\x15workerNetHeldForBatchB\x1a\n" +
 	"\x18_worker_operator_address\"\xec\v\n" +
 	"\x1cSettlementFactsRetainedState\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x1b\n" +
@@ -2047,7 +2422,18 @@ const file_task_v1_settlement_proto_rawDesc = "" +
 	"-TASK_REIMBURSEMENT_KIND_V1_VERIFIER_HANDRAISE\x10\x03\x126\n" +
 	"2TASK_REIMBURSEMENT_KIND_V1_DATA_UNAVAILABLE_REPORT\x10\x04\x12,\n" +
 	"(TASK_REIMBURSEMENT_KIND_V1_VERIFY_COMMIT\x10\x05\x12,\n" +
-	"(TASK_REIMBURSEMENT_KIND_V1_VERIFY_RESULT\x10\x06\"\x04\b\x01\x10\x01*+TASK_REIMBURSEMENT_KIND_V1_WORKER_HANDRAISEB7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
+	"(TASK_REIMBURSEMENT_KIND_V1_VERIFY_RESULT\x10\x06\"\x04\b\x01\x10\x01*+TASK_REIMBURSEMENT_KIND_V1_WORKER_HANDRAISE*\xc1\x03\n" +
+	"\x14SettlementItemKindV1\x12'\n" +
+	"#SETTLEMENT_ITEM_KIND_V1_UNSPECIFIED\x10\x00\x12,\n" +
+	"(SETTLEMENT_ITEM_KIND_V1_WORKER_INFERENCE\x10\x01\x12/\n" +
+	"+SETTLEMENT_ITEM_KIND_V1_WORKER_VERIFY_SHARE\x10\x02\x12(\n" +
+	"$SETTLEMENT_ITEM_KIND_V1_VERIFIER_FEE\x10\x03\x12'\n" +
+	"#SETTLEMENT_ITEM_KIND_V1_ROUTING_FEE\x10\x04\x12)\n" +
+	"%SETTLEMENT_ITEM_KIND_V1_MODEL_REVENUE\x10\x05\x12-\n" +
+	")SETTLEMENT_ITEM_KIND_V1_GAS_REIMBURSEMENT\x10\x06\x12'\n" +
+	"#SETTLEMENT_ITEM_KIND_V1_NETWORK_FEE\x10\a\x12'\n" +
+	"#SETTLEMENT_ITEM_KIND_V1_UNPAID_SEAT\x10\b\x12\"\n" +
+	"\x1eSETTLEMENT_ITEM_KIND_V1_REFUND\x10\tB7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
 
 var (
 	file_task_v1_settlement_proto_rawDescOnce sync.Once
@@ -2061,72 +2447,86 @@ func file_task_v1_settlement_proto_rawDescGZIP() []byte {
 	return file_task_v1_settlement_proto_rawDescData
 }
 
-var file_task_v1_settlement_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_task_v1_settlement_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_task_v1_settlement_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_task_v1_settlement_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
 var file_task_v1_settlement_proto_goTypes = []any{
 	(TaskVerdict)(0),                     // 0: task.v1.TaskVerdict
 	(TaskFailureClass)(0),                // 1: task.v1.TaskFailureClass
 	(TaskReimbursementKindV1)(0),         // 2: task.v1.TaskReimbursementKindV1
-	(*ConsensusClusterMemberV1)(nil),     // 3: task.v1.ConsensusClusterMemberV1
-	(*PaidRoleV1)(nil),                   // 4: task.v1.PaidRoleV1
-	(*SettlementFactsV1)(nil),            // 5: task.v1.SettlementFactsV1
-	(*TaskSettlementBillV1)(nil),         // 6: task.v1.TaskSettlementBillV1
-	(*VerifierPayoutV1)(nil),             // 7: task.v1.VerifierPayoutV1
-	(*TaskGasReimbursementV1)(nil),       // 8: task.v1.TaskGasReimbursementV1
-	(*SettlementPlanV1)(nil),             // 9: task.v1.SettlementPlanV1
-	(*VerifierPayoutState)(nil),          // 10: task.v1.VerifierPayoutState
-	(*TaskSettlementState)(nil),          // 11: task.v1.TaskSettlementState
-	(*SettlementFactsRetainedState)(nil), // 12: task.v1.SettlementFactsRetainedState
-	(*TaskFailureClassState)(nil),        // 13: task.v1.TaskFailureClassState
-	(MetricSampleVerdictV1)(0),           // 14: task.v1.MetricSampleVerdictV1
-	(v1.Duty)(0),                         // 15: shared.v1.Duty
-	(*v1.Amount)(nil),                    // 16: shared.v1.Amount
-	(v1.FailureClassificationSource)(0),  // 17: shared.v1.FailureClassificationSource
+	(SettlementItemKindV1)(0),            // 3: task.v1.SettlementItemKindV1
+	(*ConsensusClusterMemberV1)(nil),     // 4: task.v1.ConsensusClusterMemberV1
+	(*PaidRoleV1)(nil),                   // 5: task.v1.PaidRoleV1
+	(*SettlementFactsV1)(nil),            // 6: task.v1.SettlementFactsV1
+	(*TaskSettlementBillV1)(nil),         // 7: task.v1.TaskSettlementBillV1
+	(*VerifierPayoutV1)(nil),             // 8: task.v1.VerifierPayoutV1
+	(*TaskGasReimbursementV1)(nil),       // 9: task.v1.TaskGasReimbursementV1
+	(*SettlementPlanV1)(nil),             // 10: task.v1.SettlementPlanV1
+	(*SettlementItemV1)(nil),             // 11: task.v1.SettlementItemV1
+	(*VerifierPayoutState)(nil),          // 12: task.v1.VerifierPayoutState
+	(*TaskSettlementState)(nil),          // 13: task.v1.TaskSettlementState
+	(*SettlementFactsRetainedState)(nil), // 14: task.v1.SettlementFactsRetainedState
+	(*TaskFailureClassState)(nil),        // 15: task.v1.TaskFailureClassState
+	(MetricSampleVerdictV1)(0),           // 16: task.v1.MetricSampleVerdictV1
+	(v1.Duty)(0),                         // 17: shared.v1.Duty
+	(*v1.Amount)(nil),                    // 18: shared.v1.Amount
+	(v1.FailureClassificationSource)(0),  // 19: shared.v1.FailureClassificationSource
 }
 var file_task_v1_settlement_proto_depIdxs = []int32{
-	14, // 0: task.v1.ConsensusClusterMemberV1.sample_verdict:type_name -> task.v1.MetricSampleVerdictV1
-	15, // 1: task.v1.PaidRoleV1.duty:type_name -> shared.v1.Duty
+	16, // 0: task.v1.ConsensusClusterMemberV1.sample_verdict:type_name -> task.v1.MetricSampleVerdictV1
+	17, // 1: task.v1.PaidRoleV1.duty:type_name -> shared.v1.Duty
 	0,  // 2: task.v1.SettlementFactsV1.verdict:type_name -> task.v1.TaskVerdict
 	1,  // 3: task.v1.SettlementFactsV1.failure_class:type_name -> task.v1.TaskFailureClass
-	4,  // 4: task.v1.SettlementFactsV1.paid_roles:type_name -> task.v1.PaidRoleV1
-	16, // 5: task.v1.VerifierPayoutV1.gross:type_name -> shared.v1.Amount
-	16, // 6: task.v1.VerifierPayoutV1.maintenance:type_name -> shared.v1.Amount
-	16, // 7: task.v1.VerifierPayoutV1.net:type_name -> shared.v1.Amount
+	5,  // 4: task.v1.SettlementFactsV1.paid_roles:type_name -> task.v1.PaidRoleV1
+	18, // 5: task.v1.VerifierPayoutV1.gross:type_name -> shared.v1.Amount
+	18, // 6: task.v1.VerifierPayoutV1.maintenance:type_name -> shared.v1.Amount
+	18, // 7: task.v1.VerifierPayoutV1.net:type_name -> shared.v1.Amount
 	2,  // 8: task.v1.TaskGasReimbursementV1.reimbursement_kind:type_name -> task.v1.TaskReimbursementKindV1
-	16, // 9: task.v1.TaskGasReimbursementV1.actual_fee_paid:type_name -> shared.v1.Amount
-	16, // 10: task.v1.TaskGasReimbursementV1.necessary_fee:type_name -> shared.v1.Amount
-	16, // 11: task.v1.TaskGasReimbursementV1.reimbursed_amount:type_name -> shared.v1.Amount
-	16, // 12: task.v1.SettlementPlanV1.worker_gross:type_name -> shared.v1.Amount
-	16, // 13: task.v1.SettlementPlanV1.worker_maintenance:type_name -> shared.v1.Amount
-	16, // 14: task.v1.SettlementPlanV1.worker_net:type_name -> shared.v1.Amount
-	16, // 15: task.v1.SettlementPlanV1.verifier_slot_gross:type_name -> shared.v1.Amount
-	7,  // 16: task.v1.SettlementPlanV1.verifier_payouts:type_name -> task.v1.VerifierPayoutV1
-	8,  // 17: task.v1.SettlementPlanV1.gas_reimbursements:type_name -> task.v1.TaskGasReimbursementV1
-	16, // 18: task.v1.SettlementPlanV1.maintenance_fee:type_name -> shared.v1.Amount
-	16, // 19: task.v1.SettlementPlanV1.refund_amount:type_name -> shared.v1.Amount
-	16, // 20: task.v1.SettlementPlanV1.original_reserved_amount:type_name -> shared.v1.Amount
-	16, // 21: task.v1.VerifierPayoutState.gross:type_name -> shared.v1.Amount
-	16, // 22: task.v1.VerifierPayoutState.maintenance:type_name -> shared.v1.Amount
-	16, // 23: task.v1.VerifierPayoutState.net:type_name -> shared.v1.Amount
-	0,  // 24: task.v1.TaskSettlementState.verdict:type_name -> task.v1.TaskVerdict
-	1,  // 25: task.v1.TaskSettlementState.failure_class:type_name -> task.v1.TaskFailureClass
-	16, // 26: task.v1.TaskSettlementState.worker_gross:type_name -> shared.v1.Amount
-	16, // 27: task.v1.TaskSettlementState.worker_maintenance:type_name -> shared.v1.Amount
-	16, // 28: task.v1.TaskSettlementState.worker_net:type_name -> shared.v1.Amount
-	16, // 29: task.v1.TaskSettlementState.verifier_slot_gross:type_name -> shared.v1.Amount
-	16, // 30: task.v1.TaskSettlementState.maintenance_fee:type_name -> shared.v1.Amount
-	16, // 31: task.v1.TaskSettlementState.refund_amount:type_name -> shared.v1.Amount
-	16, // 32: task.v1.TaskSettlementState.original_reserved_amount:type_name -> shared.v1.Amount
-	16, // 33: task.v1.TaskSettlementState.gas_reimbursed_total:type_name -> shared.v1.Amount
-	0,  // 34: task.v1.SettlementFactsRetainedState.recomputed_verdict:type_name -> task.v1.TaskVerdict
-	1,  // 35: task.v1.SettlementFactsRetainedState.failure_class:type_name -> task.v1.TaskFailureClass
-	1,  // 36: task.v1.TaskFailureClassState.failure_class:type_name -> task.v1.TaskFailureClass
-	17, // 37: task.v1.TaskFailureClassState.classification_source:type_name -> shared.v1.FailureClassificationSource
-	38, // [38:38] is the sub-list for method output_type
-	38, // [38:38] is the sub-list for method input_type
-	38, // [38:38] is the sub-list for extension type_name
-	38, // [38:38] is the sub-list for extension extendee
-	0,  // [0:38] is the sub-list for field type_name
+	18, // 9: task.v1.TaskGasReimbursementV1.actual_fee_paid:type_name -> shared.v1.Amount
+	18, // 10: task.v1.TaskGasReimbursementV1.necessary_fee:type_name -> shared.v1.Amount
+	18, // 11: task.v1.TaskGasReimbursementV1.reimbursed_amount:type_name -> shared.v1.Amount
+	18, // 12: task.v1.SettlementPlanV1.worker_gross:type_name -> shared.v1.Amount
+	18, // 13: task.v1.SettlementPlanV1.worker_maintenance:type_name -> shared.v1.Amount
+	18, // 14: task.v1.SettlementPlanV1.worker_net:type_name -> shared.v1.Amount
+	18, // 15: task.v1.SettlementPlanV1.verifier_slot_gross:type_name -> shared.v1.Amount
+	8,  // 16: task.v1.SettlementPlanV1.verifier_payouts:type_name -> task.v1.VerifierPayoutV1
+	9,  // 17: task.v1.SettlementPlanV1.gas_reimbursements:type_name -> task.v1.TaskGasReimbursementV1
+	18, // 18: task.v1.SettlementPlanV1.maintenance_fee:type_name -> shared.v1.Amount
+	18, // 19: task.v1.SettlementPlanV1.refund_amount:type_name -> shared.v1.Amount
+	18, // 20: task.v1.SettlementPlanV1.original_reserved_amount:type_name -> shared.v1.Amount
+	18, // 21: task.v1.SettlementPlanV1.worker_verify_share_gross:type_name -> shared.v1.Amount
+	18, // 22: task.v1.SettlementPlanV1.worker_verify_share_maintenance:type_name -> shared.v1.Amount
+	18, // 23: task.v1.SettlementPlanV1.unpaid_seat_total:type_name -> shared.v1.Amount
+	18, // 24: task.v1.SettlementPlanV1.routing_fee:type_name -> shared.v1.Amount
+	18, // 25: task.v1.SettlementPlanV1.model_revenue:type_name -> shared.v1.Amount
+	3,  // 26: task.v1.SettlementItemV1.kind:type_name -> task.v1.SettlementItemKindV1
+	18, // 27: task.v1.SettlementItemV1.amount:type_name -> shared.v1.Amount
+	18, // 28: task.v1.VerifierPayoutState.gross:type_name -> shared.v1.Amount
+	18, // 29: task.v1.VerifierPayoutState.maintenance:type_name -> shared.v1.Amount
+	18, // 30: task.v1.VerifierPayoutState.net:type_name -> shared.v1.Amount
+	0,  // 31: task.v1.TaskSettlementState.verdict:type_name -> task.v1.TaskVerdict
+	1,  // 32: task.v1.TaskSettlementState.failure_class:type_name -> task.v1.TaskFailureClass
+	18, // 33: task.v1.TaskSettlementState.worker_gross:type_name -> shared.v1.Amount
+	18, // 34: task.v1.TaskSettlementState.worker_maintenance:type_name -> shared.v1.Amount
+	18, // 35: task.v1.TaskSettlementState.worker_net:type_name -> shared.v1.Amount
+	18, // 36: task.v1.TaskSettlementState.verifier_slot_gross:type_name -> shared.v1.Amount
+	18, // 37: task.v1.TaskSettlementState.maintenance_fee:type_name -> shared.v1.Amount
+	18, // 38: task.v1.TaskSettlementState.refund_amount:type_name -> shared.v1.Amount
+	18, // 39: task.v1.TaskSettlementState.original_reserved_amount:type_name -> shared.v1.Amount
+	18, // 40: task.v1.TaskSettlementState.gas_reimbursed_total:type_name -> shared.v1.Amount
+	18, // 41: task.v1.TaskSettlementState.worker_verify_share_gross:type_name -> shared.v1.Amount
+	18, // 42: task.v1.TaskSettlementState.worker_verify_share_maintenance:type_name -> shared.v1.Amount
+	18, // 43: task.v1.TaskSettlementState.unpaid_seat_total:type_name -> shared.v1.Amount
+	18, // 44: task.v1.TaskSettlementState.routing_fee:type_name -> shared.v1.Amount
+	18, // 45: task.v1.TaskSettlementState.model_revenue:type_name -> shared.v1.Amount
+	0,  // 46: task.v1.SettlementFactsRetainedState.recomputed_verdict:type_name -> task.v1.TaskVerdict
+	1,  // 47: task.v1.SettlementFactsRetainedState.failure_class:type_name -> task.v1.TaskFailureClass
+	1,  // 48: task.v1.TaskFailureClassState.failure_class:type_name -> task.v1.TaskFailureClass
+	19, // 49: task.v1.TaskFailureClassState.classification_source:type_name -> shared.v1.FailureClassificationSource
+	50, // [50:50] is the sub-list for method output_type
+	50, // [50:50] is the sub-list for method input_type
+	50, // [50:50] is the sub-list for extension type_name
+	50, // [50:50] is the sub-list for extension extendee
+	0,  // [0:50] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_settlement_proto_init() }
@@ -2135,15 +2535,15 @@ func file_task_v1_settlement_proto_init() {
 		return
 	}
 	file_task_v1_result_proto_init()
-	file_task_v1_settlement_proto_msgTypes[8].OneofWrappers = []any{}
-	file_task_v1_settlement_proto_msgTypes[10].OneofWrappers = []any{}
+	file_task_v1_settlement_proto_msgTypes[9].OneofWrappers = []any{}
+	file_task_v1_settlement_proto_msgTypes[11].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_settlement_proto_rawDesc), len(file_task_v1_settlement_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   11,
+			NumEnums:      4,
+			NumMessages:   12,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

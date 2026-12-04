@@ -324,6 +324,8 @@ message EventAnchorPanelVote {
   uint32 panel_round = 2;
   string verifier_operator_address = 3;
   AnchorVerdictV1 verdict = 4;
+  // Set exactly when verdict is NO_VERDICT, an abstention.
+  AnchorAbstainReasonV1 abstain_reason = 5;
 }
 
 // EventAnchorPanelRoundClosed is emitted when a round closes.
@@ -333,6 +335,9 @@ message EventAnchorPanelRoundClosed {
   // PASS, REJECT, UNAVAILABLE, or NO_VERDICT for a round without two equal votes.
   AnchorVerdictV1 result = 3;
   uint32 vote_count = 4;
+  // NO_VERDICT because the REJECT quorum lacked two members whose bond reached
+  // the task's minimum stake snapshot.
+  bool reject_unbacked = 5;
 }
 
 // EventAnchorProvisionalVerdict is emitted when a round gives PASS or REJECT:

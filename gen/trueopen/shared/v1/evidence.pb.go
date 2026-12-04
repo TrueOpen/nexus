@@ -43,7 +43,10 @@ const (
 	// Selected Worker A-level input and generated token-ID opening.
 	EvidenceKind_EVIDENCE_KIND_WORKER_TOKEN_OPENING EvidenceKind = 4
 	// Selected Worker anchor-commitment opening (ADR-0040): the engine-side
-	// per-position per-layer anchor Merkle root committed at inference time.
+	// per-position per-layer anchor Merkle root committed at inference time. For
+	// commitment schema version 3 it is the Merkle root of the per-step
+	// denoiser outputs and the delivered file
+	// (docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md).
 	EvidenceKind_EVIDENCE_KIND_WORKER_ANCHOR_OPENING EvidenceKind = 5
 )
 
@@ -102,15 +105,23 @@ type InferEvidenceRequirementV1 struct {
 	EvidenceKind EvidenceKind           `protobuf:"varint,1,opt,name=evidence_kind,json=evidenceKind,proto3,enum=shared.v1.EvidenceKind" json:"evidence_kind,omitempty"`
 	// For WORKER_ANCHOR_OPENING: 1 = one-step sampling; 2 = per-row commitment
 	// list recorded after selection and two-step sampling
-	// (docs/ANCHOR_TWO_STEP_SAMPLING_V1.md). The value is part of
-	// evidence_schema_hash, so a version-2 Profile is always a new Profile version.
+	// (docs/ANCHOR_TWO_STEP_SAMPLING_V1.md); 3 = diffusion step sampling, only
+	// in a diffusion profile, where this entry is the only requirement
+	// (docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md). The value is part of
+	// evidence_schema_hash, so a profile of another version is always a new
+	// Profile version.
 	CommitmentSchemaVersion uint32 `protobuf:"varint,2,opt,name=commitment_schema_version,json=commitmentSchemaVersion,proto3" json:"commitment_schema_version,omitempty"`
-	MaxEncodedSizeBytes     uint64 `protobuf:"varint,3,opt,name=max_encoded_size_bytes,json=maxEncodedSizeBytes,proto3" json:"max_encoded_size_bytes,omitempty"`
-	// WORKER_ANCHOR_OPENING only, optional: sha256 of the canonical
-	// registration.json of the verification registration (which binds the
-	// weight commitments and thresholds) this Profile version is audited
-	// against. An entry that leaves it empty is encoded and hashed exactly as
-	// before; an entry that sets it includes it in evidence_schema_hash.
+	// For a version-3 entry: at least the largest opening file of the
+	// registered specs.
+	MaxEncodedSizeBytes uint64 `protobuf:"varint,3,opt,name=max_encoded_size_bytes,json=maxEncodedSizeBytes,proto3" json:"max_encoded_size_bytes,omitempty"`
+	// WORKER_ANCHOR_OPENING only. Versions 1 and 2, optional: sha256 of the
+	// canonical registration.json of the verification registration (which binds
+	// the weight commitments and thresholds) this Profile version is audited
+	// against. Version 3, required: the step checker's model id of the one
+	// registry model entry this Profile version is audited against
+	// (docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 3). An entry that
+	// leaves it empty is encoded and hashed exactly as before; an entry that
+	// sets it includes it in evidence_schema_hash.
 	RegistrationHash []byte `protobuf:"bytes,4,opt,name=registration_hash,json=registrationHash,proto3" json:"registration_hash,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache

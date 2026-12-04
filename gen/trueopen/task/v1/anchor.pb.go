@@ -38,6 +38,12 @@ const (
 	AnchorVerdictV1_ANCHOR_VERDICT_V1_REJECT AnchorVerdictV1 = 2
 	// The auditor could not judge the position (missing material, proof not
 	// established); attributable to the verifier, never to the Worker.
+	//
+	// In an audit of commitment schema version 3 it has two further uses: as a
+	// panel reveal it is an abstention, which always carries an
+	// AnchorAbstainReasonV1; as the verdict of a position inside a REJECT reveal
+	// it marks a position the member did not reach after an earlier check had
+	// already failed.
 	AnchorVerdictV1_ANCHOR_VERDICT_V1_NO_VERDICT AnchorVerdictV1 = 3
 	// A validator vote or a panel reveal; never the verdict of a position or task. The
 	// validator could not obtain the opening, proof or manifest the Worker
@@ -101,6 +107,72 @@ func (x AnchorVerdictV1) Number() protoreflect.EnumNumber {
 // Deprecated: Use AnchorVerdictV1.Descriptor instead.
 func (AnchorVerdictV1) EnumDescriptor() ([]byte, []int) {
 	return file_task_v1_anchor_proto_rawDescGZIP(), []int{0}
+}
+
+// AnchorAbstainReasonV1 is why a panel member abstained on an audit of
+// commitment schema version 3. An abstention is a revealed vote that counts
+// toward no side; it is never offered on an audit of version 1 or 2.
+type AnchorAbstainReasonV1 int32
+
+const (
+	// ANCHOR_ABSTAIN_REASON_V1_UNSPECIFIED is carried by every vote that is not
+	// an abstention.
+	AnchorAbstainReasonV1_ANCHOR_ABSTAIN_REASON_V1_UNSPECIFIED AnchorAbstainReasonV1 = 0
+	// The recomputed pixels or frames match the commitment, but the member's
+	// encoder produced different file bytes: the Worker and the member differ in
+	// encoding environment, which is nobody's fault.
+	AnchorAbstainReasonV1_ANCHOR_ABSTAIN_REASON_V1_ENCODING_ENV AnchorAbstainReasonV1 = 1
+	// Every earlier check passed, but no Task Builder of the task serves a
+	// delivered file that hashes to the receipt's output_hash: the Builders
+	// stored or served it wrongly.
+	AnchorAbstainReasonV1_ANCHOR_ABSTAIN_REASON_V1_GATEWAY_FILE AnchorAbstainReasonV1 = 2
+	// The order's work units name no spec of the registry model entry, the spec
+	// does not match the task type, or the order input is not a valid diffusion
+	// request: the dispatch Builder should not have dispatched it.
+	AnchorAbstainReasonV1_ANCHOR_ABSTAIN_REASON_V1_REQUEST_INVALID AnchorAbstainReasonV1 = 3
+)
+
+// Enum value maps for AnchorAbstainReasonV1.
+var (
+	AnchorAbstainReasonV1_name = map[int32]string{
+		0: "ANCHOR_ABSTAIN_REASON_V1_UNSPECIFIED",
+		1: "ANCHOR_ABSTAIN_REASON_V1_ENCODING_ENV",
+		2: "ANCHOR_ABSTAIN_REASON_V1_GATEWAY_FILE",
+		3: "ANCHOR_ABSTAIN_REASON_V1_REQUEST_INVALID",
+	}
+	AnchorAbstainReasonV1_value = map[string]int32{
+		"ANCHOR_ABSTAIN_REASON_V1_UNSPECIFIED":     0,
+		"ANCHOR_ABSTAIN_REASON_V1_ENCODING_ENV":    1,
+		"ANCHOR_ABSTAIN_REASON_V1_GATEWAY_FILE":    2,
+		"ANCHOR_ABSTAIN_REASON_V1_REQUEST_INVALID": 3,
+	}
+)
+
+func (x AnchorAbstainReasonV1) Enum() *AnchorAbstainReasonV1 {
+	p := new(AnchorAbstainReasonV1)
+	*p = x
+	return p
+}
+
+func (x AnchorAbstainReasonV1) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AnchorAbstainReasonV1) Descriptor() protoreflect.EnumDescriptor {
+	return file_task_v1_anchor_proto_enumTypes[1].Descriptor()
+}
+
+func (AnchorAbstainReasonV1) Type() protoreflect.EnumType {
+	return &file_task_v1_anchor_proto_enumTypes[1]
+}
+
+func (x AnchorAbstainReasonV1) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AnchorAbstainReasonV1.Descriptor instead.
+func (AnchorAbstainReasonV1) EnumDescriptor() ([]byte, []int) {
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{1}
 }
 
 // AnchorResultSourceV1 names who finalized the anchor verdict of a task.
@@ -175,11 +247,11 @@ func (x AnchorResultSourceV1) String() string {
 }
 
 func (AnchorResultSourceV1) Descriptor() protoreflect.EnumDescriptor {
-	return file_task_v1_anchor_proto_enumTypes[1].Descriptor()
+	return file_task_v1_anchor_proto_enumTypes[2].Descriptor()
 }
 
 func (AnchorResultSourceV1) Type() protoreflect.EnumType {
-	return &file_task_v1_anchor_proto_enumTypes[1]
+	return &file_task_v1_anchor_proto_enumTypes[2]
 }
 
 func (x AnchorResultSourceV1) Number() protoreflect.EnumNumber {
@@ -188,7 +260,7 @@ func (x AnchorResultSourceV1) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AnchorResultSourceV1.Descriptor instead.
 func (AnchorResultSourceV1) EnumDescriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{1}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{2}
 }
 
 // AnchorPanelRoundKindV1 says why a panel round was opened.
@@ -228,11 +300,11 @@ func (x AnchorPanelRoundKindV1) String() string {
 }
 
 func (AnchorPanelRoundKindV1) Descriptor() protoreflect.EnumDescriptor {
-	return file_task_v1_anchor_proto_enumTypes[2].Descriptor()
+	return file_task_v1_anchor_proto_enumTypes[3].Descriptor()
 }
 
 func (AnchorPanelRoundKindV1) Type() protoreflect.EnumType {
-	return &file_task_v1_anchor_proto_enumTypes[2]
+	return &file_task_v1_anchor_proto_enumTypes[3]
 }
 
 func (x AnchorPanelRoundKindV1) Number() protoreflect.EnumNumber {
@@ -241,7 +313,7 @@ func (x AnchorPanelRoundKindV1) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AnchorPanelRoundKindV1.Descriptor instead.
 func (AnchorPanelRoundKindV1) EnumDescriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{2}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{3}
 }
 
 // AnchorLateStateV1 tracks a selected audit whose Worker timed out.
@@ -288,11 +360,11 @@ func (x AnchorLateStateV1) String() string {
 }
 
 func (AnchorLateStateV1) Descriptor() protoreflect.EnumDescriptor {
-	return file_task_v1_anchor_proto_enumTypes[3].Descriptor()
+	return file_task_v1_anchor_proto_enumTypes[4].Descriptor()
 }
 
 func (AnchorLateStateV1) Type() protoreflect.EnumType {
-	return &file_task_v1_anchor_proto_enumTypes[3]
+	return &file_task_v1_anchor_proto_enumTypes[4]
 }
 
 func (x AnchorLateStateV1) Number() protoreflect.EnumNumber {
@@ -301,7 +373,7 @@ func (x AnchorLateStateV1) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AnchorLateStateV1.Descriptor instead.
 func (AnchorLateStateV1) EnumDescriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{3}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{4}
 }
 
 // AnchorTimeoutReasonV1 names what made a selected audit a Worker timeout.
@@ -354,11 +426,11 @@ func (x AnchorTimeoutReasonV1) String() string {
 }
 
 func (AnchorTimeoutReasonV1) Descriptor() protoreflect.EnumDescriptor {
-	return file_task_v1_anchor_proto_enumTypes[4].Descriptor()
+	return file_task_v1_anchor_proto_enumTypes[5].Descriptor()
 }
 
 func (AnchorTimeoutReasonV1) Type() protoreflect.EnumType {
-	return &file_task_v1_anchor_proto_enumTypes[4]
+	return &file_task_v1_anchor_proto_enumTypes[5]
 }
 
 func (x AnchorTimeoutReasonV1) Number() protoreflect.EnumNumber {
@@ -367,15 +439,17 @@ func (x AnchorTimeoutReasonV1) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AnchorTimeoutReasonV1.Descriptor instead.
 func (AnchorTimeoutReasonV1) EnumDescriptor() ([]byte, []int) {
-	return file_task_v1_anchor_proto_rawDescGZIP(), []int{4}
+	return file_task_v1_anchor_proto_rawDescGZIP(), []int{5}
 }
 
 // AnchorPositionVerdictV1 is the auditor's verdict on one sampled position.
 // AnchorPositionVerdictV1 defines the AnchorPositionVerdictV1 wire type.
 type AnchorPositionVerdictV1 struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	Position uint64                 `protobuf:"varint,1,opt,name=position,proto3" json:"position,omitempty"`
-	Verdict  AnchorVerdictV1        `protobuf:"varint,2,opt,name=verdict,proto3,enum=task.v1.AnchorVerdictV1" json:"verdict,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// In an audit of commitment schema version 3, the raw 64-bit sample value
+	// the chain recorded, not a step number.
+	Position uint64          `protobuf:"varint,1,opt,name=position,proto3" json:"position,omitempty"`
+	Verdict  AnchorVerdictV1 `protobuf:"varint,2,opt,name=verdict,proto3,enum=task.v1.AnchorVerdictV1" json:"verdict,omitempty"`
 	// Short diagnostic (rule name and statistic); informational, not consensus.
 	Reason        string `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -630,10 +704,13 @@ func (x *AnchorValidatorVoteState) GetVerdicts() []*AnchorPositionVerdictV1 {
 type AnchorPanelVoteState struct {
 	state                   protoimpl.MessageState `protogen:"open.v1"`
 	VerifierOperatorAddress string                 `protobuf:"bytes,1,opt,name=verifier_operator_address,json=verifierOperatorAddress,proto3" json:"verifier_operator_address,omitempty"`
-	// PASS, REJECT or UNAVAILABLE.
-	Verdict       AnchorVerdictV1            `protobuf:"varint,2,opt,name=verdict,proto3,enum=task.v1.AnchorVerdictV1" json:"verdict,omitempty"`
-	Height        uint64                     `protobuf:"varint,3,opt,name=height,proto3" json:"height,omitempty"`
-	Verdicts      []*AnchorPositionVerdictV1 `protobuf:"bytes,4,rep,name=verdicts,proto3" json:"verdicts,omitempty"`
+	// PASS, REJECT or UNAVAILABLE; in an audit of commitment schema version 3
+	// also NO_VERDICT, an abstention.
+	Verdict  AnchorVerdictV1            `protobuf:"varint,2,opt,name=verdict,proto3,enum=task.v1.AnchorVerdictV1" json:"verdict,omitempty"`
+	Height   uint64                     `protobuf:"varint,3,opt,name=height,proto3" json:"height,omitempty"`
+	Verdicts []*AnchorPositionVerdictV1 `protobuf:"bytes,4,rep,name=verdicts,proto3" json:"verdicts,omitempty"`
+	// Set exactly when verdict is NO_VERDICT.
+	AbstainReason AnchorAbstainReasonV1 `protobuf:"varint,5,opt,name=abstain_reason,json=abstainReason,proto3,enum=task.v1.AnchorAbstainReasonV1" json:"abstain_reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -696,6 +773,13 @@ func (x *AnchorPanelVoteState) GetVerdicts() []*AnchorPositionVerdictV1 {
 	return nil
 }
 
+func (x *AnchorPanelVoteState) GetAbstainReason() AnchorAbstainReasonV1 {
+	if x != nil {
+		return x.AbstainReason
+	}
+	return AnchorAbstainReasonV1_ANCHOR_ABSTAIN_REASON_V1_UNSPECIFIED
+}
+
 // AnchorPanelRoundState is one round of three Verifiers drawn for a selected
 // audit. panel_round increases by one with every round opened for the task and
 // is never reused, so a hand-raise or a vote names exactly one round.
@@ -722,9 +806,20 @@ type AnchorPanelRoundState struct {
 	// Commitment over the drawn members, as VerifierAssignmentState carries it.
 	SelectedVerifiersHash []byte `protobuf:"bytes,11,opt,name=selected_verifiers_hash,json=selectedVerifiersHash,proto3" json:"selected_verifiers_hash,omitempty"`
 	// Fee paid to the members of this round who voted, in fee-denom atomic units.
-	PanelFee      string `protobuf:"bytes,12,opt,name=panel_fee,json=panelFee,proto3" json:"panel_fee,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PanelFee string `protobuf:"bytes,12,opt,name=panel_fee,json=panelFee,proto3" json:"panel_fee,omitempty"`
+	// One entry per member, in members order, frozen at the draw: whether the
+	// member's effective active bond in its candidate fact reached the task's
+	// minimum stake snapshot. A REJECT quorum stands only when at least two of
+	// the members that revealed REJECT have true here. Empty for a round drawn
+	// before the field existed, when every member had to meet the minimum stake;
+	// every member then counts as meeting it. Otherwise its length equals the
+	// length of members.
+	MemberMinStakeMet []bool `protobuf:"varint,13,rep,packed,name=member_min_stake_met,json=memberMinStakeMet,proto3" json:"member_min_stake_met,omitempty"`
+	// The round reached a REJECT quorum without two such members and closed as
+	// NO_VERDICT instead.
+	RejectUnbacked bool `protobuf:"varint,14,opt,name=reject_unbacked,json=rejectUnbacked,proto3" json:"reject_unbacked,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *AnchorPanelRoundState) Reset() {
@@ -841,6 +936,20 @@ func (x *AnchorPanelRoundState) GetPanelFee() string {
 	return ""
 }
 
+func (x *AnchorPanelRoundState) GetMemberMinStakeMet() []bool {
+	if x != nil {
+		return x.MemberMinStakeMet
+	}
+	return nil
+}
+
+func (x *AnchorPanelRoundState) GetRejectUnbacked() bool {
+	if x != nil {
+		return x.RejectUnbacked
+	}
+	return false
+}
+
 // AnchorAuditState is the per-task record of the anchor commitment audit
 // (ADR-0040, first slice): the positions the chain sampled from the beacon,
 // the Worker's opening hash and the auditor's verdicts. The anchor commitment
@@ -851,7 +960,10 @@ type AnchorAuditState struct {
 	TaskId []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
 	// Whether the beacon selected this task for an opening.
 	Sampled bool `protobuf:"varint,2,opt,name=sampled,proto3" json:"sampled,omitempty"`
-	// Sampled positions, strictly ascending, each in [0, rows).
+	// Sampled positions, strictly ascending, each in [0, rows). For commitment
+	// schema version 3: the two raw 64-bit sample values in derivation order,
+	// neither sorted nor required to differ; a verifier maps them to step
+	// numbers (docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 5).
 	Positions []uint64 `protobuf:"varint,3,rep,packed,name=positions,proto3" json:"positions,omitempty"`
 	// Randomness the sample was derived from.
 	SampleBeacon []byte `protobuf:"bytes,4,opt,name=sample_beacon,json=sampleBeacon,proto3" json:"sample_beacon,omitempty"`
@@ -871,7 +983,9 @@ type AnchorAuditState struct {
 	TaskVerdict  AnchorVerdictV1 `protobuf:"varint,14,opt,name=task_verdict,json=taskVerdict,proto3,enum=task.v1.AnchorVerdictV1" json:"task_verdict,omitempty"`
 	// Worker-produced proof package covering the sampled positions (ADR-0040
 	// v2: the Worker proves on its own CPU while it keeps serving; a Verifier
-	// checks the proof without the weights). Zero/empty until submitted.
+	// checks the proof without the weights). Zero/empty until submitted. For
+	// commitment schema version 3 there is no separate proof: accepting the
+	// opening writes its hash, size, URI and height here as well.
 	WorkerProofHash      []byte `protobuf:"bytes,15,opt,name=worker_proof_hash,json=workerProofHash,proto3" json:"worker_proof_hash,omitempty"`
 	WorkerProofSizeBytes uint64 `protobuf:"varint,16,opt,name=worker_proof_size_bytes,json=workerProofSizeBytes,proto3" json:"worker_proof_size_bytes,omitempty"`
 	WorkerProofUri       string `protobuf:"bytes,17,opt,name=worker_proof_uri,json=workerProofUri,proto3" json:"worker_proof_uri,omitempty"`
@@ -898,6 +1012,7 @@ type AnchorAuditState struct {
 	// audit_basis spells out R, D and the coin for audit.
 	AuditBasis string `protobuf:"bytes,28,opt,name=audit_basis,json=auditBasis,proto3" json:"audit_basis,omitempty"`
 	// Height by which the Worker's opening must be recorded (ADR-0040 v6); later openings are refused.
+	// For commitment schema version 3 it equals proof_deadline_height.
 	OpeningDeadlineHeight uint64 `protobuf:"varint,29,opt,name=opening_deadline_height,json=openingDeadlineHeight,proto3" json:"opening_deadline_height,omitempty"`
 	// Height by which the Worker's proof must be recorded (ADR-0040 v6); later proofs are refused.
 	ProofDeadlineHeight uint64 `protobuf:"varint,30,opt,name=proof_deadline_height,json=proofDeadlineHeight,proto3" json:"proof_deadline_height,omitempty"`
@@ -906,7 +1021,8 @@ type AnchorAuditState struct {
 	// is reached through the unbonding queue.
 	SlashableBond uint64 `protobuf:"varint,31,opt,name=slashable_bond,json=slashableBond,proto3" json:"slashable_bond,omitempty"`
 	// anchor_commit_uri locates the Worker's anchor_commit artifact in DA; its digest is the
-	// receipt's WORKER_ANCHOR_OPENING commitment.
+	// receipt's WORKER_ANCHOR_OPENING commitment. For commitment schema version 3 it
+	// locates the order's input bytes, whose hash is the order's input_hash.
 	AnchorCommitUri string `protobuf:"bytes,32,opt,name=anchor_commit_uri,json=anchorCommitUri,proto3" json:"anchor_commit_uri,omitempty"`
 	// epoch_manifest_hash is sha256 of the canonical epoch manifest the Worker's proof covers.
 	EpochManifestHash []byte `protobuf:"bytes,33,opt,name=epoch_manifest_hash,json=epochManifestHash,proto3" json:"epoch_manifest_hash,omitempty"`
@@ -921,6 +1037,8 @@ type AnchorAuditState struct {
 	// served from. Fields 35-59 are left to the content-track contract.
 	DaUriPrefix string `protobuf:"bytes,60,opt,name=da_uri_prefix,json=daUriPrefix,proto3" json:"da_uri_prefix,omitempty"`
 	// audit_mode is anchor_audit_mode as frozen into the task: 2 = Verifier panel.
+	// An audit of commitment schema version 3 is always 2, whatever the
+	// network's anchor_audit_mode.
 	AuditMode uint32 `protobuf:"varint,61,opt,name=audit_mode,json=auditMode,proto3" json:"audit_mode,omitempty"`
 	// panel_round is the number of the latest panel round opened for the task;
 	// zero while none was opened.
@@ -954,6 +1072,7 @@ type AnchorAuditState struct {
 	// selected task then records the hash of its per-row commitment list, and
 	// the positions are drawn from beacons produced strictly after that record).
 	// An unselected task carries the mode and nothing else of the flow.
+	// Commitment schema version 3 samples in one step (0).
 	SamplingMode uint32 `protobuf:"varint,80,opt,name=sampling_mode,json=samplingMode,proto3" json:"sampling_mode,omitempty"`
 	// Last height at which MsgSubmitAnchorCommitmentList is accepted: the height
 	// of the block that recorded the selection plus anchor_list_window_blocks.
@@ -1502,6 +1621,13 @@ func (x *AnchorVoteKeyState) GetHeight() uint64 {
 // MsgSubmitAnchorOpening records the Worker's opening of the sampled
 // positions: the material hash, its size and where it can be fetched. The
 // outer Cosmos signer is the winner Worker's current service address.
+//
+// For commitment schema version 3 the opening is the whole submission: every
+// accepted opening, a late one included, is recorded as the proof too and
+// emits EventAnchorProofRecorded, and MsgSubmitAnchorProof is refused. positions
+// must equal the audit's recorded positions one by one in recorded order, and
+// anchor_commit_uri is where the Worker serves the order's input bytes, under
+// the same prefix rule (docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 6).
 // MsgSubmitAnchorOpening defines the MsgSubmitAnchorOpening wire type.
 type MsgSubmitAnchorOpening struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
@@ -2772,12 +2898,13 @@ const file_task_v1_anchor_proto_rawDesc = "" +
 	"proof_hash\x18\x05 \x01(\fR\tproofHash\x12\x16\n" +
 	"\x06height\x18\x06 \x01(\x04R\x06height\x12\x14\n" +
 	"\x05power\x18\a \x01(\x04R\x05power\x12<\n" +
-	"\bverdicts\x18\b \x03(\v2 .task.v1.AnchorPositionVerdictV1R\bverdicts\"\xdc\x01\n" +
+	"\bverdicts\x18\b \x03(\v2 .task.v1.AnchorPositionVerdictV1R\bverdicts\"\xa3\x02\n" +
 	"\x14AnchorPanelVoteState\x12:\n" +
 	"\x19verifier_operator_address\x18\x01 \x01(\tR\x17verifierOperatorAddress\x122\n" +
 	"\averdict\x18\x02 \x01(\x0e2\x18.task.v1.AnchorVerdictV1R\averdict\x12\x16\n" +
 	"\x06height\x18\x03 \x01(\x04R\x06height\x12<\n" +
-	"\bverdicts\x18\x04 \x03(\v2 .task.v1.AnchorPositionVerdictV1R\bverdicts\"\x82\x04\n" +
+	"\bverdicts\x18\x04 \x03(\v2 .task.v1.AnchorPositionVerdictV1R\bverdicts\x12E\n" +
+	"\x0eabstain_reason\x18\x05 \x01(\x0e2\x1e.task.v1.AnchorAbstainReasonV1R\rabstainReason\"\xdc\x04\n" +
 	"\x15AnchorPanelRoundState\x12\x1f\n" +
 	"\vpanel_round\x18\x01 \x01(\rR\n" +
 	"panelRound\x123\n" +
@@ -2793,7 +2920,9 @@ const file_task_v1_anchor_proto_rawDesc = "" +
 	"\rclosed_height\x18\n" +
 	" \x01(\x04R\fclosedHeight\x126\n" +
 	"\x17selected_verifiers_hash\x18\v \x01(\fR\x15selectedVerifiersHash\x12\x1b\n" +
-	"\tpanel_fee\x18\f \x01(\tR\bpanelFee\"\xe2\x15\n" +
+	"\tpanel_fee\x18\f \x01(\tR\bpanelFee\x12/\n" +
+	"\x14member_min_stake_met\x18\r \x03(\bR\x11memberMinStakeMet\x12'\n" +
+	"\x0freject_unbacked\x18\x0e \x01(\bR\x0erejectUnbacked\"\xe2\x15\n" +
 	"\x10AnchorAuditState\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x18\n" +
 	"\asampled\x18\x02 \x01(\bR\asampled\x12\x1c\n" +
@@ -2955,7 +3084,12 @@ const file_task_v1_anchor_proto_rawDesc = "" +
 	"\x16ANCHOR_VERDICT_V1_PASS\x10\x01\x12\x1c\n" +
 	"\x18ANCHOR_VERDICT_V1_REJECT\x10\x02\x12 \n" +
 	"\x1cANCHOR_VERDICT_V1_NO_VERDICT\x10\x03\x12!\n" +
-	"\x1dANCHOR_VERDICT_V1_UNAVAILABLE\x10\x04*\x93\x03\n" +
+	"\x1dANCHOR_VERDICT_V1_UNAVAILABLE\x10\x04*\xc5\x01\n" +
+	"\x15AnchorAbstainReasonV1\x12(\n" +
+	"$ANCHOR_ABSTAIN_REASON_V1_UNSPECIFIED\x10\x00\x12)\n" +
+	"%ANCHOR_ABSTAIN_REASON_V1_ENCODING_ENV\x10\x01\x12)\n" +
+	"%ANCHOR_ABSTAIN_REASON_V1_GATEWAY_FILE\x10\x02\x12,\n" +
+	"(ANCHOR_ABSTAIN_REASON_V1_REQUEST_INVALID\x10\x03*\x93\x03\n" +
 	"\x14AnchorResultSourceV1\x12'\n" +
 	"#ANCHOR_RESULT_SOURCE_V1_UNSPECIFIED\x10\x00\x12$\n" +
 	" ANCHOR_RESULT_SOURCE_V1_VERIFIER\x10\x01\x12*\n" +
@@ -2995,82 +3129,84 @@ func file_task_v1_anchor_proto_rawDescGZIP() []byte {
 	return file_task_v1_anchor_proto_rawDescData
 }
 
-var file_task_v1_anchor_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
+var file_task_v1_anchor_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
 var file_task_v1_anchor_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
 var file_task_v1_anchor_proto_goTypes = []any{
 	(AnchorVerdictV1)(0),                          // 0: task.v1.AnchorVerdictV1
-	(AnchorResultSourceV1)(0),                     // 1: task.v1.AnchorResultSourceV1
-	(AnchorPanelRoundKindV1)(0),                   // 2: task.v1.AnchorPanelRoundKindV1
-	(AnchorLateStateV1)(0),                        // 3: task.v1.AnchorLateStateV1
-	(AnchorTimeoutReasonV1)(0),                    // 4: task.v1.AnchorTimeoutReasonV1
-	(*AnchorPositionVerdictV1)(nil),               // 5: task.v1.AnchorPositionVerdictV1
-	(*AnchorVoteTallyV1)(nil),                     // 6: task.v1.AnchorVoteTallyV1
-	(*AnchorValidatorVoteState)(nil),              // 7: task.v1.AnchorValidatorVoteState
-	(*AnchorPanelVoteState)(nil),                  // 8: task.v1.AnchorPanelVoteState
-	(*AnchorPanelRoundState)(nil),                 // 9: task.v1.AnchorPanelRoundState
-	(*AnchorAuditState)(nil),                      // 10: task.v1.AnchorAuditState
-	(*AnchorVoteKeyState)(nil),                    // 11: task.v1.AnchorVoteKeyState
-	(*MsgSubmitAnchorOpening)(nil),                // 12: task.v1.MsgSubmitAnchorOpening
-	(*MsgSubmitAnchorOpeningResponse)(nil),        // 13: task.v1.MsgSubmitAnchorOpeningResponse
-	(*MsgSubmitAnchorProof)(nil),                  // 14: task.v1.MsgSubmitAnchorProof
-	(*MsgSubmitAnchorProofResponse)(nil),          // 15: task.v1.MsgSubmitAnchorProofResponse
-	(*MsgSubmitAnchorCommitmentList)(nil),         // 16: task.v1.MsgSubmitAnchorCommitmentList
-	(*MsgSubmitAnchorCommitmentListResponse)(nil), // 17: task.v1.MsgSubmitAnchorCommitmentListResponse
-	(*MsgSubmitAnchorAuditResult)(nil),            // 18: task.v1.MsgSubmitAnchorAuditResult
-	(*MsgSubmitAnchorAuditResultResponse)(nil),    // 19: task.v1.MsgSubmitAnchorAuditResultResponse
-	(*MsgSubmitAnchorValidatorVote)(nil),          // 20: task.v1.MsgSubmitAnchorValidatorVote
-	(*MsgSubmitAnchorValidatorVoteResponse)(nil),  // 21: task.v1.MsgSubmitAnchorValidatorVoteResponse
-	(*MsgRegisterAnchorVoteKey)(nil),              // 22: task.v1.MsgRegisterAnchorVoteKey
-	(*MsgRegisterAnchorVoteKeyResponse)(nil),      // 23: task.v1.MsgRegisterAnchorVoteKeyResponse
-	(*QueryAnchorAuditsPendingRequest)(nil),       // 24: task.v1.QueryAnchorAuditsPendingRequest
-	(*QueryAnchorAuditsPendingResponse)(nil),      // 25: task.v1.QueryAnchorAuditsPendingResponse
-	(*QueryAnchorVoteKeyRequest)(nil),             // 26: task.v1.QueryAnchorVoteKeyRequest
-	(*QueryAnchorVoteKeyResponse)(nil),            // 27: task.v1.QueryAnchorVoteKeyResponse
-	(*QueryAnchorVotesRequest)(nil),               // 28: task.v1.QueryAnchorVotesRequest
-	(*QueryAnchorVotesResponse)(nil),              // 29: task.v1.QueryAnchorVotesResponse
-	(*QueryAnchorAuditRequest)(nil),               // 30: task.v1.QueryAnchorAuditRequest
-	(*QueryAnchorAuditResponse)(nil),              // 31: task.v1.QueryAnchorAuditResponse
-	(v1.MutationStatusV1)(0),                      // 32: shared.v1.MutationStatusV1
+	(AnchorAbstainReasonV1)(0),                    // 1: task.v1.AnchorAbstainReasonV1
+	(AnchorResultSourceV1)(0),                     // 2: task.v1.AnchorResultSourceV1
+	(AnchorPanelRoundKindV1)(0),                   // 3: task.v1.AnchorPanelRoundKindV1
+	(AnchorLateStateV1)(0),                        // 4: task.v1.AnchorLateStateV1
+	(AnchorTimeoutReasonV1)(0),                    // 5: task.v1.AnchorTimeoutReasonV1
+	(*AnchorPositionVerdictV1)(nil),               // 6: task.v1.AnchorPositionVerdictV1
+	(*AnchorVoteTallyV1)(nil),                     // 7: task.v1.AnchorVoteTallyV1
+	(*AnchorValidatorVoteState)(nil),              // 8: task.v1.AnchorValidatorVoteState
+	(*AnchorPanelVoteState)(nil),                  // 9: task.v1.AnchorPanelVoteState
+	(*AnchorPanelRoundState)(nil),                 // 10: task.v1.AnchorPanelRoundState
+	(*AnchorAuditState)(nil),                      // 11: task.v1.AnchorAuditState
+	(*AnchorVoteKeyState)(nil),                    // 12: task.v1.AnchorVoteKeyState
+	(*MsgSubmitAnchorOpening)(nil),                // 13: task.v1.MsgSubmitAnchorOpening
+	(*MsgSubmitAnchorOpeningResponse)(nil),        // 14: task.v1.MsgSubmitAnchorOpeningResponse
+	(*MsgSubmitAnchorProof)(nil),                  // 15: task.v1.MsgSubmitAnchorProof
+	(*MsgSubmitAnchorProofResponse)(nil),          // 16: task.v1.MsgSubmitAnchorProofResponse
+	(*MsgSubmitAnchorCommitmentList)(nil),         // 17: task.v1.MsgSubmitAnchorCommitmentList
+	(*MsgSubmitAnchorCommitmentListResponse)(nil), // 18: task.v1.MsgSubmitAnchorCommitmentListResponse
+	(*MsgSubmitAnchorAuditResult)(nil),            // 19: task.v1.MsgSubmitAnchorAuditResult
+	(*MsgSubmitAnchorAuditResultResponse)(nil),    // 20: task.v1.MsgSubmitAnchorAuditResultResponse
+	(*MsgSubmitAnchorValidatorVote)(nil),          // 21: task.v1.MsgSubmitAnchorValidatorVote
+	(*MsgSubmitAnchorValidatorVoteResponse)(nil),  // 22: task.v1.MsgSubmitAnchorValidatorVoteResponse
+	(*MsgRegisterAnchorVoteKey)(nil),              // 23: task.v1.MsgRegisterAnchorVoteKey
+	(*MsgRegisterAnchorVoteKeyResponse)(nil),      // 24: task.v1.MsgRegisterAnchorVoteKeyResponse
+	(*QueryAnchorAuditsPendingRequest)(nil),       // 25: task.v1.QueryAnchorAuditsPendingRequest
+	(*QueryAnchorAuditsPendingResponse)(nil),      // 26: task.v1.QueryAnchorAuditsPendingResponse
+	(*QueryAnchorVoteKeyRequest)(nil),             // 27: task.v1.QueryAnchorVoteKeyRequest
+	(*QueryAnchorVoteKeyResponse)(nil),            // 28: task.v1.QueryAnchorVoteKeyResponse
+	(*QueryAnchorVotesRequest)(nil),               // 29: task.v1.QueryAnchorVotesRequest
+	(*QueryAnchorVotesResponse)(nil),              // 30: task.v1.QueryAnchorVotesResponse
+	(*QueryAnchorAuditRequest)(nil),               // 31: task.v1.QueryAnchorAuditRequest
+	(*QueryAnchorAuditResponse)(nil),              // 32: task.v1.QueryAnchorAuditResponse
+	(v1.MutationStatusV1)(0),                      // 33: shared.v1.MutationStatusV1
 }
 var file_task_v1_anchor_proto_depIdxs = []int32{
 	0,  // 0: task.v1.AnchorPositionVerdictV1.verdict:type_name -> task.v1.AnchorVerdictV1
 	0,  // 1: task.v1.AnchorValidatorVoteState.verdict:type_name -> task.v1.AnchorVerdictV1
-	5,  // 2: task.v1.AnchorValidatorVoteState.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
+	6,  // 2: task.v1.AnchorValidatorVoteState.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
 	0,  // 3: task.v1.AnchorPanelVoteState.verdict:type_name -> task.v1.AnchorVerdictV1
-	5,  // 4: task.v1.AnchorPanelVoteState.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
-	2,  // 5: task.v1.AnchorPanelRoundState.kind:type_name -> task.v1.AnchorPanelRoundKindV1
-	8,  // 6: task.v1.AnchorPanelRoundState.votes:type_name -> task.v1.AnchorPanelVoteState
-	0,  // 7: task.v1.AnchorPanelRoundState.result:type_name -> task.v1.AnchorVerdictV1
-	5,  // 8: task.v1.AnchorAuditState.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
-	0,  // 9: task.v1.AnchorAuditState.task_verdict:type_name -> task.v1.AnchorVerdictV1
-	1,  // 10: task.v1.AnchorAuditState.result_source:type_name -> task.v1.AnchorResultSourceV1
-	6,  // 11: task.v1.AnchorAuditState.tally:type_name -> task.v1.AnchorVoteTallyV1
-	9,  // 12: task.v1.AnchorAuditState.panel_rounds:type_name -> task.v1.AnchorPanelRoundState
-	0,  // 13: task.v1.AnchorAuditState.provisional_verdict:type_name -> task.v1.AnchorVerdictV1
-	3,  // 14: task.v1.AnchorAuditState.late_state:type_name -> task.v1.AnchorLateStateV1
-	4,  // 15: task.v1.AnchorAuditState.timeout_reason:type_name -> task.v1.AnchorTimeoutReasonV1
-	32, // 16: task.v1.MsgSubmitAnchorOpeningResponse.status:type_name -> shared.v1.MutationStatusV1
-	32, // 17: task.v1.MsgSubmitAnchorProofResponse.status:type_name -> shared.v1.MutationStatusV1
-	32, // 18: task.v1.MsgSubmitAnchorCommitmentListResponse.status:type_name -> shared.v1.MutationStatusV1
-	5,  // 19: task.v1.MsgSubmitAnchorAuditResult.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
-	0,  // 20: task.v1.MsgSubmitAnchorAuditResultResponse.task_verdict:type_name -> task.v1.AnchorVerdictV1
-	32, // 21: task.v1.MsgSubmitAnchorAuditResultResponse.status:type_name -> shared.v1.MutationStatusV1
-	0,  // 22: task.v1.MsgSubmitAnchorValidatorVote.verdict:type_name -> task.v1.AnchorVerdictV1
-	5,  // 23: task.v1.MsgSubmitAnchorValidatorVote.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
-	0,  // 24: task.v1.MsgSubmitAnchorValidatorVoteResponse.task_verdict:type_name -> task.v1.AnchorVerdictV1
-	6,  // 25: task.v1.MsgSubmitAnchorValidatorVoteResponse.tally:type_name -> task.v1.AnchorVoteTallyV1
-	32, // 26: task.v1.MsgSubmitAnchorValidatorVoteResponse.status:type_name -> shared.v1.MutationStatusV1
-	32, // 27: task.v1.MsgRegisterAnchorVoteKeyResponse.status:type_name -> shared.v1.MutationStatusV1
-	10, // 28: task.v1.QueryAnchorAuditsPendingResponse.audits:type_name -> task.v1.AnchorAuditState
-	11, // 29: task.v1.QueryAnchorVoteKeyResponse.vote_key:type_name -> task.v1.AnchorVoteKeyState
-	7,  // 30: task.v1.QueryAnchorVotesResponse.votes:type_name -> task.v1.AnchorValidatorVoteState
-	6,  // 31: task.v1.QueryAnchorVotesResponse.tally:type_name -> task.v1.AnchorVoteTallyV1
-	10, // 32: task.v1.QueryAnchorAuditResponse.audit:type_name -> task.v1.AnchorAuditState
-	33, // [33:33] is the sub-list for method output_type
-	33, // [33:33] is the sub-list for method input_type
-	33, // [33:33] is the sub-list for extension type_name
-	33, // [33:33] is the sub-list for extension extendee
-	0,  // [0:33] is the sub-list for field type_name
+	6,  // 4: task.v1.AnchorPanelVoteState.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
+	1,  // 5: task.v1.AnchorPanelVoteState.abstain_reason:type_name -> task.v1.AnchorAbstainReasonV1
+	3,  // 6: task.v1.AnchorPanelRoundState.kind:type_name -> task.v1.AnchorPanelRoundKindV1
+	9,  // 7: task.v1.AnchorPanelRoundState.votes:type_name -> task.v1.AnchorPanelVoteState
+	0,  // 8: task.v1.AnchorPanelRoundState.result:type_name -> task.v1.AnchorVerdictV1
+	6,  // 9: task.v1.AnchorAuditState.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
+	0,  // 10: task.v1.AnchorAuditState.task_verdict:type_name -> task.v1.AnchorVerdictV1
+	2,  // 11: task.v1.AnchorAuditState.result_source:type_name -> task.v1.AnchorResultSourceV1
+	7,  // 12: task.v1.AnchorAuditState.tally:type_name -> task.v1.AnchorVoteTallyV1
+	10, // 13: task.v1.AnchorAuditState.panel_rounds:type_name -> task.v1.AnchorPanelRoundState
+	0,  // 14: task.v1.AnchorAuditState.provisional_verdict:type_name -> task.v1.AnchorVerdictV1
+	4,  // 15: task.v1.AnchorAuditState.late_state:type_name -> task.v1.AnchorLateStateV1
+	5,  // 16: task.v1.AnchorAuditState.timeout_reason:type_name -> task.v1.AnchorTimeoutReasonV1
+	33, // 17: task.v1.MsgSubmitAnchorOpeningResponse.status:type_name -> shared.v1.MutationStatusV1
+	33, // 18: task.v1.MsgSubmitAnchorProofResponse.status:type_name -> shared.v1.MutationStatusV1
+	33, // 19: task.v1.MsgSubmitAnchorCommitmentListResponse.status:type_name -> shared.v1.MutationStatusV1
+	6,  // 20: task.v1.MsgSubmitAnchorAuditResult.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
+	0,  // 21: task.v1.MsgSubmitAnchorAuditResultResponse.task_verdict:type_name -> task.v1.AnchorVerdictV1
+	33, // 22: task.v1.MsgSubmitAnchorAuditResultResponse.status:type_name -> shared.v1.MutationStatusV1
+	0,  // 23: task.v1.MsgSubmitAnchorValidatorVote.verdict:type_name -> task.v1.AnchorVerdictV1
+	6,  // 24: task.v1.MsgSubmitAnchorValidatorVote.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
+	0,  // 25: task.v1.MsgSubmitAnchorValidatorVoteResponse.task_verdict:type_name -> task.v1.AnchorVerdictV1
+	7,  // 26: task.v1.MsgSubmitAnchorValidatorVoteResponse.tally:type_name -> task.v1.AnchorVoteTallyV1
+	33, // 27: task.v1.MsgSubmitAnchorValidatorVoteResponse.status:type_name -> shared.v1.MutationStatusV1
+	33, // 28: task.v1.MsgRegisterAnchorVoteKeyResponse.status:type_name -> shared.v1.MutationStatusV1
+	11, // 29: task.v1.QueryAnchorAuditsPendingResponse.audits:type_name -> task.v1.AnchorAuditState
+	12, // 30: task.v1.QueryAnchorVoteKeyResponse.vote_key:type_name -> task.v1.AnchorVoteKeyState
+	8,  // 31: task.v1.QueryAnchorVotesResponse.votes:type_name -> task.v1.AnchorValidatorVoteState
+	7,  // 32: task.v1.QueryAnchorVotesResponse.tally:type_name -> task.v1.AnchorVoteTallyV1
+	11, // 33: task.v1.QueryAnchorAuditResponse.audit:type_name -> task.v1.AnchorAuditState
+	34, // [34:34] is the sub-list for method output_type
+	34, // [34:34] is the sub-list for method input_type
+	34, // [34:34] is the sub-list for extension type_name
+	34, // [34:34] is the sub-list for extension extendee
+	0,  // [0:34] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_anchor_proto_init() }
@@ -3083,7 +3219,7 @@ func file_task_v1_anchor_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_anchor_proto_rawDesc), len(file_task_v1_anchor_proto_rawDesc)),
-			NumEnums:      5,
+			NumEnums:      6,
 			NumMessages:   27,
 			NumExtensions: 0,
 			NumServices:   0,

@@ -200,6 +200,20 @@ message CandidatePoolSnapshotState {
   // through expiry and pruning. These are scoring facts, not pool-hash inputs.
   uint32 worker_stake_weight_ppm = 17;
   uint32 worker_performance_weight_ppm = 18;
+  // Weight rule frozen on activation from Hub params: 1 = the original
+  // formula, 2 = stake score with floor, method-version-2 performance and
+  // per-duty penalty factors. READY headers leave it 0. The upgrade that
+  // introduces the field gives every header activated before it rule 1 and
+  // the score floor, so an activated header never reads 0.
+  uint32 weight_rule_version = 19;
+  // Frozen on activation from Hub params. When true, dispatch order and
+  // Verifier selection put bonded members ahead of members with no bond.
+  bool stakeless_admission = 20;
+  // Frozen on activation from Hub params: the floor every weight rule 2 item
+  // score starts from, the stake score included. Frozen with the rule so a
+  // later governance change cannot alter weights a challenge recomputes.
+  // READY headers leave it 0.
+  uint32 score_floor_ppm = 21;
 }
 
 // CandidatePoolActiveSegmentState is one fixed-width bitmap segment of an epoch
@@ -300,6 +314,12 @@ message CandidatePoolSnapshotViewV1 {
   // The epoch header's immutable Worker scoring policy; both zero before activation.
   uint32 worker_stake_weight_ppm = 13;
   uint32 worker_performance_weight_ppm = 14;
+  // The header's frozen weight rule, admission mode and score floor; all zero
+  // before activation. Builders read stakeless_admission to group the drawn
+  // order by dispatch class.
+  uint32 weight_rule_version = 15;
+  bool stakeless_admission = 16;
+  uint32 score_floor_ppm = 17;
 }
 
 // CandidatePoolMemberViewV1 is the Query-only verifiable join of one member row

@@ -477,8 +477,11 @@ type TaskLiabilityReservationState struct {
 	CandidatePoolSnapshotId []byte                 `protobuf:"bytes,9,opt,name=candidate_pool_snapshot_id,json=candidatePoolSnapshotId,proto3" json:"candidate_pool_snapshot_id,omitempty"`
 	Slot                    uint32                 `protobuf:"varint,10,opt,name=slot,proto3" json:"slot,omitempty"`
 	SlotVersion             uint64                 `protobuf:"varint,11,opt,name=slot_version,json=slotVersion,proto3" json:"slot_version,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// Verifier duty of an anchor-audit panel member. Selects the penalty
+	// recovery units this duty earns when released without a fault.
+	AuditPanel    bool `protobuf:"varint,12,opt,name=audit_panel,json=auditPanel,proto3" json:"audit_panel,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TaskLiabilityReservationState) Reset() {
@@ -588,6 +591,13 @@ func (x *TaskLiabilityReservationState) GetSlotVersion() uint64 {
 	return 0
 }
 
+func (x *TaskLiabilityReservationState) GetAuditPanel() bool {
+	if x != nil {
+		return x.AuditPanel
+	}
+	return false
+}
+
 var File_hub_v1_service_bond_proto protoreflect.FileDescriptor
 
 const file_hub_v1_service_bond_proto_rawDesc = "" +
@@ -634,7 +644,7 @@ const file_hub_v1_service_bond_proto_rawDesc = "" +
 	"\x0eslashed_amount\x18\x05 \x01(\x04R\rslashedAmount\x12O\n" +
 	"\x0fterminal_status\x18\x06 \x01(\x0e2&.hub.v1.UnbondingReceiptTerminalStatusR\x0eterminalStatus\x12'\n" +
 	"\x0fterminal_height\x18\a \x01(\x04R\x0eterminalHeight\x12!\n" +
-	"\freceipt_hash\x18\b \x01(\fR\vreceiptHash\"\xcf\x03\n" +
+	"\freceipt_hash\x18\b \x01(\fR\vreceiptHash\"\xf0\x03\n" +
 	"\x1dTaskLiabilityReservationState\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\fR\x06taskId\x12)\n" +
@@ -647,7 +657,9 @@ const file_hub_v1_service_bond_proto_rawDesc = "" +
 	"\x1acandidate_pool_snapshot_id\x18\t \x01(\fR\x17candidatePoolSnapshotId\x12\x12\n" +
 	"\x04slot\x18\n" +
 	" \x01(\rR\x04slot\x12!\n" +
-	"\fslot_version\x18\v \x01(\x04R\vslotVersionB5Z3github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1b\x06proto3"
+	"\fslot_version\x18\v \x01(\x04R\vslotVersion\x12\x1f\n" +
+	"\vaudit_panel\x18\f \x01(\bR\n" +
+	"auditPanelB5Z3github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1b\x06proto3"
 
 var (
 	file_hub_v1_service_bond_proto_rawDescOnce sync.Once

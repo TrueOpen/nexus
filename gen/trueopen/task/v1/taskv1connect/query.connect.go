@@ -210,7 +210,8 @@ type QueryClient interface {
 	BuilderDataUnavailable(context.Context, *connect.Request[v1.QueryBuilderDataUnavailableRequest]) (*connect.Response[v1.QueryBuilderDataUnavailableResponse], error)
 	// SettlementFacts returns the retained immutable settlement facts.
 	SettlementFacts(context.Context, *connect.Request[v1.QuerySettlementFactsRequest]) (*connect.Response[v1.QuerySettlementFactsResponse], error)
-	// Settlement returns the sole committed settlement state and plan.
+	// Settlement returns the sole committed settlement state, plan and
+	// settlement items.
 	Settlement(context.Context, *connect.Request[v1.QuerySettlementRequest]) (*connect.Response[v1.QuerySettlementResponse], error)
 	// VerificationRound returns round 1 or round 2 state.
 	VerificationRound(context.Context, *connect.Request[v1.QueryVerificationRoundRequest]) (*connect.Response[v1.QueryVerificationRoundResponse], error)
@@ -897,7 +898,8 @@ type QueryHandler interface {
 	BuilderDataUnavailable(context.Context, *connect.Request[v1.QueryBuilderDataUnavailableRequest]) (*connect.Response[v1.QueryBuilderDataUnavailableResponse], error)
 	// SettlementFacts returns the retained immutable settlement facts.
 	SettlementFacts(context.Context, *connect.Request[v1.QuerySettlementFactsRequest]) (*connect.Response[v1.QuerySettlementFactsResponse], error)
-	// Settlement returns the sole committed settlement state and plan.
+	// Settlement returns the sole committed settlement state, plan and
+	// settlement items.
 	Settlement(context.Context, *connect.Request[v1.QuerySettlementRequest]) (*connect.Response[v1.QuerySettlementResponse], error)
 	// VerificationRound returns round 1 or round 2 state.
 	VerificationRound(context.Context, *connect.Request[v1.QueryVerificationRoundRequest]) (*connect.Response[v1.QueryVerificationRoundResponse], error)

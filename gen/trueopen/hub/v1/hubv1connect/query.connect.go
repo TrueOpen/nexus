@@ -61,6 +61,25 @@ const (
 	QueryServiceBondProcedure = "/hub.v1.Query/ServiceBond"
 	// QueryWorkerQuotaProcedure is the fully-qualified name of the Query's WorkerQuota RPC.
 	QueryWorkerQuotaProcedure = "/hub.v1.Query/WorkerQuota"
+	// QueryPerformanceCounterProcedure is the fully-qualified name of the Query's PerformanceCounter
+	// RPC.
+	QueryPerformanceCounterProcedure = "/hub.v1.Query/PerformanceCounter"
+	// QueryPerformanceScorePreviewProcedure is the fully-qualified name of the Query's
+	// PerformanceScorePreview RPC.
+	QueryPerformanceScorePreviewProcedure = "/hub.v1.Query/PerformanceScorePreview"
+	// QueryPerformanceBucketTotalsProcedure is the fully-qualified name of the Query's
+	// PerformanceBucketTotals RPC.
+	QueryPerformanceBucketTotalsProcedure = "/hub.v1.Query/PerformanceBucketTotals"
+	// QueryPerformanceBucketIDProcedure is the fully-qualified name of the Query's PerformanceBucketID
+	// RPC.
+	QueryPerformanceBucketIDProcedure = "/hub.v1.Query/PerformanceBucketID"
+	// QueryPenaltyStateProcedure is the fully-qualified name of the Query's PenaltyState RPC.
+	QueryPenaltyStateProcedure = "/hub.v1.Query/PenaltyState"
+	// QueryPerformanceScoresProcedure is the fully-qualified name of the Query's PerformanceScores RPC.
+	QueryPerformanceScoresProcedure = "/hub.v1.Query/PerformanceScores"
+	// QueryCandidateSlotWaitlistProcedure is the fully-qualified name of the Query's
+	// CandidateSlotWaitlist RPC.
+	QueryCandidateSlotWaitlistProcedure = "/hub.v1.Query/CandidateSlotWaitlist"
 	// QueryServiceUnbondingsProcedure is the fully-qualified name of the Query's ServiceUnbondings RPC.
 	QueryServiceUnbondingsProcedure = "/hub.v1.Query/ServiceUnbondings"
 	// QueryCurrentServiceKeyProcedure is the fully-qualified name of the Query's CurrentServiceKey RPC.
@@ -158,6 +177,22 @@ type QueryClient interface {
 	ServiceBond(context.Context, *connect.Request[v1.QueryServiceBondRequest]) (*connect.Response[v1.QueryServiceBondResponse], error)
 	// WorkerQuota returns the order quota of one Worker for the current settlement period.
 	WorkerQuota(context.Context, *connect.Request[v1.QueryWorkerQuotaRequest]) (*connect.Response[v1.QueryWorkerQuotaResponse], error)
+	// PerformanceCounter returns one node's counters in one bucket for one duty.
+	PerformanceCounter(context.Context, *connect.Request[v1.QueryPerformanceCounterRequest]) (*connect.Response[v1.QueryPerformanceCounterResponse], error)
+	// PerformanceScorePreview computes a node's current performance items from
+	// live bucket totals; dispatch only ever reads the frozen snapshot values.
+	PerformanceScorePreview(context.Context, *connect.Request[v1.QueryPerformanceScorePreviewRequest]) (*connect.Response[v1.QueryPerformanceScorePreviewResponse], error)
+	// PerformanceBucketTotals returns one bucket's day totals for one duty.
+	PerformanceBucketTotals(context.Context, *connect.Request[v1.QueryPerformanceBucketTotalsRequest]) (*connect.Response[v1.QueryPerformanceBucketTotalsResponse], error)
+	// PerformanceBucketID derives the performance bucket of a profile.
+	PerformanceBucketID(context.Context, *connect.Request[v1.QueryPerformanceBucketIDRequest]) (*connect.Response[v1.QueryPerformanceBucketIDResponse], error)
+	// PenaltyState returns a node's penalty per duty and the resulting factors.
+	PenaltyState(context.Context, *connect.Request[v1.QueryPenaltyStateRequest]) (*connect.Response[v1.QueryPenaltyStateResponse], error)
+	// PerformanceScores pages every performance counter row in key order with
+	// its scores computed as PerformanceScorePreview does.
+	PerformanceScores(context.Context, *connect.Request[v1.QueryPerformanceScoresRequest]) (*connect.Response[v1.QueryPerformanceScoresResponse], error)
+	// CandidateSlotWaitlist pages the candidate slot waitlist in key order.
+	CandidateSlotWaitlist(context.Context, *connect.Request[v1.QueryCandidateSlotWaitlistRequest]) (*connect.Response[v1.QueryCandidateSlotWaitlistResponse], error)
 	// ServiceUnbondings pages one operator's unbonding entries by status.
 	ServiceUnbondings(context.Context, *connect.Request[v1.QueryServiceUnbondingsRequest]) (*connect.Response[v1.QueryServiceUnbondingsResponse], error)
 	// CurrentServiceKey returns the sole current key binding for one operator,
@@ -306,6 +341,48 @@ func NewQueryClient(httpClient connect.HTTPClient, baseURL string, opts ...conne
 			httpClient,
 			baseURL+QueryWorkerQuotaProcedure,
 			connect.WithSchema(queryMethods.ByName("WorkerQuota")),
+			connect.WithClientOptions(opts...),
+		),
+		performanceCounter: connect.NewClient[v1.QueryPerformanceCounterRequest, v1.QueryPerformanceCounterResponse](
+			httpClient,
+			baseURL+QueryPerformanceCounterProcedure,
+			connect.WithSchema(queryMethods.ByName("PerformanceCounter")),
+			connect.WithClientOptions(opts...),
+		),
+		performanceScorePreview: connect.NewClient[v1.QueryPerformanceScorePreviewRequest, v1.QueryPerformanceScorePreviewResponse](
+			httpClient,
+			baseURL+QueryPerformanceScorePreviewProcedure,
+			connect.WithSchema(queryMethods.ByName("PerformanceScorePreview")),
+			connect.WithClientOptions(opts...),
+		),
+		performanceBucketTotals: connect.NewClient[v1.QueryPerformanceBucketTotalsRequest, v1.QueryPerformanceBucketTotalsResponse](
+			httpClient,
+			baseURL+QueryPerformanceBucketTotalsProcedure,
+			connect.WithSchema(queryMethods.ByName("PerformanceBucketTotals")),
+			connect.WithClientOptions(opts...),
+		),
+		performanceBucketID: connect.NewClient[v1.QueryPerformanceBucketIDRequest, v1.QueryPerformanceBucketIDResponse](
+			httpClient,
+			baseURL+QueryPerformanceBucketIDProcedure,
+			connect.WithSchema(queryMethods.ByName("PerformanceBucketID")),
+			connect.WithClientOptions(opts...),
+		),
+		penaltyState: connect.NewClient[v1.QueryPenaltyStateRequest, v1.QueryPenaltyStateResponse](
+			httpClient,
+			baseURL+QueryPenaltyStateProcedure,
+			connect.WithSchema(queryMethods.ByName("PenaltyState")),
+			connect.WithClientOptions(opts...),
+		),
+		performanceScores: connect.NewClient[v1.QueryPerformanceScoresRequest, v1.QueryPerformanceScoresResponse](
+			httpClient,
+			baseURL+QueryPerformanceScoresProcedure,
+			connect.WithSchema(queryMethods.ByName("PerformanceScores")),
+			connect.WithClientOptions(opts...),
+		),
+		candidateSlotWaitlist: connect.NewClient[v1.QueryCandidateSlotWaitlistRequest, v1.QueryCandidateSlotWaitlistResponse](
+			httpClient,
+			baseURL+QueryCandidateSlotWaitlistProcedure,
+			connect.WithSchema(queryMethods.ByName("CandidateSlotWaitlist")),
 			connect.WithClientOptions(opts...),
 		),
 		serviceUnbondings: connect.NewClient[v1.QueryServiceUnbondingsRequest, v1.QueryServiceUnbondingsResponse](
@@ -465,6 +542,13 @@ type queryClient struct {
 	cortexNode                  *connect.Client[v1.QueryCortexNodeRequest, v1.QueryCortexNodeResponse]
 	serviceBond                 *connect.Client[v1.QueryServiceBondRequest, v1.QueryServiceBondResponse]
 	workerQuota                 *connect.Client[v1.QueryWorkerQuotaRequest, v1.QueryWorkerQuotaResponse]
+	performanceCounter          *connect.Client[v1.QueryPerformanceCounterRequest, v1.QueryPerformanceCounterResponse]
+	performanceScorePreview     *connect.Client[v1.QueryPerformanceScorePreviewRequest, v1.QueryPerformanceScorePreviewResponse]
+	performanceBucketTotals     *connect.Client[v1.QueryPerformanceBucketTotalsRequest, v1.QueryPerformanceBucketTotalsResponse]
+	performanceBucketID         *connect.Client[v1.QueryPerformanceBucketIDRequest, v1.QueryPerformanceBucketIDResponse]
+	penaltyState                *connect.Client[v1.QueryPenaltyStateRequest, v1.QueryPenaltyStateResponse]
+	performanceScores           *connect.Client[v1.QueryPerformanceScoresRequest, v1.QueryPerformanceScoresResponse]
+	candidateSlotWaitlist       *connect.Client[v1.QueryCandidateSlotWaitlistRequest, v1.QueryCandidateSlotWaitlistResponse]
 	serviceUnbondings           *connect.Client[v1.QueryServiceUnbondingsRequest, v1.QueryServiceUnbondingsResponse]
 	currentServiceKey           *connect.Client[v1.QueryCurrentServiceKeyRequest, v1.QueryCurrentServiceKeyResponse]
 	serviceDescriptor           *connect.Client[v1.QueryServiceDescriptorRequest, v1.QueryServiceDescriptorResponse]
@@ -558,6 +642,41 @@ func (c *queryClient) ServiceBond(ctx context.Context, req *connect.Request[v1.Q
 // WorkerQuota calls hub.v1.Query.WorkerQuota.
 func (c *queryClient) WorkerQuota(ctx context.Context, req *connect.Request[v1.QueryWorkerQuotaRequest]) (*connect.Response[v1.QueryWorkerQuotaResponse], error) {
 	return c.workerQuota.CallUnary(ctx, req)
+}
+
+// PerformanceCounter calls hub.v1.Query.PerformanceCounter.
+func (c *queryClient) PerformanceCounter(ctx context.Context, req *connect.Request[v1.QueryPerformanceCounterRequest]) (*connect.Response[v1.QueryPerformanceCounterResponse], error) {
+	return c.performanceCounter.CallUnary(ctx, req)
+}
+
+// PerformanceScorePreview calls hub.v1.Query.PerformanceScorePreview.
+func (c *queryClient) PerformanceScorePreview(ctx context.Context, req *connect.Request[v1.QueryPerformanceScorePreviewRequest]) (*connect.Response[v1.QueryPerformanceScorePreviewResponse], error) {
+	return c.performanceScorePreview.CallUnary(ctx, req)
+}
+
+// PerformanceBucketTotals calls hub.v1.Query.PerformanceBucketTotals.
+func (c *queryClient) PerformanceBucketTotals(ctx context.Context, req *connect.Request[v1.QueryPerformanceBucketTotalsRequest]) (*connect.Response[v1.QueryPerformanceBucketTotalsResponse], error) {
+	return c.performanceBucketTotals.CallUnary(ctx, req)
+}
+
+// PerformanceBucketID calls hub.v1.Query.PerformanceBucketID.
+func (c *queryClient) PerformanceBucketID(ctx context.Context, req *connect.Request[v1.QueryPerformanceBucketIDRequest]) (*connect.Response[v1.QueryPerformanceBucketIDResponse], error) {
+	return c.performanceBucketID.CallUnary(ctx, req)
+}
+
+// PenaltyState calls hub.v1.Query.PenaltyState.
+func (c *queryClient) PenaltyState(ctx context.Context, req *connect.Request[v1.QueryPenaltyStateRequest]) (*connect.Response[v1.QueryPenaltyStateResponse], error) {
+	return c.penaltyState.CallUnary(ctx, req)
+}
+
+// PerformanceScores calls hub.v1.Query.PerformanceScores.
+func (c *queryClient) PerformanceScores(ctx context.Context, req *connect.Request[v1.QueryPerformanceScoresRequest]) (*connect.Response[v1.QueryPerformanceScoresResponse], error) {
+	return c.performanceScores.CallUnary(ctx, req)
+}
+
+// CandidateSlotWaitlist calls hub.v1.Query.CandidateSlotWaitlist.
+func (c *queryClient) CandidateSlotWaitlist(ctx context.Context, req *connect.Request[v1.QueryCandidateSlotWaitlistRequest]) (*connect.Response[v1.QueryCandidateSlotWaitlistResponse], error) {
+	return c.candidateSlotWaitlist.CallUnary(ctx, req)
 }
 
 // ServiceUnbondings calls hub.v1.Query.ServiceUnbondings.
@@ -716,6 +835,22 @@ type QueryHandler interface {
 	ServiceBond(context.Context, *connect.Request[v1.QueryServiceBondRequest]) (*connect.Response[v1.QueryServiceBondResponse], error)
 	// WorkerQuota returns the order quota of one Worker for the current settlement period.
 	WorkerQuota(context.Context, *connect.Request[v1.QueryWorkerQuotaRequest]) (*connect.Response[v1.QueryWorkerQuotaResponse], error)
+	// PerformanceCounter returns one node's counters in one bucket for one duty.
+	PerformanceCounter(context.Context, *connect.Request[v1.QueryPerformanceCounterRequest]) (*connect.Response[v1.QueryPerformanceCounterResponse], error)
+	// PerformanceScorePreview computes a node's current performance items from
+	// live bucket totals; dispatch only ever reads the frozen snapshot values.
+	PerformanceScorePreview(context.Context, *connect.Request[v1.QueryPerformanceScorePreviewRequest]) (*connect.Response[v1.QueryPerformanceScorePreviewResponse], error)
+	// PerformanceBucketTotals returns one bucket's day totals for one duty.
+	PerformanceBucketTotals(context.Context, *connect.Request[v1.QueryPerformanceBucketTotalsRequest]) (*connect.Response[v1.QueryPerformanceBucketTotalsResponse], error)
+	// PerformanceBucketID derives the performance bucket of a profile.
+	PerformanceBucketID(context.Context, *connect.Request[v1.QueryPerformanceBucketIDRequest]) (*connect.Response[v1.QueryPerformanceBucketIDResponse], error)
+	// PenaltyState returns a node's penalty per duty and the resulting factors.
+	PenaltyState(context.Context, *connect.Request[v1.QueryPenaltyStateRequest]) (*connect.Response[v1.QueryPenaltyStateResponse], error)
+	// PerformanceScores pages every performance counter row in key order with
+	// its scores computed as PerformanceScorePreview does.
+	PerformanceScores(context.Context, *connect.Request[v1.QueryPerformanceScoresRequest]) (*connect.Response[v1.QueryPerformanceScoresResponse], error)
+	// CandidateSlotWaitlist pages the candidate slot waitlist in key order.
+	CandidateSlotWaitlist(context.Context, *connect.Request[v1.QueryCandidateSlotWaitlistRequest]) (*connect.Response[v1.QueryCandidateSlotWaitlistResponse], error)
 	// ServiceUnbondings pages one operator's unbonding entries by status.
 	ServiceUnbondings(context.Context, *connect.Request[v1.QueryServiceUnbondingsRequest]) (*connect.Response[v1.QueryServiceUnbondingsResponse], error)
 	// CurrentServiceKey returns the sole current key binding for one operator,
@@ -860,6 +995,48 @@ func NewQueryHandler(svc QueryHandler, opts ...connect.HandlerOption) (string, h
 		QueryWorkerQuotaProcedure,
 		svc.WorkerQuota,
 		connect.WithSchema(queryMethods.ByName("WorkerQuota")),
+		connect.WithHandlerOptions(opts...),
+	)
+	queryPerformanceCounterHandler := connect.NewUnaryHandler(
+		QueryPerformanceCounterProcedure,
+		svc.PerformanceCounter,
+		connect.WithSchema(queryMethods.ByName("PerformanceCounter")),
+		connect.WithHandlerOptions(opts...),
+	)
+	queryPerformanceScorePreviewHandler := connect.NewUnaryHandler(
+		QueryPerformanceScorePreviewProcedure,
+		svc.PerformanceScorePreview,
+		connect.WithSchema(queryMethods.ByName("PerformanceScorePreview")),
+		connect.WithHandlerOptions(opts...),
+	)
+	queryPerformanceBucketTotalsHandler := connect.NewUnaryHandler(
+		QueryPerformanceBucketTotalsProcedure,
+		svc.PerformanceBucketTotals,
+		connect.WithSchema(queryMethods.ByName("PerformanceBucketTotals")),
+		connect.WithHandlerOptions(opts...),
+	)
+	queryPerformanceBucketIDHandler := connect.NewUnaryHandler(
+		QueryPerformanceBucketIDProcedure,
+		svc.PerformanceBucketID,
+		connect.WithSchema(queryMethods.ByName("PerformanceBucketID")),
+		connect.WithHandlerOptions(opts...),
+	)
+	queryPenaltyStateHandler := connect.NewUnaryHandler(
+		QueryPenaltyStateProcedure,
+		svc.PenaltyState,
+		connect.WithSchema(queryMethods.ByName("PenaltyState")),
+		connect.WithHandlerOptions(opts...),
+	)
+	queryPerformanceScoresHandler := connect.NewUnaryHandler(
+		QueryPerformanceScoresProcedure,
+		svc.PerformanceScores,
+		connect.WithSchema(queryMethods.ByName("PerformanceScores")),
+		connect.WithHandlerOptions(opts...),
+	)
+	queryCandidateSlotWaitlistHandler := connect.NewUnaryHandler(
+		QueryCandidateSlotWaitlistProcedure,
+		svc.CandidateSlotWaitlist,
+		connect.WithSchema(queryMethods.ByName("CandidateSlotWaitlist")),
 		connect.WithHandlerOptions(opts...),
 	)
 	queryServiceUnbondingsHandler := connect.NewUnaryHandler(
@@ -1030,6 +1207,20 @@ func NewQueryHandler(svc QueryHandler, opts ...connect.HandlerOption) (string, h
 			queryServiceBondHandler.ServeHTTP(w, r)
 		case QueryWorkerQuotaProcedure:
 			queryWorkerQuotaHandler.ServeHTTP(w, r)
+		case QueryPerformanceCounterProcedure:
+			queryPerformanceCounterHandler.ServeHTTP(w, r)
+		case QueryPerformanceScorePreviewProcedure:
+			queryPerformanceScorePreviewHandler.ServeHTTP(w, r)
+		case QueryPerformanceBucketTotalsProcedure:
+			queryPerformanceBucketTotalsHandler.ServeHTTP(w, r)
+		case QueryPerformanceBucketIDProcedure:
+			queryPerformanceBucketIDHandler.ServeHTTP(w, r)
+		case QueryPenaltyStateProcedure:
+			queryPenaltyStateHandler.ServeHTTP(w, r)
+		case QueryPerformanceScoresProcedure:
+			queryPerformanceScoresHandler.ServeHTTP(w, r)
+		case QueryCandidateSlotWaitlistProcedure:
+			queryCandidateSlotWaitlistHandler.ServeHTTP(w, r)
 		case QueryServiceUnbondingsProcedure:
 			queryServiceUnbondingsHandler.ServeHTTP(w, r)
 		case QueryCurrentServiceKeyProcedure:
@@ -1139,6 +1330,34 @@ func (UnimplementedQueryHandler) ServiceBond(context.Context, *connect.Request[v
 
 func (UnimplementedQueryHandler) WorkerQuota(context.Context, *connect.Request[v1.QueryWorkerQuotaRequest]) (*connect.Response[v1.QueryWorkerQuotaResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Query.WorkerQuota is not implemented"))
+}
+
+func (UnimplementedQueryHandler) PerformanceCounter(context.Context, *connect.Request[v1.QueryPerformanceCounterRequest]) (*connect.Response[v1.QueryPerformanceCounterResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Query.PerformanceCounter is not implemented"))
+}
+
+func (UnimplementedQueryHandler) PerformanceScorePreview(context.Context, *connect.Request[v1.QueryPerformanceScorePreviewRequest]) (*connect.Response[v1.QueryPerformanceScorePreviewResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Query.PerformanceScorePreview is not implemented"))
+}
+
+func (UnimplementedQueryHandler) PerformanceBucketTotals(context.Context, *connect.Request[v1.QueryPerformanceBucketTotalsRequest]) (*connect.Response[v1.QueryPerformanceBucketTotalsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Query.PerformanceBucketTotals is not implemented"))
+}
+
+func (UnimplementedQueryHandler) PerformanceBucketID(context.Context, *connect.Request[v1.QueryPerformanceBucketIDRequest]) (*connect.Response[v1.QueryPerformanceBucketIDResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Query.PerformanceBucketID is not implemented"))
+}
+
+func (UnimplementedQueryHandler) PenaltyState(context.Context, *connect.Request[v1.QueryPenaltyStateRequest]) (*connect.Response[v1.QueryPenaltyStateResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Query.PenaltyState is not implemented"))
+}
+
+func (UnimplementedQueryHandler) PerformanceScores(context.Context, *connect.Request[v1.QueryPerformanceScoresRequest]) (*connect.Response[v1.QueryPerformanceScoresResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Query.PerformanceScores is not implemented"))
+}
+
+func (UnimplementedQueryHandler) CandidateSlotWaitlist(context.Context, *connect.Request[v1.QueryCandidateSlotWaitlistRequest]) (*connect.Response[v1.QueryCandidateSlotWaitlistResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Query.CandidateSlotWaitlist is not implemented"))
 }
 
 func (UnimplementedQueryHandler) ServiceUnbondings(context.Context, *connect.Request[v1.QueryServiceUnbondingsRequest]) (*connect.Response[v1.QueryServiceUnbondingsResponse], error) {

@@ -136,8 +136,24 @@ type GenesisState struct {
 	BuilderCompensationAccounts      []*BuilderCompensationAccountState      `protobuf:"bytes,106,rep,name=builder_compensation_accounts,json=builderCompensationAccounts,proto3" json:"builder_compensation_accounts,omitempty"`
 	DispatchFaults                   []*DispatchFaultState                   `protobuf:"bytes,107,rep,name=dispatch_faults,json=dispatchFaults,proto3" json:"dispatch_faults,omitempty"`
 	PendingServiceKeyRotations       []*PendingServiceKeyRotationState       `protobuf:"bytes,109,rep,name=pending_service_key_rotations,json=pendingServiceKeyRotations,proto3" json:"pending_service_key_rotations,omitempty"`
-	unknownFields                    protoimpl.UnknownFields
-	sizeCache                        protoimpl.SizeCache
+	// Performance counters, penalty states and candidate slot admission state.
+	// Bucket totals are exported and checked against the counters on import;
+	// the bonded-by-bond and idle indexes and the slot count without a bond are
+	// rebuilt on import and never exported.
+	PerformanceCounters        []*PerformanceCounterState         `protobuf:"bytes,111,rep,name=performance_counters,json=performanceCounters,proto3" json:"performance_counters,omitempty"`
+	PerformanceOperators       []*PerformanceOperatorState        `protobuf:"bytes,112,rep,name=performance_operators,json=performanceOperators,proto3" json:"performance_operators,omitempty"`
+	PerformanceBucketTotals    []*PerformanceBucketTotalsState    `protobuf:"bytes,113,rep,name=performance_bucket_totals,json=performanceBucketTotals,proto3" json:"performance_bucket_totals,omitempty"`
+	PerformanceBuildBuckets    []*PerformanceBuildBucketState     `protobuf:"bytes,114,rep,name=performance_build_buckets,json=performanceBuildBuckets,proto3" json:"performance_build_buckets,omitempty"`
+	PenaltyStates              []*PenaltyState                    `protobuf:"bytes,115,rep,name=penalty_states,json=penaltyStates,proto3" json:"penalty_states,omitempty"`
+	JailMigrationCursor        *JailMigrationCursorState          `protobuf:"bytes,116,opt,name=jail_migration_cursor,json=jailMigrationCursor,proto3" json:"jail_migration_cursor,omitempty"`
+	CandidateSlotWaitlist      []*CandidateSlotWaitlistState      `protobuf:"bytes,117,rep,name=candidate_slot_waitlist,json=candidateSlotWaitlist,proto3" json:"candidate_slot_waitlist,omitempty"`
+	CandidateSlotUnstakedBySeq []*CandidateSlotUnstakedBySeqEntry `protobuf:"bytes,118,rep,name=candidate_slot_unstaked_by_seq,json=candidateSlotUnstakedBySeq,proto3" json:"candidate_slot_unstaked_by_seq,omitempty"`
+	CandidateSlotSeq           *CandidateSlotSeqState             `protobuf:"bytes,119,opt,name=candidate_slot_seq,json=candidateSlotSeq,proto3" json:"candidate_slot_seq,omitempty"`
+	// Day numbering anchor of the performance counters; absent until
+	// performance_day_blocks first changes.
+	PerformanceDayBase *PerformanceDayBaseState `protobuf:"bytes,120,opt,name=performance_day_base,json=performanceDayBase,proto3" json:"performance_day_base,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *GenesisState) Reset() {
@@ -618,11 +634,81 @@ func (x *GenesisState) GetPendingServiceKeyRotations() []*PendingServiceKeyRotat
 	return nil
 }
 
+func (x *GenesisState) GetPerformanceCounters() []*PerformanceCounterState {
+	if x != nil {
+		return x.PerformanceCounters
+	}
+	return nil
+}
+
+func (x *GenesisState) GetPerformanceOperators() []*PerformanceOperatorState {
+	if x != nil {
+		return x.PerformanceOperators
+	}
+	return nil
+}
+
+func (x *GenesisState) GetPerformanceBucketTotals() []*PerformanceBucketTotalsState {
+	if x != nil {
+		return x.PerformanceBucketTotals
+	}
+	return nil
+}
+
+func (x *GenesisState) GetPerformanceBuildBuckets() []*PerformanceBuildBucketState {
+	if x != nil {
+		return x.PerformanceBuildBuckets
+	}
+	return nil
+}
+
+func (x *GenesisState) GetPenaltyStates() []*PenaltyState {
+	if x != nil {
+		return x.PenaltyStates
+	}
+	return nil
+}
+
+func (x *GenesisState) GetJailMigrationCursor() *JailMigrationCursorState {
+	if x != nil {
+		return x.JailMigrationCursor
+	}
+	return nil
+}
+
+func (x *GenesisState) GetCandidateSlotWaitlist() []*CandidateSlotWaitlistState {
+	if x != nil {
+		return x.CandidateSlotWaitlist
+	}
+	return nil
+}
+
+func (x *GenesisState) GetCandidateSlotUnstakedBySeq() []*CandidateSlotUnstakedBySeqEntry {
+	if x != nil {
+		return x.CandidateSlotUnstakedBySeq
+	}
+	return nil
+}
+
+func (x *GenesisState) GetCandidateSlotSeq() *CandidateSlotSeqState {
+	if x != nil {
+		return x.CandidateSlotSeq
+	}
+	return nil
+}
+
+func (x *GenesisState) GetPerformanceDayBase() *PerformanceDayBaseState {
+	if x != nil {
+		return x.PerformanceDayBase
+	}
+	return nil
+}
+
 var File_hub_v1_genesis_proto protoreflect.FileDescriptor
 
 const file_hub_v1_genesis_proto_rawDesc = "" +
 	"\n" +
-	"\x14hub/v1/genesis.proto\x12\x06hub.v1\x1a\x13hub/v1/beacon.proto\x1a\x13hub/v1/bridge.proto\x1a\x14hub/v1/builder.proto\x1a\x1bhub/v1/candidate_pool.proto\x1a\x1ahub/v1/daily_support.proto\x1a\x15hub/v1/dispatch.proto\x1a\x1dhub/v1/emergency_freeze.proto\x1a\x12hub/v1/fault.proto\x1a hub/v1/model_profile_state.proto\x1a\x13hub/v1/params.proto\x1a!hub/v1/participant_identity.proto\x1a\x13hub/v1/reward.proto\x1a\x19hub/v1/service_bond.proto\x1a\x15hub/v1/treasury.proto\x1a\x10hub/v1/vrf.proto\"\xe9)\n" +
+	"\x14hub/v1/genesis.proto\x12\x06hub.v1\x1a\x13hub/v1/beacon.proto\x1a\x13hub/v1/bridge.proto\x1a\x14hub/v1/builder.proto\x1a\x1bhub/v1/candidate_pool.proto\x1a\x1ahub/v1/daily_support.proto\x1a\x15hub/v1/dispatch.proto\x1a\x1dhub/v1/emergency_freeze.proto\x1a\x12hub/v1/fault.proto\x1a hub/v1/model_profile_state.proto\x1a\x13hub/v1/params.proto\x1a!hub/v1/participant_identity.proto\x1a\x18hub/v1/performance.proto\x1a\x13hub/v1/reward.proto\x1a\x19hub/v1/service_bond.proto\x1a\x15hub/v1/treasury.proto\x1a\x10hub/v1/vrf.proto\"\xd30\n" +
 	"\fGenesisState\x12+\n" +
 	"\x06params\x18\x01 \x01(\v2\x13.hub.v1.HubParamsV2R\x06params\x12;\n" +
 	"\vparams_meta\x18\x02 \x01(\v2\x1a.hub.v1.HubParamsMetaStateR\n" +
@@ -690,7 +776,17 @@ const file_hub_v1_genesis_proto_rawDesc = "" +
 	" model_support_deactivate_cursors\x18i \x03(\v2).hub.v1.ModelSupportDeactivateCursorStateR\x1dmodelSupportDeactivateCursors\x12k\n" +
 	"\x1dbuilder_compensation_accounts\x18j \x03(\v2'.hub.v1.BuilderCompensationAccountStateR\x1bbuilderCompensationAccounts\x12C\n" +
 	"\x0fdispatch_faults\x18k \x03(\v2\x1a.hub.v1.DispatchFaultStateR\x0edispatchFaults\x12i\n" +
-	"\x1dpending_service_key_rotations\x18m \x03(\v2&.hub.v1.PendingServiceKeyRotationStateR\x1apendingServiceKeyRotationsJ\x04\b\x17\x10\x18J\x04\bl\x10mR\x15builder_contributionsR\x12service_key_proofsB5Z3github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1b\x06proto3"
+	"\x1dpending_service_key_rotations\x18m \x03(\v2&.hub.v1.PendingServiceKeyRotationStateR\x1apendingServiceKeyRotations\x12R\n" +
+	"\x14performance_counters\x18o \x03(\v2\x1f.hub.v1.PerformanceCounterStateR\x13performanceCounters\x12U\n" +
+	"\x15performance_operators\x18p \x03(\v2 .hub.v1.PerformanceOperatorStateR\x14performanceOperators\x12`\n" +
+	"\x19performance_bucket_totals\x18q \x03(\v2$.hub.v1.PerformanceBucketTotalsStateR\x17performanceBucketTotals\x12_\n" +
+	"\x19performance_build_buckets\x18r \x03(\v2#.hub.v1.PerformanceBuildBucketStateR\x17performanceBuildBuckets\x12;\n" +
+	"\x0epenalty_states\x18s \x03(\v2\x14.hub.v1.PenaltyStateR\rpenaltyStates\x12T\n" +
+	"\x15jail_migration_cursor\x18t \x01(\v2 .hub.v1.JailMigrationCursorStateR\x13jailMigrationCursor\x12Z\n" +
+	"\x17candidate_slot_waitlist\x18u \x03(\v2\".hub.v1.CandidateSlotWaitlistStateR\x15candidateSlotWaitlist\x12k\n" +
+	"\x1ecandidate_slot_unstaked_by_seq\x18v \x03(\v2'.hub.v1.CandidateSlotUnstakedBySeqEntryR\x1acandidateSlotUnstakedBySeq\x12K\n" +
+	"\x12candidate_slot_seq\x18w \x01(\v2\x1d.hub.v1.CandidateSlotSeqStateR\x10candidateSlotSeq\x12Q\n" +
+	"\x14performance_day_base\x18x \x01(\v2\x1f.hub.v1.PerformanceDayBaseStateR\x12performanceDayBaseJ\x04\b\x17\x10\x18J\x04\bl\x10mR\x15builder_contributionsR\x12service_key_proofsB5Z3github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1b\x06proto3"
 
 var (
 	file_hub_v1_genesis_proto_rawDescOnce sync.Once
@@ -771,6 +867,16 @@ var file_hub_v1_genesis_proto_goTypes = []any{
 	(*BuilderCompensationAccountState)(nil),      // 62: hub.v1.BuilderCompensationAccountState
 	(*DispatchFaultState)(nil),                   // 63: hub.v1.DispatchFaultState
 	(*PendingServiceKeyRotationState)(nil),       // 64: hub.v1.PendingServiceKeyRotationState
+	(*PerformanceCounterState)(nil),              // 65: hub.v1.PerformanceCounterState
+	(*PerformanceOperatorState)(nil),             // 66: hub.v1.PerformanceOperatorState
+	(*PerformanceBucketTotalsState)(nil),         // 67: hub.v1.PerformanceBucketTotalsState
+	(*PerformanceBuildBucketState)(nil),          // 68: hub.v1.PerformanceBuildBucketState
+	(*PenaltyState)(nil),                         // 69: hub.v1.PenaltyState
+	(*JailMigrationCursorState)(nil),             // 70: hub.v1.JailMigrationCursorState
+	(*CandidateSlotWaitlistState)(nil),           // 71: hub.v1.CandidateSlotWaitlistState
+	(*CandidateSlotUnstakedBySeqEntry)(nil),      // 72: hub.v1.CandidateSlotUnstakedBySeqEntry
+	(*CandidateSlotSeqState)(nil),                // 73: hub.v1.CandidateSlotSeqState
+	(*PerformanceDayBaseState)(nil),              // 74: hub.v1.PerformanceDayBaseState
 }
 var file_hub_v1_genesis_proto_depIdxs = []int32{
 	1,  // 0: hub.v1.GenesisState.params:type_name -> hub.v1.HubParamsV2
@@ -837,11 +943,21 @@ var file_hub_v1_genesis_proto_depIdxs = []int32{
 	62, // 61: hub.v1.GenesisState.builder_compensation_accounts:type_name -> hub.v1.BuilderCompensationAccountState
 	63, // 62: hub.v1.GenesisState.dispatch_faults:type_name -> hub.v1.DispatchFaultState
 	64, // 63: hub.v1.GenesisState.pending_service_key_rotations:type_name -> hub.v1.PendingServiceKeyRotationState
-	64, // [64:64] is the sub-list for method output_type
-	64, // [64:64] is the sub-list for method input_type
-	64, // [64:64] is the sub-list for extension type_name
-	64, // [64:64] is the sub-list for extension extendee
-	0,  // [0:64] is the sub-list for field type_name
+	65, // 64: hub.v1.GenesisState.performance_counters:type_name -> hub.v1.PerformanceCounterState
+	66, // 65: hub.v1.GenesisState.performance_operators:type_name -> hub.v1.PerformanceOperatorState
+	67, // 66: hub.v1.GenesisState.performance_bucket_totals:type_name -> hub.v1.PerformanceBucketTotalsState
+	68, // 67: hub.v1.GenesisState.performance_build_buckets:type_name -> hub.v1.PerformanceBuildBucketState
+	69, // 68: hub.v1.GenesisState.penalty_states:type_name -> hub.v1.PenaltyState
+	70, // 69: hub.v1.GenesisState.jail_migration_cursor:type_name -> hub.v1.JailMigrationCursorState
+	71, // 70: hub.v1.GenesisState.candidate_slot_waitlist:type_name -> hub.v1.CandidateSlotWaitlistState
+	72, // 71: hub.v1.GenesisState.candidate_slot_unstaked_by_seq:type_name -> hub.v1.CandidateSlotUnstakedBySeqEntry
+	73, // 72: hub.v1.GenesisState.candidate_slot_seq:type_name -> hub.v1.CandidateSlotSeqState
+	74, // 73: hub.v1.GenesisState.performance_day_base:type_name -> hub.v1.PerformanceDayBaseState
+	74, // [74:74] is the sub-list for method output_type
+	74, // [74:74] is the sub-list for method input_type
+	74, // [74:74] is the sub-list for extension type_name
+	74, // [74:74] is the sub-list for extension extendee
+	0,  // [0:74] is the sub-list for field type_name
 }
 
 func init() { file_hub_v1_genesis_proto_init() }
@@ -860,6 +976,7 @@ func file_hub_v1_genesis_proto_init() {
 	file_hub_v1_model_profile_state_proto_init()
 	file_hub_v1_params_proto_init()
 	file_hub_v1_participant_identity_proto_init()
+	file_hub_v1_performance_proto_init()
 	file_hub_v1_reward_proto_init()
 	file_hub_v1_service_bond_proto_init()
 	file_hub_v1_treasury_proto_init()

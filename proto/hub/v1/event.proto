@@ -88,6 +88,11 @@ message ProtocolEventPayloadV1 {
     EventBuilderCompensationFunded builder_compensation_funded = 143;
     EventBuilderVrfKeyRegistered builder_vrf_key_registered = 144;
     EventServiceKeyRotationRegistered service_key_rotation_registered = 145;
+    EventPenaltyChanged penalty_changed = 146;
+    EventCandidateSlotWaitlisted candidate_slot_waitlisted = 147;
+    EventCandidateSlotEvicted candidate_slot_evicted = 148;
+    EventJailMigrated jail_migrated = 149;
+    EventServiceAutoExited service_auto_exited = 150;
   }
 }
 
@@ -363,6 +368,102 @@ message EventModelStateChanged {
 // EventServiceKeyRotationRegistered reports a proposal; current is unchanged.
 message EventServiceKeyRotationRegistered {
   PendingServiceKeyRotationState pending_rotation = 1;
+}
+
+// EventPenaltyChanged is event code 146: a node's jail tier or cheat mark for
+// one duty changed. Progress-only recovery steps emit nothing.
+message EventPenaltyChanged {
+  string operator = 1;
+  shared.v1.Duty duty = 2;
+  uint32 old_jail_tier = 3;
+  uint32 new_jail_tier = 4;
+  bool cheat = 5;
+  PenaltyTriggerV1 trigger = 6;
+  uint32 penalty_factor_ppm = 7;
+}
+
+// PenaltyTriggerV1 is the fault class or recovery that changed a penalty.
+enum PenaltyTriggerV1 {
+  // PENALTY_TRIGGER_V1_UNSPECIFIED identifies the corresponding protocol value.
+  PENALTY_TRIGGER_V1_UNSPECIFIED = 0;
+  // A forged objective result; marks cheat.
+  PENALTY_TRIGGER_V1_OBJECTIVE_FORGERY = 1;
+  // Value evidence disproved the Worker's values; marks cheat.
+  PENALTY_TRIGGER_V1_WORKER_VALUES_INVALID = 2;
+  // Value evidence disproved the Verifier's values; marks cheat.
+  PENALTY_TRIGGER_V1_VERIFIER_VALUE_MISMATCH = 3;
+  // An anchor audit rejected the Worker's commitment; marks cheat.
+  PENALTY_TRIGGER_V1_ANCHOR_REJECT = 4;
+  // The Worker contradicted its own dispatch signature; marks cheat.
+  PENALTY_TRIGGER_V1_WORKER_DISPATCH_CONTRADICTION = 5;
+  // A challenge round overturned the Verifier's result; marks cheat.
+  PENALTY_TRIGGER_V1_ROUND_DIVERGENCE = 6;
+  // The Verifier committed and did not reveal; raises the jail tier.
+  PENALTY_TRIGGER_V1_COMMIT_NO_RESULT = 7;
+  // The Verifier did not commit; raises the jail tier.
+  PENALTY_TRIGGER_V1_VERIFIER_MISS = 8;
+  // The Worker's anchor material expired or exceeded the free misses; raises
+  // the jail tier.
+  PENALTY_TRIGGER_V1_ANCHOR_TIMEOUT = 9;
+  // Fault-free released duties lowered the tier or cleared the cheat mark.
+  PENALTY_TRIGGER_V1_RECOVERY = 10;
+}
+
+// CandidateSlotWaitReason says why a node waits for a candidate slot.
+enum CandidateSlotWaitReason {
+  // CANDIDATE_SLOT_WAIT_REASON_UNSPECIFIED identifies the corresponding protocol value.
+  CANDIDATE_SLOT_WAIT_REASON_UNSPECIFIED = 0;
+  // NO_FREE_SLOT means every slot is held.
+  CANDIDATE_SLOT_WAIT_REASON_NO_FREE_SLOT = 1;
+  // UNSTAKED_SHARE_FULL means holders with no bond already fill their share.
+  CANDIDATE_SLOT_WAIT_REASON_UNSTAKED_SHARE_FULL = 2;
+  // EVICTED means the node was replaced and waits for a slot again.
+  CANDIDATE_SLOT_WAIT_REASON_EVICTED = 3;
+}
+
+// CandidateSlotEvictReason says why a slot holder was replaced.
+enum CandidateSlotEvictReason {
+  // CANDIDATE_SLOT_EVICT_REASON_UNSPECIFIED identifies the corresponding protocol value.
+  CANDIDATE_SLOT_EVICT_REASON_UNSPECIFIED = 0;
+  // A bonded newcomer with a strictly higher bond needed the slot.
+  CANDIDATE_SLOT_EVICT_REASON_OUTBID = 1;
+  // A holder with no bond stayed inactive while a node with no bond waited.
+  CANDIDATE_SLOT_EVICT_REASON_IDLE = 2;
+}
+
+// EventCandidateSlotWaitlisted is event code 147.
+message EventCandidateSlotWaitlisted {
+  string operator = 1;
+  uint32 class = 2;
+  CandidateSlotWaitReason reason = 3;
+}
+
+// EventCandidateSlotEvicted is event code 148: the holder's slot turned
+// RETIRING and the holder joined the waitlist.
+message EventCandidateSlotEvicted {
+  string operator = 1;
+  uint32 slot = 2;
+  uint64 slot_version = 3;
+  // Empty for an IDLE eviction.
+  string replaced_by_or_empty = 4;
+  CandidateSlotEvictReason reason = 5;
+}
+
+// EventJailMigrated is event code 149: the legacy jail counters of one node
+// were cleared after the weight rule moved to 2. The upgrade that introduces
+// penalty states seeds each node's jail tier from its jail count without
+// emitting EventPenaltyChanged; a reader takes those tiers from the
+// PenaltyState query.
+message EventJailMigrated {
+  string operator = 1;
+  uint32 old_jail_count = 2;
+}
+
+// EventServiceAutoExited is event code 150: a node with no bond and no
+// in-flight duty was exited after a long inactivity.
+message EventServiceAutoExited {
+  string operator = 1;
+  uint64 last_active_height = 2;
 }
 
 // EventServiceKeyRotated is event code 101, emitted only at actual epoch activation.
