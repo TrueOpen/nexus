@@ -101,11 +101,21 @@ message GenerationParamsV1 {
 // order_value is derived with one floor per step, all in u64 with a 128-bit
 // intermediate: worker_max = floor(max_output_tokens * price_bid / 1000000),
 // verify_max = floor(worker_max * verify_ratio_bps / 10000) with the profile's
-// PricingProfile.verify_ratio_bps, order_value = worker_max + verify_max. The
-// order is rejected when price_bid is zero, either step overflows u64,
-// order_value is zero, order_value + tx_fee_reserve overflows or exceeds
+// PricingProfile.verify_ratio_bps, order_value = worker_max + verify_max. Fee
+// rule 3 adds two maxima that max_fee must also cover but that are not part of
+// order_value: routing_fee_max = floor(worker_max * routing_fee_bps / 10000)
+// and model_revenue_max = floor(worker_max * model_revenue_bps / 10000), with
+// the current TaskFeeParamsV1 rates. The order is rejected when price_bid is
+// zero, any step overflows u64, order_value is zero, order_value +
+// routing_fee_max + model_revenue_max + tx_fee_reserve overflows or exceeds
 // max_fee, or order_value is below the profile's min_order_value. Vectors are in
-// testdata/v1/task/order_economics_v1.json.
+// testdata/v1/task/order_economics_v1.json and, for non-zero rates,
+// testdata/v1/task/revenue_split_v1.json.
+//
+// The two rates are the ones in force at admission, not at signing: an order
+// signed before a rate increase is refused unless its max_fee also covers the
+// maxima at the new rates. A client that wants its order to survive an
+// announced increase reserves max_fee for the higher rate.
 // TaskOrderV3 defines the TaskOrderV3 wire type.
 message TaskOrderV3 {
   // Always 3; earlier order domains are not accepted by fresh Genesis.

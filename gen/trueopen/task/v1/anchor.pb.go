@@ -722,9 +722,20 @@ type AnchorPanelRoundState struct {
 	// Commitment over the drawn members, as VerifierAssignmentState carries it.
 	SelectedVerifiersHash []byte `protobuf:"bytes,11,opt,name=selected_verifiers_hash,json=selectedVerifiersHash,proto3" json:"selected_verifiers_hash,omitempty"`
 	// Fee paid to the members of this round who voted, in fee-denom atomic units.
-	PanelFee      string `protobuf:"bytes,12,opt,name=panel_fee,json=panelFee,proto3" json:"panel_fee,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PanelFee string `protobuf:"bytes,12,opt,name=panel_fee,json=panelFee,proto3" json:"panel_fee,omitempty"`
+	// One entry per member, in members order, frozen at the draw: whether the
+	// member's effective active bond in its candidate fact reached the task's
+	// minimum stake snapshot. A REJECT quorum stands only when at least two of
+	// the members that revealed REJECT have true here. Empty for a round drawn
+	// before the field existed, when every member had to meet the minimum stake;
+	// every member then counts as meeting it. Otherwise its length equals the
+	// length of members.
+	MemberMinStakeMet []bool `protobuf:"varint,13,rep,packed,name=member_min_stake_met,json=memberMinStakeMet,proto3" json:"member_min_stake_met,omitempty"`
+	// The round reached a REJECT quorum without two such members and closed as
+	// NO_VERDICT instead.
+	RejectUnbacked bool `protobuf:"varint,14,opt,name=reject_unbacked,json=rejectUnbacked,proto3" json:"reject_unbacked,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *AnchorPanelRoundState) Reset() {
@@ -839,6 +850,20 @@ func (x *AnchorPanelRoundState) GetPanelFee() string {
 		return x.PanelFee
 	}
 	return ""
+}
+
+func (x *AnchorPanelRoundState) GetMemberMinStakeMet() []bool {
+	if x != nil {
+		return x.MemberMinStakeMet
+	}
+	return nil
+}
+
+func (x *AnchorPanelRoundState) GetRejectUnbacked() bool {
+	if x != nil {
+		return x.RejectUnbacked
+	}
+	return false
 }
 
 // AnchorAuditState is the per-task record of the anchor commitment audit
@@ -2777,7 +2802,7 @@ const file_task_v1_anchor_proto_rawDesc = "" +
 	"\x19verifier_operator_address\x18\x01 \x01(\tR\x17verifierOperatorAddress\x122\n" +
 	"\averdict\x18\x02 \x01(\x0e2\x18.task.v1.AnchorVerdictV1R\averdict\x12\x16\n" +
 	"\x06height\x18\x03 \x01(\x04R\x06height\x12<\n" +
-	"\bverdicts\x18\x04 \x03(\v2 .task.v1.AnchorPositionVerdictV1R\bverdicts\"\x82\x04\n" +
+	"\bverdicts\x18\x04 \x03(\v2 .task.v1.AnchorPositionVerdictV1R\bverdicts\"\xdc\x04\n" +
 	"\x15AnchorPanelRoundState\x12\x1f\n" +
 	"\vpanel_round\x18\x01 \x01(\rR\n" +
 	"panelRound\x123\n" +
@@ -2793,7 +2818,9 @@ const file_task_v1_anchor_proto_rawDesc = "" +
 	"\rclosed_height\x18\n" +
 	" \x01(\x04R\fclosedHeight\x126\n" +
 	"\x17selected_verifiers_hash\x18\v \x01(\fR\x15selectedVerifiersHash\x12\x1b\n" +
-	"\tpanel_fee\x18\f \x01(\tR\bpanelFee\"\xe2\x15\n" +
+	"\tpanel_fee\x18\f \x01(\tR\bpanelFee\x12/\n" +
+	"\x14member_min_stake_met\x18\r \x03(\bR\x11memberMinStakeMet\x12'\n" +
+	"\x0freject_unbacked\x18\x0e \x01(\bR\x0erejectUnbacked\"\xe2\x15\n" +
 	"\x10AnchorAuditState\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x18\n" +
 	"\asampled\x18\x02 \x01(\bR\asampled\x12\x1c\n" +

@@ -52,10 +52,18 @@ func (r *Roster) Contains(m dispatch.RosterMember) bool {
 // member is ErrNoCapacity (saying how far the root's leaves got through these conditions and how
 // the pool was built); a roster whose protobuf text exceeds maxBytes is ErrRosterTooLarge.
 func BuildRoster(chainID string, taskID [32]byte, root *handraise.IssuedRoot, pool *Pool, height, maxBytes uint64) (*Roster, error) {
+	return BuildRosterFiltered(chainID, taskID, root, pool, height, maxBytes, nil)
+}
+
+// BuildRosterFiltered is BuildRoster restricted to pool members for which allow returns true (when
+// allow is non-nil). Under stakeless admission, each dispatch pass uses this to build a round
+// roster holding only that pass's eligible members (bonded with quota left, bonded with quota used
+// up, or unbonded, after pre-dispatch liability filtering).
+func BuildRosterFiltered(chainID string, taskID [32]byte, root *handraise.IssuedRoot, pool *Pool, height, maxBytes uint64, allow func(dispatch.RosterMember) bool) (*Roster, error) {
 	if maxBytes == 0 {
 		return nil, fmt.Errorf("max_dispatch_roster_bytes must be positive")
 	}
-	members, err := rosterMembers(root, pool, height)
+	members, err := rosterMembers(root, pool, height, allow)
 	if err != nil {
 		return nil, err
 	}
@@ -88,20 +96,20 @@ func BuildRoster(chainID string, taskID [32]byte, root *handraise.IssuedRoot, po
 // CheckRoster reports whether a round of an order of pool's profile opened from root at height
 // would have a member: nil when it would, otherwise the NO_CAPACITY answer BuildRoster gives.
 func CheckRoster(root *handraise.IssuedRoot, pool *Pool, height uint64) error {
-	_, err := rosterMembers(root, pool, height)
+	_, err := rosterMembers(root, pool, height, nil)
 	return err
 }
 
 // rosterMembers returns the roster members BuildRoster takes from root, one per slot, in leaf
 // order. Without any it is ErrNoCapacity counting the root's leaves passing each roster condition
 // in turn, so the first count of zero names the missing one, with the pool's Summary.
-func rosterMembers(root *handraise.IssuedRoot, pool *Pool, height uint64) ([]dispatch.RosterMember, error) {
+func rosterMembers(root *handraise.IssuedRoot, pool *Pool, height uint64, allow func(dispatch.RosterMember) bool) ([]dispatch.RosterMember, error) {
 	if root == nil {
 		return nil, fmt.Errorf("%w: no handraise root", ErrNoCapacity)
 	}
 	var members []dispatch.RosterMember
 	seen := map[uint32]bool{}
-	var admitted, serving, open int
+	var admitted, serving, open, inPool int
 	for _, leaf := range root.Leaves {
 		h := leaf.GetHandraise()
 		if !leaf.GetAdmitted() {
@@ -120,10 +128,19 @@ func rosterMembers(root *handraise.IssuedRoot, pool *Pool, height uint64) ([]dis
 		if !ok || seen[m.Slot] {
 			continue
 		}
+		inPool++
+		if allow != nil && !allow(m) {
+			continue
+		}
 		seen[m.Slot] = true
 		members = append(members, m)
 	}
 	if len(members) == 0 {
+		if allow != nil {
+			return nil, fmt.Errorf("%w: empty dispatch roster: root %d has %d leaves, %d admitted, %d serving the profile, "+
+				"%d of those with a free slot and unexpired at height %d, %d of those in the pool, 0 admitted for this pass; %s",
+				ErrNoCapacity, root.Root.GetRootHeight(), len(root.Leaves), admitted, serving, open, height, inPool, pool.Summary())
+		}
 		return nil, fmt.Errorf("%w: empty dispatch roster: root %d has %d leaves, %d admitted, %d serving the profile, "+
 			"%d of those with a free slot and unexpired at height %d, 0 of those in the pool; %s",
 			ErrNoCapacity, root.Root.GetRootHeight(), len(root.Leaves), admitted, serving, open, height, pool.Summary())

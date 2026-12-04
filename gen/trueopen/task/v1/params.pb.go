@@ -1458,18 +1458,35 @@ func (x *GenerationLimitParamsV1) GetMaxOutputTokens() uint64 {
 	return 0
 }
 
-// TaskFeeParamsV1 freezes the only Phase 0 billing and reimbursement rule.
+// TaskFeeParamsV1 freezes the Phase 0 billing and reimbursement rule.
+//
+// The TRUEOPEN_TASK_PARAMS_V1 frame of this message depends on the body's own
+// fee_rule_version: a version 2 body frames fields 1-7 only, so a historical
+// version 2 parameter row keeps the commitment it was published with; a
+// version 3 body frames fields 1-9.
 type TaskFeeParamsV1 struct {
-	state                               protoimpl.MessageState `protogen:"open.v1"`
-	FeeRuleVersion                      uint64                 `protobuf:"varint,1,opt,name=fee_rule_version,json=feeRuleVersion,proto3" json:"fee_rule_version,omitempty"`
-	MaintenanceRateBps                  uint32                 `protobuf:"varint,2,opt,name=maintenance_rate_bps,json=maintenanceRateBps,proto3" json:"maintenance_rate_bps,omitempty"`
-	FeePolicyVersion                    uint64                 `protobuf:"varint,3,opt,name=fee_policy_version,json=feePolicyVersion,proto3" json:"fee_policy_version,omitempty"`
-	MaxReimbursableFeePerGasNumerator   uint64                 `protobuf:"varint,4,opt,name=max_reimbursable_fee_per_gas_numerator,json=maxReimbursableFeePerGasNumerator,proto3" json:"max_reimbursable_fee_per_gas_numerator,omitempty"`
-	MaxReimbursableFeePerGasDenominator uint64                 `protobuf:"varint,5,opt,name=max_reimbursable_fee_per_gas_denominator,json=maxReimbursableFeePerGasDenominator,proto3" json:"max_reimbursable_fee_per_gas_denominator,omitempty"`
-	MaxReimbursementPerTx               *v1.Amount             `protobuf:"bytes,6,opt,name=max_reimbursement_per_tx,json=maxReimbursementPerTx,proto3" json:"max_reimbursement_per_tx,omitempty"`
-	MaxReimbursementPerTask             *v1.Amount             `protobuf:"bytes,7,opt,name=max_reimbursement_per_task,json=maxReimbursementPerTask,proto3" json:"max_reimbursement_per_task,omitempty"`
-	unknownFields                       protoimpl.UnknownFields
-	sizeCache                           protoimpl.SizeCache
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 2 is PHASE0_PER_OUTPUT_TOKEN_V2, 3 is PHASE0_PER_OUTPUT_TOKEN_V3, which adds
+	// the routing fee and the model revenue. The current body carries 3. It is
+	// changed by an upgrade migration only, never by a parameter update, and is
+	// frozen into every task at admission.
+	FeeRuleVersion                      uint64     `protobuf:"varint,1,opt,name=fee_rule_version,json=feeRuleVersion,proto3" json:"fee_rule_version,omitempty"`
+	MaintenanceRateBps                  uint32     `protobuf:"varint,2,opt,name=maintenance_rate_bps,json=maintenanceRateBps,proto3" json:"maintenance_rate_bps,omitempty"`
+	FeePolicyVersion                    uint64     `protobuf:"varint,3,opt,name=fee_policy_version,json=feePolicyVersion,proto3" json:"fee_policy_version,omitempty"`
+	MaxReimbursableFeePerGasNumerator   uint64     `protobuf:"varint,4,opt,name=max_reimbursable_fee_per_gas_numerator,json=maxReimbursableFeePerGasNumerator,proto3" json:"max_reimbursable_fee_per_gas_numerator,omitempty"`
+	MaxReimbursableFeePerGasDenominator uint64     `protobuf:"varint,5,opt,name=max_reimbursable_fee_per_gas_denominator,json=maxReimbursableFeePerGasDenominator,proto3" json:"max_reimbursable_fee_per_gas_denominator,omitempty"`
+	MaxReimbursementPerTx               *v1.Amount `protobuf:"bytes,6,opt,name=max_reimbursement_per_tx,json=maxReimbursementPerTx,proto3" json:"max_reimbursement_per_tx,omitempty"`
+	MaxReimbursementPerTask             *v1.Amount `protobuf:"bytes,7,opt,name=max_reimbursement_per_task,json=maxReimbursementPerTask,proto3" json:"max_reimbursement_per_task,omitempty"`
+	// Share of the inference charge, in basis points (at most 10000), paid on top
+	// of the order to the Builder that recorded the task. Fee rule 3 only; zero in
+	// a version 2 body.
+	RoutingFeeBps uint32 `protobuf:"varint,8,opt,name=routing_fee_bps,json=routingFeeBps,proto3" json:"routing_fee_bps,omitempty"`
+	// Share of the inference charge, in basis points (at most 10000), paid on top
+	// of the order to the address that registered the model. Fee rule 3 only;
+	// zero in a version 2 body.
+	ModelRevenueBps uint32 `protobuf:"varint,9,opt,name=model_revenue_bps,json=modelRevenueBps,proto3" json:"model_revenue_bps,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *TaskFeeParamsV1) Reset() {
@@ -1549,6 +1566,20 @@ func (x *TaskFeeParamsV1) GetMaxReimbursementPerTask() *v1.Amount {
 		return x.MaxReimbursementPerTask
 	}
 	return nil
+}
+
+func (x *TaskFeeParamsV1) GetRoutingFeeBps() uint32 {
+	if x != nil {
+		return x.RoutingFeeBps
+	}
+	return 0
+}
+
+func (x *TaskFeeParamsV1) GetModelRevenueBps() uint32 {
+	if x != nil {
+		return x.ModelRevenueBps
+	}
+	return 0
 }
 
 // ChallengeParamsV1 bounds the single optional funded verification round.
@@ -2215,7 +2246,7 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"\x1dstop_sequence_max_total_bytes\x18\x03 \x01(\rR\x19stopSequenceMaxTotalBytes\x12/\n" +
 	"\x14stop_token_max_items\x18\x04 \x01(\rR\x11stopTokenMaxItems\x12\x1a\n" +
 	"\ttop_k_max\x18\x05 \x01(\rR\atopKMax\x12*\n" +
-	"\x11max_output_tokens\x18\x06 \x01(\x04R\x0fmaxOutputTokens\"\xe1\x03\n" +
+	"\x11max_output_tokens\x18\x06 \x01(\x04R\x0fmaxOutputTokens\"\xb5\x04\n" +
 	"\x0fTaskFeeParamsV1\x12(\n" +
 	"\x10fee_rule_version\x18\x01 \x01(\x04R\x0efeeRuleVersion\x120\n" +
 	"\x14maintenance_rate_bps\x18\x02 \x01(\rR\x12maintenanceRateBps\x12,\n" +
@@ -2223,7 +2254,9 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"&max_reimbursable_fee_per_gas_numerator\x18\x04 \x01(\x04R!maxReimbursableFeePerGasNumerator\x12U\n" +
 	"(max_reimbursable_fee_per_gas_denominator\x18\x05 \x01(\x04R#maxReimbursableFeePerGasDenominator\x12J\n" +
 	"\x18max_reimbursement_per_tx\x18\x06 \x01(\v2\x11.shared.v1.AmountR\x15maxReimbursementPerTx\x12N\n" +
-	"\x1amax_reimbursement_per_task\x18\a \x01(\v2\x11.shared.v1.AmountR\x17maxReimbursementPerTask\"\xdb\x05\n" +
+	"\x1amax_reimbursement_per_task\x18\a \x01(\v2\x11.shared.v1.AmountR\x17maxReimbursementPerTask\x12&\n" +
+	"\x0frouting_fee_bps\x18\b \x01(\rR\rroutingFeeBps\x12*\n" +
+	"\x11model_revenue_bps\x18\t \x01(\rR\x0fmodelRevenueBps\"\xdb\x05\n" +
 	"\x11ChallengeParamsV1\x12(\n" +
 	"\x10max_verify_round\x18\x01 \x01(\rR\x0emaxVerifyRound\x124\n" +
 	"\x17max_open_round_per_task\x18\x02 \x01(\rR\x13maxOpenRoundPerTask\x128\n" +

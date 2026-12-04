@@ -189,6 +189,17 @@ message AnchorPanelRoundState {
   bytes selected_verifiers_hash = 11;
   // Fee paid to the members of this round who voted, in fee-denom atomic units.
   string panel_fee = 12;
+  // One entry per member, in members order, frozen at the draw: whether the
+  // member's effective active bond in its candidate fact reached the task's
+  // minimum stake snapshot. A REJECT quorum stands only when at least two of
+  // the members that revealed REJECT have true here. Empty for a round drawn
+  // before the field existed, when every member had to meet the minimum stake;
+  // every member then counts as meeting it. Otherwise its length equals the
+  // length of members.
+  repeated bool member_min_stake_met = 13;
+  // The round reached a REJECT quorum without two such members and closed as
+  // NO_VERDICT instead.
+  bool reject_unbacked = 14;
 }
 
 // AnchorAuditState is the per-task record of the anchor commitment audit

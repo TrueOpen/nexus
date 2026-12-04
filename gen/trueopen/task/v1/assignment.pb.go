@@ -1110,6 +1110,13 @@ func (x *TaskAssignmentState) GetDispatchTicketHash() []byte {
 // candidate weight zero and block selection, so it must never be written.
 // A future feed requires a new method version and an explicit score source;
 // version 1 must not be reinterpreted.
+//
+// Under weight rule 2 (the snapshot header's weight_rule_version is 2) a
+// Verifier fact freezes performance_method_version=2 with the score source
+// being the snapshot member: performance_score_snapshot_ppm is the
+// verifier_performance_ppm of the task's profile and
+// candidate_jail_factor_snapshot_ppm carries the member's
+// verifier_penalty_factor_ppm. Neither may be zero.
 // TaskCandidateFactState defines the TaskCandidateFactState wire type.
 type TaskCandidateFactState struct {
 	state                          protoimpl.MessageState `protogen:"open.v1"`

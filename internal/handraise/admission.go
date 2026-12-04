@@ -88,13 +88,18 @@ func (r *Registry) RTTThreshold() (uint64, time.Time) {
 
 // decisionLocked is the admission decision of operator's held handraise at height. A pending
 // CORTEX service key rotation comes first: the Builder declines a pending Cortex's offers (an
-// admitted=false leaf, a local decision the chain does not make) until its cutover. Then a
-// reject-rate suspension, then the RTT threshold, whose leaf carries the measured RTT.
-func (r *Registry) decisionLocked(operator string, height uint64, rotationPending bool) (bool, taskv1.AdmitRejectReasonV1, uint64) {
+// admitted=false leaf, a local decision the chain does not make) until its cutover. Next comes
+// reject-rate exclusion (either the weight-rule-2 on-chain 7-day hard block or the rule-1 local
+// suspension), then the RTT threshold, whose leaf carries the measured RTT.
+func (r *Registry) decisionLocked(operator string, height uint64, rotationPending, rule2, hardBlocked bool) (bool, taskv1.AdmitRejectReasonV1, uint64) {
 	if rotationPending {
 		return false, taskv1.AdmitRejectReasonV1_ADMIT_REJECT_REASON_V1_SERVICE_KEY_ROTATION_PENDING, 0
 	}
-	if until, ok := r.suspended[operator]; ok && height < until {
+	if rule2 {
+		if hardBlocked {
+			return false, taskv1.AdmitRejectReasonV1_ADMIT_REJECT_REASON_V1_REJECT_RATE, 0
+		}
+	} else if until, ok := r.suspended[operator]; ok && height < until {
 		return false, taskv1.AdmitRejectReasonV1_ADMIT_REJECT_REASON_V1_REJECT_RATE, 0
 	}
 	if threshold := r.opts.Config.BuilderRTTAdmitMs; threshold > 0 {

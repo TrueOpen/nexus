@@ -93,6 +93,19 @@ func (r *Registry) IssueRoot(ctx context.Context) (*IssuedRoot, error) {
 	if err != nil {
 		return nil, err
 	}
+	var rule2 bool
+	var hardBlocked map[string]bool
+	if r.opts.HardBlocker != nil {
+		r.mu.Lock()
+		snapshot := make(map[string]*taskv1.StandingHandraiseV1, len(r.current))
+		for op, h := range r.current {
+			if !r.expiredLocked(h, height) {
+				snapshot[op] = h.msg
+			}
+		}
+		r.mu.Unlock()
+		rule2, hardBlocked = r.opts.HardBlocker.HardBlocked(ctx, snapshot)
+	}
 
 	r.mu.Lock()
 	last := r.latest
@@ -104,7 +117,7 @@ func (r *Registry) IssueRoot(ctx context.Context) (*IssuedRoot, error) {
 		return nil, fmt.Errorf("%w: root height %d, effective height %d", ErrBuilderCutoverUnseen, height, rotation.EffectiveHeight)
 	}
 	r.invalidateLocked(unusable)
-	entries, traces := r.collectLocked(height, pending)
+	entries, traces := r.collectLocked(height, pending, rule2, hardBlocked)
 	r.mu.Unlock()
 
 	leaves, digests, err := buildLeaves(entries)
@@ -310,7 +323,7 @@ type entry struct {
 // collectLocked drops expired handraises and ended suspensions, then returns every held handraise
 // with its decision (rotationPending names the operators whose CORTEX key rotation is pending) and
 // takes the pending invalid-handraise traces.
-func (r *Registry) collectLocked(height uint64, rotationPending map[string]bool) ([]entry, map[string]*held) {
+func (r *Registry) collectLocked(height uint64, rotationPending map[string]bool, rule2 bool, hardBlocked map[string]bool) ([]entry, map[string]*held) {
 	var drop []string
 	for operator, h := range r.current {
 		if r.expiredLocked(h, height) {
@@ -328,7 +341,7 @@ func (r *Registry) collectLocked(height uint64, rotationPending map[string]bool)
 
 	entries := make([]entry, 0, len(r.current)+len(r.invalid))
 	for operator, h := range r.current {
-		admitted, reason, rtt := r.decisionLocked(operator, height, rotationPending[operator])
+		admitted, reason, rtt := r.decisionLocked(operator, height, rotationPending[operator], rule2, hardBlocked[operator])
 		entries = append(entries, entry{h: h, admitted: admitted, reason: reason, rtt: rtt})
 	}
 	traces := r.invalid

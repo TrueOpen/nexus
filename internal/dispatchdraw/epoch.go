@@ -55,6 +55,24 @@ type Epoch struct {
 	Seed [32]byte
 	// SnapshotID is the epoch's ACTIVE candidate pool snapshot (candidate_pool_snapshot_id).
 	SnapshotID [32]byte
+	// WeightRuleVersion is the snapshot header's frozen weight rule (1 = legacy, 2 = v2 formula;
+	// 0 in legacy callers/tests is treated as 1).
+	WeightRuleVersion uint32
+	// StakelessAdmission is the snapshot header's frozen stakeless-admission switch.
+	StakelessAdmission bool
+	// ScoreFloorPPM, WorkerStakeWeightPPM and WorkerPerformanceWeightPPM are the snapshot header's
+	// frozen Worker scoring parameters (used by weight rule 2).
+	ScoreFloorPPM              uint32
+	WorkerStakeWeightPPM       uint32
+	WorkerPerformanceWeightPPM uint32
+}
+
+// EffectiveWeightRule returns WeightRuleVersion, treating 0 as 1.
+func (e Epoch) EffectiveWeightRule() uint32 {
+	if e.WeightRuleVersion == 0 {
+		return 1
+	}
+	return e.WeightRuleVersion
 }
 
 // EpochSource resolves the epoch of an order from the chain.

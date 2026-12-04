@@ -12,9 +12,10 @@ import (
 func TestDispatchDefaultsAreValid(t *testing.T) {
 	got := defaults().Dispatch
 	if got.HandraiseHeartbeatMs != 10000 || got.HandraiseTTLMs != 30000 || got.HandraiseMinChangeIntervalMs != 500 ||
-		got.HandraiseRootIntervalMs != 500 || got.BuilderRTTAdmitMs != 300 || got.GPURejectRateThreshold != 0.5 ||
+		got.HandraiseRootIntervalMs != 500 || got.AcceptTimeoutMarginMs != 500 || got.BuilderRTTAdmitMs != 300 || got.GPURejectRateThreshold != 0.5 ||
 		got.GPURejectRateSuspensionBlocks != 720 || got.BuilderTimeoutRateThreshold != 0.2 ||
 		len(got.AcceptTimeoutMsByRTTTier) != 3 || got.GPURejectRateMinSamples != 10 || got.HandraiseIssuedHeightToleranceBlocks != 3 ||
+		got.GPUHardBlockRejectRatePPM != 500_000 || got.GPUHardBlockMinSamples != 20 || got.GPUHardBlockMinCandidates != 10 ||
 		got.RecordGasBase != 200_000 || got.RecordGasPerEntry != 150_000 || got.RecordGasPerByte != 150 || got.AnswerGasBase != 300_000 || got.AnswerGasPerByte != 30 {
 		t.Fatalf("dispatch defaults = %+v", got)
 	}
@@ -32,7 +33,9 @@ func TestDispatchValidateRejectsInvalidCombinations(t *testing.T) {
 		"reject rate above one":      func(c *DispatchConfig) { c.GPURejectRateThreshold = 1.5 },
 		"negative reject rate":       func(c *DispatchConfig) { c.GPURejectRateThreshold = -0.1 },
 		"timeout rate above one":     func(c *DispatchConfig) { c.BuilderTimeoutRateThreshold = 2 },
-		"no tiers":                   func(c *DispatchConfig) { c.AcceptTimeoutMsByRTTTier = nil },
+		"no timeout config":          func(c *DispatchConfig) { c.AcceptTimeoutMarginMs = 0; c.AcceptTimeoutMsByRTTTier = nil },
+		"margin too large":           func(c *DispatchConfig) { c.AcceptTimeoutMarginMs = maxAcceptTimeoutMsByRTTTier + 1 },
+		"hard block ppm too large":   func(c *DispatchConfig) { c.GPUHardBlockRejectRatePPM = 1_000_001 },
 		"suspension window too long": func(c *DispatchConfig) { c.GPURejectRateSuspensionBlocks = maxDispatchWindowBlocks + 1 },
 		"zero min samples":           func(c *DispatchConfig) { c.GPURejectRateMinSamples = 0 },
 		"too many min samples":       func(c *DispatchConfig) { c.GPURejectRateMinSamples = maxRejectRateMinSamples + 1 },
@@ -138,6 +141,11 @@ func TestDispatchEnvironment(t *testing.T) {
 		got.GPURejectRateMinSamples != 20 || got.HandraiseIssuedHeightToleranceBlocks != 5 {
 		t.Fatalf("dispatch environment = %+v", got)
 	}
+	// Overflowing uint32 env var must clamp and fail Validate rather than truncating to 0.
+	t.Setenv("NEXUS_DISPATCH_GPU_HARD_BLOCK_REJECT_RATE_PPM", "4294967296")
+	if err := Load().Dispatch.Validate(); err == nil {
+		t.Fatal("uint32 overflow in NEXUS_DISPATCH_GPU_HARD_BLOCK_REJECT_RATE_PPM was silently accepted")
+	}
 }
 
 func TestLoadFileDispatch(t *testing.T) {
@@ -179,9 +187,12 @@ func TestExampleDispatchSettings(t *testing.T) {
 	got := cfg.Dispatch
 	if got.HandraiseHeartbeatMs != want.HandraiseHeartbeatMs || got.HandraiseTTLMs != want.HandraiseTTLMs ||
 		got.HandraiseMinChangeIntervalMs != want.HandraiseMinChangeIntervalMs || got.HandraiseRootIntervalMs != want.HandraiseRootIntervalMs ||
+		got.AcceptTimeoutMarginMs != want.AcceptTimeoutMarginMs ||
 		got.BuilderRTTAdmitMs != want.BuilderRTTAdmitMs || got.GPURejectRateThreshold != want.GPURejectRateThreshold ||
 		got.GPURejectRateSuspensionBlocks != want.GPURejectRateSuspensionBlocks || got.BuilderTimeoutRateThreshold != want.BuilderTimeoutRateThreshold ||
 		got.GPURejectRateMinSamples != want.GPURejectRateMinSamples ||
+		got.GPUHardBlockRejectRatePPM != want.GPUHardBlockRejectRatePPM || got.GPUHardBlockMinSamples != want.GPUHardBlockMinSamples ||
+		got.GPUHardBlockMinCandidates != want.GPUHardBlockMinCandidates ||
 		got.HandraiseIssuedHeightToleranceBlocks != want.HandraiseIssuedHeightToleranceBlocks ||
 		got.FailedOrderRetention != want.FailedOrderRetention ||
 		len(got.AcceptTimeoutMsByRTTTier) != len(want.AcceptTimeoutMsByRTTTier) {

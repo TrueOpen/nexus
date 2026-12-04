@@ -284,6 +284,16 @@ enum ProtocolEventCodeV1 {
   PROTOCOL_EVENT_CODE_V1_BUILDER_VRF_KEY_REGISTERED = 144;
   // Registration of a pending service key; current binding remains unchanged.
   PROTOCOL_EVENT_CODE_V1_SERVICE_KEY_ROTATION_REGISTERED = 145;
+  // A node's jail tier or cheat mark for one duty changed.
+  PROTOCOL_EVENT_CODE_V1_PENALTY_CHANGED = 146;
+  // A node entered the candidate slot waitlist.
+  PROTOCOL_EVENT_CODE_V1_CANDIDATE_SLOT_WAITLISTED = 147;
+  // A candidate slot holder was replaced and rejoined the waitlist.
+  PROTOCOL_EVENT_CODE_V1_CANDIDATE_SLOT_EVICTED = 148;
+  // The legacy jail counters of one node were cleared under weight rule 2.
+  PROTOCOL_EVENT_CODE_V1_JAIL_MIGRATED = 149;
+  // A node with no bond was exited after a long inactivity.
+  PROTOCOL_EVENT_CODE_V1_SERVICE_AUTO_EXITED = 150;
 }
 
 // StreamCheckpoint advances a subscriber cursor even when no event matches its

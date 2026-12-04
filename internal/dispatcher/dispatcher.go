@@ -137,6 +137,15 @@ type BondFloor interface {
 	BelowFloor(ctx context.Context, operator string, modelID []byte, profileVersion uint32) (below, known bool, bond, floor uint64)
 }
 
+// LiabilityFilter checks pre-dispatch on-chain liability availability under stakeless admission:
+// bonded candidates must have available_bond >= max(min_task_liability, ceil(order_value *
+// task_liability_order_coverage_bps / 10000)); unbonded candidates must have
+// active_task_liability_count < unstaked_inflight_cap. Unknown/unreadable chain state returns true
+// so transient query failures never stall dispatch.
+type LiabilityFilter interface {
+	CanTakeOrder(ctx context.Context, operator string, staked bool, orderValue uint64) bool
+}
+
 // Pricing reads PricingProfile.verify_ratio_bps of a Profile version.
 type Pricing interface {
 	VerifyRatioBps(ctx context.Context, modelID []byte, profileVersion uint32) (uint32, error)
@@ -295,8 +304,11 @@ type Config struct {
 	Pricing Pricing
 	// BondFloor reads the chain's Worker bond floor: a member whose effective bond is below the
 	// floor of the order's Profile resource tier gets a ticket that times out unsent, since the
-	// chain would refuse the dispatch record. nil checks nothing.
+	// chain would refuse the dispatch record. Not enforced under stakeless admission. nil checks nothing.
 	BondFloor BondFloor
+	// Liability filters candidates before offering tickets under stakeless admission based on live
+	// ServiceBond available bond (bonded) or CortexNode in-flight duty count (unbonded). nil checks nothing.
+	Liability LiabilityFilter
 	// Metrics takes the stage timings, skips and Worker outcomes of the walk; nil keeps none.
 	Metrics *opsmetrics.Registry
 	// Draining reports the operator's drain: no new order is taken and no ticket issued,
@@ -346,6 +358,7 @@ type order struct {
 	draw        *dispatchdraw.Order
 	roster      *dispatchdraw.Roster
 	rosterRound uint32
+	rosterPass  uint32
 	timer       Timer
 	// parked is set while the order waits for the chain: an earlier order of the session, a
 	// readable chain (its epoch included), or the end of this Builder's key rotation.
@@ -372,8 +385,8 @@ func New(cfg Config, params Params) (*Dispatcher, error) {
 		return nil, fmt.Errorf("dispatcher needs the sessions, streams, handraises, drawer, keys and inputs")
 	case cfg.Recorder == nil || cfg.Observer == nil || cfg.Attempts == nil:
 		return nil, fmt.Errorf("dispatcher needs a recorder, an observer and the attempt book")
-	case len(cfg.Dispatch.AcceptTimeoutMsByRTTTier) == 0 || cfg.InputChunkBytes == 0:
-		return nil, fmt.Errorf("dispatcher needs accept timeout tiers and an input chunk size")
+	case (cfg.Dispatch.AcceptTimeoutMarginMs == 0 && len(cfg.Dispatch.AcceptTimeoutMsByRTTTier) == 0) || cfg.InputChunkBytes == 0:
+		return nil, fmt.Errorf("dispatcher needs accept timeout settings and an input chunk size")
 	}
 	d := &Dispatcher{
 		cfg: cfg, log: cfg.Log, clock: cfg.Clock,
@@ -679,6 +692,7 @@ func (d *Dispatcher) exhaustedRetry(ctx context.Context, o types.Order, epoch di
 	failed := st.Phase == phaseFailed && st.Epoch != nil && st.Epoch.Number == epoch.Number
 	binding, stored := roundsBinding(st)
 	bound, members, cursor, skips := st.BoundChangeHeight, uint64(len(st.Members)), uint64(st.Cursor), st.Skips
+	stakeless, pass := st.stakeless(), st.Pass
 	summary := st.skipSummary()
 	prev.mu.Unlock()
 	if !failed || !stored {
@@ -691,7 +705,7 @@ func (d *Dispatcher) exhaustedRetry(ctx context.Context, o types.Order, epoch di
 	switch maxSkips := d.params.Load().MaxSkips; {
 	case skips > maxSkips:
 		return d.epochExhausted(ctx, o.SessionID, o.OrderSequence, epoch.Number, skipsExhausted(skips, maxSkips, summary))
-	case cursor >= members:
+	case cursor >= members && (!stakeless || pass >= 3):
 		return d.epochExhausted(ctx, o.SessionID, o.OrderSequence, epoch.Number, membersExhausted(cursor, members, summary))
 	default:
 		return nil

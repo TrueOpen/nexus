@@ -243,8 +243,17 @@ message GenerationLimitParamsV1 {
   uint64 max_output_tokens = 6;
 }
 
-// TaskFeeParamsV1 freezes the only Phase 0 billing and reimbursement rule.
+// TaskFeeParamsV1 freezes the Phase 0 billing and reimbursement rule.
+//
+// The TRUEOPEN_TASK_PARAMS_V1 frame of this message depends on the body's own
+// fee_rule_version: a version 2 body frames fields 1-7 only, so a historical
+// version 2 parameter row keeps the commitment it was published with; a
+// version 3 body frames fields 1-9.
 message TaskFeeParamsV1 {
+  // 2 is PHASE0_PER_OUTPUT_TOKEN_V2, 3 is PHASE0_PER_OUTPUT_TOKEN_V3, which adds
+  // the routing fee and the model revenue. The current body carries 3. It is
+  // changed by an upgrade migration only, never by a parameter update, and is
+  // frozen into every task at admission.
   uint64 fee_rule_version = 1;
   uint32 maintenance_rate_bps = 2;
   uint64 fee_policy_version = 3;
@@ -252,6 +261,14 @@ message TaskFeeParamsV1 {
   uint64 max_reimbursable_fee_per_gas_denominator = 5;
   shared.v1.Amount max_reimbursement_per_tx = 6;
   shared.v1.Amount max_reimbursement_per_task = 7;
+  // Share of the inference charge, in basis points (at most 10000), paid on top
+  // of the order to the Builder that recorded the task. Fee rule 3 only; zero in
+  // a version 2 body.
+  uint32 routing_fee_bps = 8;
+  // Share of the inference charge, in basis points (at most 10000), paid on top
+  // of the order to the address that registered the model. Fee rule 3 only;
+  // zero in a version 2 body.
+  uint32 model_revenue_bps = 9;
 }
 
 // ChallengeParamsV1 bounds the single optional funded verification round.

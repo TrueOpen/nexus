@@ -115,7 +115,7 @@ func TestRecordVector(t *testing.T) {
 	st := &orderState{
 		Sequence: want.GetOrderSequence(), TaskID: hex.EncodeToString(want.GetTaskId()), TaskHash: hex.EncodeToString(want.GetTaskHash()),
 		StickyApplied: want.GetStickyApplied(),
-		Rounds: []roundState{{Number: wantRound.GetDispatchRound(), RootDigest: wantRound.GetHandraiseRootDigest(), Attempts: []attemptState{{
+		Rounds: []roundState{{Number: wantRound.GetDispatchRound(), Pass: wantRound.GetPass(), RootDigest: wantRound.GetHandraiseRootDigest(), Attempts: []attemptState{{
 			Ticket: ticketRaw, Hash: ticketHash[:], Rank: wantAttempt.GetRank(), Outcome: wantAttempt.GetOutcome(),
 		}}}},
 	}
@@ -124,10 +124,10 @@ func TestRecordVector(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := record.GetRounds()[0].GetAttempts()[0]
-	if !bytes.Equal(got.GetRejectDigestOrZero32(), make([]byte, 32)) || got.GetTimeoutTierOrZero() != 0 {
-		t.Fatalf("an ACCEPTED attempt carries reject digest %x tier %d", got.GetRejectDigestOrZero32(), got.GetTimeoutTierOrZero())
+	if !bytes.Equal(got.GetRejectDigestOrZero32(), make([]byte, 32)) || got.GetTimeoutTierOrZero() != 0 || got.GetRejectReason() != 0 {
+		t.Fatalf("an ACCEPTED attempt carries reject digest %x wait %d reason %v", got.GetRejectDigestOrZero32(), got.GetTimeoutTierOrZero(), got.GetRejectReason())
 	}
-	got.RejectDigestOrZero32, got.TimeoutTierOrZero = wantAttempt.GetRejectDigestOrZero32(), wantAttempt.GetTimeoutTierOrZero()
+	got.RejectDigestOrZero32, got.TimeoutTierOrZero, got.RejectReason = wantAttempt.GetRejectDigestOrZero32(), wantAttempt.GetTimeoutTierOrZero(), wantAttempt.GetRejectReason()
 	if want.GetServiceAuthorizationNonce() == 0 {
 		t.Fatal("the record vector signs no Builder nonce")
 	}

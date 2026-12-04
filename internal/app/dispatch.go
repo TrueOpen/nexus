@@ -225,6 +225,10 @@ func newDirectDispatch(d *directDispatch, deps directDispatchDeps) error {
 	if err != nil {
 		return err
 	}
+	var hardBlocker handraise.HardBlocker
+	if perf, ok := deps.Chain.(chaincli.PerformanceReader); ok {
+		hardBlocker = newPerformanceHardBlocker(deps.Config, perf, deps.Chain, time.Now)
+	}
 	registry, err := handraise.New(handraise.Options{
 		ChainID:        deps.ChainID,
 		BuilderAddress: deps.BuilderAddress,
@@ -233,11 +237,12 @@ func newDirectDispatch(d *directDispatch, deps directDispatchDeps) error {
 		Keys: handraise.ChainServiceKeys{
 			Resolver: deps.Keys, AddressPrefix: deps.AddressPrefix, Ring: deps.Signer,
 		},
-		Pool:   handraise.NewChainPool(deps.Chain),
-		Height: height,
-		Signer: deps.Signer,
-		RTT:    deps.Streams,
-		Log:    d.log,
+		Pool:        handraise.NewChainPool(deps.Chain),
+		Height:      height,
+		Signer:      deps.Signer,
+		RTT:         deps.Streams,
+		HardBlocker: hardBlocker,
+		Log:         d.log,
 	})
 	if err != nil {
 		return fmt.Errorf("handraise registry: %w", err)

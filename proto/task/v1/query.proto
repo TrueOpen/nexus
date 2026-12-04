@@ -79,7 +79,8 @@ service Query {
   rpc BuilderDataUnavailable(QueryBuilderDataUnavailableRequest) returns (QueryBuilderDataUnavailableResponse);
   // SettlementFacts returns the retained immutable settlement facts.
   rpc SettlementFacts(QuerySettlementFactsRequest) returns (QuerySettlementFactsResponse);
-  // Settlement returns the sole committed settlement state and plan.
+  // Settlement returns the sole committed settlement state, plan and
+  // settlement items.
   rpc Settlement(QuerySettlementRequest) returns (QuerySettlementResponse);
   // VerificationRound returns round 1 or round 2 state.
   rpc VerificationRound(QueryVerificationRoundRequest) returns (QueryVerificationRoundResponse);

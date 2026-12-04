@@ -151,6 +151,9 @@ message QuerySettlementRequest {
 message QuerySettlementResponse {
   TaskSettlementState settlement = 1;
   SettlementPlanV1 plan = 2;
+  // Where every amount of the plan went; the same list as the settled event.
+  // Available until the task is compacted, like the rest of this response.
+  repeated SettlementItemV1 items = 3;
 }
 
 // QueryVerificationRoundRequest selects round 1 or 2.

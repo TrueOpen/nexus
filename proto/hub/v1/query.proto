@@ -50,6 +50,22 @@ service Query {
   rpc ServiceBond(QueryServiceBondRequest) returns (QueryServiceBondResponse);
   // WorkerQuota returns the order quota of one Worker for the current settlement period.
   rpc WorkerQuota(QueryWorkerQuotaRequest) returns (QueryWorkerQuotaResponse);
+  // PerformanceCounter returns one node's counters in one bucket for one duty.
+  rpc PerformanceCounter(QueryPerformanceCounterRequest) returns (QueryPerformanceCounterResponse);
+  // PerformanceScorePreview computes a node's current performance items from
+  // live bucket totals; dispatch only ever reads the frozen snapshot values.
+  rpc PerformanceScorePreview(QueryPerformanceScorePreviewRequest) returns (QueryPerformanceScorePreviewResponse);
+  // PerformanceBucketTotals returns one bucket's day totals for one duty.
+  rpc PerformanceBucketTotals(QueryPerformanceBucketTotalsRequest) returns (QueryPerformanceBucketTotalsResponse);
+  // PerformanceBucketID derives the performance bucket of a profile.
+  rpc PerformanceBucketID(QueryPerformanceBucketIDRequest) returns (QueryPerformanceBucketIDResponse);
+  // PenaltyState returns a node's penalty per duty and the resulting factors.
+  rpc PenaltyState(QueryPenaltyStateRequest) returns (QueryPenaltyStateResponse);
+  // PerformanceScores pages every performance counter row in key order with
+  // its scores computed as PerformanceScorePreview does.
+  rpc PerformanceScores(QueryPerformanceScoresRequest) returns (QueryPerformanceScoresResponse);
+  // CandidateSlotWaitlist pages the candidate slot waitlist in key order.
+  rpc CandidateSlotWaitlist(QueryCandidateSlotWaitlistRequest) returns (QueryCandidateSlotWaitlistResponse);
   // ServiceUnbondings pages one operator's unbonding entries by status.
   rpc ServiceUnbondings(QueryServiceUnbondingsRequest) returns (QueryServiceUnbondingsResponse);
   // CurrentServiceKey returns the sole current key binding for one operator,

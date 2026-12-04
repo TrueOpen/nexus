@@ -79,6 +79,43 @@ type Pool struct {
 	Excluded map[string]int
 
 	byOperator map[string]int
+	// stakedBySlot records each member's frozen staked flag (effective active bond > 0) when
+	// built from a snapshot or explicitly configured; absent means bonded.
+	stakedBySlot map[uint32]bool
+	bucketID     [32]byte
+	hasBucketID  bool
+}
+
+// IsStaked reports whether operator is frozen as bonded (staked = true) in the pool.
+func (p *Pool) IsStaked(operator string) bool {
+	m, ok := p.Member(operator)
+	if !ok {
+		return false
+	}
+	return p.slotStaked(m.Slot)
+}
+
+func (p *Pool) slotStaked(slot uint32) bool {
+	if len(p.stakedBySlot) == 0 {
+		return true
+	}
+	return p.stakedBySlot[slot]
+}
+
+// BondedCount returns how many members in the pool are bonded (staked = true).
+func (p *Pool) BondedCount() int {
+	n := 0
+	for _, m := range p.Members {
+		if p.slotStaked(m.Slot) {
+			n++
+		}
+	}
+	return n
+}
+
+// BucketID returns the profile's frozen performance bucket ID, if present on the snapshot members.
+func (p *Pool) BucketID() ([32]byte, bool) {
+	return p.bucketID, p.hasBucketID
 }
 
 // Summary describes the pool for a NO_CAPACITY answer: its profile and epoch, how many snapshot
@@ -110,8 +147,10 @@ func (p *Pool) Member(operator string) (dispatch.RosterMember, bool) {
 }
 
 // Draw returns the full dispatch order of randomness r: the whole pool drawn without replacement,
-// weighted, with at most maxAttempts rejection-sampling hashes per selection. Availability does
-// not enter it.
+// weighted, with at most maxAttempts rejection-sampling hashes per selection. When the snapshot
+// header freezes stakeless_admission=true, the drawn order is stably partitioned by staked class
+// (bonded members first, unbonded members second) via wire's dispatch.PartitionOrder. Availability
+// does not enter it.
 func (p *Pool) Draw(chainID string, r [32]byte, maxAttempts uint32) ([]dispatch.RosterMember, error) {
 	if len(p.Members) == 0 {
 		return nil, fmt.Errorf("%w: empty dispatch %s", ErrNoCapacity, p.Summary())
@@ -125,6 +164,17 @@ func (p *Pool) Draw(chainID string, r [32]byte, maxAttempts uint32) ([]dispatch.
 	order, err := dispatch.DrawOrder(chainID, r, weighted, maxAttempts)
 	if err != nil {
 		return nil, fmt.Errorf("draw dispatch order: %w", err)
+	}
+	if p.Epoch.StakelessAdmission {
+		order, err = dispatch.PartitionOrder(order, func(slot uint32) (uint8, error) {
+			if p.slotStaked(slot) {
+				return 0, nil
+			}
+			return 1, nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("partition dispatch order: %w", err)
+		}
 	}
 	out := make([]dispatch.RosterMember, len(order))
 	for i, slot := range order {
@@ -145,7 +195,10 @@ func BuildPool(ctx context.Context, chainID string, src PoolSource, ep Epoch, pr
 	if err != nil {
 		return nil, fmt.Errorf("read candidate pool snapshot %x: %w", ep.SnapshotID, err)
 	}
-	pool := &Pool{Epoch: ep, Profile: profile, Listed: len(listed), Excluded: map[string]int{}, byOperator: map[string]int{}}
+	pool := &Pool{
+		Epoch: ep, Profile: profile, Listed: len(listed),
+		Excluded: map[string]int{}, byOperator: map[string]int{}, stakedBySlot: map[uint32]bool{},
+	}
 	for i, m := range listed {
 		if i > 0 && listed[i-1].GetCandidateSlot() >= m.GetCandidateSlot() {
 			return nil, fmt.Errorf("candidate pool snapshot %x members are not in ascending slot order", ep.SnapshotID)
@@ -157,7 +210,7 @@ func BuildPool(ctx context.Context, chainID string, src PoolSource, ep Epoch, pr
 		if !view.GetInPool() || view.GetSlot() != m.GetCandidateSlot() || view.GetSlotVersion() != m.GetSlotVersion() {
 			return nil, fmt.Errorf("candidate pool member %s: snapshot views disagree on its slot", m.GetOperatorAddress())
 		}
-		excluded, err := poolExclusion(view, profile)
+		weight, excluded, entry, err := poolEligibility(ep, view, profile)
 		if err != nil {
 			return nil, fmt.Errorf("candidate pool member %s: %w", m.GetOperatorAddress(), err)
 		}
@@ -166,32 +219,75 @@ func BuildPool(ctx context.Context, chainID string, src PoolSource, ep Epoch, pr
 			continue
 		}
 		pool.byOperator[m.GetOperatorAddress()] = len(pool.Members)
+		if ep.StakelessAdmission {
+			pool.stakedBySlot[m.GetCandidateSlot()] = view.GetWeightInputs().GetStaked()
+		} else {
+			pool.stakedBySlot[m.GetCandidateSlot()] = true
+		}
+		if !pool.hasBucketID && entry != nil && len(entry.GetBucketId()) == 32 {
+			copy(pool.bucketID[:], entry.GetBucketId())
+			pool.hasBucketID = true
+		}
 		pool.Members = append(pool.Members, dispatch.RosterMember{
 			Slot:            m.GetCandidateSlot(),
 			SlotVersion:     m.GetSlotVersion(),
 			OperatorAddress: m.GetOperatorAddress(),
-			CandidateWeight: view.GetCandidateWeight(),
+			CandidateWeight: weight,
 		})
 	}
 	return pool, nil
 }
 
-// poolExclusion applies the pool conditions for one (model_id, profile_version): it names the
-// first condition the member fails, empty when it is in the pool. A member the chain gave no
-// candidate_weight is left out whatever its inputs show; the condition they fail, when they show
-// one, is named after it.
-func poolExclusion(view *hubv1.CandidatePoolSnapshotMemberViewV1, profile Profile) (string, error) {
+const candidateWeightPPMMax = uint32(1_000_000)
+
+// poolEligibility applies the pool conditions for one (model_id, profile_version) under ep's frozen
+// weight rule and stakeless-admission switch. It returns the accepted candidate weight and an empty
+// reason when the member is in the pool, or a non-empty exclusion reason when left out.
+func poolEligibility(ep Epoch, view *hubv1.CandidatePoolSnapshotMemberViewV1, profile Profile) (uint64, string, *hubv1.CandidateProfileWeightInputV1, error) {
 	in := view.GetWeightInputs()
 	if in == nil {
-		return "", fmt.Errorf("%w: in-pool member without weight inputs", ErrInvalidSnapshot)
+		return 0, "", nil, fmt.Errorf("%w: in-pool member without weight inputs", ErrInvalidSnapshot)
+	}
+	entry, failed, err := profileExclusion(ep, view, in, profile)
+	if err != nil {
+		return 0, "", nil, err
 	}
 	if view.GetCandidateWeight() == 0 {
-		if failed, err := profileExclusion(view, in, profile); err == nil && failed != "" {
-			return "zero candidate_weight: " + failed, nil
+		if failed != "" {
+			return 0, "zero candidate_weight: " + failed, entry, nil
 		}
-		return "zero candidate_weight", nil
+		return 0, "zero candidate_weight", entry, nil
 	}
-	return profileExclusion(view, in, profile)
+	if failed != "" {
+		return 0, failed, entry, nil
+	}
+	weight := view.GetCandidateWeight()
+	if ep.EffectiveWeightRule() == 2 {
+		if ep.ScoreFloorPPM == 0 || uint64(ep.WorkerStakeWeightPPM)+uint64(ep.WorkerPerformanceWeightPPM) != 1_000_000 {
+			return 0, "", nil, fmt.Errorf("%w: weight rule 2 snapshot header has invalid scoring params (floor=%d, stake=%d, perf=%d)",
+				ErrInvalidSnapshot, ep.ScoreFloorPPM, ep.WorkerStakeWeightPPM, ep.WorkerPerformanceWeightPPM)
+		}
+		activeBond, err := atomicUnitsU64(in.GetActiveBond())
+		if err != nil {
+			return 0, "", nil, fmt.Errorf("active bond: %w", err)
+		}
+		minStake, err := atomicUnitsU64(entry.GetMinStakeSnapshot())
+		if err != nil {
+			return 0, "", nil, fmt.Errorf("min stake: %w", err)
+		}
+		computed, err := dispatch.CandidateWeightV2(
+			activeBond, minStake, ep.ScoreFloorPPM,
+			entry.GetWorkerPerformancePpm(), in.GetWorkerPenaltyFactorPpm(),
+			ep.WorkerStakeWeightPPM, ep.WorkerPerformanceWeightPPM, candidateWeightPPMMax,
+		)
+		if err != nil {
+			return 0, "", nil, fmt.Errorf("compute weight rule 2: %w", err)
+		}
+		if uint64(computed) != weight {
+			return 0, "", nil, fmt.Errorf("snapshot candidate_weight %d disagrees with weight rule 2 formula %d", weight, computed)
+		}
+	}
+	return weight, "", entry, nil
 }
 
 // profileExclusion names the first pool condition other than the weight the member fails for the
@@ -201,50 +297,80 @@ func poolExclusion(view *hubv1.CandidatePoolSnapshotMemberViewV1, profile Profil
 // inference_capable is only a summary and is not read. The view's top-level copies, when present,
 // must agree with the entry: a pool built from contradicting facts could differ from the chain's
 // by one member, and either direction fails a challenge.
-func profileExclusion(view *hubv1.CandidatePoolSnapshotMemberViewV1, in *hubv1.CandidateWeightInputsV1, profile Profile) (string, error) {
+func profileExclusion(ep Epoch, view *hubv1.CandidatePoolSnapshotMemberViewV1, in *hubv1.CandidateWeightInputsV1, profile Profile) (*hubv1.CandidateProfileWeightInputV1, string, error) {
 	entry, err := profileEntry(in, profile)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	if entry == nil {
-		return "no weight inputs for the profile", nil
+		return nil, "no weight inputs for the profile", nil
 	}
 	if view.ProfileSupportFresh != nil && view.GetProfileSupportFresh() != entry.GetProfileSupportFresh() {
-		return "", fmt.Errorf("profile_support_fresh disagrees with the profile entry")
+		return nil, "", fmt.Errorf("profile_support_fresh disagrees with the profile entry")
 	}
 	minStake, err := atomicUnits(entry.GetMinStakeSnapshot())
 	if err != nil {
-		return "", fmt.Errorf("min stake: %w", err)
+		return nil, "", fmt.Errorf("min stake: %w", err)
 	}
 	if view.MinStakeSnapshot != nil {
 		top, err := atomicUnits(view.GetMinStakeSnapshot())
 		if err != nil {
-			return "", fmt.Errorf("min stake: %w", err)
+			return nil, "", fmt.Errorf("min stake: %w", err)
 		}
 		if top.Cmp(minStake) != 0 {
-			return "", fmt.Errorf("min_stake_snapshot disagrees with the profile entry")
+			return nil, "", fmt.Errorf("min_stake_snapshot disagrees with the profile entry")
 		}
 	}
 	switch {
 	case !entry.GetProfileSupportFresh():
-		return "profile support not fresh", nil
+		return entry, "profile support not fresh", nil
 	case !entry.GetInferenceCapable():
-		return "not inference capable for the profile", nil
+		return entry, "not inference capable for the profile", nil
 	case in.GetUnbonding():
-		return "unbonding", nil
+		return entry, "unbonding", nil
 	case in.GetTombstoned():
-		return "tombstoned", nil
-	case in.GetCandidateJailFactorPpm() == 0:
-		return "jailed", nil
+		return entry, "tombstoned", nil
 	}
-	available, err := atomicUnits(in.GetAvailableBond())
+	if ep.EffectiveWeightRule() == 2 {
+		if in.GetWorkerPenaltyFactorPpm() == 0 {
+			return entry, "zero worker_penalty_factor_ppm", nil
+		}
+		if entry.GetWorkerPerformancePpm() == 0 {
+			return entry, "zero worker_performance_ppm", nil
+		}
+	} else if in.GetCandidateJailFactorPpm() == 0 {
+		return entry, "jailed", nil
+	}
+	if !ep.StakelessAdmission {
+		if in.GetActiveBond() != nil {
+			active, err := atomicUnits(in.GetActiveBond())
+			if err != nil {
+				return nil, "", fmt.Errorf("active bond: %w", err)
+			}
+			if active.Cmp(minStake) < 0 {
+				return entry, "active bond below min stake", nil
+			}
+		}
+		available, err := atomicUnits(in.GetAvailableBond())
+		if err != nil {
+			return nil, "", fmt.Errorf("available bond: %w", err)
+		}
+		if available.Cmp(minStake) < 0 {
+			return entry, "available bond below min stake", nil
+		}
+	}
+	return entry, "", nil
+}
+
+func atomicUnitsU64(a *sharedv1.Amount) (uint64, error) {
+	n, err := atomicUnits(a)
 	if err != nil {
-		return "", fmt.Errorf("available bond: %w", err)
+		return 0, err
 	}
-	if available.Cmp(minStake) < 0 {
-		return "available bond below min stake", nil
+	if !n.IsUint64() {
+		return 0, fmt.Errorf("amount %q exceeds uint64", a.GetAtomicUnits())
 	}
-	return "", nil
+	return n.Uint64(), nil
 }
 
 // profileEntry returns the weight inputs of profile, or nil when the member has none. Two entries

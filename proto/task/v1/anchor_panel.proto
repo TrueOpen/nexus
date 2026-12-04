@@ -333,6 +333,9 @@ message EventAnchorPanelRoundClosed {
   // PASS, REJECT, UNAVAILABLE, or NO_VERDICT for a round without two equal votes.
   AnchorVerdictV1 result = 3;
   uint32 vote_count = 4;
+  // NO_VERDICT because the REJECT quorum lacked two members whose bond reached
+  // the task's minimum stake snapshot.
+  bool reject_unbacked = 5;
 }
 
 // EventAnchorProvisionalVerdict is emitted when a round gives PASS or REJECT:

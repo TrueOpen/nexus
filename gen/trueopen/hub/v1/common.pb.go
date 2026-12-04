@@ -313,12 +313,16 @@ const (
 	// SERVICE_BOND_STATUS_ACTIVE identifies the corresponding protocol value.
 	ServiceBondStatus_SERVICE_BOND_STATUS_ACTIVE ServiceBondStatus = 2
 	// Recoverable jail: candidate eligibility follows the nonzero jail factor.
+	// Not produced once weight_rule_version is 2, which replaces jail with
+	// per-duty penalty states and clears existing jails (EventJailMigrated).
 	// SERVICE_BOND_STATUS_JAILED identifies the corresponding protocol value.
 	ServiceBondStatus_SERVICE_BOND_STATUS_JAILED ServiceBondStatus = 3
 	// Operator is unbonding to zero.
 	// SERVICE_BOND_STATUS_UNBONDING identifies the corresponding protocol value.
 	ServiceBondStatus_SERVICE_BOND_STATUS_UNBONDING ServiceBondStatus = 4
-	// Bond reached zero with no outstanding liability.
+	// Bond reached zero with no outstanding liability. With stakeless admission
+	// this also covers a node with no bond that was exited after staying idle
+	// (EventServiceAutoExited).
 	// SERVICE_BOND_STATUS_EXITED identifies the corresponding protocol value.
 	ServiceBondStatus_SERVICE_BOND_STATUS_EXITED ServiceBondStatus = 5
 	// Permanently excluded.
@@ -697,7 +701,7 @@ const (
 	ModelSupportSuspendReason_MODEL_SUPPORT_SUSPEND_REASON_UNSPECIFIED ModelSupportSuspendReason = 0
 	// The declaration is not suspended.
 	ModelSupportSuspendReason_MODEL_SUPPORT_SUSPEND_REASON_NONE ModelSupportSuspendReason = 1
-	// The operator is jailed.
+	// The operator is jailed. Not produced once weight_rule_version is 2.
 	ModelSupportSuspendReason_MODEL_SUPPORT_SUSPEND_REASON_JAIL ModelSupportSuspendReason = 2
 	// The effective bond is below the active model threshold.
 	ModelSupportSuspendReason_MODEL_SUPPORT_SUSPEND_REASON_BOND_BELOW_MIN ModelSupportSuspendReason = 3

@@ -1,0 +1,164 @@
+syntax = "proto3";
+package hub.v1;
+
+import "shared/v1/common.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1";
+
+// PerformanceDayBaseState anchors day numbering: the day of height h is
+// base_day + (h - base_height) / performance_day_blocks. A change of
+// performance_day_blocks at height H sets base_height = H and base_day to the
+// day of H under the old length plus one, so H starts a new day and numbers
+// stay continuous. Absent means base_height = 0 and base_day = 0. It cannot be
+// rebuilt from other state and is exported.
+message PerformanceDayBaseState {
+  uint64 base_height = 1;
+  uint64 base_day = 2;
+}
+
+// PerformanceDayV1 is one day slot of a performance counter. The slot index is
+// day % 7; a write whose day differs from the slot's day clears the slot
+// first, and a read only sums slots whose day falls inside the window.
+message PerformanceDayV1 {
+  uint64 day = 1;
+  // Counted dispatch attempts and counted rejects (Worker).
+  uint32 dispatched = 2;
+  uint32 rejected = 3;
+  // Worker: normally settled orders. Verifier: audits that earned a seat fee.
+  uint32 settled = 4;
+  // Sum and count of per-order speed values, blocks per output token scaled
+  // by 1,000,000 (Worker).
+  uint64 speed_sum = 5;
+  uint32 speed_count = 6;
+  // Verifier: times in a candidate window, and times among the handraises.
+  uint32 windowed = 7;
+  uint32 handraised = 8;
+}
+
+// ReliabilityDayV1 is one day slot of a Verifier's 30-day reliability window;
+// the slot index is day % 30.
+message ReliabilityDayV1 {
+  uint64 day = 1;
+  uint32 selected = 2;
+  uint32 reliable = 3;
+}
+
+// PerformanceCounterState holds one node's counters in one performance bucket
+// for one duty (key = operator_address, bucket_id, duty).
+message PerformanceCounterState {
+  uint32 schema_version = 1;
+  string operator_address = 2;
+  bytes bucket_id = 3;
+  shared.v1.Duty duty = 4;
+  // Exactly 7 slots.
+  repeated PerformanceDayV1 days = 5;
+  // Exactly 30 slots for Verifier rows; empty for Worker rows.
+  repeated ReliabilityDayV1 reliability_days = 6;
+  // Lifetime settled count in this bucket; drives newbie protection.
+  uint64 total_settled = 7;
+  // Current week (day / 7) and its settled count.
+  uint64 week = 8;
+  uint32 week_settled = 9;
+  uint32 effective_weeks = 10;
+}
+
+// PerformanceOperatorState holds per-node facts that span buckets
+// (key = operator_address).
+message PerformanceOperatorState {
+  uint32 schema_version = 1;
+  string operator_address = 2;
+  // max(registration height, last normal settlement height) over both duties.
+  uint64 last_active_height = 3;
+  // Last record acceptance won by this node (collision check).
+  uint64 last_accept_height = 4;
+  // Last counted NO_CAPACITY reject that an accept in the collision window
+  // may revoke; height 0 means none.
+  uint64 pending_no_capacity_height = 5;
+  uint64 pending_no_capacity_day = 6;
+  bytes pending_no_capacity_bucket_id = 7;
+  // Window [from, until] in which the node prepares anchor-audit material;
+  // orders recorded inside it do not count toward speed.
+  uint64 anchor_prep_from = 8;
+  uint64 anchor_prep_until = 9;
+  // Whether the accept at last_accept_height has already offset a NO_CAPACITY
+  // reject. One accept offsets at most one; a later NO_CAPACITY reject inside
+  // the collision window is counted.
+  bool last_accept_offset_used = 10;
+}
+
+// BucketDayV1 is one day slot of a bucket's totals.
+message BucketDayV1 {
+  uint64 day = 1;
+  uint64 settled = 2;
+  uint64 speed_sum = 3;
+  uint64 speed_count = 4;
+}
+
+// PerformanceBucketTotalsState sums the settled and speed counters of every
+// node in one bucket for one duty (key = bucket_id, duty). Each slot equals
+// the sum of the members' slots of the same day.
+message PerformanceBucketTotalsState {
+  bytes bucket_id = 1;
+  shared.v1.Duty duty = 2;
+  // Exactly 7 slots.
+  repeated BucketDayV1 days = 3;
+}
+
+// PerformanceBuildBucketState freezes a bucket's 7-day totals for one
+// candidate pool build and counts the bucket's members in that build
+// (key = target_epoch, bucket_id, duty). Only the latest two epochs are kept.
+message PerformanceBuildBucketState {
+  uint64 target_epoch = 1;
+  bytes bucket_id = 2;
+  shared.v1.Duty duty = 3;
+  uint64 settled_7d = 4;
+  uint64 speed_sum_7d = 5;
+  uint64 speed_count_7d = 6;
+  // Members of this bucket able to serve this duty, each counted once.
+  uint32 members_current = 7;
+}
+
+// PenaltyState is one node's penalty for one duty (key = operator_address,
+// duty). It is deleted when jail_tier is 0 and cheat is false.
+message PenaltyState {
+  uint32 schema_version = 1;
+  string operator_address = 2;
+  shared.v1.Duty duty = 3;
+  // 0 to 3.
+  uint32 jail_tier = 4;
+  uint32 jail_recovery_progress = 5;
+  bool cheat = 6;
+  uint32 cheat_recovery_progress = 7;
+  uint64 updated_height = 8;
+}
+
+// JailMigrationCursorState walks every service bond once after the weight
+// rule moves to 2, clearing the legacy jail counters.
+message JailMigrationCursorState {
+  string next_operator_address = 1;
+}
+
+// CandidateSlotWaitlistState is one node waiting for a candidate slot
+// (key = class, rank_key, operator_address). Class 0 is bonded, ranked by
+// MaxUint64 - bond; class 1 has no bond, ranked by enqueue sequence. The Hub
+// keeps every amount within uint64 and rejects a larger Amount on input, so
+// the rank never saturates.
+message CandidateSlotWaitlistState {
+  uint32 class = 1;
+  uint64 rank_key = 2;
+  string operator_address = 3;
+  uint64 enqueued_height = 4;
+}
+
+// CandidateSlotUnstakedBySeqEntry records the allocation order of a slot held
+// by a node with no bond; it is exported because the order cannot be rebuilt.
+message CandidateSlotUnstakedBySeqEntry {
+  uint64 alloc_seq = 1;
+  string operator_address = 2;
+}
+
+// CandidateSlotSeqState is the monotonic sequence for allocations and
+// enqueues.
+message CandidateSlotSeqState {
+  uint64 next_seq = 1;
+}

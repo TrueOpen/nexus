@@ -112,12 +112,16 @@ enum ServiceBondStatus {
   // SERVICE_BOND_STATUS_ACTIVE identifies the corresponding protocol value.
   SERVICE_BOND_STATUS_ACTIVE = 2;
   // Recoverable jail: candidate eligibility follows the nonzero jail factor.
+  // Not produced once weight_rule_version is 2, which replaces jail with
+  // per-duty penalty states and clears existing jails (EventJailMigrated).
   // SERVICE_BOND_STATUS_JAILED identifies the corresponding protocol value.
   SERVICE_BOND_STATUS_JAILED = 3;
   // Operator is unbonding to zero.
   // SERVICE_BOND_STATUS_UNBONDING identifies the corresponding protocol value.
   SERVICE_BOND_STATUS_UNBONDING = 4;
-  // Bond reached zero with no outstanding liability.
+  // Bond reached zero with no outstanding liability. With stakeless admission
+  // this also covers a node with no bond that was exited after staying idle
+  // (EventServiceAutoExited).
   // SERVICE_BOND_STATUS_EXITED identifies the corresponding protocol value.
   SERVICE_BOND_STATUS_EXITED = 5;
   // Permanently excluded.
@@ -218,7 +222,7 @@ enum ModelSupportSuspendReason {
   MODEL_SUPPORT_SUSPEND_REASON_UNSPECIFIED = 0;
   // The declaration is not suspended.
   MODEL_SUPPORT_SUSPEND_REASON_NONE = 1;
-  // The operator is jailed.
+  // The operator is jailed. Not produced once weight_rule_version is 2.
   MODEL_SUPPORT_SUSPEND_REASON_JAIL = 2;
   // The effective bond is below the active model threshold.
   MODEL_SUPPORT_SUSPEND_REASON_BOND_BELOW_MIN = 3;
