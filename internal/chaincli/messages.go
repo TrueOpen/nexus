@@ -4,6 +4,7 @@
 package chaincli
 
 import (
+	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/types"
@@ -468,17 +469,23 @@ type ServiceDescriptorState struct {
 	UpdatedHeight     uint64            `json:"updated_height"`
 }
 
+type TimeoutBucketEntry struct {
+	MaxWorkUnits  uint64 `json:"max_work_units"`
+	TimeoutBlocks uint64 `json:"timeout_blocks"`
+}
+
 type TimeoutBucketState struct {
-	BucketKey              string `json:"bucket_key"`
-	Version                uint64 `json:"version"`
-	EffectiveHeight        uint64 `json:"effective_height"`
-	InferTimeoutBlocks     uint64 `json:"infer_timeout_blocks"`
-	VerifyTimeoutBlocks    uint64 `json:"verify_timeout_blocks"`
-	RevealTimeoutBlocks    uint64 `json:"reveal_timeout_blocks"`
-	ChallengeTimeoutBlocks uint64 `json:"challenge_timeout_blocks"`
-	Source                 string `json:"source"`
-	CreatedHeight          uint64 `json:"created_height"`
-	SupersededByVersion    uint64 `json:"superseded_by_version"`
+	BucketKey              string               `json:"bucket_key"`
+	Version                uint64               `json:"version"`
+	EffectiveHeight        uint64               `json:"effective_height"`
+	InferTimeoutBlocks     uint64               `json:"infer_timeout_blocks"`
+	VerifyTimeoutBlocks    uint64               `json:"verify_timeout_blocks"`
+	RevealTimeoutBlocks    uint64               `json:"reveal_timeout_blocks"`
+	ChallengeTimeoutBlocks uint64               `json:"challenge_timeout_blocks"`
+	Source                 string               `json:"source"`
+	CreatedHeight          uint64               `json:"created_height"`
+	SupersededByVersion    uint64               `json:"superseded_by_version"`
+	Entries                []TimeoutBucketEntry `json:"entries,omitempty"`
 }
 
 type ProfileState struct {
@@ -496,33 +503,62 @@ type ProfileState struct {
 	// ResourceTier is the Profile's resource tier: the key of the Worker bond floor that applies
 	// to a Worker serving this Profile.
 	ResourceTier uint32 `json:"resource_tier"`
+	// Diffusion profile fields (empty/zero on text profiles).
+	RuntimeClass                  string              `json:"runtime_class,omitempty"`
+	ManifestURI                   string              `json:"manifest_uri,omitempty"`
+	ManifestHash                  string              `json:"manifest_hash,omitempty"`
+	TaskTypes                     []sharedv1.TaskType `json:"task_types,omitempty"`
+	AnchorCommitmentSchemaVersion uint32              `json:"anchor_commitment_schema_version,omitempty"`
+	AnchorMaxEncodedSizeBytes     uint64              `json:"anchor_max_encoded_size_bytes,omitempty"`
+	AnchorRegistrationHash        string              `json:"anchor_registration_hash,omitempty"`
+}
+
+// IsDiffusion reports whether this profile uses diffusion step sampling (anchor commitment schema version 3).
+func (p ProfileState) IsDiffusion() bool {
+	return p.RuntimeClass == "DIFFUSION_STEP_SAMPLE_V1" && p.AnchorCommitmentSchemaVersion == 3
+}
+
+// TaskBudgetState projects the fields of task.v1.TaskBudgetState that Nexus reads.
+type TaskBudgetState struct {
+	TaskID          string `json:"task_id"`
+	MaxOutputTokens uint64 `json:"max_output_tokens"`
+}
+
+// AnchorPanelParams projects the verification and generation parameters checked before
+// admitting a diffusion order.
+type AnchorPanelParams struct {
+	PanelSize                 uint32 `json:"panel_size"`
+	PanelThreshold            uint32 `json:"panel_threshold"`
+	VoteWindowBlocks          uint64 `json:"vote_window_blocks"`
+	GenerationMaxOutputTokens uint64 `json:"generation_max_output_tokens"`
 }
 
 type TaskAssignmentState struct {
-	UserAddress                   string `json:"user_address"`
-	OrderSequence                 uint64 `json:"order_sequence"`
-	OrderEnvelope                 string `json:"order_envelope"`
-	SignatureScheme               string `json:"signature_scheme"`
-	UserSignature                 string `json:"user_signature"`
-	MaxFee                        uint64 `json:"max_fee"`
-	TxFeeReserve                  uint64 `json:"tx_fee_reserve"`
-	AssignmentPriorityFee         uint64 `json:"assignment_priority_fee"`
-	BuilderRank                   uint64 `json:"builder_rank"`
-	BuilderSelectionProof         string `json:"builder_selection_proof"`
-	CandidateSnapshotID           string `json:"candidate_snapshot_id"`
-	SelectedWorkerOperatorAddress string `json:"selected_worker_operator_address"`
-	ReservedFee                   uint64 `json:"reserved_fee"`
-	InferDeadlineHeight           uint64 `json:"infer_deadline_height"`
-	WinnerConfirmHeight           uint64 `json:"winner_confirm_height"`
-	OrderValue                    uint64 `json:"order_value"`
-	InferFeeCap                   uint64 `json:"infer_fee_cap"`
-	VerifyFeeCap                  uint64 `json:"verify_fee_cap"`
-	ModelID                       string `json:"model_id"`
-	ProfileVersion                uint32 `json:"profile_version"`
-	TimeoutBucketKey              string `json:"timeout_bucket_key"`
-	TimeoutBucketVersion          uint64 `json:"timeout_bucket_version"`
-	ServiceSignature              string `json:"service_signature"`
-	BuilderOperatorAddress        string `json:"builder_operator_address"`
+	UserAddress                   string            `json:"user_address"`
+	OrderSequence                 uint64            `json:"order_sequence"`
+	OrderEnvelope                 string            `json:"order_envelope"`
+	SignatureScheme               string            `json:"signature_scheme"`
+	UserSignature                 string            `json:"user_signature"`
+	MaxFee                        uint64            `json:"max_fee"`
+	TxFeeReserve                  uint64            `json:"tx_fee_reserve"`
+	AssignmentPriorityFee         uint64            `json:"assignment_priority_fee"`
+	BuilderRank                   uint64            `json:"builder_rank"`
+	BuilderSelectionProof         string            `json:"builder_selection_proof"`
+	CandidateSnapshotID           string            `json:"candidate_snapshot_id"`
+	SelectedWorkerOperatorAddress string            `json:"selected_worker_operator_address"`
+	ReservedFee                   uint64            `json:"reserved_fee"`
+	InferDeadlineHeight           uint64            `json:"infer_deadline_height"`
+	WinnerConfirmHeight           uint64            `json:"winner_confirm_height"`
+	OrderValue                    uint64            `json:"order_value"`
+	InferFeeCap                   uint64            `json:"infer_fee_cap"`
+	VerifyFeeCap                  uint64            `json:"verify_fee_cap"`
+	ModelID                       string            `json:"model_id"`
+	ProfileVersion                uint32            `json:"profile_version"`
+	TaskType                      sharedv1.TaskType `json:"task_type,omitempty"`
+	TimeoutBucketKey              string            `json:"timeout_bucket_key"`
+	TimeoutBucketVersion          uint64            `json:"timeout_bucket_version"`
+	ServiceSignature              string            `json:"service_signature"`
+	BuilderOperatorAddress        string            `json:"builder_operator_address"`
 	// AcceptedTaskHash is the projection of TaskCoreState.accepted_task_hash (assignment.proto
 	// field 5): the authoritative task_hash locked once the Keeper accepts, lowercase 64-hex.
 	// It can only come from on-chain query/event; Nexus does not create consensus facts.

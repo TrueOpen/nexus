@@ -1092,7 +1092,7 @@ const (
 // never be data-ready then, and the input is not what the user is waiting for). Caller must hold
 // the lock.
 func (f *taskFSM) receiptWaitsForDataReadyLocked() bool {
-	if f.resultReadiness == nil || f.versionMismatch || !f.anchorReceiptLocked() {
+	if f.resultReadiness == nil || f.versionMismatch || !f.anchorReceiptLocked() || f.diffusionReceiptLocked() {
 		return false
 	}
 	if f.dataReadyLocked() {
@@ -1162,6 +1162,14 @@ func (f *taskFSM) anchorReceiptLocked() bool {
 		}
 	}
 	return false
+}
+
+// diffusionReceiptLocked reports a version-3 diffusion receipt: its only evidence commitment
+// is WORKER_ANCHOR_OPENING and its delivered file was already verified before receipt relay,
+// so it must not wait for text FinalizeTaskResult data-readiness.
+func (f *taskFSM) diffusionReceiptLocked() bool {
+	return len(f.inferReceipt.EvidenceCommitments) == 1 &&
+		f.inferReceipt.EvidenceCommitments[0].Kind == anchorEvidenceKind
 }
 
 // anchorReceiptUnsentLocked reports an anchor-commitment receipt this Builder holds, is in the

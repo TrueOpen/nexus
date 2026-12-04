@@ -115,6 +115,7 @@ type Server struct {
 	replicaWait          time.Duration
 	builderSync          builderSyncService
 	metrics              *opsmetrics.Registry
+	diffusion            *DiffusionChecker
 	routes               []route
 
 	tlsCertificate *tls.Certificate
@@ -239,6 +240,9 @@ func (s *Server) handler() http.Handler {
 	}
 	if s.memberReplicas != nil {
 		serviceOptions = append(serviceOptions, withMemberReplicas(s.memberReplicas, s.taskBuilders, s.replicaWait))
+	}
+	if s.diffusion != nil {
+		serviceOptions = append(serviceOptions, withDiffusionChecker(s.diffusion))
 	}
 	service := newService(s.h, s.auth, serviceOptions...)
 	path, legacyHandler := nexusv1connect.NewIngressAPIHandler(service, legacyHandlerOptions...)

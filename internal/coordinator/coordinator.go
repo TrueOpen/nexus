@@ -131,6 +131,7 @@ type Coordinator struct {
 	outputs          outputdelivery.Manager
 	payloads         payloadstore.Store
 	resultReadiness  ResultReadiness
+	diffusionOutputs DiffusionOutputStore
 
 	mu           sync.RWMutex
 	tasks        map[string]*taskFSM // key = session_id|task_id
@@ -1513,6 +1514,7 @@ func (c *Coordinator) abandonTask(key string, expected *taskFSM) {
 // record in the same batch that deletes its snapshot, so a crash leaves one or the other.
 func (c *Coordinator) dropTask(key string, expected *taskFSM, keepRecord bool) {
 	c.dropStagedReceipt(key)
+	c.discardDiffusionOutput(expected)
 	c.retireAbandonedAttempt(expected.sessionID, expected.taskID)
 	removed := false
 	var trackedKey chaincli.TaskKey
@@ -2193,6 +2195,7 @@ func (c *Coordinator) applyAuthoritativeTask(fsm *taskFSM, snapshot chaincli.OnC
 		c.fillAcceptedReceipt(fsm)
 		c.fillVerifierWindow(fsm)
 		fsm.onInferReceiptAccepted()
+		c.promoteDiffusionOutput(fsm, snapshot)
 	}
 	if state == types.Assigned || state == types.Verifying {
 		c.limitAttemptUploads(fsm.sessionID, fsm.taskID, snapshot.Assignment.InferDeadlineHeight)

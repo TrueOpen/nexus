@@ -18,6 +18,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/chainreset"
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/coordinator"
+	"github.com/TrueOpen/nexus/internal/diffusion"
 	"github.com/TrueOpen/nexus/internal/dispatchstream"
 	"github.com/TrueOpen/nexus/internal/handraise"
 	"github.com/TrueOpen/nexus/internal/identity"
@@ -541,6 +542,13 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			"session_key_cache_ttl_blocks", cfg.Ingress.SessionKeyCacheTTLBlocks,
 			"session_key_lookups_per_second", cfg.Ingress.SessionKeyLookupsPerSecond)
 	}
+	diffusionLoader := diffusion.NewLoader(nil)
+	anchorPanelParams, _ := taskChain.(chaincli.AnchorPanelParamsQuerier)
+	anchorPanels, _ := taskChain.(chaincli.AnchorPanelQuerier)
+	taskBudgets, _ := taskChain.(chaincli.TaskBudgetQuerier)
+	ingressOpts = append(ingressOpts, ingress.WithDiffusionChecker(
+		ingress.NewDiffusionChecker(registrationChain, anchorPanelParams, registrationChain, diffusionLoader),
+	))
 	if serviceSG != nil {
 		// A Task data request may expire up to service.max_service_material_expiry_blocks above the
 		// current height; the value is read once at startup.
@@ -568,8 +576,12 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 				Chain: userChain, MaxBlocks: sessionGrantBlocks,
 				SessionKeys: sessionKeys.cache, LocalTask: localTaskRecord(coord.TaskOwner),
 			},
-			Attempts: attempts,
-			Log:      log,
+			Attempts:        attempts,
+			AnchorPanels:    anchorPanels,
+			TaskBudgets:     taskBudgets,
+			DiffusionLoader: diffusionLoader,
+			LocalTaskMeta:   coord.LocalTaskMeta,
+			Log:             log,
 		}, store, taskAuthority, serviceSG)
 		if err != nil {
 			_ = store.Close()
@@ -584,6 +596,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		// OPEN_VERIFY and the Verifier proposal wait for local data-ready, which the task
 		// data plane answers and announces when the Worker's Finalize succeeds.
 		coord.SetResultReadiness(taskService)
+		coord.SetDiffusionOutputStore(taskService)
 		taskService.SetResultFinalizedObserver(coord.OnResultFinalized)
 		if stream := cfg.TaskData.OutputStream; stream.Enabled {
 			// Streaming OUTPUT: the limits are uniform across the network and frames are fanned out to subscribers per Task;
