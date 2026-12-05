@@ -43,6 +43,7 @@ func buildRecord(chainID, builder string, st *orderState, winner *taskv1.Dispatc
 		out := &taskv1.DispatchRoundV1{
 			DispatchRound:       round.Number,
 			HandraiseRootDigest: append([]byte(nil), round.RootDigest...),
+			Pass:                round.Pass,
 		}
 		for i, a := range round.Attempts {
 			var ticket taskv1.DispatchTicketV1
@@ -62,8 +63,16 @@ func buildRecord(chainID, builder string, st *orderState, winner *taskv1.Dispatc
 			switch a.Outcome {
 			case outcomeRejected:
 				attempt.RejectDigestOrZero32 = append([]byte(nil), a.RejectDigest...)
+				reason := a.RejectReason
+				if reason == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_UNSPECIFIED && len(a.Reject) > 0 {
+					var rej taskv1.DispatchRejectV1
+					if proto.Unmarshal(a.Reject, &rej) == nil {
+						reason = rej.GetRejectReason()
+					}
+				}
+				attempt.RejectReason = reason
 			case outcomeTimeout:
-				attempt.TimeoutTierOrZero = a.Tier
+				attempt.TimeoutTierOrZero = a.timeoutValue()
 			}
 			out.Attempts = append(out.Attempts, attempt)
 		}

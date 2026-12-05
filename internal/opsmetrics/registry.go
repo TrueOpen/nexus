@@ -55,6 +55,15 @@ const (
 	// CounterSyncRateLimited counts the Builder sync batches a group member rate-limited, by the
 	// member's operator address; they are not failures.
 	CounterSyncRateLimited = "sync_rate_limited"
+	// CounterWinnerClass counts accepted orders by whether the winning Worker was bonded or
+	// unbonded in its candidate pool snapshot (WinnerBonded / WinnerUnstaked).
+	CounterWinnerClass = "winner_class"
+)
+
+// Winner class labels for CounterWinnerClass.
+const (
+	WinnerBonded   = "bonded"
+	WinnerUnstaked = "unstaked"
 )
 
 // Skip reasons.

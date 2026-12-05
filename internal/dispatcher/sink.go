@@ -83,10 +83,10 @@ func (d *Dispatcher) answered(from dispatchstream.Origin, hash []byte, chainID s
 // HandleDispatchAccept takes a Worker's accept. Only the ticket out, answered before its accept
 // deadline on the Builder's clock while the order can still be recorded in time, can win; any
 // other accept is DISPATCH_TICKET_CLOSED. The winner ends the walk: the order is ACCEPTED in the
-// ledger, the Worker's local free slots drop by one, the record is signed, the winner goes to the
-// attempt book and, in the background (finishLater), the dispatch entry to the Recorder. A state
-// that cannot be stored leaves the accept unacknowledged (ErrTransient) so the Cortex sends it
-// again.
+// ledger, its local free slot (reserved on dispatch) stays consumed, the record is signed, the
+// winner goes to the attempt book and, in the background (finishLater), the dispatch entry to the
+// Recorder. A state that cannot be stored leaves the accept unacknowledged (ErrTransient) so the
+// Cortex sends it again.
 //
 // Only the accepted state, with its evidence, is a synced write before the accept is answered.
 // The ledger's ACCEPTED and the book's PENDING winner do not wait for the disk: recover derives
@@ -163,17 +163,19 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 	if err := d.cfg.Ledger.MarkAccepted(st.SessionID, st.Sequence); err != nil {
 		d.log.Error("accept not written to the ledger", "session_id", st.SessionID, "order_sequence", st.Sequence, "err", err)
 	}
-	if current, ok := d.cfg.Handraises.Current(a.Operator); ok {
-		d.slots.accepted(a.Operator, current)
-	}
 	if d.cfg.Quota != nil {
 		d.cfg.Quota.Extend(stateKey(st.SessionID, st.Sequence), quotaRecordHold)
 	}
-	d.recordOutcome(a, opsmetrics.OutcomeAccepted)
+	d.recordOutcome(o, a, opsmetrics.OutcomeAccepted)
 	if !o.ticketAt.IsZero() {
 		d.cfg.Metrics.ObserveStage(opsmetrics.StageTicketToAccept, d.clock.Now().Sub(o.ticketAt))
 	}
 	d.cfg.Metrics.Accepted(st.TaskID)
+	if st.stakeless() && a.Rank >= st.BondedCount {
+		d.cfg.Metrics.Inc(opsmetrics.CounterWinnerClass, opsmetrics.WinnerUnstaked)
+	} else {
+		d.cfg.Metrics.Inc(opsmetrics.CounterWinnerClass, opsmetrics.WinnerBonded)
+	}
 	d.orderLeft(st, "accepted")
 	out := done{session: st.SessionID, sequence: st.Sequence, taskID: st.TaskID, worker: a.Operator, ticket: [32]byte(a.Hash)}
 	if entry, ok := d.cfg.Ledger.Get(st.SessionID, st.Sequence); ok {
@@ -208,9 +210,14 @@ func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstre
 		o.mu.Unlock()
 		return fmt.Errorf("%w: ticket %x is not out", ErrTicketClosed, a.Hash)
 	}
+	reason := m.GetRejectReason()
+	if reason == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_UNSPECIFIED || taskv1.DispatchRejectReasonV1_name[int32(reason)] == "" {
+		o.mu.Unlock()
+		return fmt.Errorf("%w: ticket %x invalid reject_reason %d", ErrAnswerInvalid, a.Hash, reason)
+	}
 	timing := d.answerTiming(o, a, true)
 	prev := cloneState(st)
-	a.Outcome, a.Reject, a.RejectDigest = outcomeRejected, from.Raw, append([]byte(nil), from.Digest[:]...)
+	a.Outcome, a.Reject, a.RejectDigest, a.RejectReason = outcomeRejected, from.Raw, append([]byte(nil), from.Digest[:]...), reason
 	st.Skips++
 	if err := d.save(st); err != nil {
 		o.st = prev
@@ -220,21 +227,28 @@ func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstre
 	if o.timer != nil {
 		o.timer.Stop()
 	}
-	current, _ := d.cfg.Handraises.Current(a.Operator)
+	d.slots.release(a.Operator, a.SlotIssued, a.SlotNonce)
+	var hadFree bool
+	if a.HadFreeSlot != nil {
+		hadFree = *a.HadFreeSlot
+	} else {
+		current, _ := d.cfg.Handraises.Current(a.Operator)
+		hadFree = d.slots.free(a.Operator, current) > 0
+	}
 	outcome := opsmetrics.OutcomeRejectedWithoutFreeSlot
-	if d.slots.free(a.Operator, current) > 0 {
+	if hadFree {
 		outcome = opsmetrics.OutcomeRejected
 	}
 	d.cfg.Metrics.Inc(opsmetrics.CounterSkips, opsmetrics.SkipRejected)
-	if m.GetRejectReason() == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_NO_CAPACITY && d.overExemptBudget(o.signed.GetOrder()) {
+	if reason == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_NO_CAPACITY && d.overExemptBudget(o.signed.GetOrder()) {
 		// Not a ticket the reject rate is measured on: the order asks for more than every Worker
 		// is expected to serve, so refusing it says nothing about the Worker.
 		d.cfg.Metrics.WorkerOutcome(a.Operator, a.Tier, opsmetrics.OutcomeRejectedOverExemptBudget)
 	} else {
-		d.recordOutcome(a, outcome)
+		d.recordOutcome(o, a, outcome)
 	}
 	d.log.Info("dispatch rejected", append([]any{"session_id", st.SessionID, "order_sequence", st.Sequence, "operator", a.Operator,
-		"free_slot", outcome == opsmetrics.OutcomeRejected}, timing...)...)
+		"reject_reason", reason.String(), "free_slot", outcome == opsmetrics.OutcomeRejected}, timing...)...)
 	out := d.step(ctx, o)
 	o.mu.Unlock()
 	d.finish(ctx, out)

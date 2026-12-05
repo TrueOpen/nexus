@@ -121,6 +121,13 @@ type ChainHeight interface {
 	LatestHeight(ctx context.Context) (uint64, error)
 }
 
+// HardBlocker evaluates the weight-rule-2 on-chain 7-day reject-rate hard block over the currently
+// held handraises. When rule2 is true, legacy local reject-rate suspensions are bypassed and
+// operators in blocked receive admitted=false with ADMIT_REJECT_REASON_V1_REJECT_RATE.
+type HardBlocker interface {
+	HardBlocked(ctx context.Context, held map[string]*taskv1.StandingHandraiseV1) (rule2 bool, blocked map[string]bool)
+}
+
 // Options configures a Registry.
 type Options struct {
 	ChainID        string
@@ -135,6 +142,8 @@ type Options struct {
 	Signer servicekey.Signer
 	// RTT, when set, is sampled for every held handraise before each root is issued (RecordRTT).
 	RTT RTTSource
+	// HardBlocker, when set, applies the weight-rule-2 on-chain 7-day reject-rate hard block.
+	HardBlocker HardBlocker
 	// Now is the local clock of handraise TTLs; nil means time.Now.
 	Now func() time.Time
 	Log *slog.Logger

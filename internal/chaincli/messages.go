@@ -454,6 +454,7 @@ type CortexNodeState struct {
 	ServiceKeyStatus          string `json:"service_key_status"` // ACTIVE / REVOKED
 	RegisteredHeight          uint64 `json:"registered_height"`
 	UpdatedHeight             uint64 `json:"updated_height"`
+	ActiveTaskLiabilityCount  uint32 `json:"active_task_liability_count"`
 }
 
 // ServiceDescriptorState is the current descriptor row returned by QueryServiceDescriptor.

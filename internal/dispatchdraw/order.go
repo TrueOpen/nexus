@@ -17,12 +17,15 @@ type StickyParams struct {
 }
 
 // Order is the complete dispatch order of one order: the full-pool draw, with the previous
-// recorded winner moved to the front when stickiness applies. It is fixed for every round of the
-// order in its epoch; rosters only filter it. The index of a member is its ticket rank.
+// recorded winner moved to the front of its class when stickiness applies. It is fixed for every
+// round of the order in its epoch; rosters only filter it. The index of a member is its ticket rank.
 type Order struct {
 	Members []dispatch.RosterMember
 	// StickyApplied is the record's and every ticket's sticky_applied.
 	StickyApplied bool
+	// StickyRank is the rank of the promoted sticky target when StickyApplied is true (0 when
+	// stakeless admission is off or the sticky target is bonded; BondedCount when unbonded).
+	StickyRank uint32
 
 	sequence       uint64
 	anchorSequence uint64
@@ -37,6 +40,15 @@ type Order struct {
 // earliestSubmitHeight is at most WindowBlocks past the run's anchor height (an
 // earliestSubmitHeight below it is inside); otherwise the drawn order stands.
 func NewOrder(drawn []dispatch.RosterMember, firstRoster *Roster, sticky *taskv1.DispatchStickySnapshotV1, params StickyParams, earliestSubmitHeight, orderSequence uint64) (*Order, error) {
+	return NewOrderForPool(drawn, nil, firstRoster, sticky, params, earliestSubmitHeight, orderSequence)
+}
+
+// NewOrderForPool is NewOrder with optional pool class awareness: when pool has stakeless
+// admission enabled, drawn is already partitioned (bonded first, unbonded second) and a sticky
+// winner moves to the front of its own class (rank 0 if bonded, rank bondedCount if unbonded).
+// firstRoster is the full availability roster of the round (before pass partitioning) so an
+// unbonded or quota-exhausted sticky winner is still promoted within its class.
+func NewOrderForPool(drawn []dispatch.RosterMember, pool *Pool, firstRoster *Roster, sticky *taskv1.DispatchStickySnapshotV1, params StickyParams, earliestSubmitHeight, orderSequence uint64) (*Order, error) {
 	if len(drawn) == 0 {
 		return nil, ErrNoCapacity
 	}
@@ -54,10 +66,18 @@ func NewOrder(drawn []dispatch.RosterMember, firstRoster *Roster, sticky *taskv1
 		}
 	}
 	if target >= 0 {
+		dest := 0
+		if pool != nil && pool.Epoch.StakelessAdmission && !pool.IsStaked(o.Members[target].OperatorAddress) {
+			dest = pool.BondedCount()
+		}
+		if dest > target {
+			dest = target
+		}
 		m := o.Members[target]
-		copy(o.Members[1:target+1], o.Members[:target])
-		o.Members[0] = m
+		copy(o.Members[dest+1:target+1], o.Members[dest:target])
+		o.Members[dest] = m
 		o.StickyApplied = true
+		o.StickyRank = uint32(dest)
 		o.anchorSequence = sticky.GetAnchorSequence()
 		o.runCount = sticky.GetRunCount() + 1
 	}
@@ -81,7 +101,7 @@ func withinStickyLimits(s *taskv1.DispatchStickySnapshotV1, params StickyParams,
 // the promoted previous winner's ticket continues its run; every other ticket starts a new run at
 // this order.
 func (o *Order) Sticky(rank uint32) (anchorSequence uint64, runCount uint32) {
-	if o.StickyApplied && rank == 0 {
+	if o.StickyApplied && rank == o.StickyRank {
 		return o.anchorSequence, o.runCount
 	}
 	return o.sequence, 1

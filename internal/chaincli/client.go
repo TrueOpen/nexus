@@ -763,6 +763,7 @@ func (c *client) QueryCortexNode(ctx context.Context, operatorAddress string) (C
 		ServiceKeyStatus:          enumShortName("SERVICE_KEY_STATUS_", node.GetServiceKeyStatus()),
 		RegisteredHeight:          node.GetRegisteredHeight(),
 		UpdatedHeight:             node.GetUpdatedHeight(),
+		ActiveTaskLiabilityCount:  node.GetActiveTaskLiabilityCount(),
 	}, nil
 }
 
