@@ -9,7 +9,10 @@ import (
 	"sync"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
+	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/taskdata"
@@ -200,5 +203,55 @@ func TestDiffusionOutputPromoteAndDiscardHooks(t *testing.T) {
 	c.discardDiffusionOutput(fsm)
 	if len(spy.discards) != 1 || spy.discards[0].taskHash != taskHash {
 		t.Fatalf("discards = %+v, want taskHash=%s", spy.discards, taskHash)
+	}
+}
+
+func TestLocalTaskMetaPopulatesGenerationParamsDigest(t *testing.T) {
+	chain := newExtRelayChainFake()
+	c, _ := newExternalRelayCoordinator(t, chain)
+
+	sessionID := strings.Repeat("22", 32)
+	taskID := strings.Repeat("11", 32)
+	modelID := bytes.Repeat([]byte{0x5a}, 32)
+	order := &taskv1.TaskOrderV3{
+		ModelId:            modelID,
+		ProfileVersion:     3,
+		TaskType:           sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION,
+		OutputBudgetBucket: 1,
+		GenerationParams: &taskv1.GenerationParamsV1{
+			GenerationParamsSchemaVersion: 1,
+			MaxOutputTokens:               20,
+			MaxOutputDuration:             200,
+			DecodingParams: &taskv1.DecodingParamsV1{
+				TopPPpm:              1_000_000,
+				RepetitionPenaltyPpm: 1_000_000,
+			},
+		},
+	}
+	wantDigest, err := nodecontract.GenerationParamsDigestHex(order)
+	if err != nil {
+		t.Fatalf("GenerationParamsDigestHex: %v", err)
+	}
+	rawSigned, err := proto.Marshal(&taskv1.SignedOrderV2{Order: order})
+	if err != nil {
+		t.Fatalf("marshal SignedOrderV2: %v", err)
+	}
+	c.mu.Lock()
+	c.tasks[taskKey(sessionID, taskID)] = &taskFSM{
+		sessionID: sessionID,
+		taskID:    taskID,
+		order:     types.Order{SignedOrder: rawSigned},
+	}
+	c.mu.Unlock()
+
+	meta, ok := c.LocalTaskMeta(sessionID, taskID)
+	if !ok {
+		t.Fatal("LocalTaskMeta returned ok=false")
+	}
+	if meta.GenerationParamsDigest != wantDigest {
+		t.Fatalf("LocalTaskMeta.GenerationParamsDigest = %q, want %q", meta.GenerationParamsDigest, wantDigest)
+	}
+	if meta.MaxOutputTokens != 20 || meta.TaskType != sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION {
+		t.Fatalf("unexpected LocalTaskMeta: %+v", meta)
 	}
 }

@@ -253,9 +253,13 @@ func (a *Authorizer) authorizeDiffusionUpload(
 	if err != nil {
 		return "", 0, fmt.Errorf("%w: infer receipt digest: %v", ErrUnauthorized, err)
 	}
-	workerPub, _, err := a.currentParticipantServiceKey(ctx, participantTypeCortex, receipt.WorkerOperatorAddress)
+	workerPub, workerKey, err := a.currentParticipantServiceKey(ctx, participantTypeCortex, receipt.WorkerOperatorAddress)
 	if err != nil {
 		return "", 0, err
+	}
+	if receipt.ServiceAuthorizationNonce != workerKey.AuthorizationNonce {
+		return "", 0, fmt.Errorf("%w: infer receipt service_authorization_nonce %d does not match current %d",
+			ErrUnauthorized, receipt.ServiceAuthorizationNonce, workerKey.AuthorizationNonce)
 	}
 	sig, err := hex.DecodeString(receipt.ServiceSignature)
 	if err != nil || !signer.VerifyDigestSig(workerPub, receiptHash[:], sig) {
@@ -354,6 +358,18 @@ func (s *Service) CommitDiffusionUpload(ctx context.Context, upload *Upload) (Me
 	if upload == nil || !isDiffusionUpload(upload.header) {
 		return Metadata{}, StorageConfirmation{}, false, ErrMalformed
 	}
+
+	unlock := s.lockResult(upload.header.Key.SessionID, upload.header.Key.TaskID)
+	defer unlock()
+
+	// Re-check task output conflict under the per-task lock before Prepare writes metadata and
+	// updates NSTaskDataObjectIndex, preventing two concurrent uploads with different output_hash
+	// values from overwriting the index or issuing conflicting confirmations.
+	if err := s.checkDiffusionOutputConflict(upload.header); err != nil {
+		_ = upload.Abort()
+		return Metadata{}, StorageConfirmation{}, false, err
+	}
+
 	metadata, err := upload.Prepare(ctx)
 	if err != nil {
 		return Metadata{}, StorageConfirmation{}, false, err
@@ -362,9 +378,6 @@ func (s *Service) CommitDiffusionUpload(ctx context.Context, upload *Upload) (Me
 	if err != nil {
 		return Metadata{}, StorageConfirmation{}, false, err
 	}
-
-	unlock := s.lockResult(metadata.Key.SessionID, metadata.Key.TaskID)
-	defer unlock()
 
 	confirmKey := diffusionConfirmKey(metadata.Key)
 	if raw, found, err := s.store.backend.GetWithError(kv.NSTaskDataFinalize, confirmKey); err != nil {

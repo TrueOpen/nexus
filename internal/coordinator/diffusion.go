@@ -57,11 +57,13 @@ func (c *Coordinator) LocalTaskMeta(sessionID, taskID string) (taskdata.LocalTas
 	if order == nil {
 		return taskdata.LocalTaskMeta{}, false
 	}
+	genDigest, _ := nodecontract.GenerationParamsDigestHex(order)
 	return taskdata.LocalTaskMeta{
-		ModelID:         hex.EncodeToString(order.GetModelId()),
-		ProfileVersion:  order.GetProfileVersion(),
-		TaskType:        order.GetTaskType(),
-		MaxOutputTokens: order.GetGenerationParams().GetMaxOutputTokens(),
+		ModelID:                hex.EncodeToString(order.GetModelId()),
+		ProfileVersion:         order.GetProfileVersion(),
+		TaskType:               order.GetTaskType(),
+		MaxOutputTokens:        order.GetGenerationParams().GetMaxOutputTokens(),
+		GenerationParamsDigest: genDigest,
 	}, true
 }
 

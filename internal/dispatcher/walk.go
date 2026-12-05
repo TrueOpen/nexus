@@ -291,7 +291,7 @@ func (d *Dispatcher) step(ctx context.Context, o *order) done {
 		if st.Skips > params.MaxSkips {
 			return d.fail(o, d.walkExhausted(ctx, st, skipsExhausted(st.Skips, params.MaxSkips, st.skipSummary())))
 		}
-		cand, ok := o.draw.Next(o.roster, st.Cursor)
+		cand, ok := nextUntried(o.draw, o.roster, st.Cursor, st)
 		if !ok {
 			if st.stakeless() && st.Pass < 3 {
 				st.Pass++
@@ -509,8 +509,7 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 		}
 		roster, err := dispatchdraw.BuildRosterFiltered(d.cfg.ChainID, [32]byte(mustHex(st.TaskID)), root, draw.Pool, head, params.MaxRosterBytes,
 			func(m dispatch.RosterMember) bool {
-				rank, ok := rankByOp[m.OperatorAddress]
-				if !ok || st.triedRank(rank) {
+				if _, ok := rankByOp[m.OperatorAddress]; !ok {
 					return false
 				}
 				staked := draw.Pool.IsStaked(m.OperatorAddress)
@@ -554,7 +553,7 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 			lastErr = err
 			continue
 		}
-		if _, ok := o.draw.Next(roster, cursor); !ok {
+		if _, ok := nextUntried(o.draw, roster, cursor, st); !ok {
 			lastErr = fmt.Errorf("%w: no remaining candidates in pass %d", dispatchdraw.ErrNoCapacity, pass)
 			continue
 		}
@@ -567,6 +566,22 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 		lastErr = dispatchdraw.ErrNoCapacity
 	}
 	return false, d.fail(o, lastErr)
+}
+
+// nextUntried finds the first candidate in roster at or after cursor whose rank has not yet been
+// attempted in an earlier round or pass, keeping previously tried members present in the round's
+// DispatchRosterV1.
+func nextUntried(draw *dispatchdraw.Order, roster *dispatchdraw.Roster, cursor uint32, st *orderState) (dispatchdraw.Candidate, bool) {
+	for {
+		cand, ok := draw.Next(roster, cursor)
+		if !ok {
+			return dispatchdraw.Candidate{}, false
+		}
+		if !st.triedRank(cand.Rank) {
+			return cand, true
+		}
+		cursor = cand.Rank + 1
+	}
 }
 
 // headRefreshTimeout bounds one chain head read of readHeadLater.

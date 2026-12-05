@@ -250,6 +250,15 @@ func (l *workerLiability) readBond(ctx context.Context, operator string) (cached
 
 	state, err := l.chain.QueryServiceBond(ctx, operator)
 	if err != nil {
+		if errors.Is(err, chaincli.ErrNotFound) {
+			row := cachedLiabilityBond{}
+			l.mu.Lock()
+			if height != 0 && l.gen == gen {
+				l.bonds[operator] = row
+			}
+			l.mu.Unlock()
+			return row, true
+		}
 		return cachedLiabilityBond{}, false
 	}
 	row := cachedLiabilityBond{

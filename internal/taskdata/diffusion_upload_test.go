@@ -560,6 +560,96 @@ func TestDiffusionUploadRejectsBadMerkleMediaTypeStaleTicketAndTamperedBytes(t *
 			t.Fatalf("metadata after discard = %v, want ErrNotFound", err)
 		}
 	})
+
+	t.Run("concurrent different output_hash rejected at CommitDiffusionUpload without overwriting index", func(t *testing.T) {
+		env := newDiffusionTestEnv(t)
+		payload1 := []byte("first-concurrent-png-bytes")
+		payload2 := []byte("second-conflicting-png-bytes")
+		root1, path1, lc1 := buildDiffusionTree(t, payload1, 20)
+		root2, path2, lc2 := buildDiffusionTree(t, payload2, 20)
+		req1, header1 := env.signedDiffusionUpload(t, payload1, diffusion.MediaTypeImagePNG, strings.Repeat("d", 64), lc1, root1, path1)
+		req2, header2 := env.signedDiffusionUpload(t, payload2, diffusion.MediaTypeImagePNG, strings.Repeat("d", 64), lc2, root2, path2)
+
+		// Both streams pass BeginUpload concurrently before either commits.
+		upload1, err := env.service.BeginUpload(ctx, req1, header1)
+		if err != nil {
+			t.Fatalf("BeginUpload 1: %v", err)
+		}
+		upload2, err := env.service.BeginUpload(ctx, req2, header2)
+		if err != nil {
+			t.Fatalf("BeginUpload 2: %v", err)
+		}
+		if err := upload1.WriteChunk(payload1); err != nil {
+			t.Fatalf("WriteChunk 1: %v", err)
+		}
+		if err := upload2.WriteChunk(payload2); err != nil {
+			t.Fatalf("WriteChunk 2: %v", err)
+		}
+		meta1, confirm1, idempotent1, err := env.service.CommitDiffusionUpload(ctx, upload1)
+		if err != nil || idempotent1 || len(confirm1.Signature) == 0 {
+			t.Fatalf("CommitDiffusionUpload 1 = (idempotent=%v, sig=%d, err=%v)", idempotent1, len(confirm1.Signature), err)
+		}
+		if _, _, _, err := env.service.CommitDiffusionUpload(ctx, upload2); !errors.Is(err, ErrConflict) {
+			t.Fatalf("CommitDiffusionUpload 2 err = %v, want ErrConflict", err)
+		}
+		// Index must still point to header1, and header2 must not be stored.
+		if _, err := env.store.Metadata(ctx, header2.Key); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("conflicting object 2 metadata = %v, want ErrNotFound", err)
+		}
+		if gotMeta1, err := env.store.Metadata(ctx, meta1.Key); err != nil || gotMeta1.State != StateStored {
+			t.Fatalf("first object metadata = (%+v, %v), want STORED", gotMeta1, err)
+		}
+	})
+
+	t.Run("mismatched receipt service_authorization_nonce rejected", func(t *testing.T) {
+		env := newDiffusionTestEnv(t)
+		payload := []byte("wrong-nonce-png-bytes")
+		root, path, leafCount := buildDiffusionTree(t, payload, 20)
+		req, header := env.signedDiffusionUpload(t, payload, diffusion.MediaTypeImagePNG, strings.Repeat("d", 64), leafCount, root, path)
+		// Re-sign receipt with nonce 9 while current registered service key nonce is 1.
+		header.Receipt.ServiceAuthorizationNonce = 9
+		header.Receipt.ServiceSignature = strings.Repeat("0", 128)
+		digest, err := receiptDigest(*header.Receipt)
+		if err != nil {
+			t.Fatalf("receiptDigest: %v", err)
+		}
+		sig, err := env.fx.workerService.SignDigest(digest)
+		if err != nil {
+			t.Fatalf("SignDigest: %v", err)
+		}
+		header.Receipt.ServiceSignature = hex.EncodeToString(sig)
+		if _, err := env.service.BeginUpload(ctx, req, header); !errors.Is(err, ErrUnauthorized) || !strings.Contains(err.Error(), "service_authorization_nonce") {
+			t.Fatalf("wrong receipt nonce err = %v, want service_authorization_nonce ErrUnauthorized", err)
+		}
+	})
+
+	t.Run("pre-record mismatched generation_params_digest rejected", func(t *testing.T) {
+		env := newDiffusionTestEnv(t)
+		env.fx.authority.taskErr = chaincli.ErrNotFound
+		var ticketBytes [32]byte
+		for i := range ticketBytes {
+			ticketBytes[i] = 0xce
+		}
+		ticketHash := hex.EncodeToString(ticketBytes[:])
+		env.attempts.byTask[testTaskID] = attempt.Attempt{
+			SessionID: testSessionID, TaskID: testTaskID, TaskHash: testTaskHash,
+			Worker: env.fx.worker.Address(), TicketHash: ticketBytes, Status: attempt.Pending,
+		}
+		env.hasLocal = true
+		env.localMeta = LocalTaskMeta{
+			ModelID:                finalizeModelID,
+			ProfileVersion:         3,
+			TaskType:               sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION,
+			MaxOutputTokens:        20,
+			GenerationParamsDigest: strings.Repeat("e", 64),
+		}
+		payload := []byte("wrong-params-digest-png-bytes")
+		root, path, leafCount := buildDiffusionTree(t, payload, 20)
+		req, header := env.signedDiffusionUpload(t, payload, diffusion.MediaTypeImagePNG, ticketHash, leafCount, root, path)
+		if _, err := env.service.BeginUpload(ctx, req, header); !errors.Is(err, ErrUnauthorized) || !strings.Contains(err.Error(), "generation_params_digest") {
+			t.Fatalf("wrong pre-record generation_params_digest err = %v, want generation_params_digest ErrUnauthorized", err)
+		}
+	})
 }
 
 func TestAnchorPanelMemberAuthorizedForInputAndOutput(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/TrueOpen/wire/dispatch"
+	"google.golang.org/protobuf/proto"
 
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
@@ -268,5 +269,76 @@ func TestStakelessThreePassWalkLiabilityAndUnstakedShare(t *testing.T) {
 	e.dispatch(e.order(s, 1, 1))
 	if op, ticket, _ := e.lastOffer(); op != op3 || ticket.GetRank() != 2 {
 		t.Fatalf("liability-filtered offer = (%s, rank=%d), want (op3, 2)", op, ticket.GetRank())
+	}
+}
+
+// Under stakeless admission, a member already tried in pass 1 stays present in pass 2's
+// DispatchRosterV1 if its quota drops to 0 before pass 2 opens, while nextUntried skips retrying
+// it and advances to the untried pass-2 member.
+func TestStakelessTriedMemberRetainedInPassRoster(t *testing.T) {
+	e := newEnv(t)
+	e.orderTerms = func(o *taskv1.TaskOrderV3) {
+		o.GenerationParams = &taskv1.GenerationParamsV1{MaxOutputTokens: 1000}
+		o.PriceBid = &sharedv1.Amount{AtomicUnits: "1000000"}
+		o.MaxFee = &sharedv1.Amount{AtomicUnits: "5000"}
+	}
+	ep := dispatchdraw.Epoch{
+		Number:             1,
+		ReferenceHeight:    100,
+		SnapshotID:         fill32(0x36),
+		WeightRuleVersion:  2,
+		StakelessAdmission: true,
+	}
+	members := []dispatch.RosterMember{
+		{Slot: 7, SlotVersion: 1, OperatorAddress: op7, CandidateWeight: 30},
+		{Slot: 1, SlotVersion: 1, OperatorAddress: op1, CandidateWeight: 20},
+	}
+	e.drawer.epoch = ep
+	e.drawer.pool = dispatchdraw.NewPoolWithStaked(ep, testProfile, members, map[uint32]bool{7: true, 1: true})
+	e.drawer.drawn = members
+	e.d.cfg.Pricing = rule2Pricing(1000)
+	qsrc := &quotaSource{facts: map[string]workerquota.Facts{
+		op7: {Period: 1, Quota: 5000, Remaining: 5000, Enforced: true},
+		op1: {Period: 1, Quota: 5000, Remaining: 0, Enforced: true},
+	}}
+	e.d.cfg.Quota = workerquota.New(qsrc, workerquota.Options{Now: e.clock.Now, Refresh: time.Millisecond})
+
+	s := e.session(0xae, 0)
+	e.dispatch(e.order(s, 0, 1))
+	// Pass 1 offers op7 (rank 0).
+	if op, ticket, _ := e.lastOffer(); op != op7 || ticket.GetRank() != 0 {
+		t.Fatalf("pass 1 offer = (%s, rank=%d), want (op7, 0)", op, ticket.GetRank())
+	}
+	// Before op7 rejects and pass 2 opens, op7's quota also hits 0.
+	qsrc.facts[op7] = workerquota.Facts{Period: 1, Quota: 5000, Remaining: 0, Enforced: true}
+	e.clock.advance(2 * time.Millisecond)
+	e.reject()
+
+	// Pass 2 must skip already-tried op7 and offer op1 (rank 1), while keeping op7 in round 1's roster.
+	op, ticket, pass2Hash := e.lastOffer()
+	if op != op1 || ticket.GetRank() != 1 || ticket.GetDispatchRound() != 1 {
+		t.Fatalf("pass 2 offer = (%s, rank=%d, round=%d), want (op1, 1, 1)", op, ticket.GetRank(), ticket.GetDispatchRound())
+	}
+	e.accept()
+	_ = e.onlyBundle()
+	ev, _ := e.evidenceOf(pass2Hash)
+	if len(ev.Rounds) != 2 {
+		t.Fatalf("rounds = %d, want 2", len(ev.Rounds))
+	}
+	var pass2Roster taskv1.DispatchRosterV1
+	if err := proto.Unmarshal(ev.Rounds[1].Roster, &pass2Roster); err != nil {
+		t.Fatalf("unmarshal pass 2 roster: %v", err)
+	}
+	hasOp7, hasOp1 := false, false
+	for _, entry := range pass2Roster.GetMembers() {
+		if entry.GetSlot() == 7 {
+			hasOp7 = true
+		}
+		if entry.GetSlot() == 1 {
+			hasOp1 = true
+		}
+	}
+	if !hasOp7 || !hasOp1 {
+		t.Fatalf("pass 2 roster members = %v, want both slot 7 (tried) and slot 1", pass2Roster.GetMembers())
 	}
 }

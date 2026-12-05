@@ -13,14 +13,15 @@ import (
 )
 
 type fakeLiabilityChain struct {
-	lp          chaincli.LiabilityParams
-	poolRule    uint32
-	epochLength uint64
-	bonds       map[string]*hubv1.ServiceBondState
-	nodes       map[string]chaincli.CortexNodeState
-	bondReads   int
-	nodeReads   int
-	counters    map[string]chaincli.PerformanceCounter
+	lp           chaincli.LiabilityParams
+	poolRule     uint32
+	epochLength  uint64
+	bonds        map[string]*hubv1.ServiceBondState
+	bondNotFound map[string]bool
+	nodes        map[string]chaincli.CortexNodeState
+	bondReads    int
+	nodeReads    int
+	counters     map[string]chaincli.PerformanceCounter
 }
 
 func (f *fakeLiabilityChain) QueryLiabilityParams(context.Context) (chaincli.LiabilityParams, error) {
@@ -38,6 +39,9 @@ func (f *fakeLiabilityChain) QueryEpochLengthBlocks(context.Context) (uint64, er
 }
 func (f *fakeLiabilityChain) QueryServiceBond(_ context.Context, op string) (*hubv1.ServiceBondState, error) {
 	f.bondReads++
+	if f.bondNotFound[op] {
+		return nil, chaincli.ErrNotFound
+	}
 	return f.bonds[op], nil
 }
 func (f *fakeLiabilityChain) QueryCortexNode(_ context.Context, op string) (chaincli.CortexNodeState, error) {
@@ -178,5 +182,31 @@ func TestPerformanceHardBlockerPreservesMinCandidatesAndReadsSnapshotRule(t *tes
 	rule2, blocked := hb.HardBlocked(context.Background(), held)
 	if !rule2 || !blocked["worst"] || blocked["bad"] || blocked["good"] {
 		t.Fatalf("snapshot rule 2 with 3 candidates / min 2: rule2=%v blocked=%v, want only worst blocked", rule2, blocked)
+	}
+}
+
+func TestWorkerLiabilityMissingBondTreatedAsZero(t *testing.T) {
+	chain := &fakeLiabilityChain{
+		lp: chaincli.LiabilityParams{
+			MinTaskLiability:              100,
+			TaskLiabilityOrderCoverageBps: 10000,
+			UnstakedInflightCap:           1,
+		},
+		bondNotFound: map[string]bool{"w-nobond": true},
+		nodes: map[string]chaincli.CortexNodeState{
+			"w-nobond": {ActiveTaskLiabilityCount: 1},
+		},
+	}
+	wl := newWorkerLiability(chain, chain, func() time.Time { return time.Unix(1000, 0) }, func() uint64 { return 100 })
+	// Missing ServiceBond (ErrNotFound) must be treated as zero bond -> unstaked cap check (1 >= 1 => false).
+	if wl.CanTakeOrder(context.Background(), "w-nobond", true, 50) {
+		t.Fatal("expected ErrNotFound bond with active_task_liability_count == cap to be rejected")
+	}
+	// Under cap (0 < 1) => allowed.
+	chain.nodes["w-nobond"] = chaincli.CortexNodeState{ActiveTaskLiabilityCount: 0}
+	wl.HandleChainEvent(chaincli.ChainEvent{Type: chaincli.EventNewBlock, Height: 101})
+	wl.head = func() uint64 { return 101 }
+	if !wl.CanTakeOrder(context.Background(), "w-nobond", true, 50) {
+		t.Fatal("expected ErrNotFound bond with active_task_liability_count < cap to be allowed")
 	}
 }
