@@ -1122,7 +1122,8 @@ type ModelProfileProjection struct {
 	// video). The runtime class selects the registration rules: a diffusion
 	// profile takes the fixed field values of
 	// docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 2, and its manifest is
-	// hashed under TRUEOPEN_DIFFUSION_MODEL_MANIFEST_V1.
+	// hashed under TRUEOPEN_DIFFUSION_MODEL_MANIFEST_V1. A new profile version
+	// keeps the runtime class of the model's previous version.
 	RuntimeClass   string         `protobuf:"bytes,5,opt,name=runtime_class,json=runtimeClass,proto3" json:"runtime_class,omitempty"`
 	RequiredTopK   uint32         `protobuf:"varint,6,opt,name=required_top_k,json=requiredTopK,proto3" json:"required_top_k,omitempty"`
 	TaskTypes      []TaskType     `protobuf:"varint,7,rep,packed,name=task_types,json=taskTypes,proto3,enum=shared.v1.TaskType" json:"task_types,omitempty"`

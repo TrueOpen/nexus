@@ -707,9 +707,10 @@ type VerificationParamsV1 struct {
 	AnchorAuditMode uint32 `protobuf:"varint,18,opt,name=anchor_audit_mode,json=anchorAuditMode,proto3" json:"anchor_audit_mode,omitempty"`
 	// Target size of the initial Verifier panel; 1..15 when panel mode is
 	// enabled. Orders of anchor commitment schema version 3 are always audited
-	// by a panel, so they are admitted only while anchor_panel_size,
-	// anchor_panel_threshold and anchor_panel_vote_window_blocks pass the
-	// panel-mode checks, whatever anchor_audit_mode is.
+	// by a panel, so they are admitted only while the parameters, read in panel
+	// mode, pass every panel-mode check (these three fields, and a
+	// cleanup.task_terminal_summary_retention_blocks longer than the longest
+	// life of a panel audit), whatever anchor_audit_mode is.
 	AnchorPanelSize uint32 `protobuf:"varint,19,opt,name=anchor_panel_size,json=anchorPanelSize,proto3" json:"anchor_panel_size,omitempty"`
 	// Must equal ceil(2 * anchor_panel_size / 3) when panel mode is enabled.
 	// Each round derives its quorum from its actual number of drawn members.

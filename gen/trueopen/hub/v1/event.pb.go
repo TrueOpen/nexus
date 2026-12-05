@@ -175,6 +175,9 @@ const (
 	CandidateSlotEvictReason_CANDIDATE_SLOT_EVICT_REASON_OUTBID CandidateSlotEvictReason = 1
 	// A holder with no bond stayed inactive while a node with no bond waited.
 	CandidateSlotEvictReason_CANDIDATE_SLOT_EVICT_REASON_IDLE CandidateSlotEvictReason = 2
+	// A holder's bond fell to zero while the holders with no bond already
+	// filled their share of the slots.
+	CandidateSlotEvictReason_CANDIDATE_SLOT_EVICT_REASON_BOND_LOST CandidateSlotEvictReason = 3
 )
 
 // Enum value maps for CandidateSlotEvictReason.
@@ -183,11 +186,13 @@ var (
 		0: "CANDIDATE_SLOT_EVICT_REASON_UNSPECIFIED",
 		1: "CANDIDATE_SLOT_EVICT_REASON_OUTBID",
 		2: "CANDIDATE_SLOT_EVICT_REASON_IDLE",
+		3: "CANDIDATE_SLOT_EVICT_REASON_BOND_LOST",
 	}
 	CandidateSlotEvictReason_value = map[string]int32{
 		"CANDIDATE_SLOT_EVICT_REASON_UNSPECIFIED": 0,
 		"CANDIDATE_SLOT_EVICT_REASON_OUTBID":      1,
 		"CANDIDATE_SLOT_EVICT_REASON_IDLE":        2,
+		"CANDIDATE_SLOT_EVICT_REASON_BOND_LOST":   3,
 	}
 )
 
@@ -6555,11 +6560,12 @@ const file_hub_v1_event_proto_rawDesc = "" +
 	"&CANDIDATE_SLOT_WAIT_REASON_UNSPECIFIED\x10\x00\x12+\n" +
 	"'CANDIDATE_SLOT_WAIT_REASON_NO_FREE_SLOT\x10\x01\x122\n" +
 	".CANDIDATE_SLOT_WAIT_REASON_UNSTAKED_SHARE_FULL\x10\x02\x12&\n" +
-	"\"CANDIDATE_SLOT_WAIT_REASON_EVICTED\x10\x03*\x95\x01\n" +
+	"\"CANDIDATE_SLOT_WAIT_REASON_EVICTED\x10\x03*\xc0\x01\n" +
 	"\x18CandidateSlotEvictReason\x12+\n" +
 	"'CANDIDATE_SLOT_EVICT_REASON_UNSPECIFIED\x10\x00\x12&\n" +
 	"\"CANDIDATE_SLOT_EVICT_REASON_OUTBID\x10\x01\x12$\n" +
-	" CANDIDATE_SLOT_EVICT_REASON_IDLE\x10\x02B5Z3github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1b\x06proto3"
+	" CANDIDATE_SLOT_EVICT_REASON_IDLE\x10\x02\x12)\n" +
+	"%CANDIDATE_SLOT_EVICT_REASON_BOND_LOST\x10\x03B5Z3github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1b\x06proto3"
 
 var (
 	file_hub_v1_event_proto_rawDescOnce sync.Once

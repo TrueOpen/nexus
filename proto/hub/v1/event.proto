@@ -429,6 +429,9 @@ enum CandidateSlotEvictReason {
   CANDIDATE_SLOT_EVICT_REASON_OUTBID = 1;
   // A holder with no bond stayed inactive while a node with no bond waited.
   CANDIDATE_SLOT_EVICT_REASON_IDLE = 2;
+  // A holder's bond fell to zero while the holders with no bond already
+  // filled their share of the slots.
+  CANDIDATE_SLOT_EVICT_REASON_BOND_LOST = 3;
 }
 
 // EventCandidateSlotWaitlisted is event code 147.

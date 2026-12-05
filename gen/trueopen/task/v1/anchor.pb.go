@@ -111,7 +111,9 @@ func (AnchorVerdictV1) EnumDescriptor() ([]byte, []int) {
 
 // AnchorAbstainReasonV1 is why a panel member abstained on an audit of
 // commitment schema version 3. An abstention is a revealed vote that counts
-// toward no side; it is never offered on an audit of version 1 or 2.
+// toward no side, earns no seat and releases the member's liability without
+// jail-clear or penalty-recovery credit; it is never offered on an audit of
+// version 1 or 2.
 type AnchorAbstainReasonV1 int32
 
 const (
