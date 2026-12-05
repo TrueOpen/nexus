@@ -163,6 +163,46 @@ func (l *Ledger) Admit(ctx context.Context, operator, orderKey string, value uin
 	return d
 }
 
+// Check evaluates the same chain quota and pause state as Admit without modifying any local
+// reservation. Used under stakeless admission to partition bonded candidates into pass 1 (quota
+// remaining) and pass 2 (quota exhausted) when opening a dispatch round.
+func (l *Ledger) Check(ctx context.Context, operator, orderKey string, value uint64) Decision {
+	if l == nil || l.src == nil {
+		return Decision{OK: true}
+	}
+	now := l.opts.Now()
+	facts, known := l.read(ctx, operator, now)
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.expireLocked(now)
+	local := l.localLocked(operator)
+	if r, ok := l.res[orderKey]; ok && r.operator == operator && r.value <= local {
+		local -= r.value
+	}
+	d := Decision{Known: known, Facts: facts, Local: local}
+	if !known {
+		d.OK = true
+		return d
+	}
+	if facts.Paused {
+		d.Reason = ReasonPaused
+		return d
+	}
+	if facts.Enforced {
+		left := uint64(0)
+		if facts.Remaining > d.Local {
+			left = facts.Remaining - d.Local
+		}
+		if value > left {
+			d.Reason = ReasonQuota
+			return d
+		}
+	}
+	d.OK = true
+	return d
+}
+
 // Extend keeps the order's reservation until hold from now: the Worker accepted and the dispatch
 // entry is on its way to the chain.
 func (l *Ledger) Extend(orderKey string, hold time.Duration) {

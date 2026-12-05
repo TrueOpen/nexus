@@ -37,18 +37,30 @@ type attemptState struct {
 	Operator   string `json:"operator"`
 	DeadlineMs uint64 `json:"deadline_ms"`
 	Tier       uint32 `json:"tier"`
+	// WaitMs is the actual accept wait applied in milliseconds (recorded in timeout_tier_or_zero
+	// for TIMEOUT attempts). Zero only in state stored before WaitMs was persisted.
+	WaitMs uint32 `json:"wait_ms,omitempty"`
 	// Sent is false for a ticket whose target could not be reached when it was issued: it was
 	// never offered and timed out at once.
 	Sent bool `json:"sent"`
+	// HadFreeSlot records whether the Worker had a local free slot right before this ticket was
+	// dispatched (before decrementing its local slot count on dispatch). Nil in state stored before
+	// this field existed. SlotIssued / SlotNonce identify the handraise generation whose local slot
+	// was reserved so reject/timeout can release it without releasing an accepted slot.
+	HadFreeSlot *bool  `json:"had_free_slot,omitempty"`
+	SlotIssued  uint64 `json:"slot_issued,omitempty"`
+	SlotNonce   uint64 `json:"slot_nonce,omitempty"`
 	// Skip is why a ticket that was never offered was not: an opsmetrics skip reason. Empty for
 	// a ticket that was offered or whose send failed, and in states stored before it was kept.
 	Skip string `json:"skip,omitempty"`
 	// Outcome is UNSPECIFIED while the ticket is out.
 	Outcome taskv1.DispatchAttemptOutcomeV1 `json:"outcome"`
 	// Reject is the signed DispatchRejectV1 of a REJECTED attempt as received, RejectDigest its
-	// dispatch_reject_digest; the Builder shows them when a skip is challenged.
-	Reject       []byte `json:"reject,omitempty"`
-	RejectDigest []byte `json:"reject_digest,omitempty"`
+	// dispatch_reject_digest and RejectReason the Worker's signed reject reason copied into the
+	// dispatch record; the Builder shows Reject when a skip is challenged.
+	Reject       []byte                        `json:"reject,omitempty"`
+	RejectDigest []byte                        `json:"reject_digest,omitempty"`
+	RejectReason taskv1.DispatchRejectReasonV1 `json:"reject_reason,omitempty"`
 	// LateAccept is the signed DispatchAcceptV1 of a VOIDED attempt as received: the Worker
 	// accepted within the ticket's accept deadline, but the order could no longer be recorded in
 	// time, or this Builder's service key was revoked and can sign no record. LateAcceptDigest
@@ -62,10 +74,22 @@ type attemptState struct {
 // TIMEOUT or REVOKED.
 func (a *attemptState) rebuttable() bool { return dispatchevidence.Rebuttable(a.Sent, a.Outcome) }
 
+// timeoutValue returns the non-zero wait in milliseconds written to DispatchAttemptV1.timeout_tier_or_zero
+// for TIMEOUT attempts, falling back to the legacy Tier for pre-upgrade persisted state.
+func (a *attemptState) timeoutValue() uint32 {
+	if a.WaitMs != 0 {
+		return a.WaitMs
+	}
+	return a.Tier
+}
+
 // roundState is one dispatch round: the handraise root its tickets bind, its frozen roster and
 // its attempts. A round is stored once its first ticket is issued.
 type roundState struct {
 	Number uint32 `json:"number"`
+	// Pass is the dispatch pass of the round when stakeless admission is active (1 = bonded with
+	// quota left, 2 = bonded with quota used up, 3 = unbonded), or 0 otherwise.
+	Pass uint32 `json:"pass,omitempty"`
 	// EarliestSubmitHeight is the earliest_submit_height of the order version the round's first
 	// ticket was issued for: a re-signed retry continues the rounds of a failed version under a
 	// later one. 0 in state stored before rounds recorded it.
@@ -77,11 +101,13 @@ type roundState struct {
 
 // epochState is the randomness context shared by every ticket of the order.
 type epochState struct {
-	Number          uint64 `json:"number"`
-	ReferenceHeight uint64 `json:"reference_height"`
-	SnapshotID      []byte `json:"snapshot_id"`
-	VRFOutput       []byte `json:"vrf_output"`
-	VRFProof        []byte `json:"vrf_proof"`
+	Number             uint64 `json:"number"`
+	ReferenceHeight    uint64 `json:"reference_height"`
+	SnapshotID         []byte `json:"snapshot_id"`
+	VRFOutput          []byte `json:"vrf_output"`
+	VRFProof           []byte `json:"vrf_proof"`
+	WeightRuleVersion  uint32 `json:"weight_rule_version,omitempty"`
+	StakelessAdmission bool   `json:"stakeless_admission,omitempty"`
 }
 
 // orderState is the persisted dispatch state of one order (session, sequence).
@@ -102,10 +128,15 @@ type orderState struct {
 	// any sticky promotion), whose index is the ticket rank.
 	Epoch         *epochState             `json:"epoch,omitempty"`
 	Members       []dispatch.RosterMember `json:"members,omitempty"`
+	BondedCount   uint32                  `json:"bonded_count,omitempty"`
 	StickyApplied bool                    `json:"sticky_applied,omitempty"`
+	StickyRank    uint32                  `json:"sticky_rank,omitempty"`
 	StickyAnchor  uint64                  `json:"sticky_anchor,omitempty"`
 	StickyRun     uint32                  `json:"sticky_run,omitempty"`
-	// Cursor is the first rank not considered yet; Skips counts REJECTED and TIMEOUT attempts.
+	// Pass is the active dispatch pass under stakeless admission (1 = bonded with quota left,
+	// 2 = bonded with quota used up, 3 = unbonded), or 0 when stakeless admission is off.
+	Pass uint32 `json:"pass,omitempty"`
+	// Cursor is the first rank not considered yet in the current pass; Skips counts REJECTED and TIMEOUT attempts.
 	Cursor uint32 `json:"cursor"`
 	Skips  uint32 `json:"skips"`
 	// BoundChangeHeight is the session's bound_change_height the current round's tickets commit.
@@ -199,6 +230,26 @@ func (s *orderState) attemptByHash(hash []byte) *attemptState {
 		}
 	}
 	return nil
+}
+
+func (s *orderState) stakeless() bool {
+	return s.Epoch != nil && s.Epoch.StakelessAdmission
+}
+
+func (s *orderState) weightRule2() bool {
+	return s.Epoch != nil && s.Epoch.WeightRuleVersion == 2
+}
+
+// triedRank reports whether rank already has an attempt in any round of this order.
+func (s *orderState) triedRank(rank uint32) bool {
+	for i := range s.Rounds {
+		for j := range s.Rounds[i].Attempts {
+			if s.Rounds[i].Attempts[j].Rank == rank {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *orderState) signedOrder() (*taskv1.SignedOrderV2, error) {

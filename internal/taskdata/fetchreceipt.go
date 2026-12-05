@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/kv"
 )
 
@@ -72,10 +71,14 @@ type fetchReceiptIndex struct {
 // recordsFetch is the recording scope: the selected Worker's INPUT downloads and every download
 // by a selected Verifier of any round, read from the same VerifierRounds the authorizer uses.
 // User downloads of OUTPUT are not kept.
-func recordsFetch(task chaincli.OnChainTask, request RequestAuth) bool {
+func recordsFetch(grant FetchGrant, request RequestAuth) bool {
 	if request.RequesterKind != RequesterKindCortexService {
 		return false
 	}
+	if grant.PanelMember {
+		return true
+	}
+	task := grant.Task
 	if request.Key.Kind == ObjectKindInput && task.Assignment.SelectedWorkerOperatorAddress == request.RequesterAddress {
 		return true
 	}

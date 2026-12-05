@@ -34,10 +34,11 @@ type ChainPool struct {
 	chain PoolQuerier
 	now   func() time.Time
 
-	mu        sync.Mutex
-	current   []byte
-	currentAt time.Time
-	views     map[memberViewKey]*hubv1.CandidatePoolSnapshotMemberViewV1
+	mu                sync.Mutex
+	current           []byte
+	currentWeightRule uint32
+	currentAt         time.Time
+	views             map[memberViewKey]*hubv1.CandidatePoolSnapshotMemberViewV1
 }
 
 type memberViewKey struct {
@@ -59,7 +60,7 @@ func NewChainPool(chain PoolQuerier) *ChainPool {
 // the dispatch pool decides; the member-wide inference_capable summary is not read. No current
 // pool is not eligible.
 func (p *ChainPool) IsEligibleMember(ctx context.Context, member *taskv1.CandidateMemberRefV1) (bool, error) {
-	snapshot, err := p.currentSnapshot(ctx, member.GetCandidatePoolSnapshotId())
+	snapshot, weightRule, err := p.currentSnapshot(ctx, member.GetCandidatePoolSnapshotId())
 	if errors.Is(err, chaincli.ErrNotFound) {
 		return false, nil
 	}
@@ -80,7 +81,14 @@ func (p *ChainPool) IsEligibleMember(ctx context.Context, member *taskv1.Candida
 	if in == nil {
 		return false, fmt.Errorf("%w: in-pool member %s without weight inputs", ErrInvalidSnapshot, member.GetOperatorAddress())
 	}
-	if in.GetUnbonding() || in.GetTombstoned() || in.GetCandidateJailFactorPpm() == 0 {
+	if in.GetUnbonding() || in.GetTombstoned() {
+		return false, nil
+	}
+	if weightRule == 2 {
+		if in.GetWorkerPenaltyFactorPpm() == 0 {
+			return false, nil
+		}
+	} else if in.GetCandidateJailFactorPpm() == 0 {
 		return false, nil
 	}
 	return true, nil
@@ -90,7 +98,7 @@ func (p *ChainPool) IsEligibleMember(ctx context.Context, member *taskv1.Candida
 // It names no snapshot of its own: the registry asks it after IsEligibleMember, which has already
 // read the pointer again for a handraise naming another snapshot.
 func (p *ChainPool) HasFreshSupport(ctx context.Context, operator string, profile *taskv1.DispatchProfileV1) (bool, error) {
-	snapshot, err := p.currentSnapshot(ctx, nil)
+	snapshot, _, err := p.currentSnapshot(ctx, nil)
 	if errors.Is(err, chaincli.ErrNotFound) {
 		return false, nil
 	}
@@ -104,28 +112,30 @@ func (p *ChainPool) HasFreshSupport(ctx context.Context, operator string, profil
 	return view.GetInPool() && view.GetProfileSupportFresh(), nil
 }
 
-// currentSnapshot returns the current pool's snapshot id, read again after currentPoolTTL or, when
-// want is set and is not the cached id, at once. A new snapshot drops every cached member view.
-func (p *ChainPool) currentSnapshot(ctx context.Context, want []byte) ([]byte, error) {
+// currentSnapshot returns the current pool's snapshot id and frozen weight rule version, read
+// again after currentPoolTTL or, when want is set and is not the cached id, at once. A new
+// snapshot drops every cached member view.
+func (p *ChainPool) currentSnapshot(ctx context.Context, want []byte) ([]byte, uint32, error) {
 	p.mu.Lock()
 	if p.current != nil && p.now().Sub(p.currentAt) < currentPoolTTL && (want == nil || bytes.Equal(p.current, want)) {
-		snapshot := p.current
+		snapshot, rule := p.current, p.currentWeightRule
 		p.mu.Unlock()
-		return snapshot, nil
+		return snapshot, rule, nil
 	}
 	p.mu.Unlock()
 	view, err := p.chain.QueryCurrentCandidatePool(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read current candidate pool: %w", err)
+		return nil, 0, fmt.Errorf("read current candidate pool: %w", err)
 	}
 	snapshot := bytes.Clone(view.GetSnapshotId())
+	rule := view.GetWeightRuleVersion()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !bytes.Equal(p.current, snapshot) {
 		p.views = map[memberViewKey]*hubv1.CandidatePoolSnapshotMemberViewV1{}
 	}
-	p.current, p.currentAt = snapshot, p.now()
-	return snapshot, nil
+	p.current, p.currentWeightRule, p.currentAt = snapshot, rule, p.now()
+	return snapshot, rule, nil
 }
 
 // memberView reads operator's frozen view in snapshot, for profile when model is set; nil when the

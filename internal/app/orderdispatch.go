@@ -61,6 +61,9 @@ type orderDispatch struct {
 	// Quota is the Worker quota ledger the dispatcher asks before a ticket goes out; nil when the
 	// check is off or the chain client cannot read the quota.
 	Quota *workerquota.Ledger
+	// Liability caches ServiceBond and CortexNode liability facts per block for pre-dispatch
+	// filtering under stakeless admission; nil when HubChain cannot read liability params.
+	Liability *workerLiability
 	// Takeovers takes over the sessions bound to other Builders that orders arrive for.
 	Takeovers *takeover.Manager
 	Attempts  *attempt.Book
@@ -96,6 +99,7 @@ func (e *orderEvents) observe(ev chaincli.ChainEvent) {
 			od.log.Error("in-flight ledger not updated from a chain event", "type", ev.Type, "session_id", ev.SessionID, "err", err)
 		}
 		od.Dispatcher.HandleChainEvent(ev)
+		od.Liability.HandleChainEvent(ev)
 		od.Recorder.HandleChainEvent(ev)
 		od.Takeovers.HandleChainEvent(ev)
 		od.Responder.HandleChainEvent(ev)
@@ -111,6 +115,7 @@ func (e *orderEvents) observe(ev chaincli.ChainEvent) {
 func (e *orderEvents) observeHub(ev chaincli.ChainEvent) {
 	if od := e.order.Load(); od != nil {
 		od.Gate.HandleChainEvent(ev)
+		od.Liability.HandleChainEvent(ev)
 	}
 }
 
@@ -291,13 +296,25 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 		return nil, err
 	}
 	dispatcherQuota, pricing, bondFloor := workerQuota(deps, od)
+	hubChain := deps.HubChain
+	if hubChain == nil {
+		hubChain = deps.TaskChain
+	}
+	if pricing == nil && hubChain != nil {
+		pricing = &profilePricing{chain: hubChain, ratios: map[string]uint32{}}
+	}
+	var liabilityFilter dispatcher.LiabilityFilter
+	if lpReader, ok := hubChain.(chaincli.LiabilityParamsReader); ok {
+		od.Liability = newWorkerLiability(hubChain, lpReader, time.Now, od.chainHead)
+		liabilityFilter = od.Liability
+	}
 	od.Dispatcher, err = dispatcher.New(dispatcher.Config{
 		ChainID: deps.ChainID, Builder: deps.BuilderAddress, Dispatch: deps.Config, InputChunkBytes: deps.InputChunkBytes,
 		Signer: deps.Signer, Store: deps.Store, Ledger: od.Ledger, Sessions: od.Sessions,
 		Streams: deps.Direct.Streams, Handraises: deps.Direct.Registry, Drawer: deps.Direct.Drawer, Keys: od.Gate,
 		Inputs: storedInputs{deps.Inputs}, Recorder: od.Recorder, Observer: deps.Observer, Attempts: deps.Attempts, Evidence: od.Evidence,
 		Sync: od.Sync, Metrics: deps.Metrics, Draining: od.draining, Log: deps.Log,
-		Quota: dispatcherQuota, Pricing: pricing, BondFloor: bondFloor,
+		Quota: dispatcherQuota, Pricing: pricing, BondFloor: bondFloor, Liability: liabilityFilter,
 	}, params.walk)
 	if err != nil {
 		return nil, err

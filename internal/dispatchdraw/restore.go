@@ -11,9 +11,24 @@ import (
 // NewPool is the dispatch pool of profile at ep with members in slot order, as BuildPool reads it
 // from the chain.
 func NewPool(ep Epoch, profile Profile, members []dispatch.RosterMember) *Pool {
-	pool := &Pool{Epoch: ep, Profile: profile, Members: members, byOperator: make(map[string]int, len(members))}
+	return NewPoolWithStaked(ep, profile, members, nil)
+}
+
+// NewPoolWithStaked builds a dispatch pool with explicit per-slot staked flags (effective active
+// bond > 0). A nil staked map treats every member as bonded.
+func NewPoolWithStaked(ep Epoch, profile Profile, members []dispatch.RosterMember, staked map[uint32]bool) *Pool {
+	pool := &Pool{
+		Epoch: ep, Profile: profile, Members: members,
+		byOperator:   make(map[string]int, len(members)),
+		stakedBySlot: make(map[uint32]bool, len(members)),
+	}
 	for i, m := range members {
 		pool.byOperator[m.OperatorAddress] = i
+		if staked == nil {
+			pool.stakedBySlot[m.Slot] = true
+		} else {
+			pool.stakedBySlot[m.Slot] = staked[m.Slot]
+		}
 	}
 	return pool
 }
@@ -46,10 +61,15 @@ func RestoreRoster(chainID string, rootDigest [32]byte, msg *taskv1.DispatchRost
 // applied, the order's sequence and, when it applied, the sticky target's commitments
 // (Order.Sticky(0)). The decision is never taken again.
 func RestoreOrder(members []dispatch.RosterMember, stickyApplied bool, orderSequence, anchorSequence uint64, runCount uint32) (*Order, error) {
+	return RestoreOrderWithRank(members, stickyApplied, 0, orderSequence, anchorSequence, runCount)
+}
+
+// RestoreOrderWithRank rebuilds an order with an explicit sticky target rank.
+func RestoreOrderWithRank(members []dispatch.RosterMember, stickyApplied bool, stickyRank uint32, orderSequence, anchorSequence uint64, runCount uint32) (*Order, error) {
 	if len(members) == 0 {
 		return nil, ErrNoCapacity
 	}
-	o := &Order{Members: append([]dispatch.RosterMember(nil), members...), StickyApplied: stickyApplied, sequence: orderSequence}
+	o := &Order{Members: append([]dispatch.RosterMember(nil), members...), StickyApplied: stickyApplied, StickyRank: stickyRank, sequence: orderSequence}
 	if stickyApplied {
 		o.anchorSequence, o.runCount = anchorSequence, runCount
 	}

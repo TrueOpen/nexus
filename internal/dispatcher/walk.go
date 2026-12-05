@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/TrueOpen/wire/dispatch"
 	"google.golang.org/protobuf/proto"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
@@ -290,8 +291,15 @@ func (d *Dispatcher) step(ctx context.Context, o *order) done {
 		if st.Skips > params.MaxSkips {
 			return d.fail(o, d.walkExhausted(ctx, st, skipsExhausted(st.Skips, params.MaxSkips, st.skipSummary())))
 		}
-		cand, ok := o.draw.Next(o.roster, st.Cursor)
+		cand, ok := nextUntried(o.draw, o.roster, st.Cursor, st)
 		if !ok {
+			if st.stakeless() && st.Pass < 3 {
+				st.Pass++
+				st.Cursor = 0
+				st.NewRound = true
+				o.roster = nil
+				continue
+			}
 			members := uint64(len(o.draw.Members))
 			d.cfg.Metrics.Add(opsmetrics.CounterSkips, opsmetrics.SkipNotInRoster, members-min(uint64(st.Cursor), members))
 			return d.fail(o, d.walkExhausted(ctx, st, membersExhausted(uint64(st.Cursor), members, st.skipSummary())))
@@ -341,7 +349,7 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 		if err != nil {
 			return false, d.fail(o, err)
 		}
-		o.roster, o.rosterRound = roster, last.Number
+		o.roster, o.rosterRound, o.rosterPass = roster, last.Number, last.Pass
 		return true, done{}
 	}
 	signedOrder := o.signed.GetOrder()
@@ -435,27 +443,145 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 		o.parked = true
 		return false, done{}
 	}
-	roster, err := dispatchdraw.BuildRoster(d.cfg.ChainID, [32]byte(mustHex(st.TaskID)), root, draw.Pool, head, params.MaxRosterBytes)
-	if err != nil {
-		return false, d.fail(o, err)
-	}
-	if fresh {
-		ord, err := dispatchdraw.NewOrder(draw.Drawn, roster, sticky, params.Sticky, esh, st.Sequence)
+	if !draw.Epoch.StakelessAdmission {
+		roster, err := dispatchdraw.BuildRoster(d.cfg.ChainID, [32]byte(mustHex(st.TaskID)), root, draw.Pool, head, params.MaxRosterBytes)
 		if err != nil {
 			return false, d.fail(o, err)
 		}
-		anchor, run := ord.Sticky(0)
+		if fresh {
+			ord, err := dispatchdraw.NewOrder(draw.Drawn, roster, sticky, params.Sticky, esh, st.Sequence)
+			if err != nil {
+				return false, d.fail(o, err)
+			}
+			anchor, run := ord.Sticky(0)
+			st.Epoch = &epochState{
+				Number: draw.Epoch.Number, ReferenceHeight: draw.Epoch.ReferenceHeight, SnapshotID: append([]byte(nil), draw.Epoch.SnapshotID[:]...),
+				VRFOutput: append([]byte(nil), draw.VRF.Output[:]...), VRFProof: append([]byte(nil), draw.VRF.Proof...),
+				WeightRuleVersion: draw.Epoch.WeightRuleVersion, StakelessAdmission: false,
+			}
+			st.Members, st.BondedCount = ord.Members, uint32(len(ord.Members))
+			st.StickyApplied, st.StickyRank, st.StickyAnchor, st.StickyRun = ord.StickyApplied, 0, anchor, run
+			st.Pass, st.Cursor, st.Skips, st.Rounds = 0, 0, 0, nil
+			o.draw = ord
+		}
+		o.roster, o.rosterRound, o.rosterPass = roster, nextRound(st), 0
+		st.BoundChangeHeight, st.NewRound = bound, false
+		return true, done{}
+	}
+
+	// Stakeless admission: build full availability roster once for stickiness, then open the first
+	// non-empty pass roster from st.Pass..3 (1 = bonded with quota left, 2 = bonded with quota
+	// exhausted, 3 = unbonded).
+	if fresh {
+		allRoster, err := dispatchdraw.BuildRoster(d.cfg.ChainID, [32]byte(mustHex(st.TaskID)), root, draw.Pool, head, params.MaxRosterBytes)
+		if err != nil {
+			return false, d.fail(o, err)
+		}
+		ord, err := dispatchdraw.NewOrderForPool(draw.Drawn, draw.Pool, allRoster, sticky, params.Sticky, esh, st.Sequence)
+		if err != nil {
+			return false, d.fail(o, err)
+		}
+		anchor, run := ord.Sticky(ord.StickyRank)
 		st.Epoch = &epochState{
 			Number: draw.Epoch.Number, ReferenceHeight: draw.Epoch.ReferenceHeight, SnapshotID: append([]byte(nil), draw.Epoch.SnapshotID[:]...),
 			VRFOutput: append([]byte(nil), draw.VRF.Output[:]...), VRFProof: append([]byte(nil), draw.VRF.Proof...),
+			WeightRuleVersion: draw.Epoch.WeightRuleVersion, StakelessAdmission: true,
 		}
-		st.Members, st.StickyApplied, st.StickyAnchor, st.StickyRun = ord.Members, ord.StickyApplied, anchor, run
-		st.Cursor, st.Skips, st.Rounds = 0, 0, nil
+		st.Members, st.BondedCount = ord.Members, uint32(draw.Pool.BondedCount())
+		st.StickyApplied, st.StickyRank, st.StickyAnchor, st.StickyRun = ord.StickyApplied, ord.StickyRank, anchor, run
+		st.Pass, st.Cursor, st.Skips, st.Rounds = 1, 0, 0, nil
 		o.draw = ord
 	}
-	o.roster, o.rosterRound = roster, nextRound(st)
-	st.BoundChangeHeight, st.NewRound = bound, false
-	return true, done{}
+	orderVal, orderValKnown := d.exactOrderValue(ctx, signedOrder)
+	rankByOp := make(map[string]uint32, len(o.draw.Members))
+	for i, m := range o.draw.Members {
+		rankByOp[m.OperatorAddress] = uint32(i)
+	}
+	startPass := st.Pass
+	if startPass == 0 {
+		startPass = 1
+	}
+	var lastErr error
+	for pass := startPass; pass <= 3; pass++ {
+		cursor := st.Cursor
+		if pass != st.Pass {
+			cursor = 0
+		}
+		roster, err := dispatchdraw.BuildRosterFiltered(d.cfg.ChainID, [32]byte(mustHex(st.TaskID)), root, draw.Pool, head, params.MaxRosterBytes,
+			func(m dispatch.RosterMember) bool {
+				if _, ok := rankByOp[m.OperatorAddress]; !ok {
+					return false
+				}
+				staked := draw.Pool.IsStaked(m.OperatorAddress)
+				switch pass {
+				case 1:
+					if !staked {
+						return false
+					}
+					if !orderValKnown {
+						return true
+					}
+					if d.cfg.Liability != nil && !d.cfg.Liability.CanTakeOrder(ctx, m.OperatorAddress, true, orderVal) {
+						return false
+					}
+					return !d.quotaExhausted(ctx, o, m.OperatorAddress, orderVal)
+				case 2:
+					if !staked || !orderValKnown {
+						return false
+					}
+					if d.cfg.Liability != nil && !d.cfg.Liability.CanTakeOrder(ctx, m.OperatorAddress, true, orderVal) {
+						return false
+					}
+					return d.quotaExhausted(ctx, o, m.OperatorAddress, orderVal)
+				case 3:
+					if staked {
+						return false
+					}
+					if d.cfg.Liability != nil && !d.cfg.Liability.CanTakeOrder(ctx, m.OperatorAddress, false, orderVal) {
+						return false
+					}
+					return true
+				default:
+					return false
+				}
+			},
+		)
+		if err != nil {
+			if !errors.Is(err, dispatchdraw.ErrNoCapacity) {
+				return false, d.fail(o, err)
+			}
+			lastErr = err
+			continue
+		}
+		if _, ok := nextUntried(o.draw, roster, cursor, st); !ok {
+			lastErr = fmt.Errorf("%w: no remaining candidates in pass %d", dispatchdraw.ErrNoCapacity, pass)
+			continue
+		}
+		st.Pass, st.Cursor = pass, cursor
+		o.roster, o.rosterRound, o.rosterPass = roster, nextRound(st), pass
+		st.BoundChangeHeight, st.NewRound = bound, false
+		return true, done{}
+	}
+	if lastErr == nil {
+		lastErr = dispatchdraw.ErrNoCapacity
+	}
+	return false, d.fail(o, lastErr)
+}
+
+// nextUntried finds the first candidate in roster at or after cursor whose rank has not yet been
+// attempted in an earlier round or pass, keeping previously tried members present in the round's
+// DispatchRosterV1.
+func nextUntried(draw *dispatchdraw.Order, roster *dispatchdraw.Roster, cursor uint32, st *orderState) (dispatchdraw.Candidate, bool) {
+	for {
+		cand, ok := draw.Next(roster, cursor)
+		if !ok {
+			return dispatchdraw.Candidate{}, false
+		}
+		if !st.triedRank(cand.Rank) {
+			return cand, true
+		}
+		cursor = cand.Rank + 1
+	}
 }
 
 // headRefreshTimeout bounds one chain head read of readHeadLater.
@@ -554,12 +680,12 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	operator := cand.Member.OperatorAddress
 	rtt, measured := d.cfg.Streams.RTT(operator)
 	rttMs := uint64(rtt / time.Millisecond)
+	timeoutMs := d.cfg.Dispatch.AcceptTimeoutWaitMs(rttMs, measured)
+	tierRTT := rttMs
 	if !measured {
-		// Without a measurement the slowest tier applies: a fast deadline would only time out a
-		// Worker that might have answered.
-		rttMs = ^uint64(0)
+		tierRTT = ^uint64(0)
 	}
-	tier, timeoutMs := d.cfg.Dispatch.AcceptTimeoutTier(rttMs)
+	tier, _ := d.cfg.Dispatch.AcceptTimeoutTier(tierRTT)
 	skip := ""
 	switch {
 	case !d.cfg.Streams.Connected(operator):
@@ -578,7 +704,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		if err != nil {
 			return false, err
 		}
-		newRound = &roundState{Number: o.rosterRound, EarliestSubmitHeight: o.signed.GetOrder().GetEarliestSubmitHeight(),
+		newRound = &roundState{Number: o.rosterRound, Pass: o.rosterPass, EarliestSubmitHeight: o.signed.GetOrder().GetEarliestSubmitHeight(),
 			RootDigest: append([]byte(nil), o.roster.RootDigest[:]...), Roster: rosterRaw}
 	}
 	now := d.clock.Now()
@@ -593,7 +719,17 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		st.Rounds = append(st.Rounds, *newRound)
 	}
 	round := &st.Rounds[len(st.Rounds)-1]
-	a := attemptState{Ticket: raw, Hash: append([]byte(nil), hash[:]...), Rank: cand.Rank, Operator: operator, DeadlineMs: deadlineMs, Tier: tier, Sent: reachable}
+	currentHandraise, _ := d.cfg.Handraises.Current(operator)
+	var hadFree bool
+	var slotIssued, slotNonce uint64
+	if reachable {
+		hadFree, slotIssued, slotNonce = d.slots.tryDispatch(operator, currentHandraise)
+	}
+	a := attemptState{
+		Ticket: raw, Hash: append([]byte(nil), hash[:]...), Rank: cand.Rank, Operator: operator,
+		DeadlineMs: deadlineMs, Tier: tier, WaitMs: uint32(timeoutMs),
+		HadFreeSlot: &hadFree, SlotIssued: slotIssued, SlotNonce: slotNonce, Sent: reachable,
+	}
 	if !reachable {
 		a.Outcome = outcomeTimeout
 		a.Skip = skip
@@ -611,6 +747,9 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		save = saveStateDeferred
 	}
 	if err := save(d.cfg.Store, st); err != nil {
+		if reachable {
+			d.slots.release(operator, slotIssued, slotNonce)
+		}
 		*st = *prev
 		return false, err
 	}
@@ -633,6 +772,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		d.log.Info("dispatch offer not sent; ticket timed out", "session_id", st.SessionID, "order_sequence", st.Sequence, "operator", operator, "err", err)
 		a := &round.Attempts[len(round.Attempts)-1]
 		a.Sent = false
+		d.slots.release(operator, a.SlotIssued, a.SlotNonce)
 		d.timeoutLocked(o, a, false)
 		return false, nil
 	}
@@ -718,8 +858,9 @@ func (d *Dispatcher) timeoutLocked(o *order, a *attemptState, received bool) {
 		d.log.Error("ticket timeout not written", "session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "err", err)
 	}
 	if received {
+		d.slots.release(a.Operator, a.SlotIssued, a.SlotNonce)
 		d.cfg.Metrics.Inc(opsmetrics.CounterSkips, opsmetrics.SkipTimeout)
-		d.recordOutcome(a, opsmetrics.OutcomeTimeout)
+		d.recordOutcome(o, a, opsmetrics.OutcomeTimeout)
 		return
 	}
 	d.cfg.Metrics.Inc(opsmetrics.CounterSkips, opsmetrics.SkipUnreachable)
@@ -746,9 +887,13 @@ func (d *Dispatcher) answerTiming(o *order, a *attemptState, current bool) []any
 
 // recordOutcome feeds the Worker's reject rate and its statistics with a ticket it received:
 // every such ticket counts, and only a signed reject while it advertised a free slot
-// (OutcomeRejected) is a reject.
-func (d *Dispatcher) recordOutcome(a *attemptState, outcome opsmetrics.Outcome) {
+// (OutcomeRejected) is a reject. Under weight rule 2, local reject-rate suspension is disabled
+// because on-chain performance counters drive weight and hard-blocking.
+func (d *Dispatcher) recordOutcome(o *order, a *attemptState, outcome opsmetrics.Outcome) {
 	d.cfg.Metrics.WorkerOutcome(a.Operator, a.Tier, outcome)
+	if o != nil && o.st.weightRule2() {
+		return
+	}
 	if err := d.cfg.Handraises.RecordOutcome(a.Operator, d.cfg.Sessions.Head(), outcome == opsmetrics.OutcomeRejected); err != nil {
 		d.log.Warn("reject-rate outcome not recorded", "operator", a.Operator, "err", err)
 	}

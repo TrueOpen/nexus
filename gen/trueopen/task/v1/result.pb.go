@@ -447,17 +447,29 @@ func (x *ResultReceiptV3) GetProofVerdict() *ProofVerdictResultV1 {
 // so the existing TRUEOPEN_RESULT_COMMITMENT_V3 preimage (which contains
 // verifier_value_root and salt) commits to the verdict. The reason strings are
 // informational and are not part of the preimage.
+//
+// An abstention (verdict NO_VERDICT, commitment schema version 3 only) appends
+// uint32_be(abstain_reason) as a ninth field. Every other verdict keeps the
+// eight fields above, so its digest is unchanged.
 type ProofVerdictResultV1 struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Must equal the opening hash recorded for the audit.
 	OpeningHash []byte `protobuf:"bytes,1,opt,name=opening_hash,json=openingHash,proto3" json:"opening_hash,omitempty"`
-	// Must equal the Worker proof hash recorded for the audit.
+	// Must equal the Worker proof hash recorded for the audit. For commitment
+	// schema version 3 that is the opening hash.
 	ProofHash []byte `protobuf:"bytes,2,opt,name=proof_hash,json=proofHash,proto3" json:"proof_hash,omitempty"`
-	// PASS, REJECT or UNAVAILABLE.
+	// PASS, REJECT or UNAVAILABLE. For commitment schema version 3 also
+	// NO_VERDICT, an abstention.
 	Verdict AnchorVerdictV1 `protobuf:"varint,3,opt,name=verdict,proto3,enum=task.v1.AnchorVerdictV1" json:"verdict,omitempty"`
 	// PASS lists exactly the sampled positions, all PASS. REJECT lists the same
-	// positions with at least one REJECT. UNAVAILABLE has no position verdicts.
-	Verdicts      []*AnchorPositionVerdictV1 `protobuf:"bytes,4,rep,name=verdicts,proto3" json:"verdicts,omitempty"`
+	// positions with at least one REJECT; for commitment schema version 3 each
+	// REJECT position verdict is PASS, REJECT or NO_VERDICT, and none needs to
+	// be REJECT; the entries name the audit's two raw values in recorded order,
+	// equal values included. UNAVAILABLE and an abstention have no position
+	// verdicts.
+	Verdicts []*AnchorPositionVerdictV1 `protobuf:"bytes,4,rep,name=verdicts,proto3" json:"verdicts,omitempty"`
+	// Set exactly when verdict is NO_VERDICT.
+	AbstainReason AnchorAbstainReasonV1 `protobuf:"varint,5,opt,name=abstain_reason,json=abstainReason,proto3,enum=task.v1.AnchorAbstainReasonV1" json:"abstain_reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -518,6 +530,13 @@ func (x *ProofVerdictResultV1) GetVerdicts() []*AnchorPositionVerdictV1 {
 		return x.Verdicts
 	}
 	return nil
+}
+
+func (x *ProofVerdictResultV1) GetAbstainReason() AnchorAbstainReasonV1 {
+	if x != nil {
+		return x.AbstainReason
+	}
+	return AnchorAbstainReasonV1_ANCHOR_ABSTAIN_REASON_V1_UNSPECIFIED
 }
 
 // ResultReceiptState is the first accepted verifier result credential keyed by
@@ -767,13 +786,14 @@ const file_task_v1_result_proto_rawDesc = "" +
 	"\x13verifier_value_root\x18\x10 \x01(\fR\x11verifierValueRoot\x12*\n" +
 	"\x11metric_leaf_count\x18\x11 \x01(\rR\x0fmetricLeafCount\x12G\n" +
 	" verifier_evidence_key_commitment\x18\x12 \x01(\fR\x1dverifierEvidenceKeyCommitment\x12B\n" +
-	"\rproof_verdict\x18\x14 \x01(\v2\x1d.task.v1.ProofVerdictResultV1R\fproofVerdictJ\x04\b\x13\x10\x14\"\xca\x01\n" +
+	"\rproof_verdict\x18\x14 \x01(\v2\x1d.task.v1.ProofVerdictResultV1R\fproofVerdictJ\x04\b\x13\x10\x14\"\x91\x02\n" +
 	"\x14ProofVerdictResultV1\x12!\n" +
 	"\fopening_hash\x18\x01 \x01(\fR\vopeningHash\x12\x1d\n" +
 	"\n" +
 	"proof_hash\x18\x02 \x01(\fR\tproofHash\x122\n" +
 	"\averdict\x18\x03 \x01(\x0e2\x18.task.v1.AnchorVerdictV1R\averdict\x12<\n" +
-	"\bverdicts\x18\x04 \x03(\v2 .task.v1.AnchorPositionVerdictV1R\bverdicts\"\x80\b\n" +
+	"\bverdicts\x18\x04 \x03(\v2 .task.v1.AnchorPositionVerdictV1R\bverdicts\x12E\n" +
+	"\x0eabstain_reason\x18\x05 \x01(\x0e2\x1e.task.v1.AnchorAbstainReasonV1R\rabstainReason\"\x80\b\n" +
 	"\x12ResultReceiptState\x12\x1d\n" +
 	"\n" +
 	"commit_key\x18\x01 \x01(\fR\tcommitKey\x12\x17\n" +
@@ -826,19 +846,21 @@ var file_task_v1_result_proto_goTypes = []any{
 	(*ResultReceiptState)(nil),      // 4: task.v1.ResultReceiptState
 	(AnchorVerdictV1)(0),            // 5: task.v1.AnchorVerdictV1
 	(*AnchorPositionVerdictV1)(nil), // 6: task.v1.AnchorPositionVerdictV1
+	(AnchorAbstainReasonV1)(0),      // 7: task.v1.AnchorAbstainReasonV1
 }
 var file_task_v1_result_proto_depIdxs = []int32{
 	1, // 0: task.v1.ResultReceiptV3.metric_summary:type_name -> task.v1.MetricSummaryV1
 	3, // 1: task.v1.ResultReceiptV3.proof_verdict:type_name -> task.v1.ProofVerdictResultV1
 	5, // 2: task.v1.ProofVerdictResultV1.verdict:type_name -> task.v1.AnchorVerdictV1
 	6, // 3: task.v1.ProofVerdictResultV1.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
-	1, // 4: task.v1.ResultReceiptState.metric_summary:type_name -> task.v1.MetricSummaryV1
-	3, // 5: task.v1.ResultReceiptState.proof_verdict:type_name -> task.v1.ProofVerdictResultV1
-	6, // [6:6] is the sub-list for method output_type
-	6, // [6:6] is the sub-list for method input_type
-	6, // [6:6] is the sub-list for extension type_name
-	6, // [6:6] is the sub-list for extension extendee
-	0, // [0:6] is the sub-list for field type_name
+	7, // 4: task.v1.ProofVerdictResultV1.abstain_reason:type_name -> task.v1.AnchorAbstainReasonV1
+	1, // 5: task.v1.ResultReceiptState.metric_summary:type_name -> task.v1.MetricSummaryV1
+	3, // 6: task.v1.ResultReceiptState.proof_verdict:type_name -> task.v1.ProofVerdictResultV1
+	7, // [7:7] is the sub-list for method output_type
+	7, // [7:7] is the sub-list for method input_type
+	7, // [7:7] is the sub-list for extension type_name
+	7, // [7:7] is the sub-list for extension extendee
+	0, // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_result_proto_init() }

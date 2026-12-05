@@ -137,7 +137,7 @@ func restoreOrder(st *orderState) (*order, error) {
 	}
 	o := &order{st: st, signed: &signed}
 	if len(st.Members) > 0 {
-		ord, err := dispatchdraw.RestoreOrder(st.Members, st.StickyApplied, st.Sequence, st.StickyAnchor, st.StickyRun)
+		ord, err := dispatchdraw.RestoreOrderWithRank(st.Members, st.StickyApplied, st.StickyRank, st.Sequence, st.StickyAnchor, st.StickyRun)
 		if err != nil {
 			return nil, err
 		}

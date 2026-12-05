@@ -751,8 +751,22 @@ type CandidatePoolSnapshotState struct {
 	// through expiry and pruning. These are scoring facts, not pool-hash inputs.
 	WorkerStakeWeightPpm       uint32 `protobuf:"varint,17,opt,name=worker_stake_weight_ppm,json=workerStakeWeightPpm,proto3" json:"worker_stake_weight_ppm,omitempty"`
 	WorkerPerformanceWeightPpm uint32 `protobuf:"varint,18,opt,name=worker_performance_weight_ppm,json=workerPerformanceWeightPpm,proto3" json:"worker_performance_weight_ppm,omitempty"`
-	unknownFields              protoimpl.UnknownFields
-	sizeCache                  protoimpl.SizeCache
+	// Weight rule frozen on activation from Hub params: 1 = the original
+	// formula, 2 = stake score with floor, method-version-2 performance and
+	// per-duty penalty factors. READY headers leave it 0. The upgrade that
+	// introduces the field gives every header activated before it rule 1 and
+	// the score floor, so an activated header never reads 0.
+	WeightRuleVersion uint32 `protobuf:"varint,19,opt,name=weight_rule_version,json=weightRuleVersion,proto3" json:"weight_rule_version,omitempty"`
+	// Frozen on activation from Hub params. When true, dispatch order and
+	// Verifier selection put bonded members ahead of members with no bond.
+	StakelessAdmission bool `protobuf:"varint,20,opt,name=stakeless_admission,json=stakelessAdmission,proto3" json:"stakeless_admission,omitempty"`
+	// Frozen on activation from Hub params: the floor every weight rule 2 item
+	// score starts from, the stake score included. Frozen with the rule so a
+	// later governance change cannot alter weights a challenge recomputes.
+	// READY headers leave it 0.
+	ScoreFloorPpm uint32 `protobuf:"varint,21,opt,name=score_floor_ppm,json=scoreFloorPpm,proto3" json:"score_floor_ppm,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CandidatePoolSnapshotState) Reset() {
@@ -907,6 +921,27 @@ func (x *CandidatePoolSnapshotState) GetWorkerStakeWeightPpm() uint32 {
 func (x *CandidatePoolSnapshotState) GetWorkerPerformanceWeightPpm() uint32 {
 	if x != nil {
 		return x.WorkerPerformanceWeightPpm
+	}
+	return 0
+}
+
+func (x *CandidatePoolSnapshotState) GetWeightRuleVersion() uint32 {
+	if x != nil {
+		return x.WeightRuleVersion
+	}
+	return 0
+}
+
+func (x *CandidatePoolSnapshotState) GetStakelessAdmission() bool {
+	if x != nil {
+		return x.StakelessAdmission
+	}
+	return false
+}
+
+func (x *CandidatePoolSnapshotState) GetScoreFloorPpm() uint32 {
+	if x != nil {
+		return x.ScoreFloorPpm
 	}
 	return 0
 }
@@ -1431,8 +1466,14 @@ type CandidatePoolSnapshotViewV1 struct {
 	// The epoch header's immutable Worker scoring policy; both zero before activation.
 	WorkerStakeWeightPpm       uint32 `protobuf:"varint,13,opt,name=worker_stake_weight_ppm,json=workerStakeWeightPpm,proto3" json:"worker_stake_weight_ppm,omitempty"`
 	WorkerPerformanceWeightPpm uint32 `protobuf:"varint,14,opt,name=worker_performance_weight_ppm,json=workerPerformanceWeightPpm,proto3" json:"worker_performance_weight_ppm,omitempty"`
-	unknownFields              protoimpl.UnknownFields
-	sizeCache                  protoimpl.SizeCache
+	// The header's frozen weight rule, admission mode and score floor; all zero
+	// before activation. Builders read stakeless_admission to group the drawn
+	// order by dispatch class.
+	WeightRuleVersion  uint32 `protobuf:"varint,15,opt,name=weight_rule_version,json=weightRuleVersion,proto3" json:"weight_rule_version,omitempty"`
+	StakelessAdmission bool   `protobuf:"varint,16,opt,name=stakeless_admission,json=stakelessAdmission,proto3" json:"stakeless_admission,omitempty"`
+	ScoreFloorPpm      uint32 `protobuf:"varint,17,opt,name=score_floor_ppm,json=scoreFloorPpm,proto3" json:"score_floor_ppm,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *CandidatePoolSnapshotViewV1) Reset() {
@@ -1563,6 +1604,27 @@ func (x *CandidatePoolSnapshotViewV1) GetWorkerPerformanceWeightPpm() uint32 {
 	return 0
 }
 
+func (x *CandidatePoolSnapshotViewV1) GetWeightRuleVersion() uint32 {
+	if x != nil {
+		return x.WeightRuleVersion
+	}
+	return 0
+}
+
+func (x *CandidatePoolSnapshotViewV1) GetStakelessAdmission() bool {
+	if x != nil {
+		return x.StakelessAdmission
+	}
+	return false
+}
+
+func (x *CandidatePoolSnapshotViewV1) GetScoreFloorPpm() uint32 {
+	if x != nil {
+		return x.ScoreFloorPpm
+	}
+	return 0
+}
+
 // CandidatePoolMemberViewV1 is the Query-only verifiable join of one member row
 // and its immutable binding. The snapshot scope comes from the request.
 // CandidatePoolMemberViewV1 defines the CandidatePoolMemberViewV1 wire type.
@@ -1659,7 +1721,7 @@ const file_hub_v1_candidate_pool_proto_rawDesc = "" +
 	"\x1aOperatorCandidateSlotState\x12)\n" +
 	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\x12\x12\n" +
 	"\x04slot\x18\x02 \x01(\rR\x04slot\x12!\n" +
-	"\fslot_version\x18\x03 \x01(\x04R\vslotVersion\"\x8f\x06\n" +
+	"\fslot_version\x18\x03 \x01(\x04R\vslotVersion\"\x98\a\n" +
 	"\x1aCandidatePoolSnapshotState\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x14\n" +
 	"\x05epoch\x18\x02 \x01(\x04R\x05epoch\x12\x1f\n" +
@@ -1680,7 +1742,10 @@ const file_hub_v1_candidate_pool_proto_rawDesc = "" +
 	"\x0etask_ref_count\x18\x0f \x01(\rR\ftaskRefCount\x12#\n" +
 	"\rpruned_height\x18\x10 \x01(\x04R\fprunedHeight\x125\n" +
 	"\x17worker_stake_weight_ppm\x18\x11 \x01(\rR\x14workerStakeWeightPpm\x12A\n" +
-	"\x1dworker_performance_weight_ppm\x18\x12 \x01(\rR\x1aworkerPerformanceWeightPpm\"\x97\x01\n" +
+	"\x1dworker_performance_weight_ppm\x18\x12 \x01(\rR\x1aworkerPerformanceWeightPpm\x12.\n" +
+	"\x13weight_rule_version\x18\x13 \x01(\rR\x11weightRuleVersion\x12/\n" +
+	"\x13stakeless_admission\x18\x14 \x01(\bR\x12stakelessAdmission\x12&\n" +
+	"\x0fscore_floor_ppm\x18\x15 \x01(\rR\rscoreFloorPpm\"\x97\x01\n" +
 	"\x1fCandidatePoolActiveSegmentState\x12\x14\n" +
 	"\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12#\n" +
 	"\rsegment_index\x18\x02 \x01(\rR\fsegmentIndex\x12\x16\n" +
@@ -1720,7 +1785,7 @@ const file_hub_v1_candidate_pool_proto_rawDesc = "" +
 	"\vsnapshot_id\x18\x02 \x01(\fR\n" +
 	"snapshotId\x12'\n" +
 	"\x0facquired_height\x18\x03 \x01(\x04R\x0eacquiredHeight\x12:\n" +
-	"\x06status\x18\x04 \x01(\x0e2\".hub.v1.CandidatePoolTaskRefStatusR\x06status\"\x99\x05\n" +
+	"\x06status\x18\x04 \x01(\x0e2\".hub.v1.CandidatePoolTaskRefStatusR\x06status\"\xa2\x06\n" +
 	"\x1bCandidatePoolSnapshotViewV1\x12\x14\n" +
 	"\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x1f\n" +
 	"\vsnapshot_id\x18\x02 \x01(\fR\n" +
@@ -1737,7 +1802,10 @@ const file_hub_v1_candidate_pool_proto_rawDesc = "" +
 	"\x0eexpires_height\x18\v \x01(\x04R\rexpiresHeight\x12(\n" +
 	"\rpruned_height\x18\f \x01(\x04H\x01R\fprunedHeight\x88\x01\x01\x125\n" +
 	"\x17worker_stake_weight_ppm\x18\r \x01(\rR\x14workerStakeWeightPpm\x12A\n" +
-	"\x1dworker_performance_weight_ppm\x18\x0e \x01(\rR\x1aworkerPerformanceWeightPpmB\x13\n" +
+	"\x1dworker_performance_weight_ppm\x18\x0e \x01(\rR\x1aworkerPerformanceWeightPpm\x12.\n" +
+	"\x13weight_rule_version\x18\x0f \x01(\rR\x11weightRuleVersion\x12/\n" +
+	"\x13stakeless_admission\x18\x10 \x01(\bR\x12stakelessAdmission\x12&\n" +
+	"\x0fscore_floor_ppm\x18\x11 \x01(\rR\rscoreFloorPpmB\x13\n" +
 	"\x11_published_heightB\x10\n" +
 	"\x0e_pruned_height\"\xb3\x01\n" +
 	"\x19CandidatePoolMemberViewV1\x12%\n" +

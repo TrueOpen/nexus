@@ -321,6 +321,7 @@ func (h *fakeHandraises) outcomeCalls() []outcomeCall {
 type fakeDrawer struct {
 	mu    sync.Mutex
 	epoch dispatchdraw.Epoch
+	pool  *dispatchdraw.Pool
 	drawn []dispatch.RosterMember
 	err   error
 	calls int
@@ -377,10 +378,14 @@ func (d *fakeDrawer) Draw(_ context.Context, sessionID [32]byte, sequence, esh u
 		return nil, fmt.Errorf("unexpected profile %v", profile)
 	}
 	output := fill32(byte(sequence))
+	pool := d.pool
+	if pool == nil {
+		pool = dispatchdraw.NewPool(d.epoch, profile, poolMembers)
+	}
 	return &dispatchdraw.Draw{
 		Epoch: d.epoch,
 		VRF:   dispatchdraw.VRFProof{Epoch: d.epoch.Number, Proof: bytes.Repeat([]byte{0x0f}, 80), Output: output},
-		Pool:  dispatchdraw.NewPool(d.epoch, profile, poolMembers),
+		Pool:  pool,
 		Drawn: append([]dispatch.RosterMember(nil), d.drawn...),
 	}, nil
 }

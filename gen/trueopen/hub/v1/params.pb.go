@@ -24,25 +24,26 @@ const (
 
 // HubParamsV2 is the single Hub parameter root.
 type HubParamsV2 struct {
-	state         protoimpl.MessageState   `protogen:"open.v1"`
-	SchemaVersion uint32                   `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
-	Epoch         *EpochParamsV1           `protobuf:"bytes,2,opt,name=epoch,proto3" json:"epoch,omitempty"`
-	Support       *SupportParamsV1         `protobuf:"bytes,3,opt,name=support,proto3" json:"support,omitempty"`
-	CandidatePool *CandidatePoolParamsV1   `protobuf:"bytes,4,opt,name=candidate_pool,json=candidatePool,proto3" json:"candidate_pool,omitempty"`
-	Service       *ServiceParamsV1         `protobuf:"bytes,5,opt,name=service,proto3" json:"service,omitempty"`
-	Builder       *BuilderParamsV1         `protobuf:"bytes,6,opt,name=builder,proto3" json:"builder,omitempty"`
-	Reward        *RewardParamsV1          `protobuf:"bytes,7,opt,name=reward,proto3" json:"reward,omitempty"`
-	Freeze        *FreezeParamsV1          `protobuf:"bytes,8,opt,name=freeze,proto3" json:"freeze,omitempty"`
-	Treasury      *TreasuryParamsV1        `protobuf:"bytes,9,opt,name=treasury,proto3" json:"treasury,omitempty"`
-	Bucket        *ParameterBucketParamsV1 `protobuf:"bytes,10,opt,name=bucket,proto3" json:"bucket,omitempty"`
-	QueryEvent    *QueryEventParamsV1      `protobuf:"bytes,11,opt,name=query_event,json=queryEvent,proto3" json:"query_event,omitempty"`
-	Price         *PriceParamsV1           `protobuf:"bytes,12,opt,name=price,proto3" json:"price,omitempty"`
-	Beacon        *BeaconParamsV1          `protobuf:"bytes,13,opt,name=beacon,proto3" json:"beacon,omitempty"`
-	Phase0        *Phase0ParamsV1          `protobuf:"bytes,14,opt,name=phase0,proto3" json:"phase0,omitempty"`
-	Bridge        *BridgeParamsV1          `protobuf:"bytes,15,opt,name=bridge,proto3" json:"bridge,omitempty"`
-	Model         *ModelParamsV1           `protobuf:"bytes,16,opt,name=model,proto3" json:"model,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState   `protogen:"open.v1"`
+	SchemaVersion  uint32                   `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
+	Epoch          *EpochParamsV1           `protobuf:"bytes,2,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	Support        *SupportParamsV1         `protobuf:"bytes,3,opt,name=support,proto3" json:"support,omitempty"`
+	CandidatePool  *CandidatePoolParamsV1   `protobuf:"bytes,4,opt,name=candidate_pool,json=candidatePool,proto3" json:"candidate_pool,omitempty"`
+	Service        *ServiceParamsV1         `protobuf:"bytes,5,opt,name=service,proto3" json:"service,omitempty"`
+	Builder        *BuilderParamsV1         `protobuf:"bytes,6,opt,name=builder,proto3" json:"builder,omitempty"`
+	Reward         *RewardParamsV1          `protobuf:"bytes,7,opt,name=reward,proto3" json:"reward,omitempty"`
+	Freeze         *FreezeParamsV1          `protobuf:"bytes,8,opt,name=freeze,proto3" json:"freeze,omitempty"`
+	Treasury       *TreasuryParamsV1        `protobuf:"bytes,9,opt,name=treasury,proto3" json:"treasury,omitempty"`
+	Bucket         *ParameterBucketParamsV1 `protobuf:"bytes,10,opt,name=bucket,proto3" json:"bucket,omitempty"`
+	QueryEvent     *QueryEventParamsV1      `protobuf:"bytes,11,opt,name=query_event,json=queryEvent,proto3" json:"query_event,omitempty"`
+	Price          *PriceParamsV1           `protobuf:"bytes,12,opt,name=price,proto3" json:"price,omitempty"`
+	Beacon         *BeaconParamsV1          `protobuf:"bytes,13,opt,name=beacon,proto3" json:"beacon,omitempty"`
+	Phase0         *Phase0ParamsV1          `protobuf:"bytes,14,opt,name=phase0,proto3" json:"phase0,omitempty"`
+	Bridge         *BridgeParamsV1          `protobuf:"bytes,15,opt,name=bridge,proto3" json:"bridge,omitempty"`
+	Model          *ModelParamsV1           `protobuf:"bytes,16,opt,name=model,proto3" json:"model,omitempty"`
+	DispatchWeight *DispatchWeightParamsV1  `protobuf:"bytes,17,opt,name=dispatch_weight,json=dispatchWeight,proto3" json:"dispatch_weight,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *HubParamsV2) Reset() {
@@ -183,6 +184,13 @@ func (x *HubParamsV2) GetBridge() *BridgeParamsV1 {
 func (x *HubParamsV2) GetModel() *ModelParamsV1 {
 	if x != nil {
 		return x.Model
+	}
+	return nil
+}
+
+func (x *HubParamsV2) GetDispatchWeight() *DispatchWeightParamsV1 {
+	if x != nil {
+		return x.DispatchWeight
 	}
 	return nil
 }
@@ -2006,11 +2014,369 @@ func (x *BridgeParamsV1) GetBridgeBootstrapMaxGas() uint64 {
 	return 0
 }
 
+// DispatchWeightParamsV1 governs candidate weights, method-version-2
+// performance scores, per-duty penalty factors and admission without a bond.
+// weight_rule_version only moves from 1 to 2 and stakeless_admission only from
+// false to true; stakeless_admission true requires weight_rule_version 2. Both
+// are frozen into each candidate pool snapshot header on activation.
+//
+// The group has no unset state: counting runs from the upgrade under rule 1,
+// so the scores have history before rule 2 is switched on. The values the
+// upgrade writes are starting points that governance calibrates, not fixed
+// network constants.
+type DispatchWeightParamsV1 struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	WeightRuleVersion  uint32                 `protobuf:"varint,1,opt,name=weight_rule_version,json=weightRuleVersion,proto3" json:"weight_rule_version,omitempty"`
+	StakelessAdmission bool                   `protobuf:"varint,2,opt,name=stakeless_admission,json=stakelessAdmission,proto3" json:"stakeless_admission,omitempty"`
+	// Lowest score of every item; a score is floor + (1e6 - floor) * ratio / 1e6.
+	// In 1..999,999, and score_floor_ppm * penalty_cheat_ppm >= 1,000,000 so the
+	// lowest possible weight, floor * cheat / 1e6, is at least 1.
+	ScoreFloorPpm uint32 `protobuf:"varint,3,opt,name=score_floor_ppm,json=scoreFloorPpm,proto3" json:"score_floor_ppm,omitempty"`
+	// Worker performance items; the four sum to 1,000,000.
+	WorkerRejectWeightPpm    uint32 `protobuf:"varint,4,opt,name=worker_reject_weight_ppm,json=workerRejectWeightPpm,proto3" json:"worker_reject_weight_ppm,omitempty"`
+	WorkerSpeedWeightPpm     uint32 `protobuf:"varint,5,opt,name=worker_speed_weight_ppm,json=workerSpeedWeightPpm,proto3" json:"worker_speed_weight_ppm,omitempty"`
+	WorkerVolumeWeightPpm    uint32 `protobuf:"varint,6,opt,name=worker_volume_weight_ppm,json=workerVolumeWeightPpm,proto3" json:"worker_volume_weight_ppm,omitempty"`
+	WorkerSeniorityWeightPpm uint32 `protobuf:"varint,7,opt,name=worker_seniority_weight_ppm,json=workerSeniorityWeightPpm,proto3" json:"worker_seniority_weight_ppm,omitempty"`
+	// Verifier performance items; the four sum to 1,000,000.
+	VerifierReliabilityWeightPpm uint32 `protobuf:"varint,8,opt,name=verifier_reliability_weight_ppm,json=verifierReliabilityWeightPpm,proto3" json:"verifier_reliability_weight_ppm,omitempty"`
+	VerifierResponseWeightPpm    uint32 `protobuf:"varint,9,opt,name=verifier_response_weight_ppm,json=verifierResponseWeightPpm,proto3" json:"verifier_response_weight_ppm,omitempty"`
+	VerifierAuditedWeightPpm     uint32 `protobuf:"varint,10,opt,name=verifier_audited_weight_ppm,json=verifierAuditedWeightPpm,proto3" json:"verifier_audited_weight_ppm,omitempty"`
+	VerifierSeniorityWeightPpm   uint32 `protobuf:"varint,11,opt,name=verifier_seniority_weight_ppm,json=verifierSeniorityWeightPpm,proto3" json:"verifier_seniority_weight_ppm,omitempty"`
+	// Blocks per counting day, at least 1. Governance may change it; the update
+	// records a new PerformanceDayBaseState so day numbers stay continuous and
+	// existing day slots are kept.
+	PerformanceDayBlocks uint64 `protobuf:"varint,12,opt,name=performance_day_blocks,json=performanceDayBlocks,proto3" json:"performance_day_blocks,omitempty"`
+	// Virtual normal events added to the denominator of rate items.
+	RateSmoothingCount uint32 `protobuf:"varint,13,opt,name=rate_smoothing_count,json=rateSmoothingCount,proto3" json:"rate_smoothing_count,omitempty"`
+	// Bucket-average orders mixed into the speed average.
+	SpeedSmoothingOrders uint32 `protobuf:"varint,14,opt,name=speed_smoothing_orders,json=speedSmoothingOrders,proto3" json:"speed_smoothing_orders,omitempty"`
+	// Settled orders a week needs to count as an effective week.
+	EffectiveWeekMinSettled               uint32 `protobuf:"varint,15,opt,name=effective_week_min_settled,json=effectiveWeekMinSettled,proto3" json:"effective_week_min_settled,omitempty"`
+	AnchorVerifierEffectiveWeekMinSettled uint32 `protobuf:"varint,16,opt,name=anchor_verifier_effective_week_min_settled,json=anchorVerifierEffectiveWeekMinSettled,proto3" json:"anchor_verifier_effective_week_min_settled,omitempty"`
+	// Effective weeks at which seniority reaches full score.
+	SeniorityFullWeeks uint32 `protobuf:"varint,17,opt,name=seniority_full_weeks,json=seniorityFullWeeks,proto3" json:"seniority_full_weeks,omitempty"`
+	// Newbie protection: full score for the first count, linear ramp after.
+	NewbieFullCount               uint32 `protobuf:"varint,18,opt,name=newbie_full_count,json=newbieFullCount,proto3" json:"newbie_full_count,omitempty"`
+	NewbieRampCount               uint32 `protobuf:"varint,19,opt,name=newbie_ramp_count,json=newbieRampCount,proto3" json:"newbie_ramp_count,omitempty"`
+	AnchorVerifierNewbieFullCount uint32 `protobuf:"varint,20,opt,name=anchor_verifier_newbie_full_count,json=anchorVerifierNewbieFullCount,proto3" json:"anchor_verifier_newbie_full_count,omitempty"`
+	AnchorVerifierNewbieRampCount uint32 `protobuf:"varint,21,opt,name=anchor_verifier_newbie_ramp_count,json=anchorVerifierNewbieRampCount,proto3" json:"anchor_verifier_newbie_ramp_count,omitempty"`
+	// Penalty factors: cheat, and the three jail tiers (non-increasing, none
+	// below the cheat factor).
+	PenaltyCheatPpm     uint32 `protobuf:"varint,22,opt,name=penalty_cheat_ppm,json=penaltyCheatPpm,proto3" json:"penalty_cheat_ppm,omitempty"`
+	PenaltyJailTier1Ppm uint32 `protobuf:"varint,23,opt,name=penalty_jail_tier1_ppm,json=penaltyJailTier1Ppm,proto3" json:"penalty_jail_tier1_ppm,omitempty"`
+	PenaltyJailTier2Ppm uint32 `protobuf:"varint,24,opt,name=penalty_jail_tier2_ppm,json=penaltyJailTier2Ppm,proto3" json:"penalty_jail_tier2_ppm,omitempty"`
+	PenaltyJailTier3Ppm uint32 `protobuf:"varint,25,opt,name=penalty_jail_tier3_ppm,json=penaltyJailTier3Ppm,proto3" json:"penalty_jail_tier3_ppm,omitempty"`
+	// Fault-free released duties that lower one jail tier / lift a cheat mark.
+	RecoveryJailUnits  uint32 `protobuf:"varint,26,opt,name=recovery_jail_units,json=recoveryJailUnits,proto3" json:"recovery_jail_units,omitempty"`
+	RecoveryCheatUnits uint32 `protobuf:"varint,27,opt,name=recovery_cheat_units,json=recoveryCheatUnits,proto3" json:"recovery_cheat_units,omitempty"`
+	// Units one anchor-audit panel duty earns toward recovery.
+	AnchorVerifierRecoveryUnit uint32 `protobuf:"varint,28,opt,name=anchor_verifier_recovery_unit,json=anchorVerifierRecoveryUnit,proto3" json:"anchor_verifier_recovery_unit,omitempty"`
+	// Blocks within which a NO_CAPACITY reject and an accept collide. One
+	// accept offsets at most one such reject.
+	CollisionWindowBlocks uint64 `protobuf:"varint,29,opt,name=collision_window_blocks,json=collisionWindowBlocks,proto3" json:"collision_window_blocks,omitempty"`
+	// In-flight duty cap of a node with no bond.
+	UnstakedInflightCap uint32 `protobuf:"varint,30,opt,name=unstaked_inflight_cap,json=unstakedInflightCap,proto3" json:"unstaked_inflight_cap,omitempty"`
+	// Share of candidate slots nodes with no bond may hold.
+	UnstakedSlotSharePpm                   uint32 `protobuf:"varint,31,opt,name=unstaked_slot_share_ppm,json=unstakedSlotSharePpm,proto3" json:"unstaked_slot_share_ppm,omitempty"`
+	MaxCandidateSlotWaitlistScanPerRelease uint32 `protobuf:"varint,32,opt,name=max_candidate_slot_waitlist_scan_per_release,json=maxCandidateSlotWaitlistScanPerRelease,proto3" json:"max_candidate_slot_waitlist_scan_per_release,omitempty"`
+	MaxJailMigrationItemsPerBlock          uint32 `protobuf:"varint,33,opt,name=max_jail_migration_items_per_block,json=maxJailMigrationItemsPerBlock,proto3" json:"max_jail_migration_items_per_block,omitempty"`
+	// Inactivity after which a slot holder with no bond is replaced when such
+	// a node is waiting, and after which a node with no bond and no in-flight
+	// duty is exited.
+	UnstakedSlotIdleBlocks   uint64 `protobuf:"varint,34,opt,name=unstaked_slot_idle_blocks,json=unstakedSlotIdleBlocks,proto3" json:"unstaked_slot_idle_blocks,omitempty"`
+	UnstakedIdleExitBlocks   uint64 `protobuf:"varint,35,opt,name=unstaked_idle_exit_blocks,json=unstakedIdleExitBlocks,proto3" json:"unstaked_idle_exit_blocks,omitempty"`
+	MaxIdleExitItemsPerBlock uint32 `protobuf:"varint,36,opt,name=max_idle_exit_items_per_block,json=maxIdleExitItemsPerBlock,proto3" json:"max_idle_exit_items_per_block,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
+}
+
+func (x *DispatchWeightParamsV1) Reset() {
+	*x = DispatchWeightParamsV1{}
+	mi := &file_hub_v1_params_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DispatchWeightParamsV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DispatchWeightParamsV1) ProtoMessage() {}
+
+func (x *DispatchWeightParamsV1) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_params_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DispatchWeightParamsV1.ProtoReflect.Descriptor instead.
+func (*DispatchWeightParamsV1) Descriptor() ([]byte, []int) {
+	return file_hub_v1_params_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *DispatchWeightParamsV1) GetWeightRuleVersion() uint32 {
+	if x != nil {
+		return x.WeightRuleVersion
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetStakelessAdmission() bool {
+	if x != nil {
+		return x.StakelessAdmission
+	}
+	return false
+}
+
+func (x *DispatchWeightParamsV1) GetScoreFloorPpm() uint32 {
+	if x != nil {
+		return x.ScoreFloorPpm
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetWorkerRejectWeightPpm() uint32 {
+	if x != nil {
+		return x.WorkerRejectWeightPpm
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetWorkerSpeedWeightPpm() uint32 {
+	if x != nil {
+		return x.WorkerSpeedWeightPpm
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetWorkerVolumeWeightPpm() uint32 {
+	if x != nil {
+		return x.WorkerVolumeWeightPpm
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetWorkerSeniorityWeightPpm() uint32 {
+	if x != nil {
+		return x.WorkerSeniorityWeightPpm
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetVerifierReliabilityWeightPpm() uint32 {
+	if x != nil {
+		return x.VerifierReliabilityWeightPpm
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetVerifierResponseWeightPpm() uint32 {
+	if x != nil {
+		return x.VerifierResponseWeightPpm
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetVerifierAuditedWeightPpm() uint32 {
+	if x != nil {
+		return x.VerifierAuditedWeightPpm
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetVerifierSeniorityWeightPpm() uint32 {
+	if x != nil {
+		return x.VerifierSeniorityWeightPpm
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetPerformanceDayBlocks() uint64 {
+	if x != nil {
+		return x.PerformanceDayBlocks
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetRateSmoothingCount() uint32 {
+	if x != nil {
+		return x.RateSmoothingCount
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetSpeedSmoothingOrders() uint32 {
+	if x != nil {
+		return x.SpeedSmoothingOrders
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetEffectiveWeekMinSettled() uint32 {
+	if x != nil {
+		return x.EffectiveWeekMinSettled
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetAnchorVerifierEffectiveWeekMinSettled() uint32 {
+	if x != nil {
+		return x.AnchorVerifierEffectiveWeekMinSettled
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetSeniorityFullWeeks() uint32 {
+	if x != nil {
+		return x.SeniorityFullWeeks
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetNewbieFullCount() uint32 {
+	if x != nil {
+		return x.NewbieFullCount
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetNewbieRampCount() uint32 {
+	if x != nil {
+		return x.NewbieRampCount
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetAnchorVerifierNewbieFullCount() uint32 {
+	if x != nil {
+		return x.AnchorVerifierNewbieFullCount
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetAnchorVerifierNewbieRampCount() uint32 {
+	if x != nil {
+		return x.AnchorVerifierNewbieRampCount
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetPenaltyCheatPpm() uint32 {
+	if x != nil {
+		return x.PenaltyCheatPpm
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetPenaltyJailTier1Ppm() uint32 {
+	if x != nil {
+		return x.PenaltyJailTier1Ppm
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetPenaltyJailTier2Ppm() uint32 {
+	if x != nil {
+		return x.PenaltyJailTier2Ppm
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetPenaltyJailTier3Ppm() uint32 {
+	if x != nil {
+		return x.PenaltyJailTier3Ppm
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetRecoveryJailUnits() uint32 {
+	if x != nil {
+		return x.RecoveryJailUnits
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetRecoveryCheatUnits() uint32 {
+	if x != nil {
+		return x.RecoveryCheatUnits
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetAnchorVerifierRecoveryUnit() uint32 {
+	if x != nil {
+		return x.AnchorVerifierRecoveryUnit
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetCollisionWindowBlocks() uint64 {
+	if x != nil {
+		return x.CollisionWindowBlocks
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetUnstakedInflightCap() uint32 {
+	if x != nil {
+		return x.UnstakedInflightCap
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetUnstakedSlotSharePpm() uint32 {
+	if x != nil {
+		return x.UnstakedSlotSharePpm
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetMaxCandidateSlotWaitlistScanPerRelease() uint32 {
+	if x != nil {
+		return x.MaxCandidateSlotWaitlistScanPerRelease
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetMaxJailMigrationItemsPerBlock() uint32 {
+	if x != nil {
+		return x.MaxJailMigrationItemsPerBlock
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetUnstakedSlotIdleBlocks() uint64 {
+	if x != nil {
+		return x.UnstakedSlotIdleBlocks
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetUnstakedIdleExitBlocks() uint64 {
+	if x != nil {
+		return x.UnstakedIdleExitBlocks
+	}
+	return 0
+}
+
+func (x *DispatchWeightParamsV1) GetMaxIdleExitItemsPerBlock() uint32 {
+	if x != nil {
+		return x.MaxIdleExitItemsPerBlock
+	}
+	return 0
+}
+
 var File_hub_v1_params_proto protoreflect.FileDescriptor
 
 const file_hub_v1_params_proto_rawDesc = "" +
 	"\n" +
-	"\x13hub/v1/params.proto\x12\x06hub.v1\x1a\x16shared/v1/amount.proto\x1a\x1dshared/v1/model_profile.proto\"\xb6\x06\n" +
+	"\x13hub/v1/params.proto\x12\x06hub.v1\x1a\x16shared/v1/amount.proto\x1a\x1dshared/v1/model_profile.proto\"\xff\x06\n" +
 	"\vHubParamsV2\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12+\n" +
 	"\x05epoch\x18\x02 \x01(\v2\x15.hub.v1.EpochParamsV1R\x05epoch\x121\n" +
@@ -2029,7 +2395,8 @@ const file_hub_v1_params_proto_rawDesc = "" +
 	"\x06beacon\x18\r \x01(\v2\x16.hub.v1.BeaconParamsV1R\x06beacon\x12.\n" +
 	"\x06phase0\x18\x0e \x01(\v2\x16.hub.v1.Phase0ParamsV1R\x06phase0\x12.\n" +
 	"\x06bridge\x18\x0f \x01(\v2\x16.hub.v1.BridgeParamsV1R\x06bridge\x12+\n" +
-	"\x05model\x18\x10 \x01(\v2\x15.hub.v1.ModelParamsV1R\x05model\"\x83\x01\n" +
+	"\x05model\x18\x10 \x01(\v2\x15.hub.v1.ModelParamsV1R\x05model\x12G\n" +
+	"\x0fdispatch_weight\x18\x11 \x01(\v2\x1e.hub.v1.DispatchWeightParamsV1R\x0edispatchWeight\"\x83\x01\n" +
 	"\x12HubParamsMetaState\x12%\n" +
 	"\x0eparams_version\x18\x01 \x01(\x04R\rparamsVersion\x12\x1f\n" +
 	"\vparams_hash\x18\x02 \x01(\fR\n" +
@@ -2198,7 +2565,45 @@ const file_hub_v1_params_proto_rawDesc = "" +
 	"\x1dbridge_usage_retention_epochs\x18\x04 \x01(\rR\x1abridgeUsageRetentionEpochs\x12P\n" +
 	"&max_bridge_usage_prune_items_per_block\x18\x05 \x01(\rR maxBridgeUsagePruneItemsPerBlock\x12N\n" +
 	"$max_bridge_cutover_inflight_messages\x18\x06 \x01(\rR maxBridgeCutoverInflightMessages\x127\n" +
-	"\x18bridge_bootstrap_max_gas\x18\a \x01(\x04R\x15bridgeBootstrapMaxGasB5Z3github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1b\x06proto3"
+	"\x18bridge_bootstrap_max_gas\x18\a \x01(\x04R\x15bridgeBootstrapMaxGas\"\xda\x10\n" +
+	"\x16DispatchWeightParamsV1\x12.\n" +
+	"\x13weight_rule_version\x18\x01 \x01(\rR\x11weightRuleVersion\x12/\n" +
+	"\x13stakeless_admission\x18\x02 \x01(\bR\x12stakelessAdmission\x12&\n" +
+	"\x0fscore_floor_ppm\x18\x03 \x01(\rR\rscoreFloorPpm\x127\n" +
+	"\x18worker_reject_weight_ppm\x18\x04 \x01(\rR\x15workerRejectWeightPpm\x125\n" +
+	"\x17worker_speed_weight_ppm\x18\x05 \x01(\rR\x14workerSpeedWeightPpm\x127\n" +
+	"\x18worker_volume_weight_ppm\x18\x06 \x01(\rR\x15workerVolumeWeightPpm\x12=\n" +
+	"\x1bworker_seniority_weight_ppm\x18\a \x01(\rR\x18workerSeniorityWeightPpm\x12E\n" +
+	"\x1fverifier_reliability_weight_ppm\x18\b \x01(\rR\x1cverifierReliabilityWeightPpm\x12?\n" +
+	"\x1cverifier_response_weight_ppm\x18\t \x01(\rR\x19verifierResponseWeightPpm\x12=\n" +
+	"\x1bverifier_audited_weight_ppm\x18\n" +
+	" \x01(\rR\x18verifierAuditedWeightPpm\x12A\n" +
+	"\x1dverifier_seniority_weight_ppm\x18\v \x01(\rR\x1averifierSeniorityWeightPpm\x124\n" +
+	"\x16performance_day_blocks\x18\f \x01(\x04R\x14performanceDayBlocks\x120\n" +
+	"\x14rate_smoothing_count\x18\r \x01(\rR\x12rateSmoothingCount\x124\n" +
+	"\x16speed_smoothing_orders\x18\x0e \x01(\rR\x14speedSmoothingOrders\x12;\n" +
+	"\x1aeffective_week_min_settled\x18\x0f \x01(\rR\x17effectiveWeekMinSettled\x12Y\n" +
+	"*anchor_verifier_effective_week_min_settled\x18\x10 \x01(\rR%anchorVerifierEffectiveWeekMinSettled\x120\n" +
+	"\x14seniority_full_weeks\x18\x11 \x01(\rR\x12seniorityFullWeeks\x12*\n" +
+	"\x11newbie_full_count\x18\x12 \x01(\rR\x0fnewbieFullCount\x12*\n" +
+	"\x11newbie_ramp_count\x18\x13 \x01(\rR\x0fnewbieRampCount\x12H\n" +
+	"!anchor_verifier_newbie_full_count\x18\x14 \x01(\rR\x1danchorVerifierNewbieFullCount\x12H\n" +
+	"!anchor_verifier_newbie_ramp_count\x18\x15 \x01(\rR\x1danchorVerifierNewbieRampCount\x12*\n" +
+	"\x11penalty_cheat_ppm\x18\x16 \x01(\rR\x0fpenaltyCheatPpm\x123\n" +
+	"\x16penalty_jail_tier1_ppm\x18\x17 \x01(\rR\x13penaltyJailTier1Ppm\x123\n" +
+	"\x16penalty_jail_tier2_ppm\x18\x18 \x01(\rR\x13penaltyJailTier2Ppm\x123\n" +
+	"\x16penalty_jail_tier3_ppm\x18\x19 \x01(\rR\x13penaltyJailTier3Ppm\x12.\n" +
+	"\x13recovery_jail_units\x18\x1a \x01(\rR\x11recoveryJailUnits\x120\n" +
+	"\x14recovery_cheat_units\x18\x1b \x01(\rR\x12recoveryCheatUnits\x12A\n" +
+	"\x1danchor_verifier_recovery_unit\x18\x1c \x01(\rR\x1aanchorVerifierRecoveryUnit\x126\n" +
+	"\x17collision_window_blocks\x18\x1d \x01(\x04R\x15collisionWindowBlocks\x122\n" +
+	"\x15unstaked_inflight_cap\x18\x1e \x01(\rR\x13unstakedInflightCap\x125\n" +
+	"\x17unstaked_slot_share_ppm\x18\x1f \x01(\rR\x14unstakedSlotSharePpm\x12\\\n" +
+	",max_candidate_slot_waitlist_scan_per_release\x18  \x01(\rR&maxCandidateSlotWaitlistScanPerRelease\x12I\n" +
+	"\"max_jail_migration_items_per_block\x18! \x01(\rR\x1dmaxJailMigrationItemsPerBlock\x129\n" +
+	"\x19unstaked_slot_idle_blocks\x18\" \x01(\x04R\x16unstakedSlotIdleBlocks\x129\n" +
+	"\x19unstaked_idle_exit_blocks\x18# \x01(\x04R\x16unstakedIdleExitBlocks\x12?\n" +
+	"\x1dmax_idle_exit_items_per_block\x18$ \x01(\rR\x18maxIdleExitItemsPerBlockB5Z3github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1b\x06proto3"
 
 var (
 	file_hub_v1_params_proto_rawDescOnce sync.Once
@@ -2212,7 +2617,7 @@ func file_hub_v1_params_proto_rawDescGZIP() []byte {
 	return file_hub_v1_params_proto_rawDescData
 }
 
-var file_hub_v1_params_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_hub_v1_params_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_hub_v1_params_proto_goTypes = []any{
 	(*HubParamsV2)(nil),             // 0: hub.v1.HubParamsV2
 	(*HubParamsMetaState)(nil),      // 1: hub.v1.HubParamsMetaState
@@ -2232,8 +2637,9 @@ var file_hub_v1_params_proto_goTypes = []any{
 	(*BeaconParamsV1)(nil),          // 15: hub.v1.BeaconParamsV1
 	(*Phase0ParamsV1)(nil),          // 16: hub.v1.Phase0ParamsV1
 	(*BridgeParamsV1)(nil),          // 17: hub.v1.BridgeParamsV1
-	(*v1.ParserRefV1)(nil),          // 18: shared.v1.ParserRefV1
-	(*v1.Amount)(nil),               // 19: shared.v1.Amount
+	(*DispatchWeightParamsV1)(nil),  // 18: hub.v1.DispatchWeightParamsV1
+	(*v1.ParserRefV1)(nil),          // 19: shared.v1.ParserRefV1
+	(*v1.Amount)(nil),               // 20: shared.v1.Amount
 }
 var file_hub_v1_params_proto_depIdxs = []int32{
 	2,  // 0: hub.v1.HubParamsV2.epoch:type_name -> hub.v1.EpochParamsV1
@@ -2251,29 +2657,30 @@ var file_hub_v1_params_proto_depIdxs = []int32{
 	16, // 12: hub.v1.HubParamsV2.phase0:type_name -> hub.v1.Phase0ParamsV1
 	17, // 13: hub.v1.HubParamsV2.bridge:type_name -> hub.v1.BridgeParamsV1
 	4,  // 14: hub.v1.HubParamsV2.model:type_name -> hub.v1.ModelParamsV1
-	18, // 15: hub.v1.ModelParamsV1.supported_tool_call_parsers:type_name -> shared.v1.ParserRefV1
-	18, // 16: hub.v1.ModelParamsV1.supported_reasoning_parsers:type_name -> shared.v1.ParserRefV1
-	19, // 17: hub.v1.ServiceParamsV1.service_bond_min_initial:type_name -> shared.v1.Amount
-	19, // 18: hub.v1.ServiceParamsV1.min_task_liability:type_name -> shared.v1.Amount
-	7,  // 19: hub.v1.ServiceParamsV1.worker_bond_floor_by_tier:type_name -> hub.v1.WorkerBondFloorV1
-	19, // 20: hub.v1.WorkerBondFloorV1.min_bond:type_name -> shared.v1.Amount
-	19, // 21: hub.v1.RewardParamsV1.order_value_bucket_boundaries:type_name -> shared.v1.Amount
-	19, // 22: hub.v1.RewardParamsV1.p30_bootstrap_order_value_floor:type_name -> shared.v1.Amount
-	19, // 23: hub.v1.RewardParamsV1.min_claim_amount:type_name -> shared.v1.Amount
-	19, // 24: hub.v1.TreasuryParamsV1.model_profile_registration_fee:type_name -> shared.v1.Amount
-	19, // 25: hub.v1.TreasuryParamsV1.profile_version_update_fee:type_name -> shared.v1.Amount
-	19, // 26: hub.v1.TreasuryParamsV1.treasury_spend_limit_per_proposal:type_name -> shared.v1.Amount
-	19, // 27: hub.v1.TreasuryParamsV1.treasury_spend_limit_per_epoch:type_name -> shared.v1.Amount
-	19, // 28: hub.v1.TreasuryParamsV1.treasury_spend_limit_per_recipient:type_name -> shared.v1.Amount
-	19, // 29: hub.v1.Phase0ParamsV1.epoch_block_reward:type_name -> shared.v1.Amount
-	19, // 30: hub.v1.BridgeParamsV1.bridge_limit_hard_max:type_name -> shared.v1.Amount
-	19, // 31: hub.v1.BridgeParamsV1.initial_inbound_limit_per_epoch:type_name -> shared.v1.Amount
-	19, // 32: hub.v1.BridgeParamsV1.initial_outbound_limit_per_epoch:type_name -> shared.v1.Amount
-	33, // [33:33] is the sub-list for method output_type
-	33, // [33:33] is the sub-list for method input_type
-	33, // [33:33] is the sub-list for extension type_name
-	33, // [33:33] is the sub-list for extension extendee
-	0,  // [0:33] is the sub-list for field type_name
+	18, // 15: hub.v1.HubParamsV2.dispatch_weight:type_name -> hub.v1.DispatchWeightParamsV1
+	19, // 16: hub.v1.ModelParamsV1.supported_tool_call_parsers:type_name -> shared.v1.ParserRefV1
+	19, // 17: hub.v1.ModelParamsV1.supported_reasoning_parsers:type_name -> shared.v1.ParserRefV1
+	20, // 18: hub.v1.ServiceParamsV1.service_bond_min_initial:type_name -> shared.v1.Amount
+	20, // 19: hub.v1.ServiceParamsV1.min_task_liability:type_name -> shared.v1.Amount
+	7,  // 20: hub.v1.ServiceParamsV1.worker_bond_floor_by_tier:type_name -> hub.v1.WorkerBondFloorV1
+	20, // 21: hub.v1.WorkerBondFloorV1.min_bond:type_name -> shared.v1.Amount
+	20, // 22: hub.v1.RewardParamsV1.order_value_bucket_boundaries:type_name -> shared.v1.Amount
+	20, // 23: hub.v1.RewardParamsV1.p30_bootstrap_order_value_floor:type_name -> shared.v1.Amount
+	20, // 24: hub.v1.RewardParamsV1.min_claim_amount:type_name -> shared.v1.Amount
+	20, // 25: hub.v1.TreasuryParamsV1.model_profile_registration_fee:type_name -> shared.v1.Amount
+	20, // 26: hub.v1.TreasuryParamsV1.profile_version_update_fee:type_name -> shared.v1.Amount
+	20, // 27: hub.v1.TreasuryParamsV1.treasury_spend_limit_per_proposal:type_name -> shared.v1.Amount
+	20, // 28: hub.v1.TreasuryParamsV1.treasury_spend_limit_per_epoch:type_name -> shared.v1.Amount
+	20, // 29: hub.v1.TreasuryParamsV1.treasury_spend_limit_per_recipient:type_name -> shared.v1.Amount
+	20, // 30: hub.v1.Phase0ParamsV1.epoch_block_reward:type_name -> shared.v1.Amount
+	20, // 31: hub.v1.BridgeParamsV1.bridge_limit_hard_max:type_name -> shared.v1.Amount
+	20, // 32: hub.v1.BridgeParamsV1.initial_inbound_limit_per_epoch:type_name -> shared.v1.Amount
+	20, // 33: hub.v1.BridgeParamsV1.initial_outbound_limit_per_epoch:type_name -> shared.v1.Amount
+	34, // [34:34] is the sub-list for method output_type
+	34, // [34:34] is the sub-list for method input_type
+	34, // [34:34] is the sub-list for extension type_name
+	34, // [34:34] is the sub-list for extension extendee
+	0,  // [0:34] is the sub-list for field type_name
 }
 
 func init() { file_hub_v1_params_proto_init() }
@@ -2287,7 +2694,7 @@ func file_hub_v1_params_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hub_v1_params_proto_rawDesc), len(file_hub_v1_params_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   18,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

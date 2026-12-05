@@ -1139,8 +1139,24 @@ type TaskBudgetState struct {
 	GasReimbursementCount            uint32           `protobuf:"varint,16,opt,name=gas_reimbursement_count,json=gasReimbursementCount,proto3" json:"gas_reimbursement_count,omitempty"`
 	GasReimbursedTotal               *v1.Amount       `protobuf:"bytes,17,opt,name=gas_reimbursed_total,json=gasReimbursedTotal,proto3" json:"gas_reimbursed_total,omitempty"`
 	BudgetStatus                     TaskBudgetStatus `protobuf:"varint,18,opt,name=budget_status,json=budgetStatus,proto3,enum=task.v1.TaskBudgetStatus" json:"budget_status,omitempty"`
-	unknownFields                    protoimpl.UnknownFields
-	sizeCache                        protoimpl.SizeCache
+	// Fields 19-24 are written at admission under fee rule 3 and stay zero or
+	// empty under fee rule 2. The payees are snapshots: a later Builder takeover
+	// of the session or a change to the model registration does not move the fee
+	// of a task already admitted.
+	RoutingFeeBpsSnapshot   uint32 `protobuf:"varint,19,opt,name=routing_fee_bps_snapshot,json=routingFeeBpsSnapshot,proto3" json:"routing_fee_bps_snapshot,omitempty"`
+	ModelRevenueBpsSnapshot uint32 `protobuf:"varint,20,opt,name=model_revenue_bps_snapshot,json=modelRevenueBpsSnapshot,proto3" json:"model_revenue_bps_snapshot,omitempty"`
+	// floor(worker_max * routing_fee_bps_snapshot / 10000); reserved inside
+	// max_fee but not part of order_value.
+	RoutingFeeMax *v1.Amount `protobuf:"bytes,21,opt,name=routing_fee_max,json=routingFeeMax,proto3" json:"routing_fee_max,omitempty"`
+	// floor(worker_max * model_revenue_bps_snapshot / 10000); reserved inside
+	// max_fee but not part of order_value.
+	ModelRevenueMax *v1.Amount `protobuf:"bytes,22,opt,name=model_revenue_max,json=modelRevenueMax,proto3" json:"model_revenue_max,omitempty"`
+	// Operator address of the Builder that recorded the task.
+	RoutingFeePayee string `protobuf:"bytes,23,opt,name=routing_fee_payee,json=routingFeePayee,proto3" json:"routing_fee_payee,omitempty"`
+	// The model's registered proposer_address at admission.
+	ModelRevenuePayee string `protobuf:"bytes,24,opt,name=model_revenue_payee,json=modelRevenuePayee,proto3" json:"model_revenue_payee,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *TaskBudgetState) Reset() {
@@ -1297,6 +1313,48 @@ func (x *TaskBudgetState) GetBudgetStatus() TaskBudgetStatus {
 		return x.BudgetStatus
 	}
 	return TaskBudgetStatus_TASK_BUDGET_STATUS_UNSPECIFIED
+}
+
+func (x *TaskBudgetState) GetRoutingFeeBpsSnapshot() uint32 {
+	if x != nil {
+		return x.RoutingFeeBpsSnapshot
+	}
+	return 0
+}
+
+func (x *TaskBudgetState) GetModelRevenueBpsSnapshot() uint32 {
+	if x != nil {
+		return x.ModelRevenueBpsSnapshot
+	}
+	return 0
+}
+
+func (x *TaskBudgetState) GetRoutingFeeMax() *v1.Amount {
+	if x != nil {
+		return x.RoutingFeeMax
+	}
+	return nil
+}
+
+func (x *TaskBudgetState) GetModelRevenueMax() *v1.Amount {
+	if x != nil {
+		return x.ModelRevenueMax
+	}
+	return nil
+}
+
+func (x *TaskBudgetState) GetRoutingFeePayee() string {
+	if x != nil {
+		return x.RoutingFeePayee
+	}
+	return ""
+}
+
+func (x *TaskBudgetState) GetModelRevenuePayee() string {
+	if x != nil {
+		return x.ModelRevenuePayee
+	}
+	return ""
 }
 
 // SessionKeyGrantV1 registers a delegated order/request signer for one session.
@@ -1619,7 +1677,7 @@ const file_task_v1_session_proto_rawDesc = "" +
 	"\x10compacted_height\x18\v \x01(\x04R\x0fcompactedHeight\"Q\n" +
 	"\x0fFeePerGasRateV1\x12\x1c\n" +
 	"\tnumerator\x18\x01 \x01(\x04R\tnumerator\x12 \n" +
-	"\vdenominator\x18\x02 \x01(\x04R\vdenominator\"\x8c\t\n" +
+	"\vdenominator\x18\x02 \x01(\x04R\vdenominator\"\xd8\v\n" +
 	"\x0fTaskBudgetState\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12(\n" +
 	"\x10fee_rule_version\x18\x02 \x01(\x04R\x0efeeRuleVersion\x12K\n" +
@@ -1641,7 +1699,13 @@ const file_task_v1_session_proto_rawDesc = "" +
 	"#max_reimbursement_per_task_snapshot\x18\x0f \x01(\v2\x11.shared.v1.AmountR\x1fmaxReimbursementPerTaskSnapshot\x126\n" +
 	"\x17gas_reimbursement_count\x18\x10 \x01(\rR\x15gasReimbursementCount\x12C\n" +
 	"\x14gas_reimbursed_total\x18\x11 \x01(\v2\x11.shared.v1.AmountR\x12gasReimbursedTotal\x12>\n" +
-	"\rbudget_status\x18\x12 \x01(\x0e2\x19.task.v1.TaskBudgetStatusR\fbudgetStatus\"\x89\x01\n" +
+	"\rbudget_status\x18\x12 \x01(\x0e2\x19.task.v1.TaskBudgetStatusR\fbudgetStatus\x127\n" +
+	"\x18routing_fee_bps_snapshot\x18\x13 \x01(\rR\x15routingFeeBpsSnapshot\x12;\n" +
+	"\x1amodel_revenue_bps_snapshot\x18\x14 \x01(\rR\x17modelRevenueBpsSnapshot\x129\n" +
+	"\x0frouting_fee_max\x18\x15 \x01(\v2\x11.shared.v1.AmountR\rroutingFeeMax\x12=\n" +
+	"\x11model_revenue_max\x18\x16 \x01(\v2\x11.shared.v1.AmountR\x0fmodelRevenueMax\x12*\n" +
+	"\x11routing_fee_payee\x18\x17 \x01(\tR\x0froutingFeePayee\x12.\n" +
+	"\x13model_revenue_payee\x18\x18 \x01(\tR\x11modelRevenuePayee\"\x89\x01\n" +
 	"\x11SessionKeyGrantV1\x12\x1f\n" +
 	"\vsession_key\x18\x01 \x01(\fR\n" +
 	"sessionKey\x12#\n" +
@@ -1746,14 +1810,16 @@ var file_task_v1_session_proto_depIdxs = []int32{
 	17, // 18: task.v1.TaskBudgetState.max_reimbursement_per_task_snapshot:type_name -> shared.v1.Amount
 	17, // 19: task.v1.TaskBudgetState.gas_reimbursed_total:type_name -> shared.v1.Amount
 	3,  // 20: task.v1.TaskBudgetState.budget_status:type_name -> task.v1.TaskBudgetStatus
-	17, // 21: task.v1.SessionKeyGrantV1.spend_cap:type_name -> shared.v1.Amount
-	5,  // 22: task.v1.PendingSessionKeyChangeV1.kind:type_name -> task.v1.SessionKeyChangeKindV1
-	13, // 23: task.v1.PendingSessionKeyChangeV1.grant:type_name -> task.v1.SessionKeyGrantV1
-	24, // [24:24] is the sub-list for method output_type
-	24, // [24:24] is the sub-list for method input_type
-	24, // [24:24] is the sub-list for extension type_name
-	24, // [24:24] is the sub-list for extension extendee
-	0,  // [0:24] is the sub-list for field type_name
+	17, // 21: task.v1.TaskBudgetState.routing_fee_max:type_name -> shared.v1.Amount
+	17, // 22: task.v1.TaskBudgetState.model_revenue_max:type_name -> shared.v1.Amount
+	17, // 23: task.v1.SessionKeyGrantV1.spend_cap:type_name -> shared.v1.Amount
+	5,  // 24: task.v1.PendingSessionKeyChangeV1.kind:type_name -> task.v1.SessionKeyChangeKindV1
+	13, // 25: task.v1.PendingSessionKeyChangeV1.grant:type_name -> task.v1.SessionKeyGrantV1
+	26, // [26:26] is the sub-list for method output_type
+	26, // [26:26] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_session_proto_init() }

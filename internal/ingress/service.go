@@ -165,6 +165,8 @@ type service struct {
 	replicaWait    time.Duration
 	// metrics times the precheck and first output frames (nil = none).
 	metrics *opsmetrics.Registry
+	// diffusion checks diffusion orders (work units W, fixed params, input JSON) before dispatch.
+	diffusion *DiffusionChecker
 }
 
 type serviceOption func(*service)

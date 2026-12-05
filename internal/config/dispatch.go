@@ -27,19 +27,18 @@ type DispatchConfig struct {
 	HandraiseMinChangeIntervalMs uint64 `yaml:"handraise_min_change_interval_ms"`
 	// HandraiseRootIntervalMs is how often this Builder signs a new handraise root.
 	HandraiseRootIntervalMs uint64 `yaml:"handraise_root_interval_ms"`
-	// AcceptTimeoutMsByRTTTier is how long a dispatched ticket waits for an accept or reject, by
-	// the candidate's measured RTT. Tiers are ordered by MaxRTTMs; an RTT above the last tier
-	// takes the last tier, extended by the excess round trip up to BuilderRTTAdmitMs when that
-	// threshold admits RTTs above it. The wait covers the Worker's evaluation of the offer, not only the
-	// round trip: the defaults leave it well over a second, since a Worker that answers after
-	// the deadline counts as a skip and an order whose every member timed out cannot be
-	// dispatched again before the next epoch.
+	// AcceptTimeoutMarginMs is the margin added to a candidate's measured RTT for the ticket's
+	// accept/reject wait (wait = RTT + AcceptTimeoutMarginMs). When positive, it replaces the
+	// legacy RTT tier table; every Builder of a network must use the same value.
+	AcceptTimeoutMarginMs uint64 `yaml:"accept_timeout_margin_ms"`
+	// AcceptTimeoutMsByRTTTier is the legacy accept timeout table by RTT tier, kept for
+	// compatibility when AcceptTimeoutMarginMs is 0.
 	AcceptTimeoutMsByRTTTier []RTTTierConfig `yaml:"accept_timeout_ms_by_rtt_tier"`
 	// BuilderRTTAdmitMs is this Builder's public RTT admission threshold: a standing handraise whose
 	// measured RTT exceeds it is not admitted and its root leaf carries the RTT. 0 admits every RTT.
 	BuilderRTTAdmitMs uint64 `yaml:"builder_rtt_admit_ms"`
 	// GPURejectRateThreshold is the share (0..1) of signed rejects among tickets a Worker received
-	// above which this Builder stops admitting its handraise; 0 disables the rule.
+	// above which this Builder stops admitting its handraise under weight rule 1; 0 disables the rule.
 	GPURejectRateThreshold float64 `yaml:"gpu_reject_rate_threshold"`
 	// GPURejectRateSuspensionBlocks is how many blocks such a Worker stays not admitted; it is also
 	// the window the reject rate is measured over. 0 disables the rule.
@@ -47,6 +46,14 @@ type DispatchConfig struct {
 	// GPURejectRateMinSamples is the fewest tickets inside the measuring window before a reject
 	// rate can suspend a Worker, so one early reject is not a 100% rate.
 	GPURejectRateMinSamples uint64 `yaml:"gpu_reject_rate_min_samples"`
+	// GPUHardBlockRejectRatePPM, GPUHardBlockMinSamples and GPUHardBlockMinCandidates govern the
+	// hard-block fallback used under weight rule 2: a Worker whose 7-day on-chain reject rate in a
+	// bucket exceeds GPUHardBlockRejectRatePPM (in parts per million, 0 disables) with at least
+	// GPUHardBlockMinSamples dispatched attempts is not admitted (REJECT_RATE) only while at least
+	// GPUHardBlockMinCandidates eligible candidates remain for the profile.
+	GPUHardBlockRejectRatePPM uint32 `yaml:"gpu_hard_block_reject_rate_ppm"`
+	GPUHardBlockMinSamples    uint32 `yaml:"gpu_hard_block_min_samples"`
+	GPUHardBlockMinCandidates uint32 `yaml:"gpu_hard_block_min_candidates"`
 	// RejectRateExemptOutputTokens and RejectRateExemptInputBytes bound what every Worker of the
 	// network is expected to serve. A signed reject of an order whose max_output_tokens or
 	// input_size_bytes is above the bound is left out of the Worker's reject rate (numerator and
@@ -118,6 +125,7 @@ func defaultDispatch() DispatchConfig {
 		HandraiseTTLMs:               30000,
 		HandraiseMinChangeIntervalMs: 500,
 		HandraiseRootIntervalMs:      500,
+		AcceptTimeoutMarginMs:        500,
 		AcceptTimeoutMsByRTTTier: []RTTTierConfig{
 			{MaxRTTMs: 50, AcceptTimeoutMs: 1500},
 			{MaxRTTMs: 150, AcceptTimeoutMs: 2000},
@@ -127,6 +135,9 @@ func defaultDispatch() DispatchConfig {
 		GPURejectRateThreshold:        0.5,
 		GPURejectRateSuspensionBlocks: 720,
 		GPURejectRateMinSamples:       10,
+		GPUHardBlockRejectRatePPM:     500_000,
+		GPUHardBlockMinSamples:        20,
+		GPUHardBlockMinCandidates:     10,
 		BuilderTimeoutRateThreshold:   0.2,
 		WorkerQuotaRefreshMs:          2000,
 
@@ -249,8 +260,14 @@ func (c DispatchConfig) Validate() error {
 		return fmt.Errorf("dispatch handraise_min_change_interval_ms must not exceed handraise_heartbeat_ms")
 	case !isShare(c.GPURejectRateThreshold) || !isShare(c.BuilderTimeoutRateThreshold):
 		return fmt.Errorf("dispatch gpu_reject_rate_threshold and builder_timeout_rate_threshold must be between 0 and 1")
-	case len(c.AcceptTimeoutMsByRTTTier) == 0:
-		return fmt.Errorf("dispatch accept_timeout_ms_by_rtt_tier must have at least one tier")
+	case c.AcceptTimeoutMarginMs == 0 && len(c.AcceptTimeoutMsByRTTTier) == 0:
+		return fmt.Errorf("dispatch accept_timeout_margin_ms must be positive or accept_timeout_ms_by_rtt_tier must have at least one tier")
+	case c.AcceptTimeoutMarginMs > maxAcceptTimeoutMsByRTTTier:
+		return fmt.Errorf("dispatch accept_timeout_margin_ms must not exceed %d", maxAcceptTimeoutMsByRTTTier)
+	case c.GPUHardBlockRejectRatePPM > 1_000_000:
+		return fmt.Errorf("dispatch gpu_hard_block_reject_rate_ppm must not exceed 1000000")
+	case c.GPUHardBlockMinSamples > maxRejectRateMinSamples || c.GPUHardBlockMinCandidates > maxRejectRateMinSamples:
+		return fmt.Errorf("dispatch gpu_hard_block_min_samples and gpu_hard_block_min_candidates must not exceed %d", maxRejectRateMinSamples)
 	case c.HandraiseHeartbeatMs > maxDispatchIntervalMs || c.HandraiseTTLMs > maxDispatchIntervalMs ||
 		c.HandraiseRootIntervalMs > maxDispatchIntervalMs:
 		return fmt.Errorf("dispatch handraise heartbeat, ttl and root interval must not exceed %d ms", maxDispatchIntervalMs)
@@ -287,6 +304,36 @@ func (c DispatchConfig) Validate() error {
 		}
 	}
 	return nil
+}
+
+// AcceptTimeoutWaitMs returns the actual accept/reject wait in milliseconds applied to a
+// candidate whose measured RTT is rttMs (measured=false when no RTT has been measured yet).
+// When AcceptTimeoutMarginMs is positive, the wait is RTT + AcceptTimeoutMarginMs (using
+// BuilderRTTAdmitMs, the last legacy tier's max RTT, or 300 ms when unmeasured), capped at
+// maxAcceptTimeoutMsByRTTTier. When AcceptTimeoutMarginMs is 0, the legacy RTT tier table applies.
+func (c DispatchConfig) AcceptTimeoutWaitMs(rttMs uint64, measured bool) uint64 {
+	if c.AcceptTimeoutMarginMs > 0 {
+		base := rttMs
+		if !measured {
+			switch {
+			case c.BuilderRTTAdmitMs > 0:
+				base = c.BuilderRTTAdmitMs
+			case len(c.AcceptTimeoutMsByRTTTier) > 0:
+				base = c.AcceptTimeoutMsByRTTTier[len(c.AcceptTimeoutMsByRTTTier)-1].MaxRTTMs
+			default:
+				base = 300
+			}
+		}
+		if base >= maxAcceptTimeoutMsByRTTTier || c.AcceptTimeoutMarginMs >= maxAcceptTimeoutMsByRTTTier-base {
+			return maxAcceptTimeoutMsByRTTTier
+		}
+		return base + c.AcceptTimeoutMarginMs
+	}
+	if !measured {
+		rttMs = ^uint64(0)
+	}
+	_, ms := c.AcceptTimeoutTier(rttMs)
+	return ms
 }
 
 // AcceptTimeoutMs returns the accept timeout of the first tier covering rttMs, or of the last tier
@@ -331,10 +378,14 @@ func applyDispatchEnv(c *DispatchConfig) {
 	c.HandraiseTTLMs = envUint64("NEXUS_DISPATCH_HANDRAISE_TTL_MS", c.HandraiseTTLMs)
 	c.HandraiseMinChangeIntervalMs = envUint64("NEXUS_DISPATCH_HANDRAISE_MIN_CHANGE_INTERVAL_MS", c.HandraiseMinChangeIntervalMs)
 	c.HandraiseRootIntervalMs = envUint64("NEXUS_DISPATCH_HANDRAISE_ROOT_INTERVAL_MS", c.HandraiseRootIntervalMs)
+	c.AcceptTimeoutMarginMs = envUint64("NEXUS_DISPATCH_ACCEPT_TIMEOUT_MARGIN_MS", c.AcceptTimeoutMarginMs)
 	c.BuilderRTTAdmitMs = envUint64("NEXUS_DISPATCH_BUILDER_RTT_ADMIT_MS", c.BuilderRTTAdmitMs)
 	c.GPURejectRateThreshold = envFloat64("NEXUS_DISPATCH_GPU_REJECT_RATE_THRESHOLD", c.GPURejectRateThreshold)
 	c.GPURejectRateSuspensionBlocks = envUint64("NEXUS_DISPATCH_GPU_REJECT_RATE_SUSPENSION_BLOCKS", c.GPURejectRateSuspensionBlocks)
 	c.GPURejectRateMinSamples = envUint64("NEXUS_DISPATCH_GPU_REJECT_RATE_MIN_SAMPLES", c.GPURejectRateMinSamples)
+	c.GPUHardBlockRejectRatePPM = envUint32Clamped("NEXUS_DISPATCH_GPU_HARD_BLOCK_REJECT_RATE_PPM", c.GPUHardBlockRejectRatePPM)
+	c.GPUHardBlockMinSamples = envUint32Clamped("NEXUS_DISPATCH_GPU_HARD_BLOCK_MIN_SAMPLES", c.GPUHardBlockMinSamples)
+	c.GPUHardBlockMinCandidates = envUint32Clamped("NEXUS_DISPATCH_GPU_HARD_BLOCK_MIN_CANDIDATES", c.GPUHardBlockMinCandidates)
 	c.RejectRateExemptOutputTokens = envUint64("NEXUS_DISPATCH_REJECT_RATE_EXEMPT_OUTPUT_TOKENS", c.RejectRateExemptOutputTokens)
 	c.RejectRateExemptInputBytes = envUint64("NEXUS_DISPATCH_REJECT_RATE_EXEMPT_INPUT_BYTES", c.RejectRateExemptInputBytes)
 	c.BuilderTimeoutRateThreshold = envFloat64("NEXUS_DISPATCH_BUILDER_TIMEOUT_RATE_THRESHOLD", c.BuilderTimeoutRateThreshold)
@@ -349,4 +400,14 @@ func envFloat64(key string, def float64) float64 {
 		}
 	}
 	return def
+}
+
+// envUint32Clamped parses an unsigned integer env var, saturating values above MaxUint32 so
+// Validate rejects out-of-range inputs instead of silently truncating them.
+func envUint32Clamped(key string, def uint32) uint32 {
+	v := envUint64(key, uint64(def))
+	if v > math.MaxUint32 {
+		return math.MaxUint32
+	}
+	return uint32(v)
 }

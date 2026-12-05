@@ -21,14 +21,34 @@ const (
 	quotaRecordHold = 30 * time.Minute
 )
 
+// quotaChecker is implemented by workerquota.Ledger for non-mutating pass classification.
+type quotaChecker interface {
+	Check(ctx context.Context, operator, orderKey string, value uint64) workerquota.Decision
+}
+
+// quotaExhausted reports whether operator's period order quota is enforced and insufficient for
+// orderVal (without mutating reservations). When quota is disabled, not enforced, or unreadable,
+// it returns false so bonded members stay in pass 1.
+func (d *Dispatcher) quotaExhausted(ctx context.Context, o *order, operator string, orderVal uint64) bool {
+	checker, ok := d.cfg.Quota.(quotaChecker)
+	if !ok || checker == nil {
+		return false
+	}
+	dec := checker.Check(ctx, operator, stateKey(o.st.SessionID, o.st.Sequence), orderVal)
+	return dec.Known && dec.Facts.Enforced && !dec.OK && dec.Reason == workerquota.ReasonQuota
+}
+
 // quotaSkip asks the chain's Worker bond rules whether the order may be offered to operator: the
 // bond floor of the order's Profile resource tier first, then the quota ledger. It returns the
 // skip reason of a member that may not ("" otherwise) and, when the member may, holds the order's
-// value for it. The floor is checked first so a member below it holds no quota. Without a floor
-// reader and a ledger nothing is checked. Caller holds o.mu.
+// value for it. The floor is checked first so a member below it holds no quota. Under stakeless
+// admission, bond floors are not checked, pass 2 (quota exhausted) and pass 3 (unbonded) do not
+// reject for exhausted period quota (only on-chain dispatch pause applies). Without a floor reader
+// and a ledger nothing is checked. Caller holds o.mu.
 func (d *Dispatcher) quotaSkip(ctx context.Context, o *order, operator string, hold time.Duration) string {
 	order := o.signed.GetOrder()
-	if d.cfg.BondFloor != nil {
+	stakeless := o.st.stakeless()
+	if !stakeless && d.cfg.BondFloor != nil {
 		if below, known, bond, floor := d.cfg.BondFloor.BelowFloor(ctx, operator, order.GetModelId(), order.GetProfileVersion()); known && below {
 			d.log.Info("dispatch member is below the Worker bond floor of the order's resource tier; ticket times out unsent",
 				"operator", operator, "effective_bond", bond, "bond_floor", floor)
@@ -49,6 +69,12 @@ func (d *Dispatcher) quotaSkip(ctx context.Context, o *order, operator string, h
 		d.log.Info("dispatch member is paused on chain; ticket times out unsent", "operator", operator, "pause_reasons", dec.Facts.PauseReasons)
 		return opsmetrics.SkipWorkerPaused
 	default:
+		if stakeless {
+			// Under stakeless admission, period quota overflow is allowed at record time in every
+			// pass; never emit an unsent TIMEOUT (which would count as a reject and drop the
+			// Worker from later passes) if quota runs out mid-round.
+			return ""
+		}
 		d.log.Info("dispatch member has no order quota left for this order; ticket times out unsent", "operator", operator,
 			"period", dec.Facts.Period, "quota", dec.Facts.Quota, "remaining", dec.Facts.Remaining, "held_here", dec.Local)
 		return opsmetrics.SkipWorkerQuota
@@ -65,6 +91,24 @@ func (d *Dispatcher) quotaSettle(sessionID string, sequence uint64) {
 	if d.cfg.Quota != nil {
 		d.cfg.Quota.Settle(stateKey(sessionID, sequence))
 	}
+}
+
+// exactOrderValue computes order_value using the Profile's exact on-chain verify_ratio_bps.
+// When Pricing is unset or unreadable, or PriceBid cannot be parsed, it returns (0, false) so
+// pre-dispatch roster filters fail open instead of overestimating and causing false omissions.
+func (d *Dispatcher) exactOrderValue(ctx context.Context, order *taskv1.TaskOrderV3) (uint64, bool) {
+	if d.cfg.Pricing == nil {
+		return 0, false
+	}
+	ratio, err := d.cfg.Pricing.VerifyRatioBps(ctx, order.GetModelId(), order.GetProfileVersion())
+	if err != nil {
+		return 0, false
+	}
+	price, ok := amountUnits(order.GetPriceBid().GetAtomicUnits())
+	if !ok {
+		return 0, false
+	}
+	return OrderValue(order.GetGenerationParams().GetMaxOutputTokens(), price, ratio), true
 }
 
 // orderValue is the value the chain reserves in the Worker's quota for the order: its

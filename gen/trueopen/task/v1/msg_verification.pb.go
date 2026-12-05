@@ -175,6 +175,8 @@ func (x *BatchItemResultV1) GetRejectCode() DispatchRejectCodeV1 {
 // submitter_address is the Cosmos signer and must be either this task's Task
 // Builder current service address or the winner worker's current service address;
 // it never rewrites the worker-signed receipt and never enters the receipt digest.
+// A task whose locked Profile requires anchor commitment schema version 3 has
+// no self-submission: only a Task Builder's current service address may submit.
 //
 // Accepting the receipt freezes, in the same cache transaction, the VERIFIER
 // eligibility bitmap and the whole verifier clock

@@ -14,9 +14,12 @@ enum TaskType {
   TASK_TYPE_TEXT_GENERATION = 1;
   // TASK_TYPE_CHAT accepts structured conversational tasks.
   TASK_TYPE_CHAT = 2;
-  // Values 3..6 are reserved for future profile generations. Phase 0 profile
-  // admission accepts only TEXT_GENERATION and CHAT; enabling any value below
-  // requires a new Wire release and matching execution/verification contract.
+  // A text profile (runtime class CAUSAL_LM_PREFILL_LOGPROBS_V1) accepts only
+  // TEXT_GENERATION and CHAT. A diffusion profile (runtime class
+  // DIFFUSION_STEP_SAMPLE_V1) accepts only IMAGE_GENERATION and
+  // VIDEO_GENERATION; see docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md. Values 3,
+  // 4 and 6 are reserved: enabling one requires a new Wire release and a
+  // matching execution and verification contract.
   // TASK_TYPE_EMBEDDING accepts embedding tasks.
   TASK_TYPE_EMBEDDING = 3;
   // TASK_TYPE_CLASSIFICATION accepts classification tasks.
@@ -25,6 +28,8 @@ enum TaskType {
   TASK_TYPE_IMAGE_GENERATION = 5;
   // TASK_TYPE_MULTIMODAL accepts multimodal tasks.
   TASK_TYPE_MULTIMODAL = 6;
+  // TASK_TYPE_VIDEO_GENERATION accepts video generation tasks.
+  TASK_TYPE_VIDEO_GENERATION = 7;
 }
 
 // GenerationType defines whether output generation uses deterministic or sampled decoding.
@@ -49,7 +54,8 @@ enum VerificationMode {
 
 // TokenScope defines which tokens contribute to verification metrics.
 enum TokenScope {
-  // TOKEN_SCOPE_UNSPECIFIED is invalid in a registered profile.
+  // TOKEN_SCOPE_UNSPECIFIED is invalid in a text profile and required in a
+  // diffusion profile, which has no token metrics.
   TOKEN_SCOPE_UNSPECIFIED = 0;
   // TOKEN_SCOPE_ALL_GENERATED_OUTPUT_TOKENS covers every generated output token.
   TOKEN_SCOPE_ALL_GENERATED_OUTPUT_TOKENS = 1;
@@ -57,7 +63,8 @@ enum TokenScope {
 
 // NumericScale defines the fixed-point encoding used by verification metrics.
 enum NumericScale {
-  // NUMERIC_SCALE_UNSPECIFIED is invalid in a registered profile.
+  // NUMERIC_SCALE_UNSPECIFIED is invalid in a text profile and required in a
+  // diffusion profile, which has no token metrics.
   NUMERIC_SCALE_UNSPECIFIED = 0;
   // NUMERIC_SCALE_FP_1E6 stores values in fixed point with scale 1e6.
   NUMERIC_SCALE_FP_1E6 = 1;
@@ -170,6 +177,12 @@ message ModelProfileProjection {
   uint32 profile_version = 2;
   bytes manifest_hash = 3;
   bytes tokenizer_hash = 4;
+  // CAUSAL_LM_PREFILL_LOGPROBS_V1 (text) or DIFFUSION_STEP_SAMPLE_V1 (image and
+  // video). The runtime class selects the registration rules: a diffusion
+  // profile takes the fixed field values of
+  // docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 2, and its manifest is
+  // hashed under TRUEOPEN_DIFFUSION_MODEL_MANIFEST_V1. A new profile version
+  // keeps the runtime class of the model's previous version.
   string runtime_class = 5;
   uint32 required_top_k = 6;
   repeated TaskType task_types = 7;

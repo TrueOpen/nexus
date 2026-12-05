@@ -55,6 +55,11 @@ type UploadHeader struct {
 	Receipt             *SignedInferReceipt
 	AcceptedReceiptHash string
 	RetainUntilHeight   uint64
+	// OutputFilePath holds the RFC 6962 audit path of the delivered file leaf on version-3
+	// diffusion OUTPUT uploads; empty on all other uploads.
+	OutputFilePath [][]byte
+	// OutputLeafCount is 1 on version-3 diffusion whole-file OUTPUT uploads and 0 otherwise.
+	OutputLeafCount uint64
 }
 
 type Option func(*Store)
@@ -414,6 +419,7 @@ func (u *Upload) prepare(_ context.Context, deferMetadata bool) (Metadata, error
 		MediaType: u.header.MediaType, State: StatePrepared, RetentionStatus: RetentionActive,
 		Receipt: cloneReceipt(u.header.Receipt), AcceptedReceiptHash: u.header.AcceptedReceiptHash,
 		RetainUntilHeight:      u.header.RetainUntilHeight,
+		OutputLeafCount:        u.header.OutputLeafCount,
 		ArtifactTotalSizeBytes: u.manifest.ArtifactTotalSizeBytes,
 		EvidenceSchemaHash:     u.manifest.EvidenceSchemaHash,
 		Artifacts:              u.manifest.Artifacts,
@@ -1052,8 +1058,10 @@ func objectKeyString(key ObjectKey) string {
 // objects still compare their media type.
 func sameObject(metadata Metadata, header UploadHeader) bool {
 	sameMediaType := metadata.MediaType == header.MediaType || header.Key.Kind == ObjectKindInput
+	sameRetention := metadata.RetainUntilHeight == header.RetainUntilHeight ||
+		(isDiffusionUpload(header) && header.RetainUntilHeight == 0)
 	return metadata.Uploader == header.Uploader && metadata.SemanticHash == header.SemanticHash && metadata.SizeBytes == header.SizeBytes && sameMediaType &&
-		metadata.RetainUntilHeight == header.RetainUntilHeight &&
+		sameRetention &&
 		sameReceipt(metadata.Receipt, header.Receipt)
 }
 

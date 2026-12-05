@@ -64,6 +64,11 @@ type PublicStats struct {
 	// chain's pause flag (pause_reasons: 1 late submission pending, 2 unbonding, 4 jailed). The
 	// chain's own figures are authoritative; these are the copies this Builder decides on.
 	WorkerQuota []workerquota.View `json:"worker_quota,omitempty"`
+	// UnstakedOrderShare is the fraction (0..1) of accepted orders won by unbonded Workers
+	// (snapshot staked=false), reported alongside the accepted counts for operator review.
+	UnstakedOrderShare  float64 `json:"unstaked_order_share"`
+	UnstakedOrders      uint64  `json:"unstaked_orders,omitempty"`
+	TotalAcceptedOrders uint64  `json:"total_accepted_orders,omitempty"`
 	// Skips counts skipped roster members by reason.
 	Skips   map[string]uint64       `json:"skips"`
 	Workers map[string]PublicWorker `json:"workers"`
@@ -147,6 +152,16 @@ func BuildPublicStats(src PublicSources, now time.Time) PublicStats {
 	}
 	if s.Skips == nil {
 		s.Skips = map[string]uint64{}
+	}
+	if wc := snap.Counters[opsmetrics.CounterWinnerClass]; wc != nil {
+		bonded := wc[opsmetrics.WinnerBonded]
+		unstaked := wc[opsmetrics.WinnerUnstaked]
+		total := bonded + unstaked
+		s.UnstakedOrders = unstaked
+		s.TotalAcceptedOrders = total
+		if total > 0 {
+			s.UnstakedOrderShare = float64(unstaked) / float64(total)
+		}
 	}
 	if src.WorkerQuota != nil {
 		s.WorkerQuota = src.WorkerQuota()

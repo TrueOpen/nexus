@@ -223,6 +223,11 @@ message EventTaskSettled {
   uint64 settlement_facts_cutoff_height = 10;
   uint64 settlement_height = 11;
   uint64 task_finality_height = 12;
+  // The fee rule the plan was built under, which selects its hash domain.
+  uint64 fee_rule_version = 13;
+  // Where every amount of the plan went, derived from it as QuerySettlement
+  // derives it.
+  repeated SettlementItemV1 items = 14;
 }
 
 // EventDeadlineSwept is event code 20, emitted once per sweep that actually

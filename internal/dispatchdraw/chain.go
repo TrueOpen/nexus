@@ -149,11 +149,16 @@ func (s *ChainEpochs) resolve(ctx context.Context, number, length, earliestSubmi
 		return Epoch{}, err
 	}
 	ep := Epoch{Number: source.Epoch, ReferenceHeight: source.ReferenceHeight, Seed: source.Randomness}
-	snapshot, err := s.snapshotOf(ctx, number)
+	header, err := s.snapshotOf(ctx, number)
 	if err != nil {
 		return Epoch{}, err
 	}
-	copy(ep.SnapshotID[:], snapshot)
+	copy(ep.SnapshotID[:], header.GetSnapshotId())
+	ep.WeightRuleVersion = header.GetWeightRuleVersion()
+	ep.StakelessAdmission = header.GetStakelessAdmission()
+	ep.ScoreFloorPPM = header.GetScoreFloorPpm()
+	ep.WorkerStakeWeightPPM = header.GetWorkerStakeWeightPpm()
+	ep.WorkerPerformanceWeightPPM = header.GetWorkerPerformanceWeightPpm()
 	return ep, nil
 }
 
@@ -221,10 +226,10 @@ func (s *ChainEpochs) epochLength(ctx context.Context) (uint64, error) {
 	return length, nil
 }
 
-// snapshotOf returns the candidate pool snapshot of epoch. It is not ready while the chain has
-// published none for the epoch and the current pool serves an earlier one, or while the published
-// one has not reached its effective_height.
-func (s *ChainEpochs) snapshotOf(ctx context.Context, epoch uint64) ([]byte, error) {
+// snapshotOf returns the candidate pool snapshot header of epoch. It is not ready while the chain
+// has published none for the epoch and the current pool serves an earlier one, or while the
+// published one has not reached its effective_height.
+func (s *ChainEpochs) snapshotOf(ctx context.Context, epoch uint64) (*hubv1.CandidatePoolSnapshotViewV1, error) {
 	current, err := s.chain.QueryCurrentCandidatePool(ctx)
 	if err != nil && !errors.Is(err, chaincli.ErrNotFound) {
 		return nil, fmt.Errorf("read current candidate pool: %w", err)
@@ -233,7 +238,7 @@ func (s *ChainEpochs) snapshotOf(ctx context.Context, epoch uint64) ([]byte, err
 		if err := effective(current, epoch); err != nil {
 			return nil, err
 		}
-		return current.GetSnapshotId(), nil
+		return current, nil
 	}
 	snapshot, err := s.chain.CandidatePoolSnapshotOfEpoch(ctx, epoch)
 	if errors.Is(err, chaincli.ErrNotFound) {
@@ -256,7 +261,7 @@ func (s *ChainEpochs) snapshotOf(ctx context.Context, epoch uint64) ([]byte, err
 	if err := effective(header, epoch); err != nil {
 		return nil, err
 	}
-	return snapshot, nil
+	return header, nil
 }
 
 // effective refuses a snapshot that is published but not effective yet (READY): its scoring

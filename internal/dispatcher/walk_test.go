@@ -475,8 +475,8 @@ func TestTimeoutsPerRTTTier(t *testing.T) {
 		t.Fatalf("attempts = %v", got)
 	}
 	attempts := rec.GetRounds()[0].GetAttempts()
-	if attempts[0].GetTimeoutTierOrZero() != 1 || attempts[1].GetTimeoutTierOrZero() != 2 {
-		t.Fatalf("tiers = %d, %d", attempts[0].GetTimeoutTierOrZero(), attempts[1].GetTimeoutTierOrZero())
+	if attempts[0].GetTimeoutTierOrZero() != 300 || attempts[1].GetTimeoutTierOrZero() != 500 {
+		t.Fatalf("timeout waits = %d, %d; want 300, 500", attempts[0].GetTimeoutTierOrZero(), attempts[1].GetTimeoutTierOrZero())
 	}
 	want := []outcomeCall{{op7, false}, {op1, false}, {op3, false}}
 	if got := e.handraises.outcomeCalls(); !reflect.DeepEqual(got, want) {

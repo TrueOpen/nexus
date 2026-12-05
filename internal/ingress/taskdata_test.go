@@ -116,6 +116,11 @@ func (f *fakeTaskDataAPI) CommitUpload(context.Context, taskDataUpload) (taskdat
 	return f.metadata, f.err
 }
 
+func (f *fakeTaskDataAPI) CommitDiffusionUpload(context.Context, taskDataUpload) (taskdata.Metadata, taskdata.StorageConfirmation, bool, error) {
+	idempotent := f.upload != nil && f.upload.idempotent
+	return f.metadata, f.confirmation, idempotent, f.err
+}
+
 func (f *fakeTaskDataAPI) ChunkSize() uint64 {
 	if f.chunkSize == 0 {
 		return 2

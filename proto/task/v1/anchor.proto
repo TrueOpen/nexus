@@ -19,6 +19,12 @@ enum AnchorVerdictV1 {
   ANCHOR_VERDICT_V1_REJECT = 2;
   // The auditor could not judge the position (missing material, proof not
   // established); attributable to the verifier, never to the Worker.
+  //
+  // In an audit of commitment schema version 3 it has two further uses: as a
+  // panel reveal it is an abstention, which always carries an
+  // AnchorAbstainReasonV1; as the verdict of a position inside a REJECT reveal
+  // it marks a position the member did not reach after an earlier check had
+  // already failed.
   ANCHOR_VERDICT_V1_NO_VERDICT = 3;
   // A validator vote or a panel reveal; never the verdict of a position or task. The
   // validator could not obtain the opening, proof or manifest the Worker
@@ -39,9 +45,34 @@ enum AnchorVerdictV1 {
   ANCHOR_VERDICT_V1_UNAVAILABLE = 4;
 }
 
+// AnchorAbstainReasonV1 is why a panel member abstained on an audit of
+// commitment schema version 3. An abstention is a revealed vote that counts
+// toward no side, earns no seat and releases the member's liability without
+// jail-clear or penalty-recovery credit; it is never offered on an audit of
+// version 1 or 2.
+enum AnchorAbstainReasonV1 {
+  // ANCHOR_ABSTAIN_REASON_V1_UNSPECIFIED is carried by every vote that is not
+  // an abstention.
+  ANCHOR_ABSTAIN_REASON_V1_UNSPECIFIED = 0;
+  // The recomputed pixels or frames match the commitment, but the member's
+  // encoder produced different file bytes: the Worker and the member differ in
+  // encoding environment, which is nobody's fault.
+  ANCHOR_ABSTAIN_REASON_V1_ENCODING_ENV = 1;
+  // Every earlier check passed, but no Task Builder of the task serves a
+  // delivered file that hashes to the receipt's output_hash: the Builders
+  // stored or served it wrongly.
+  ANCHOR_ABSTAIN_REASON_V1_GATEWAY_FILE = 2;
+  // The order's work units name no spec of the registry model entry, the spec
+  // does not match the task type, or the order input is not a valid diffusion
+  // request: the dispatch Builder should not have dispatched it.
+  ANCHOR_ABSTAIN_REASON_V1_REQUEST_INVALID = 3;
+}
+
 // AnchorPositionVerdictV1 is the auditor's verdict on one sampled position.
 // AnchorPositionVerdictV1 defines the AnchorPositionVerdictV1 wire type.
 message AnchorPositionVerdictV1 {
+  // In an audit of commitment schema version 3, the raw 64-bit sample value
+  // the chain recorded, not a step number.
   uint64 position = 1;
   AnchorVerdictV1 verdict = 2;
   // Short diagnostic (rule name and statistic); informational, not consensus.
@@ -157,10 +188,13 @@ enum AnchorTimeoutReasonV1 {
 // AnchorPanelVoteState is one panel member's vote in one round.
 message AnchorPanelVoteState {
   string verifier_operator_address = 1;
-  // PASS, REJECT or UNAVAILABLE.
+  // PASS, REJECT or UNAVAILABLE; in an audit of commitment schema version 3
+  // also NO_VERDICT, an abstention.
   AnchorVerdictV1 verdict = 2;
   uint64 height = 3;
   repeated AnchorPositionVerdictV1 verdicts = 4;
+  // Set exactly when verdict is NO_VERDICT.
+  AnchorAbstainReasonV1 abstain_reason = 5;
 }
 
 // AnchorPanelRoundState is one round of three Verifiers drawn for a selected
@@ -189,6 +223,17 @@ message AnchorPanelRoundState {
   bytes selected_verifiers_hash = 11;
   // Fee paid to the members of this round who voted, in fee-denom atomic units.
   string panel_fee = 12;
+  // One entry per member, in members order, frozen at the draw: whether the
+  // member's effective active bond in its candidate fact reached the task's
+  // minimum stake snapshot. A REJECT quorum stands only when at least two of
+  // the members that revealed REJECT have true here. Empty for a round drawn
+  // before the field existed, when every member had to meet the minimum stake;
+  // every member then counts as meeting it. Otherwise its length equals the
+  // length of members.
+  repeated bool member_min_stake_met = 13;
+  // The round reached a REJECT quorum without two such members and closed as
+  // NO_VERDICT instead.
+  bool reject_unbacked = 14;
 }
 
 // AnchorAuditState is the per-task record of the anchor commitment audit
@@ -200,7 +245,10 @@ message AnchorAuditState {
   bytes task_id = 1;
   // Whether the beacon selected this task for an opening.
   bool sampled = 2;
-  // Sampled positions, strictly ascending, each in [0, rows).
+  // Sampled positions, strictly ascending, each in [0, rows). For commitment
+  // schema version 3: the two raw 64-bit sample values in derivation order,
+  // neither sorted nor required to differ; a verifier maps them to step
+  // numbers (docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 5).
   repeated uint64 positions = 3;
   // Randomness the sample was derived from.
   bytes sample_beacon = 4;
@@ -220,7 +268,9 @@ message AnchorAuditState {
   AnchorVerdictV1 task_verdict = 14;
   // Worker-produced proof package covering the sampled positions (ADR-0040
   // v2: the Worker proves on its own CPU while it keeps serving; a Verifier
-  // checks the proof without the weights). Zero/empty until submitted.
+  // checks the proof without the weights). Zero/empty until submitted. For
+  // commitment schema version 3 there is no separate proof: accepting the
+  // opening writes its hash, size, URI and height here as well.
   bytes worker_proof_hash = 15;
   uint64 worker_proof_size_bytes = 16;
   string worker_proof_uri = 17;
@@ -247,6 +297,7 @@ message AnchorAuditState {
   // audit_basis spells out R, D and the coin for audit.
   string audit_basis = 28;
   // Height by which the Worker's opening must be recorded (ADR-0040 v6); later openings are refused.
+  // For commitment schema version 3 it equals proof_deadline_height.
   uint64 opening_deadline_height = 29;
   // Height by which the Worker's proof must be recorded (ADR-0040 v6); later proofs are refused.
   uint64 proof_deadline_height = 30;
@@ -255,7 +306,8 @@ message AnchorAuditState {
   // is reached through the unbonding queue.
   uint64 slashable_bond = 31;
   // anchor_commit_uri locates the Worker's anchor_commit artifact in DA; its digest is the
-  // receipt's WORKER_ANCHOR_OPENING commitment.
+  // receipt's WORKER_ANCHOR_OPENING commitment. For commitment schema version 3 it
+  // locates the order's input bytes, whose hash is the order's input_hash.
   string anchor_commit_uri = 32;
   // epoch_manifest_hash is sha256 of the canonical epoch manifest the Worker's proof covers.
   bytes epoch_manifest_hash = 33;
@@ -274,6 +326,8 @@ message AnchorAuditState {
   // All zero on audits of the validator-vote modes.
 
   // audit_mode is anchor_audit_mode as frozen into the task: 2 = Verifier panel.
+  // An audit of commitment schema version 3 is always 2, whatever the
+  // network's anchor_audit_mode.
   uint32 audit_mode = 61;
   // panel_round is the number of the latest panel round opened for the task;
   // zero while none was opened.
@@ -311,6 +365,7 @@ message AnchorAuditState {
   // selected task then records the hash of its per-row commitment list, and
   // the positions are drawn from beacons produced strictly after that record).
   // An unselected task carries the mode and nothing else of the flow.
+  // Commitment schema version 3 samples in one step (0).
   uint32 sampling_mode = 80;
   // Last height at which MsgSubmitAnchorCommitmentList is accepted: the height
   // of the block that recorded the selection plus anchor_list_window_blocks.
@@ -353,6 +408,13 @@ message AnchorVoteKeyState {
 // MsgSubmitAnchorOpening records the Worker's opening of the sampled
 // positions: the material hash, its size and where it can be fetched. The
 // outer Cosmos signer is the winner Worker's current service address.
+//
+// For commitment schema version 3 the opening is the whole submission: every
+// accepted opening, a late one included, is recorded as the proof too and
+// emits EventAnchorProofRecorded, and MsgSubmitAnchorProof is refused. positions
+// must equal the audit's recorded positions one by one in recorded order, and
+// anchor_commit_uri is where the Worker serves the order's input bytes, under
+// the same prefix rule (docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 6).
 // MsgSubmitAnchorOpening defines the MsgSubmitAnchorOpening wire type.
 message MsgSubmitAnchorOpening {
   bytes task_id = 1;

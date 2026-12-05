@@ -15,6 +15,7 @@ import (
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+	"github.com/TrueOpen/nexus/internal/diffusion"
 	"github.com/TrueOpen/nexus/internal/hash32text"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
@@ -37,6 +38,7 @@ type taskDataAPI interface {
 	OpenFetch(context.Context, taskdata.RequestAuth, *taskdata.ByteRange) (io.ReadCloser, taskdata.ByteRange, taskdata.Metadata, error)
 	BeginUpload(context.Context, taskdata.RequestAuth, taskdata.UploadHeader) (taskDataUpload, error)
 	CommitUpload(context.Context, taskDataUpload) (taskdata.Metadata, error)
+	CommitDiffusionUpload(context.Context, taskDataUpload) (taskdata.Metadata, taskdata.StorageConfirmation, bool, error)
 	ChunkSize() uint64
 	BeginInput(context.Context, taskdata.UploadHeader) (taskDataUpload, error)
 	PrepareInput(context.Context, taskDataUpload) (taskdata.Metadata, error)
@@ -73,6 +75,14 @@ func (r taskDataRuntime) CommitUpload(ctx context.Context, upload taskDataUpload
 		return taskdata.Metadata{}, taskdata.ErrMalformed
 	}
 	return r.service.CommitUpload(ctx, concrete)
+}
+
+func (r taskDataRuntime) CommitDiffusionUpload(ctx context.Context, upload taskDataUpload) (taskdata.Metadata, taskdata.StorageConfirmation, bool, error) {
+	concrete, ok := upload.(*taskdata.Upload)
+	if !ok {
+		return taskdata.Metadata{}, taskdata.StorageConfirmation{}, false, taskdata.ErrMalformed
+	}
+	return r.service.CommitDiffusionUpload(ctx, concrete)
 }
 
 func (r taskDataRuntime) ChunkSize() uint64 { return r.service.ChunkSize() }
@@ -238,6 +248,26 @@ func (s *service) openTask(
 		}
 		return nil, mapOrderErr(err)
 	}
+	isDiffusionOrder := false
+	if s.diffusion != nil {
+		var signed taskv1.SignedOrderV2
+		if err := proto.Unmarshal(order.SignedOrder, &signed); err != nil {
+			for stream.Receive() {
+			}
+			return nil, mapTaskDataError(fmt.Errorf("%w: order_envelope: %v", taskdata.ErrRequestMalformed, err))
+		}
+		isDiffusionOrder, err = s.diffusion.CheckHeader(ctx, signed.GetOrder())
+		if err != nil {
+			for stream.Receive() {
+			}
+			return nil, mapDiffusionErr(err)
+		}
+		if isDiffusionOrder && uploadHeader.SizeBytes > diffusion.MaxDiffusionInputBytes {
+			for stream.Receive() {
+			}
+			return nil, mapTaskDataError(fmt.Errorf("%w: diffusion order input exceeds %d bytes", taskdata.ErrRequestMalformed, diffusion.MaxDiffusionInputBytes))
+		}
+	}
 	stageStart = time.Now()
 	upload, err := s.taskData.BeginInput(ctx, uploadHeader)
 	timing.Since("input_begin", stageStart)
@@ -253,6 +283,10 @@ func (s *service) openTask(
 			_ = s.taskData.RollbackInput(context.Background(), uploadHeader.Key)
 		}
 	}()
+	var diffusionInputBuf []byte
+	if isDiffusionOrder {
+		diffusionInputBuf = make([]byte, 0, int(uploadHeader.SizeBytes))
+	}
 	chunks := 0
 	streamStart := time.Now()
 	for stream.Receive() {
@@ -265,6 +299,9 @@ func (s *service) openTask(
 		timing.Since("input_write", writeStart)
 		if err != nil {
 			return nil, mapTaskDataError(err)
+		}
+		if isDiffusionOrder {
+			diffusionInputBuf = append(diffusionInputBuf, chunkFrame.Chunk...)
 		}
 		chunks++
 	}
@@ -282,6 +319,11 @@ func (s *service) openTask(
 		return nil, mapTaskDataError(err)
 	}
 	prepared = true
+	if isDiffusionOrder {
+		if err := s.diffusion.CheckInput(diffusionInputBuf); err != nil {
+			return nil, mapDiffusionErr(err)
+		}
+	}
 	stageStart = time.Now()
 	if takeover != nil {
 		// The order waits for the takeover; the takeover dispatches it once it took effect.
@@ -600,7 +642,7 @@ func (s *service) UploadTaskResultObject(
 	if headerPB == nil {
 		return nil, mapTaskDataError(fmt.Errorf("%w: first upload frame must be header", taskdata.ErrMalformed))
 	}
-	header, request, err := uploadHeaderFromPB(headerPB)
+	header, request, err := uploadHeaderFromPB(headerPB, s.auth.ChainID)
 	if err != nil {
 		return nil, mapTaskDataError(userFormatErr(headerPB.GetRequestAuth(), err))
 	}
@@ -631,6 +673,37 @@ func (s *service) UploadTaskResultObject(
 	}
 	if chunks == 0 {
 		return nil, mapTaskDataError(fmt.Errorf("%w: upload chunks required", taskdata.ErrMalformed))
+	}
+	if taskdata.IsDiffusionUploadHeader(header) {
+		metadata, confirmation, idempotent, err := s.taskData.CommitDiffusionUpload(ctx, upload)
+		if err != nil {
+			return nil, mapTaskDataError(err)
+		}
+		committed = true
+		if relayer, ok := s.h.(DiffusionReceiptRelayer); ok {
+			submission, subErr := diffusionReceiptSubmission(header.Key.SessionID, headerPB.GetInferReceipt(), s.auth.ChainID)
+			if subErr != nil {
+				return nil, mapTaskDataError(subErr)
+			}
+			if relayErr := relayer.OnDiffusionInferReceipt(ctx, submission); relayErr != nil {
+				// The file and confirmation are already durably persisted. Surface hard protocol
+				// rejections (conflict/stale attempt/unauthorized) and log transient relay errors
+				// so the Worker still receives its delivery confirmation.
+				if errors.Is(relayErr, types.ErrInvalidArgument) ||
+					errors.Is(relayErr, types.ErrUnauthorized) ||
+					errors.Is(relayErr, types.ErrReceiptDispatchMismatch) {
+					return nil, mapInferReceiptErr(relayErr)
+				}
+				s.log.Warn("diffusion infer receipt relay deferred after storage confirmation",
+					"task_id", header.Key.TaskID, "err", relayErr)
+			}
+		}
+		return connect.NewResponse(&nexusv1.UploadTaskResultObjectResponse{
+			Accepted:           true,
+			Idempotent:         idempotent || upload.Idempotent(),
+			Metadata:           metadataToPB(metadata, true),
+			OutputConfirmation: confirmationToPB(confirmation),
+		}), nil
 	}
 	metadata, err := s.taskData.CommitUpload(ctx, upload)
 	if err != nil {
@@ -827,13 +900,43 @@ func rangeFromPB(pb *nexusv1.ByteRangeV1) (*taskdata.ByteRange, error) {
 	return &taskdata.ByteRange{Offset: pb.GetOffset(), Length: pb.GetLength()}, nil
 }
 
-func uploadHeaderFromPB(pb *nexusv1.UploadTaskResultObjectHeaderV1) (taskdata.UploadHeader, taskdata.RequestAuth, error) {
+func uploadHeaderFromPB(pb *nexusv1.UploadTaskResultObjectHeaderV1, chainID string) (taskdata.UploadHeader, taskdata.RequestAuth, error) {
 	ref, err := objectRefFromPB(pb.GetObjectRef())
 	if err != nil {
 		return taskdata.UploadHeader{}, taskdata.RequestAuth{}, err
 	}
 	header := taskdata.UploadHeader{
 		Key: ref, SizeBytes: pb.GetSizeBytes(), SemanticHash: ref.ContentHash, MediaType: pb.GetMediaType(),
+	}
+	hasReceipt := pb.GetInferReceipt() != nil
+	hasPath := len(pb.GetOutputFilePath()) > 0
+	if hasReceipt || hasPath {
+		if ref.Kind != taskdata.ObjectKindOutput {
+			return taskdata.UploadHeader{}, taskdata.RequestAuth{}, fmt.Errorf("%w: infer_receipt and output_file_path are allowed only for OUTPUT uploads", taskdata.ErrMalformed)
+		}
+		if !hasReceipt || !hasPath {
+			return taskdata.UploadHeader{}, taskdata.RequestAuth{}, fmt.Errorf("%w: version-3 diffusion OUTPUT upload requires both infer_receipt and output_file_path", taskdata.ErrMalformed)
+		}
+		if len(pb.GetOutputFilePath()) > diffusion.MaxAuditPathLen {
+			return taskdata.UploadHeader{}, taskdata.RequestAuth{}, fmt.Errorf("%w: output_file_path exceeds %d siblings", taskdata.ErrMalformed, diffusion.MaxAuditPathLen)
+		}
+		if err := nodecontract.ValidateDiffusionInferReceiptV3(pb.GetInferReceipt()); err != nil {
+			return taskdata.UploadHeader{}, taskdata.RequestAuth{}, fmt.Errorf("%w: %v", taskdata.ErrMalformed, err)
+		}
+		receipt, err := signedInferReceiptFromPB(pb.GetInferReceipt(), chainID)
+		if err != nil {
+			return taskdata.UploadHeader{}, taskdata.RequestAuth{}, fmt.Errorf("%w: %v", taskdata.ErrMalformed, err)
+		}
+		path := make([][]byte, len(pb.GetOutputFilePath()))
+		for i, sib := range pb.GetOutputFilePath() {
+			if len(sib) != 32 {
+				return taskdata.UploadHeader{}, taskdata.RequestAuth{}, fmt.Errorf("%w: output_file_path[%d] must be 32 bytes", taskdata.ErrMalformed, i)
+			}
+			path[i] = append([]byte(nil), sib...)
+		}
+		header.Receipt = &receipt
+		header.OutputFilePath = path
+		header.OutputLeafCount = 1
 	}
 	request, err := requestAuthFromPB(pb.GetRequestAuth(), ref)
 	return header, request, err
