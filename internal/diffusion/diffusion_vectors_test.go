@@ -408,4 +408,31 @@ func TestValidateOrderGenerationParamsAndPanelParams(t *testing.T) {
 	if err := ValidatePanelParams(3, 2, 1); err == nil {
 		t.Fatal("expected vote_window=1 to fail")
 	}
+
+	// Panel-mode retention must strictly exceed PanelAuditLifeBlocks.
+	base := PanelRetentionParams{
+		VoteWindowBlocks:           30,
+		OpenWindowBlocks:           1800,
+		ProofWindowBlocks:          1800,
+		VerdictWindowBlocks:        7200,
+		PublicationWindowBlocks:    100,
+		LateWindowBlocks:           600,
+		CandidateWindowDelayBlocks: 10,
+		HandraiseWindowBlocks:      20,
+		AssignmentDelayBlocks:      15,
+	}
+	// span = 10 + 20 + 15 + 15 + 30 + 1 = 91
+	// effectiveVerdict = 7200 + 2*91 + 100 + 600 + 91 = 8173
+	// life = 1800 + 1800 + 1800 (fallback list) + 8 (fallback beacon) + 256 + 8173 = 13837
+	if got := PanelAuditLifeBlocks(base); got != 13837 {
+		t.Fatalf("PanelAuditLifeBlocks = %d, want 13837", got)
+	}
+	base.TaskTerminalSummaryRetentionBlocks = 13837
+	if err := ValidatePanelRetention(base); err == nil {
+		t.Fatal("expected retention == panel audit life to fail")
+	}
+	base.TaskTerminalSummaryRetentionBlocks = 13838
+	if err := ValidatePanelRetention(base); err != nil {
+		t.Fatalf("expected retention == panel audit life + 1 to pass: %v", err)
+	}
 }

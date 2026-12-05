@@ -43,9 +43,13 @@ const (
 	workUnitDurationMillisStep uint64 = 10
 
 	// On-chain Verifier panel parameter bounds required for diffusion order admission.
-	minAnchorPanelSize       uint32 = 1
-	maxAnchorPanelSize       uint32 = 15
-	minAnchorPanelVoteWindow uint64 = 2
+	minAnchorPanelSize                    uint32 = 1
+	maxAnchorPanelSize                    uint32 = 15
+	minAnchorPanelVoteWindow              uint64 = 2
+	recommendedAnchorListWindowBlocks     uint64 = 1800
+	recommendedAnchorPositionBeaconBlocks uint64 = 8
+	minAnchorPositionBeaconBlocks         uint32 = 2
+	anchorPositionDrawGraceBlocks         uint64 = 256
 )
 
 var (
@@ -145,4 +149,86 @@ func ValidatePanelParams(panelSize, panelThreshold uint32, voteWindowBlocks uint
 		return fmt.Errorf("%w: anchor_panel_vote_window_blocks %d must be at least %d", ErrInvalidOrder, voteWindowBlocks, minAnchorPanelVoteWindow)
 	}
 	return nil
+}
+
+// PanelRetentionParams holds the on-chain task parameters needed to compute the longest life
+// of a Verifier-panel anchor audit and verify that task_terminal_summary_retention_blocks outlives it.
+type PanelRetentionParams struct {
+	VoteWindowBlocks                   uint64
+	OpenWindowBlocks                   uint64
+	ProofWindowBlocks                  uint64
+	VerdictWindowBlocks                uint64
+	PublicationWindowBlocks            uint64
+	LateWindowBlocks                   uint64
+	ListWindowBlocks                   uint64
+	PositionBeaconBlocks               uint32
+	CandidateWindowDelayBlocks         uint64
+	HandraiseWindowBlocks              uint64
+	AssignmentDelayBlocks              uint64
+	TaskTerminalSummaryRetentionBlocks uint64
+}
+
+// PanelAuditLifeBlocks returns the longest life of an anchor audit evaluated in Verifier-panel mode
+// (including initial round, publication window, re-audit, and optional late round).
+func PanelAuditLifeBlocks(p PanelRetentionParams) uint64 {
+	listWindow := recommendedAnchorListWindowBlocks
+	beaconBlocks := recommendedAnchorPositionBeaconBlocks
+	if p.ListWindowBlocks != 0 && p.PositionBeaconBlocks >= minAnchorPositionBeaconBlocks {
+		listWindow = p.ListWindowBlocks
+		beaconBlocks = uint64(p.PositionBeaconBlocks)
+	}
+	effectiveVerdict := p.VerdictWindowBlocks
+	if p.CandidateWindowDelayBlocks > 0 && p.HandraiseWindowBlocks > 0 && p.AssignmentDelayBlocks > 0 {
+		if span, ok := checkedSumUint64(
+			p.CandidateWindowDelayBlocks,
+			p.HandraiseWindowBlocks,
+			p.AssignmentDelayBlocks,
+			p.AssignmentDelayBlocks,
+			p.VoteWindowBlocks,
+			1,
+		); ok {
+			parts := []uint64{p.VerdictWindowBlocks, span, span, p.PublicationWindowBlocks}
+			if p.LateWindowBlocks != 0 {
+				parts = append(parts, p.LateWindowBlocks, span)
+			}
+			if total, ok := checkedSumUint64(parts...); ok {
+				effectiveVerdict = total
+			}
+		}
+	}
+	life, ok := checkedSumUint64(
+		p.OpenWindowBlocks,
+		p.ProofWindowBlocks,
+		listWindow,
+		beaconBlocks,
+		anchorPositionDrawGraceBlocks,
+		effectiveVerdict,
+	)
+	if !ok {
+		return math.MaxUint64
+	}
+	return life
+}
+
+// ValidatePanelRetention ensures cleanup.task_terminal_summary_retention_blocks strictly exceeds
+// the longest life of a Verifier-panel anchor audit, matching on-chain admission.
+func ValidatePanelRetention(p PanelRetentionParams) error {
+	life := PanelAuditLifeBlocks(p)
+	if p.TaskTerminalSummaryRetentionBlocks <= life {
+		return fmt.Errorf("%w: task_terminal_summary_retention_blocks %d must exceed panel anchor audit life %d",
+			ErrInvalidOrder, p.TaskTerminalSummaryRetentionBlocks, life)
+	}
+	return nil
+}
+
+func checkedSumUint64(values ...uint64) (uint64, bool) {
+	var total uint64
+	for _, v := range values {
+		next := total + v
+		if next < total {
+			return 0, false
+		}
+		total = next
+	}
+	return total, true
 }

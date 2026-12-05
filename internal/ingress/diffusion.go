@@ -151,6 +151,22 @@ func (c *DiffusionChecker) CheckHeader(ctx context.Context, order *taskv1.TaskOr
 		if err := diffusion.ValidatePanelParams(params.PanelSize, params.PanelThreshold, params.VoteWindowBlocks); err != nil {
 			return true, err
 		}
+		if err := diffusion.ValidatePanelRetention(diffusion.PanelRetentionParams{
+			VoteWindowBlocks:                   params.VoteWindowBlocks,
+			OpenWindowBlocks:                   params.OpenWindowBlocks,
+			ProofWindowBlocks:                  params.ProofWindowBlocks,
+			VerdictWindowBlocks:                params.VerdictWindowBlocks,
+			PublicationWindowBlocks:            params.PublicationWindowBlocks,
+			LateWindowBlocks:                   params.LateWindowBlocks,
+			ListWindowBlocks:                   params.ListWindowBlocks,
+			PositionBeaconBlocks:               params.PositionBeaconBlocks,
+			CandidateWindowDelayBlocks:         params.CandidateWindowDelayBlocks,
+			HandraiseWindowBlocks:              params.HandraiseWindowBlocks,
+			AssignmentDelayBlocks:              params.AssignmentDelayBlocks,
+			TaskTerminalSummaryRetentionBlocks: params.TaskTerminalSummaryRetentionBlocks,
+		}); err != nil {
+			return true, err
+		}
 		if params.GenerationMaxOutputTokens > 0 && w > params.GenerationMaxOutputTokens {
 			return true, fmt.Errorf("%w: work units W=%d exceeds chain max_output_tokens %d",
 				diffusion.ErrInvalidOrder, w, params.GenerationMaxOutputTokens)

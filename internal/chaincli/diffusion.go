@@ -50,11 +50,24 @@ func (c *client) QueryAnchorPanelParams(ctx context.Context) (AnchorPanelParams,
 	}
 	params := resp.Msg.GetParams()
 	ver := params.GetVerification()
+	ch := params.GetChallenge()
+	cl := params.GetCleanup()
 	gen := params.GetGeneration()
 	return AnchorPanelParams{
-		PanelSize:                 ver.GetAnchorPanelSize(),
-		PanelThreshold:            ver.GetAnchorPanelThreshold(),
-		VoteWindowBlocks:          ver.GetAnchorPanelVoteWindowBlocks(),
-		GenerationMaxOutputTokens: gen.GetMaxOutputTokens(),
+		PanelSize:                          ver.GetAnchorPanelSize(),
+		PanelThreshold:                     ver.GetAnchorPanelThreshold(),
+		VoteWindowBlocks:                   ver.GetAnchorPanelVoteWindowBlocks(),
+		OpenWindowBlocks:                   ver.GetAnchorOpenWindowBlocks(),
+		ProofWindowBlocks:                  ver.GetAnchorProofWindowBlocks(),
+		VerdictWindowBlocks:                ver.GetAnchorVerdictWindowBlocks(),
+		PublicationWindowBlocks:            ver.GetAnchorPublicationWindowBlocks(),
+		LateWindowBlocks:                   ver.GetAnchorLateWindowBlocks(),
+		ListWindowBlocks:                   ver.GetAnchorListWindowBlocks(),
+		PositionBeaconBlocks:               ver.GetAnchorPositionBeaconBlocks(),
+		CandidateWindowDelayBlocks:         ch.GetCandidateWindowDelayBlocks(),
+		HandraiseWindowBlocks:              ch.GetHandraiseWindowBlocks(),
+		AssignmentDelayBlocks:              ch.GetAssignmentDelayBlocks(),
+		TaskTerminalSummaryRetentionBlocks: cl.GetTaskTerminalSummaryRetentionBlocks(),
+		GenerationMaxOutputTokens:          gen.GetMaxOutputTokens(),
 	}, nil
 }

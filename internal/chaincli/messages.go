@@ -527,10 +527,21 @@ type TaskBudgetState struct {
 // AnchorPanelParams projects the verification and generation parameters checked before
 // admitting a diffusion order.
 type AnchorPanelParams struct {
-	PanelSize                 uint32 `json:"panel_size"`
-	PanelThreshold            uint32 `json:"panel_threshold"`
-	VoteWindowBlocks          uint64 `json:"vote_window_blocks"`
-	GenerationMaxOutputTokens uint64 `json:"generation_max_output_tokens"`
+	PanelSize                          uint32 `json:"panel_size"`
+	PanelThreshold                     uint32 `json:"panel_threshold"`
+	VoteWindowBlocks                   uint64 `json:"vote_window_blocks"`
+	OpenWindowBlocks                   uint64 `json:"open_window_blocks"`
+	ProofWindowBlocks                  uint64 `json:"proof_window_blocks"`
+	VerdictWindowBlocks                uint64 `json:"verdict_window_blocks"`
+	PublicationWindowBlocks            uint64 `json:"publication_window_blocks"`
+	LateWindowBlocks                   uint64 `json:"late_window_blocks"`
+	ListWindowBlocks                   uint64 `json:"list_window_blocks"`
+	PositionBeaconBlocks               uint32 `json:"position_beacon_blocks"`
+	CandidateWindowDelayBlocks         uint64 `json:"candidate_window_delay_blocks"`
+	HandraiseWindowBlocks              uint64 `json:"handraise_window_blocks"`
+	AssignmentDelayBlocks              uint64 `json:"assignment_delay_blocks"`
+	TaskTerminalSummaryRetentionBlocks uint64 `json:"task_terminal_summary_retention_blocks"`
+	GenerationMaxOutputTokens          uint64 `json:"generation_max_output_tokens"`
 }
 
 type TaskAssignmentState struct {

@@ -183,10 +183,19 @@ func makeDiffusionOrder(modelID []byte, taskType sharedv1.TaskType, w uint64) *t
 
 func TestDiffusionCheckerPreDispatchValidation(t *testing.T) {
 	validPanel := chaincli.AnchorPanelParams{
-		PanelSize:                 3,
-		PanelThreshold:            2,
-		VoteWindowBlocks:          30,
-		GenerationMaxOutputTokens: 1000,
+		PanelSize:                          3,
+		PanelThreshold:                     2,
+		VoteWindowBlocks:                   30,
+		OpenWindowBlocks:                   1800,
+		ProofWindowBlocks:                  1800,
+		VerdictWindowBlocks:                7200,
+		PublicationWindowBlocks:            100,
+		LateWindowBlocks:                   600,
+		CandidateWindowDelayBlocks:         10,
+		HandraiseWindowBlocks:              20,
+		AssignmentDelayBlocks:              15,
+		TaskTerminalSummaryRetentionBlocks: 60480,
+		GenerationMaxOutputTokens:          1000,
 	}
 	validBuckets := []chaincli.TimeoutBucketEntry{
 		{MaxWorkUnits: 500, TimeoutBlocks: 60},
@@ -275,6 +284,20 @@ func TestDiffusionCheckerPreDispatchValidation(t *testing.T) {
 		_, err := badPanelChecker.CheckHeader(context.Background(), makeDiffusionOrder(mid, sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION, 20))
 		if !errors.Is(err, diffusion.ErrInvalidOrder) {
 			t.Fatalf("disabled panel params err = %v, want ErrInvalidOrder", err)
+		}
+	})
+
+	t.Run("short task retention rejected", func(t *testing.T) {
+		shortRetention := validPanel
+		shortRetention.TaskTerminalSummaryRetentionBlocks = 10000 // below panel audit life (13837)
+		shortChecker, mid := newTestDiffusionChecker(
+			t, "image", imageSpecs,
+			[]sharedv1.TaskType{sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION},
+			shortRetention, validBuckets,
+		)
+		_, err := shortChecker.CheckHeader(context.Background(), makeDiffusionOrder(mid, sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION, 20))
+		if !errors.Is(err, diffusion.ErrInvalidOrder) {
+			t.Fatalf("short task retention err = %v, want ErrInvalidOrder", err)
 		}
 	})
 
