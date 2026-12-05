@@ -41,6 +41,12 @@ enum DispatchRejectReasonV1 {
   DISPATCH_REJECT_REASON_V1_EXPIRED = 3;
   // INVALID_TICKET is the invalid ticket value.
   DISPATCH_REJECT_REASON_V1_INVALID_TICKET = 4;
+  // LIABILITY_EXHAUSTED means the Worker cannot reserve the liability this
+  // order needs: a bonded Worker's available bond is below the order's
+  // required liability, or an unbonded Worker is at the in-flight duty cap.
+  // The chain checks the claim at record height and counts the reject only
+  // when it does not hold.
+  DISPATCH_REJECT_REASON_V1_LIABILITY_EXHAUSTED = 5;
 }
 // AdmitRejectReasonV1 is the closed AdmitRejectReasonV1 registry.
 enum AdmitRejectReasonV1 {
@@ -108,6 +114,9 @@ enum DispatchWinnerIneligibleReasonV1 {
   DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNBONDING = 3;
   // TOMBSTONED is the tombstoned value.
   DISPATCH_WINNER_INELIGIBLE_REASON_V1_TOMBSTONED = 4;
+  // UNSTAKED_INFLIGHT_FULL means a winner with no bond is already at the
+  // in-flight duty cap and cannot take another duty.
+  DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNSTAKED_INFLIGHT_FULL = 5;
 }
 // DispatchRejectCodeV1 is the closed DispatchRejectCodeV1 registry.
 enum DispatchRejectCodeV1 {
@@ -195,6 +204,9 @@ enum DispatchRejectCodeV1 {
   // session's next expected sequence. It was not consumed; resend the same
   // sequence after the earlier sequences are recorded.
   DISPATCH_REJECT_CODE_V1_SEQUENCE_NOT_NEXT = 38;
+  // A dispatch attempt's reject_reason does not match its outcome: a
+  // rejected attempt must carry a reason and every other outcome must not.
+  DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID = 39;
 }
 // DispatchProfileV1 defines the canonical DispatchProfileV1 fields.
 message DispatchProfileV1 {
@@ -312,7 +324,13 @@ message DispatchAttemptV1 {
   CandidateMemberRefV1 member = 3;
   DispatchAttemptOutcomeV1 outcome = 4;
   bytes reject_digest_or_zero32 = 5;
+  // For a TIMEOUT attempt, the wait the Builder actually applied, in
+  // milliseconds (its RTT to the candidate plus the configured margin); zero
+  // for every other outcome. The field name predates the margin rule.
   uint32 timeout_tier_or_zero = 6;
+  // The reason copied from the Worker's signed DispatchRejectV1. Required
+  // when outcome is REJECTED and UNSPECIFIED otherwise.
+  DispatchRejectReasonV1 reject_reason = 7;
 }
 // DispatchRoundV1 defines the canonical DispatchRoundV1 fields.
 message DispatchRoundV1 {
@@ -320,6 +338,13 @@ message DispatchRoundV1 {
   bytes handraise_root_digest = 2;
   bytes roster_hash = 3;
   repeated DispatchAttemptV1 attempts = 4;
+  // The dispatch pass of the round when the snapshot header's
+  // stakeless_admission is true: 1 = bonded members with quota left,
+  // 2 = bonded members whose period quota is used up, 3 = members with no bond.
+  // Passes never decrease across rounds, ranks increase strictly within a pass
+  // and never repeat in a record, and a round's roster holds only members of its
+  // pass. Zero for every round otherwise.
+  uint32 pass = 5;
 }
 // DispatchRecordV1 defines the canonical DispatchRecordV1 fields.
 message DispatchRecordV1 {

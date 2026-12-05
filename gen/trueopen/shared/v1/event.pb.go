@@ -273,6 +273,16 @@ const (
 	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_BUILDER_VRF_KEY_REGISTERED ProtocolEventCodeV1 = 144
 	// Registration of a pending service key; current binding remains unchanged.
 	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_SERVICE_KEY_ROTATION_REGISTERED ProtocolEventCodeV1 = 145
+	// A node's jail tier or cheat mark for one duty changed.
+	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_PENALTY_CHANGED ProtocolEventCodeV1 = 146
+	// A node entered the candidate slot waitlist.
+	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_CANDIDATE_SLOT_WAITLISTED ProtocolEventCodeV1 = 147
+	// A candidate slot holder was replaced and rejoined the waitlist.
+	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_CANDIDATE_SLOT_EVICTED ProtocolEventCodeV1 = 148
+	// The legacy jail counters of one node were cleared under weight rule 2.
+	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_JAIL_MIGRATED ProtocolEventCodeV1 = 149
+	// A node with no bond was exited after a long inactivity.
+	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_SERVICE_AUTO_EXITED ProtocolEventCodeV1 = 150
 )
 
 // Enum value maps for ProtocolEventCodeV1.
@@ -363,6 +373,11 @@ var (
 		143: "PROTOCOL_EVENT_CODE_V1_BUILDER_COMPENSATION_FUNDED",
 		144: "PROTOCOL_EVENT_CODE_V1_BUILDER_VRF_KEY_REGISTERED",
 		145: "PROTOCOL_EVENT_CODE_V1_SERVICE_KEY_ROTATION_REGISTERED",
+		146: "PROTOCOL_EVENT_CODE_V1_PENALTY_CHANGED",
+		147: "PROTOCOL_EVENT_CODE_V1_CANDIDATE_SLOT_WAITLISTED",
+		148: "PROTOCOL_EVENT_CODE_V1_CANDIDATE_SLOT_EVICTED",
+		149: "PROTOCOL_EVENT_CODE_V1_JAIL_MIGRATED",
+		150: "PROTOCOL_EVENT_CODE_V1_SERVICE_AUTO_EXITED",
 	}
 	ProtocolEventCodeV1_value = map[string]int32{
 		"PROTOCOL_EVENT_CODE_V1_UNSPECIFIED":                      0,
@@ -450,6 +465,11 @@ var (
 		"PROTOCOL_EVENT_CODE_V1_BUILDER_COMPENSATION_FUNDED":      143,
 		"PROTOCOL_EVENT_CODE_V1_BUILDER_VRF_KEY_REGISTERED":       144,
 		"PROTOCOL_EVENT_CODE_V1_SERVICE_KEY_ROTATION_REGISTERED":  145,
+		"PROTOCOL_EVENT_CODE_V1_PENALTY_CHANGED":                  146,
+		"PROTOCOL_EVENT_CODE_V1_CANDIDATE_SLOT_WAITLISTED":        147,
+		"PROTOCOL_EVENT_CODE_V1_CANDIDATE_SLOT_EVICTED":           148,
+		"PROTOCOL_EVENT_CODE_V1_JAIL_MIGRATED":                    149,
+		"PROTOCOL_EVENT_CODE_V1_SERVICE_AUTO_EXITED":              150,
 	}
 )
 
@@ -738,7 +758,7 @@ const file_shared_v1_event_proto_rawDesc = "" +
 	"\fchain_height\x18\x02 \x01(\x04R\vchainHeight\"Q\n" +
 	"\vEventTarget\x12(\n" +
 	"\x04role\x18\x01 \x01(\x0e2\x14.shared.v1.EventRoleR\x04role\x12\x18\n" +
-	"\aaddress\x18\x02 \x01(\tR\aaddress*\xc2#\n" +
+	"\aaddress\x18\x02 \x01(\tR\aaddress*\xb6%\n" +
 	"\x13ProtocolEventCodeV1\x12&\n" +
 	"\"PROTOCOL_EVENT_CODE_V1_UNSPECIFIED\x10\x00\x12*\n" +
 	"&PROTOCOL_EVENT_CODE_V1_SESSION_CREATED\x10\x01\x12*\n" +
@@ -824,7 +844,12 @@ const file_shared_v1_event_proto_rawDesc = "" +
 	"-PROTOCOL_EVENT_CODE_V1_ORDER_CANCEL_REQUESTED\x10\x8e\x01\x127\n" +
 	"2PROTOCOL_EVENT_CODE_V1_BUILDER_COMPENSATION_FUNDED\x10\x8f\x01\x126\n" +
 	"1PROTOCOL_EVENT_CODE_V1_BUILDER_VRF_KEY_REGISTERED\x10\x90\x01\x12;\n" +
-	"6PROTOCOL_EVENT_CODE_V1_SERVICE_KEY_ROTATION_REGISTERED\x10\x91\x01\"\x04\b\n" +
+	"6PROTOCOL_EVENT_CODE_V1_SERVICE_KEY_ROTATION_REGISTERED\x10\x91\x01\x12+\n" +
+	"&PROTOCOL_EVENT_CODE_V1_PENALTY_CHANGED\x10\x92\x01\x125\n" +
+	"0PROTOCOL_EVENT_CODE_V1_CANDIDATE_SLOT_WAITLISTED\x10\x93\x01\x122\n" +
+	"-PROTOCOL_EVENT_CODE_V1_CANDIDATE_SLOT_EVICTED\x10\x94\x01\x12)\n" +
+	"$PROTOCOL_EVENT_CODE_V1_JAIL_MIGRATED\x10\x95\x01\x12/\n" +
+	"*PROTOCOL_EVENT_CODE_V1_SERVICE_AUTO_EXITED\x10\x96\x01\"\x04\b\n" +
 	"\x10\n" +
 	"\"\x04\b\v\x10\v\"\x04\b\x16\x10\x16*1PROTOCOL_EVENT_CODE_V1_WORKER_HANDRAISES_ACCEPTED*2PROTOCOL_EVENT_CODE_V1_WORKER_ASSIGNMENT_FINALIZED*(PROTOCOL_EVENT_CODE_V1_ASSIGNMENT_FAILED*t\n" +
 	"\x0fTaskEventSource\x12!\n" +

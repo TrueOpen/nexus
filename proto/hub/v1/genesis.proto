@@ -12,6 +12,7 @@ import "hub/v1/fault.proto";
 import "hub/v1/model_profile_state.proto";
 import "hub/v1/params.proto";
 import "hub/v1/participant_identity.proto";
+import "hub/v1/performance.proto";
 import "hub/v1/reward.proto";
 import "hub/v1/service_bond.proto";
 import "hub/v1/treasury.proto";
@@ -144,4 +145,20 @@ message GenesisState {
   reserved 108;
   reserved "service_key_proofs";
   repeated PendingServiceKeyRotationState pending_service_key_rotations = 109;
+  // Performance counters, penalty states and candidate slot admission state.
+  // Bucket totals are exported and checked against the counters on import;
+  // the bonded-by-bond and idle indexes and the slot count without a bond are
+  // rebuilt on import and never exported.
+  repeated PerformanceCounterState performance_counters = 111;
+  repeated PerformanceOperatorState performance_operators = 112;
+  repeated PerformanceBucketTotalsState performance_bucket_totals = 113;
+  repeated PerformanceBuildBucketState performance_build_buckets = 114;
+  repeated PenaltyState penalty_states = 115;
+  JailMigrationCursorState jail_migration_cursor = 116;
+  repeated CandidateSlotWaitlistState candidate_slot_waitlist = 117;
+  repeated CandidateSlotUnstakedBySeqEntry candidate_slot_unstaked_by_seq = 118;
+  CandidateSlotSeqState candidate_slot_seq = 119;
+  // Day numbering anchor of the performance counters; absent until
+  // performance_day_blocks first changes.
+  PerformanceDayBaseState performance_day_base = 120;
 }

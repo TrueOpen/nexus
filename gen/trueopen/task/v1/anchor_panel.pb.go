@@ -2046,8 +2046,10 @@ type EventAnchorPanelVote struct {
 	PanelRound              uint32                 `protobuf:"varint,2,opt,name=panel_round,json=panelRound,proto3" json:"panel_round,omitempty"`
 	VerifierOperatorAddress string                 `protobuf:"bytes,3,opt,name=verifier_operator_address,json=verifierOperatorAddress,proto3" json:"verifier_operator_address,omitempty"`
 	Verdict                 AnchorVerdictV1        `protobuf:"varint,4,opt,name=verdict,proto3,enum=task.v1.AnchorVerdictV1" json:"verdict,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// Set exactly when verdict is NO_VERDICT, an abstention.
+	AbstainReason AnchorAbstainReasonV1 `protobuf:"varint,5,opt,name=abstain_reason,json=abstainReason,proto3,enum=task.v1.AnchorAbstainReasonV1" json:"abstain_reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *EventAnchorPanelVote) Reset() {
@@ -2108,16 +2110,26 @@ func (x *EventAnchorPanelVote) GetVerdict() AnchorVerdictV1 {
 	return AnchorVerdictV1_ANCHOR_VERDICT_V1_UNSPECIFIED
 }
 
+func (x *EventAnchorPanelVote) GetAbstainReason() AnchorAbstainReasonV1 {
+	if x != nil {
+		return x.AbstainReason
+	}
+	return AnchorAbstainReasonV1_ANCHOR_ABSTAIN_REASON_V1_UNSPECIFIED
+}
+
 // EventAnchorPanelRoundClosed is emitted when a round closes.
 type EventAnchorPanelRoundClosed struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	TaskId     []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
 	PanelRound uint32                 `protobuf:"varint,2,opt,name=panel_round,json=panelRound,proto3" json:"panel_round,omitempty"`
 	// PASS, REJECT, UNAVAILABLE, or NO_VERDICT for a round without two equal votes.
-	Result        AnchorVerdictV1 `protobuf:"varint,3,opt,name=result,proto3,enum=task.v1.AnchorVerdictV1" json:"result,omitempty"`
-	VoteCount     uint32          `protobuf:"varint,4,opt,name=vote_count,json=voteCount,proto3" json:"vote_count,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Result    AnchorVerdictV1 `protobuf:"varint,3,opt,name=result,proto3,enum=task.v1.AnchorVerdictV1" json:"result,omitempty"`
+	VoteCount uint32          `protobuf:"varint,4,opt,name=vote_count,json=voteCount,proto3" json:"vote_count,omitempty"`
+	// NO_VERDICT because the REJECT quorum lacked two members whose bond reached
+	// the task's minimum stake snapshot.
+	RejectUnbacked bool `protobuf:"varint,5,opt,name=reject_unbacked,json=rejectUnbacked,proto3" json:"reject_unbacked,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *EventAnchorPanelRoundClosed) Reset() {
@@ -2176,6 +2188,13 @@ func (x *EventAnchorPanelRoundClosed) GetVoteCount() uint32 {
 		return x.VoteCount
 	}
 	return 0
+}
+
+func (x *EventAnchorPanelRoundClosed) GetRejectUnbacked() bool {
+	if x != nil {
+		return x.RejectUnbacked
+	}
+	return false
 }
 
 // EventAnchorProvisionalVerdict is emitted when a round gives PASS or REJECT:
@@ -3077,20 +3096,22 @@ const file_task_v1_anchor_panel_proto_rawDesc = "" +
 	"\vpanel_round\x18\x02 \x01(\rR\n" +
 	"panelRound\x12\x18\n" +
 	"\amembers\x18\x03 \x03(\tR\amembers\x120\n" +
-	"\x14vote_deadline_height\x18\x04 \x01(\x04R\x12voteDeadlineHeight\"\xc0\x01\n" +
+	"\x14vote_deadline_height\x18\x04 \x01(\x04R\x12voteDeadlineHeight\"\x87\x02\n" +
 	"\x14EventAnchorPanelVote\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x1f\n" +
 	"\vpanel_round\x18\x02 \x01(\rR\n" +
 	"panelRound\x12:\n" +
 	"\x19verifier_operator_address\x18\x03 \x01(\tR\x17verifierOperatorAddress\x122\n" +
-	"\averdict\x18\x04 \x01(\x0e2\x18.task.v1.AnchorVerdictV1R\averdict\"\xa8\x01\n" +
+	"\averdict\x18\x04 \x01(\x0e2\x18.task.v1.AnchorVerdictV1R\averdict\x12E\n" +
+	"\x0eabstain_reason\x18\x05 \x01(\x0e2\x1e.task.v1.AnchorAbstainReasonV1R\rabstainReason\"\xd1\x01\n" +
 	"\x1bEventAnchorPanelRoundClosed\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x1f\n" +
 	"\vpanel_round\x18\x02 \x01(\rR\n" +
 	"panelRound\x120\n" +
 	"\x06result\x18\x03 \x01(\x0e2\x18.task.v1.AnchorVerdictV1R\x06result\x12\x1d\n" +
 	"\n" +
-	"vote_count\x18\x04 \x01(\rR\tvoteCount\"\xa2\x01\n" +
+	"vote_count\x18\x04 \x01(\rR\tvoteCount\x12'\n" +
+	"\x0freject_unbacked\x18\x05 \x01(\bR\x0erejectUnbacked\"\xa2\x01\n" +
 	"\x1dEventAnchorProvisionalVerdict\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x122\n" +
 	"\averdict\x18\x02 \x01(\x0e2\x18.task.v1.AnchorVerdictV1R\averdict\x124\n" +
@@ -3219,6 +3240,7 @@ var file_task_v1_anchor_panel_proto_goTypes = []any{
 	(AnchorTimeoutReasonV1)(0),                   // 46: task.v1.AnchorTimeoutReasonV1
 	(AnchorLateStateV1)(0),                       // 47: task.v1.AnchorLateStateV1
 	(AnchorVerdictV1)(0),                         // 48: task.v1.AnchorVerdictV1
+	(AnchorAbstainReasonV1)(0),                   // 49: task.v1.AnchorAbstainReasonV1
 }
 var file_task_v1_anchor_panel_proto_depIdxs = []int32{
 	42, // 0: task.v1.AnchorPanelAssignmentV1.kind:type_name -> task.v1.AnchorPanelRoundKindV1
@@ -3242,17 +3264,18 @@ var file_task_v1_anchor_panel_proto_depIdxs = []int32{
 	6,  // 18: task.v1.QueryAnchorBrakeResponse.brake:type_name -> task.v1.AnchorBrakeState
 	42, // 19: task.v1.EventAnchorPanelRoundOpened.kind:type_name -> task.v1.AnchorPanelRoundKindV1
 	48, // 20: task.v1.EventAnchorPanelVote.verdict:type_name -> task.v1.AnchorVerdictV1
-	48, // 21: task.v1.EventAnchorPanelRoundClosed.result:type_name -> task.v1.AnchorVerdictV1
-	48, // 22: task.v1.EventAnchorProvisionalVerdict.verdict:type_name -> task.v1.AnchorVerdictV1
-	46, // 23: task.v1.EventAnchorWorkerTimeout.reason:type_name -> task.v1.AnchorTimeoutReasonV1
-	44, // 24: task.v1.EventWorkerBatchQueued.worker_due:type_name -> shared.v1.Amount
-	44, // 25: task.v1.EventWorkerBatchSettled.paid:type_name -> shared.v1.Amount
-	0,  // 26: task.v1.EventWorkerBatchForfeited.status:type_name -> task.v1.WorkerBatchStatusV1
-	27, // [27:27] is the sub-list for method output_type
-	27, // [27:27] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	49, // 21: task.v1.EventAnchorPanelVote.abstain_reason:type_name -> task.v1.AnchorAbstainReasonV1
+	48, // 22: task.v1.EventAnchorPanelRoundClosed.result:type_name -> task.v1.AnchorVerdictV1
+	48, // 23: task.v1.EventAnchorProvisionalVerdict.verdict:type_name -> task.v1.AnchorVerdictV1
+	46, // 24: task.v1.EventAnchorWorkerTimeout.reason:type_name -> task.v1.AnchorTimeoutReasonV1
+	44, // 25: task.v1.EventWorkerBatchQueued.worker_due:type_name -> shared.v1.Amount
+	44, // 26: task.v1.EventWorkerBatchSettled.paid:type_name -> shared.v1.Amount
+	0,  // 27: task.v1.EventWorkerBatchForfeited.status:type_name -> task.v1.WorkerBatchStatusV1
+	28, // [28:28] is the sub-list for method output_type
+	28, // [28:28] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_anchor_panel_proto_init() }

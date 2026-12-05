@@ -32,6 +32,9 @@ const (
 	// TASK_DATA_OBJECT_KIND_INPUT identifies the corresponding protocol value.
 	TaskDataObjectKind_TASK_DATA_OBJECT_KIND_INPUT TaskDataObjectKind = 1
 	// TASK_DATA_OBJECT_KIND_OUTPUT identifies the corresponding protocol value.
+	// For a task of anchor commitment schema version 3 it is the delivered file
+	// (PNG or MP4), uploaded whole through UploadTaskResultObject; its
+	// content_hash is the receipt's output_hash.
 	TaskDataObjectKind_TASK_DATA_OBJECT_KIND_OUTPUT TaskDataObjectKind = 2
 	// TASK_DATA_OBJECT_KIND_EVIDENCE_MANIFEST identifies the corresponding protocol value.
 	TaskDataObjectKind_TASK_DATA_OBJECT_KIND_EVIDENCE_MANIFEST TaskDataObjectKind = 3
@@ -1460,15 +1463,38 @@ func (x *OpenTaskResponse) GetServiceKeyRotationEffectiveHeight() uint64 {
 }
 
 // The upload body includes size_bytes and media_type.
+//
+// A task of anchor commitment schema version 3 uploads its delivered file
+// whole here as OUTPUT, with media_type image/png for IMAGE_GENERATION or
+// video/mp4 for VIDEO_GENERATION, and carries
+// infer_receipt and output_file_path in the same header. The Builder accepts
+// the receipt only after the file's SHA-256 and size equal its output_hash and
+// output_size_bytes and output_file_path links the file to the receipt's
+// anchor root; it then submits the receipt and releases the file once the
+// chain has accepted it (docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 4).
+// Both fields stay outside TRUEOPEN_TASK_DATA_UPLOAD_BODY_V2: the receipt
+// carries the Worker's own signature and the path is checked against it.
+// Every other upload leaves both empty. The Worker uploads to the dispatch
+// Builder before the dispatch record is accepted and to every Task Builder
+// after it; the dispatch Builder is always the first Task Builder. Before the
+// record, the dispatch Builder accepts the upload only when the receipt's
+// task_hash and dispatch_ticket_hash name its live dispatch attempt, holds the
+// receipt until the record is accepted, and discards both if the record is
+// refused or the attempt replaced.
 // UploadTaskResultObjectHeaderV1 defines the UploadTaskResultObjectHeaderV1 wire type.
 type UploadTaskResultObjectHeaderV1 struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ObjectRef     *TaskDataObjectRefV1   `protobuf:"bytes,1,opt,name=object_ref,json=objectRef,proto3" json:"object_ref,omitempty"`
-	SizeBytes     uint64                 `protobuf:"varint,2,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
-	MediaType     string                 `protobuf:"bytes,3,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
-	RequestAuth   *TaskDataRequestAuthV1 `protobuf:"bytes,4,opt,name=request_auth,json=requestAuth,proto3" json:"request_auth,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	ObjectRef   *TaskDataObjectRefV1   `protobuf:"bytes,1,opt,name=object_ref,json=objectRef,proto3" json:"object_ref,omitempty"`
+	SizeBytes   uint64                 `protobuf:"varint,2,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
+	MediaType   string                 `protobuf:"bytes,3,opt,name=media_type,json=mediaType,proto3" json:"media_type,omitempty"`
+	RequestAuth *TaskDataRequestAuthV1 `protobuf:"bytes,4,opt,name=request_auth,json=requestAuth,proto3" json:"request_auth,omitempty"`
+	// The Worker-signed receipt of the delivered file.
+	InferReceipt *v11.InferReceiptV3 `protobuf:"bytes,5,opt,name=infer_receipt,json=inferReceipt,proto3" json:"infer_receipt,omitempty"`
+	// Audit path of the delivered file's leaf in the anchor commitment tree:
+	// sibling hashes, 32 bytes each, from the leaf up, at most 64.
+	OutputFilePath [][]byte `protobuf:"bytes,6,rep,name=output_file_path,json=outputFilePath,proto3" json:"output_file_path,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *UploadTaskResultObjectHeaderV1) Reset() {
@@ -1525,6 +1551,20 @@ func (x *UploadTaskResultObjectHeaderV1) GetMediaType() string {
 func (x *UploadTaskResultObjectHeaderV1) GetRequestAuth() *TaskDataRequestAuthV1 {
 	if x != nil {
 		return x.RequestAuth
+	}
+	return nil
+}
+
+func (x *UploadTaskResultObjectHeaderV1) GetInferReceipt() *v11.InferReceiptV3 {
+	if x != nil {
+		return x.InferReceipt
+	}
+	return nil
+}
+
+func (x *UploadTaskResultObjectHeaderV1) GetOutputFilePath() [][]byte {
+	if x != nil {
+		return x.OutputFilePath
 	}
 	return nil
 }
@@ -1616,12 +1656,23 @@ func (*UploadTaskResultObjectRequest_Chunk) isUploadTaskResultObjectRequest_Fram
 
 // UploadTaskResultObjectResponse defines the UploadTaskResultObjectResponse wire type.
 type UploadTaskResultObjectResponse struct {
-	state         protoimpl.MessageState    `protogen:"open.v1"`
-	Accepted      bool                      `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
-	Idempotent    bool                      `protobuf:"varint,2,opt,name=idempotent,proto3" json:"idempotent,omitempty"`
-	Metadata      *TaskDataObjectMetadataV1 `protobuf:"bytes,3,opt,name=metadata,proto3" json:"metadata,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state      protoimpl.MessageState    `protogen:"open.v1"`
+	Accepted   bool                      `protobuf:"varint,1,opt,name=accepted,proto3" json:"accepted,omitempty"`
+	Idempotent bool                      `protobuf:"varint,2,opt,name=idempotent,proto3" json:"idempotent,omitempty"`
+	Metadata   *TaskDataObjectMetadataV1 `protobuf:"bytes,3,opt,name=metadata,proto3" json:"metadata,omitempty"`
+	// Set only when the Builder accepted the delivered file of a task of anchor
+	// commitment schema version 3 after its checks: its signed confirmation
+	// over the verified OUTPUT object, which stays STORED in metadata until the
+	// chain accepts the receipt and READY after. A retry of the same object and
+	// receipt is idempotent and returns the same confirmation; another
+	// output_hash or receipt for the task is refused once one is accepted. The
+	// confirmation is off-chain evidence of delivery: nothing on chain reads
+	// it, and if no Task Builder submits the receipt the task still fails as a
+	// Worker timeout. Absent for every other upload, whose confirmations come
+	// from FinalizeTaskResult.
+	OutputConfirmation *BuilderStorageConfirmationV1 `protobuf:"bytes,4,opt,name=output_confirmation,json=outputConfirmation,proto3" json:"output_confirmation,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *UploadTaskResultObjectResponse) Reset() {
@@ -1671,6 +1722,13 @@ func (x *UploadTaskResultObjectResponse) GetIdempotent() bool {
 func (x *UploadTaskResultObjectResponse) GetMetadata() *TaskDataObjectMetadataV1 {
 	if x != nil {
 		return x.Metadata
+	}
+	return nil
+}
+
+func (x *UploadTaskResultObjectResponse) GetOutputConfirmation() *BuilderStorageConfirmationV1 {
+	if x != nil {
+		return x.OutputConfirmation
 	}
 	return nil
 }
@@ -5319,7 +5377,7 @@ const file_nexus_v1_ingress_proto_rawDesc = "" +
 	"\x0e_bound_builderB\x1d\n" +
 	"\x1b_takeover_activation_heightB\x1c\n" +
 	"\x1a_dispatch_available_heightB(\n" +
-	"&_service_key_rotation_effective_height\"\xe0\x01\n" +
+	"&_service_key_rotation_effective_height\"\xc8\x02\n" +
 	"\x1eUploadTaskResultObjectHeaderV1\x12<\n" +
 	"\n" +
 	"object_ref\x18\x01 \x01(\v2\x1d.nexus.v1.TaskDataObjectRefV1R\tobjectRef\x12\x1d\n" +
@@ -5327,17 +5385,20 @@ const file_nexus_v1_ingress_proto_rawDesc = "" +
 	"size_bytes\x18\x02 \x01(\x04R\tsizeBytes\x12\x1d\n" +
 	"\n" +
 	"media_type\x18\x03 \x01(\tR\tmediaType\x12B\n" +
-	"\frequest_auth\x18\x04 \x01(\v2\x1f.nexus.v1.TaskDataRequestAuthV1R\vrequestAuth\"\x84\x01\n" +
+	"\frequest_auth\x18\x04 \x01(\v2\x1f.nexus.v1.TaskDataRequestAuthV1R\vrequestAuth\x12<\n" +
+	"\rinfer_receipt\x18\x05 \x01(\v2\x17.task.v1.InferReceiptV3R\finferReceipt\x12(\n" +
+	"\x10output_file_path\x18\x06 \x03(\fR\x0eoutputFilePath\"\x84\x01\n" +
 	"\x1dUploadTaskResultObjectRequest\x12B\n" +
 	"\x06header\x18\x01 \x01(\v2(.nexus.v1.UploadTaskResultObjectHeaderV1H\x00R\x06header\x12\x16\n" +
 	"\x05chunk\x18\x02 \x01(\fH\x00R\x05chunkB\a\n" +
-	"\x05frame\"\x9c\x01\n" +
+	"\x05frame\"\xf5\x01\n" +
 	"\x1eUploadTaskResultObjectResponse\x12\x1a\n" +
 	"\baccepted\x18\x01 \x01(\bR\baccepted\x12\x1e\n" +
 	"\n" +
 	"idempotent\x18\x02 \x01(\bR\n" +
 	"idempotent\x12>\n" +
-	"\bmetadata\x18\x03 \x01(\v2\".nexus.v1.TaskDataObjectMetadataV1R\bmetadata\"\xd6\x03\n" +
+	"\bmetadata\x18\x03 \x01(\v2\".nexus.v1.TaskDataObjectMetadataV1R\bmetadata\x12W\n" +
+	"\x13output_confirmation\x18\x04 \x01(\v2&.nexus.v1.BuilderStorageConfirmationV1R\x12outputConfirmation\"\xd6\x03\n" +
 	"\x14OutputStreamHeaderV2\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
@@ -5776,8 +5837,8 @@ var file_nexus_v1_ingress_proto_goTypes = []any{
 	(*v11.OrderInputTokensAttestationV1)(nil),      // 69: task.v1.OrderInputTokensAttestationV1
 	(OpenTaskStatusV1)(0),                          // 70: nexus.v1.OpenTaskStatusV1
 	(*DispatchResultHeaderV1)(nil),                 // 71: nexus.v1.DispatchResultHeaderV1
-	(v11.FinishReasonV1)(0),                        // 72: task.v1.FinishReasonV1
-	(*v11.InferReceiptV3)(nil),                     // 73: task.v1.InferReceiptV3
+	(*v11.InferReceiptV3)(nil),                     // 72: task.v1.InferReceiptV3
+	(v11.FinishReasonV1)(0),                        // 73: task.v1.FinishReasonV1
 	(*v11.ResultReceiptV3)(nil),                    // 74: task.v1.ResultReceiptV3
 	(*v11.VerifyCommitV1)(nil),                     // 75: task.v1.VerifyCommitV1
 	(*v11.DispatchProfileV1)(nil),                  // 76: task.v1.DispatchProfileV1
@@ -5807,106 +5868,108 @@ var file_nexus_v1_ingress_proto_depIdxs = []int32{
 	71, // 15: nexus.v1.OpenTaskResponse.dispatch_result:type_name -> nexus.v1.DispatchResultHeaderV1
 	6,  // 16: nexus.v1.UploadTaskResultObjectHeaderV1.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
 	11, // 17: nexus.v1.UploadTaskResultObjectHeaderV1.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
-	15, // 18: nexus.v1.UploadTaskResultObjectRequest.header:type_name -> nexus.v1.UploadTaskResultObjectHeaderV1
-	7,  // 19: nexus.v1.UploadTaskResultObjectResponse.metadata:type_name -> nexus.v1.TaskDataObjectMetadataV1
-	11, // 20: nexus.v1.OutputStreamHeaderV2.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
-	72, // 21: nexus.v1.OutputFinV1.finish_reason:type_name -> task.v1.FinishReasonV1
-	18, // 22: nexus.v1.UploadTaskOutputStreamRequest.header:type_name -> nexus.v1.OutputStreamHeaderV2
-	19, // 23: nexus.v1.UploadTaskOutputStreamRequest.chunk:type_name -> nexus.v1.OutputChunkV1
-	20, // 24: nexus.v1.UploadTaskOutputStreamRequest.fin:type_name -> nexus.v1.OutputFinV1
-	22, // 25: nexus.v1.UploadTaskOutputStreamResponse.progress:type_name -> nexus.v1.OutputStreamProgressV1
-	23, // 26: nexus.v1.UploadTaskOutputStreamResponse.result:type_name -> nexus.v1.OutputStreamResultV1
-	6,  // 27: nexus.v1.GetTaskDataMetadataRequest.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
-	11, // 28: nexus.v1.GetTaskDataMetadataRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
-	7,  // 29: nexus.v1.GetTaskDataMetadataResponse.metadata:type_name -> nexus.v1.TaskDataObjectMetadataV1
-	8,  // 30: nexus.v1.GetTaskDataMetadataResponse.evidence_bundle:type_name -> nexus.v1.EvidenceBundleSummaryV1
-	73, // 31: nexus.v1.GetTaskDataMetadataResponse.infer_receipt:type_name -> task.v1.InferReceiptV3
-	6,  // 32: nexus.v1.FetchTaskDataRequest.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
-	9,  // 33: nexus.v1.FetchTaskDataRequest.range:type_name -> nexus.v1.ByteRangeV1
-	11, // 34: nexus.v1.FetchTaskDataRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
-	6,  // 35: nexus.v1.FetchTaskDataHeaderV1.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
-	9,  // 36: nexus.v1.FetchTaskDataHeaderV1.served_range:type_name -> nexus.v1.ByteRangeV1
-	28, // 37: nexus.v1.FetchTaskDataResponse.header:type_name -> nexus.v1.FetchTaskDataHeaderV1
-	29, // 38: nexus.v1.FetchTaskDataResponse.chunk:type_name -> nexus.v1.FetchTaskDataChunkV1
-	73, // 39: nexus.v1.FinalizeTaskResultRequest.receipt:type_name -> task.v1.InferReceiptV3
-	11, // 40: nexus.v1.FinalizeTaskResultRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
-	66, // 41: nexus.v1.FinalizeTaskResultRequest.evidence_kind:type_name -> shared.v1.EvidenceKind
-	10, // 42: nexus.v1.FinalizeTaskResultResponse.output_confirmation:type_name -> nexus.v1.BuilderStorageConfirmationV1
-	10, // 43: nexus.v1.FinalizeTaskResultResponse.evidence_bundle_confirmations:type_name -> nexus.v1.BuilderStorageConfirmationV1
-	74, // 44: nexus.v1.FinalizeVerifierEvidenceRequest.receipt:type_name -> task.v1.ResultReceiptV3
-	11, // 45: nexus.v1.FinalizeVerifierEvidenceRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
-	10, // 46: nexus.v1.FinalizeVerifierEvidenceResponse.evidence_bundle_confirmation:type_name -> nexus.v1.BuilderStorageConfirmationV1
-	73, // 47: nexus.v1.SubmitInferReceiptRequest.receipt:type_name -> task.v1.InferReceiptV3
-	75, // 48: nexus.v1.SubmitVerifyCommitRequest.commit:type_name -> task.v1.VerifyCommitV1
-	74, // 49: nexus.v1.SubmitVerifyResultRequest.receipt:type_name -> task.v1.ResultReceiptV3
-	44, // 50: nexus.v1.NodeInventoryReportV1.gpus:type_name -> nexus.v1.GpuDeviceV1
-	43, // 51: nexus.v1.ReportNodeInventoryRequest.report:type_name -> nexus.v1.NodeInventoryReportV1
-	76, // 52: nexus.v1.BuilderNodeViewV1.last_handraise_profiles:type_name -> task.v1.DispatchProfileV1
-	43, // 53: nexus.v1.NodeInventoryEntryV1.report:type_name -> nexus.v1.NodeInventoryReportV1
-	5,  // 54: nexus.v1.NodeInventoryEntryV1.key_status:type_name -> nexus.v1.NodeInventoryKeyStatus
-	47, // 55: nexus.v1.NodeInventoryEntryV1.builder_view:type_name -> nexus.v1.BuilderNodeViewV1
-	48, // 56: nexus.v1.ListNodeInventoriesResponse.entries:type_name -> nexus.v1.NodeInventoryEntryV1
-	48, // 57: nexus.v1.GetNodeInventoryResponse.entry:type_name -> nexus.v1.NodeInventoryEntryV1
-	68, // 58: nexus.v1.SubscribeOutputRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
-	19, // 59: nexus.v1.SubscribeOutputResponse.chunk:type_name -> nexus.v1.OutputChunkV1
-	20, // 60: nexus.v1.SubscribeOutputResponse.fin:type_name -> nexus.v1.OutputFinV1
-	71, // 61: nexus.v1.SubscribeOutputResponse.dispatch_result:type_name -> nexus.v1.DispatchResultHeaderV1
-	68, // 62: nexus.v1.AckOutputRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
-	68, // 63: nexus.v1.GetTaskEventsRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
-	59, // 64: nexus.v1.GetTaskEventsResponse.detail:type_name -> nexus.v1.TaskEventDetailV1
-	77, // 65: nexus.v1.TaskEventDetailV1.reject_code:type_name -> task.v1.DispatchRejectCodeV1
-	68, // 66: nexus.v1.PrepareChallengeRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
-	62, // 67: nexus.v1.PrepareChallengeResponse.estimated_bond:type_name -> nexus.v1.Coin
-	54, // 68: nexus.v1.ResumeOutputResponse.frame:type_name -> nexus.v1.SubscribeOutputResponse
-	13, // 69: nexus.v1.IngressAPI.OpenTask:input_type -> nexus.v1.OpenTaskRequest
-	53, // 70: nexus.v1.IngressAPI.SubscribeOutput:input_type -> nexus.v1.SubscribeOutputRequest
-	55, // 71: nexus.v1.IngressAPI.AckOutput:input_type -> nexus.v1.AckOutputRequest
-	63, // 72: nexus.v1.IngressAPI.GetTaskStatus:input_type -> nexus.v1.GetTaskStatusRequest
-	57, // 73: nexus.v1.IngressAPI.GetTaskEvents:input_type -> nexus.v1.GetTaskEventsRequest
-	60, // 74: nexus.v1.IngressAPI.PrepareChallenge:input_type -> nexus.v1.PrepareChallengeRequest
-	16, // 75: nexus.v1.IngressAPI.UploadTaskResultObject:input_type -> nexus.v1.UploadTaskResultObjectRequest
-	21, // 76: nexus.v1.IngressAPI.UploadTaskOutputStream:input_type -> nexus.v1.UploadTaskOutputStreamRequest
-	25, // 77: nexus.v1.IngressAPI.GetTaskDataMetadata:input_type -> nexus.v1.GetTaskDataMetadataRequest
-	27, // 78: nexus.v1.IngressAPI.FetchTaskData:input_type -> nexus.v1.FetchTaskDataRequest
-	31, // 79: nexus.v1.IngressAPI.FinalizeTaskResult:input_type -> nexus.v1.FinalizeTaskResultRequest
-	33, // 80: nexus.v1.IngressAPI.FinalizeVerifierEvidence:input_type -> nexus.v1.FinalizeVerifierEvidenceRequest
-	35, // 81: nexus.v1.IngressAPI.SubmitInferReceipt:input_type -> nexus.v1.SubmitInferReceiptRequest
-	37, // 82: nexus.v1.IngressAPI.SubmitVerifyCommit:input_type -> nexus.v1.SubmitVerifyCommitRequest
-	39, // 83: nexus.v1.IngressAPI.SubmitVerifyResult:input_type -> nexus.v1.SubmitVerifyResultRequest
-	41, // 84: nexus.v1.IngressAPI.SubmitModelSupportConfirmation:input_type -> nexus.v1.SubmitModelSupportConfirmationRequest
-	45, // 85: nexus.v1.IngressAPI.ReportNodeInventory:input_type -> nexus.v1.ReportNodeInventoryRequest
-	49, // 86: nexus.v1.IngressAPI.ListNodeInventories:input_type -> nexus.v1.ListNodeInventoriesRequest
-	51, // 87: nexus.v1.IngressAPI.GetNodeInventory:input_type -> nexus.v1.GetNodeInventoryRequest
-	78, // 88: nexus.v1.IngressAPI.DispatchStream:input_type -> nexus.v1.DispatchStreamRequest
-	79, // 89: nexus.v1.IngressAPI.ResumeOutput:input_type -> nexus.v1.ResumeOutputRequest
-	80, // 90: nexus.v1.IngressAPI.GetDispatchRoster:input_type -> nexus.v1.GetDispatchRosterRequest
-	14, // 91: nexus.v1.IngressAPI.OpenTask:output_type -> nexus.v1.OpenTaskResponse
-	54, // 92: nexus.v1.IngressAPI.SubscribeOutput:output_type -> nexus.v1.SubscribeOutputResponse
-	56, // 93: nexus.v1.IngressAPI.AckOutput:output_type -> nexus.v1.AckOutputResponse
-	64, // 94: nexus.v1.IngressAPI.GetTaskStatus:output_type -> nexus.v1.GetTaskStatusResponse
-	58, // 95: nexus.v1.IngressAPI.GetTaskEvents:output_type -> nexus.v1.GetTaskEventsResponse
-	61, // 96: nexus.v1.IngressAPI.PrepareChallenge:output_type -> nexus.v1.PrepareChallengeResponse
-	17, // 97: nexus.v1.IngressAPI.UploadTaskResultObject:output_type -> nexus.v1.UploadTaskResultObjectResponse
-	24, // 98: nexus.v1.IngressAPI.UploadTaskOutputStream:output_type -> nexus.v1.UploadTaskOutputStreamResponse
-	26, // 99: nexus.v1.IngressAPI.GetTaskDataMetadata:output_type -> nexus.v1.GetTaskDataMetadataResponse
-	30, // 100: nexus.v1.IngressAPI.FetchTaskData:output_type -> nexus.v1.FetchTaskDataResponse
-	32, // 101: nexus.v1.IngressAPI.FinalizeTaskResult:output_type -> nexus.v1.FinalizeTaskResultResponse
-	34, // 102: nexus.v1.IngressAPI.FinalizeVerifierEvidence:output_type -> nexus.v1.FinalizeVerifierEvidenceResponse
-	36, // 103: nexus.v1.IngressAPI.SubmitInferReceipt:output_type -> nexus.v1.SubmitInferReceiptResponse
-	38, // 104: nexus.v1.IngressAPI.SubmitVerifyCommit:output_type -> nexus.v1.SubmitVerifyCommitResponse
-	40, // 105: nexus.v1.IngressAPI.SubmitVerifyResult:output_type -> nexus.v1.SubmitVerifyResultResponse
-	42, // 106: nexus.v1.IngressAPI.SubmitModelSupportConfirmation:output_type -> nexus.v1.SubmitModelSupportConfirmationResponse
-	46, // 107: nexus.v1.IngressAPI.ReportNodeInventory:output_type -> nexus.v1.ReportNodeInventoryResponse
-	50, // 108: nexus.v1.IngressAPI.ListNodeInventories:output_type -> nexus.v1.ListNodeInventoriesResponse
-	52, // 109: nexus.v1.IngressAPI.GetNodeInventory:output_type -> nexus.v1.GetNodeInventoryResponse
-	81, // 110: nexus.v1.IngressAPI.DispatchStream:output_type -> nexus.v1.DispatchStreamResponse
-	65, // 111: nexus.v1.IngressAPI.ResumeOutput:output_type -> nexus.v1.ResumeOutputResponse
-	82, // 112: nexus.v1.IngressAPI.GetDispatchRoster:output_type -> nexus.v1.GetDispatchRosterResponse
-	91, // [91:113] is the sub-list for method output_type
-	69, // [69:91] is the sub-list for method input_type
-	69, // [69:69] is the sub-list for extension type_name
-	69, // [69:69] is the sub-list for extension extendee
-	0,  // [0:69] is the sub-list for field type_name
+	72, // 18: nexus.v1.UploadTaskResultObjectHeaderV1.infer_receipt:type_name -> task.v1.InferReceiptV3
+	15, // 19: nexus.v1.UploadTaskResultObjectRequest.header:type_name -> nexus.v1.UploadTaskResultObjectHeaderV1
+	7,  // 20: nexus.v1.UploadTaskResultObjectResponse.metadata:type_name -> nexus.v1.TaskDataObjectMetadataV1
+	10, // 21: nexus.v1.UploadTaskResultObjectResponse.output_confirmation:type_name -> nexus.v1.BuilderStorageConfirmationV1
+	11, // 22: nexus.v1.OutputStreamHeaderV2.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
+	73, // 23: nexus.v1.OutputFinV1.finish_reason:type_name -> task.v1.FinishReasonV1
+	18, // 24: nexus.v1.UploadTaskOutputStreamRequest.header:type_name -> nexus.v1.OutputStreamHeaderV2
+	19, // 25: nexus.v1.UploadTaskOutputStreamRequest.chunk:type_name -> nexus.v1.OutputChunkV1
+	20, // 26: nexus.v1.UploadTaskOutputStreamRequest.fin:type_name -> nexus.v1.OutputFinV1
+	22, // 27: nexus.v1.UploadTaskOutputStreamResponse.progress:type_name -> nexus.v1.OutputStreamProgressV1
+	23, // 28: nexus.v1.UploadTaskOutputStreamResponse.result:type_name -> nexus.v1.OutputStreamResultV1
+	6,  // 29: nexus.v1.GetTaskDataMetadataRequest.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
+	11, // 30: nexus.v1.GetTaskDataMetadataRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
+	7,  // 31: nexus.v1.GetTaskDataMetadataResponse.metadata:type_name -> nexus.v1.TaskDataObjectMetadataV1
+	8,  // 32: nexus.v1.GetTaskDataMetadataResponse.evidence_bundle:type_name -> nexus.v1.EvidenceBundleSummaryV1
+	72, // 33: nexus.v1.GetTaskDataMetadataResponse.infer_receipt:type_name -> task.v1.InferReceiptV3
+	6,  // 34: nexus.v1.FetchTaskDataRequest.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
+	9,  // 35: nexus.v1.FetchTaskDataRequest.range:type_name -> nexus.v1.ByteRangeV1
+	11, // 36: nexus.v1.FetchTaskDataRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
+	6,  // 37: nexus.v1.FetchTaskDataHeaderV1.object_ref:type_name -> nexus.v1.TaskDataObjectRefV1
+	9,  // 38: nexus.v1.FetchTaskDataHeaderV1.served_range:type_name -> nexus.v1.ByteRangeV1
+	28, // 39: nexus.v1.FetchTaskDataResponse.header:type_name -> nexus.v1.FetchTaskDataHeaderV1
+	29, // 40: nexus.v1.FetchTaskDataResponse.chunk:type_name -> nexus.v1.FetchTaskDataChunkV1
+	72, // 41: nexus.v1.FinalizeTaskResultRequest.receipt:type_name -> task.v1.InferReceiptV3
+	11, // 42: nexus.v1.FinalizeTaskResultRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
+	66, // 43: nexus.v1.FinalizeTaskResultRequest.evidence_kind:type_name -> shared.v1.EvidenceKind
+	10, // 44: nexus.v1.FinalizeTaskResultResponse.output_confirmation:type_name -> nexus.v1.BuilderStorageConfirmationV1
+	10, // 45: nexus.v1.FinalizeTaskResultResponse.evidence_bundle_confirmations:type_name -> nexus.v1.BuilderStorageConfirmationV1
+	74, // 46: nexus.v1.FinalizeVerifierEvidenceRequest.receipt:type_name -> task.v1.ResultReceiptV3
+	11, // 47: nexus.v1.FinalizeVerifierEvidenceRequest.request_auth:type_name -> nexus.v1.TaskDataRequestAuthV1
+	10, // 48: nexus.v1.FinalizeVerifierEvidenceResponse.evidence_bundle_confirmation:type_name -> nexus.v1.BuilderStorageConfirmationV1
+	72, // 49: nexus.v1.SubmitInferReceiptRequest.receipt:type_name -> task.v1.InferReceiptV3
+	75, // 50: nexus.v1.SubmitVerifyCommitRequest.commit:type_name -> task.v1.VerifyCommitV1
+	74, // 51: nexus.v1.SubmitVerifyResultRequest.receipt:type_name -> task.v1.ResultReceiptV3
+	44, // 52: nexus.v1.NodeInventoryReportV1.gpus:type_name -> nexus.v1.GpuDeviceV1
+	43, // 53: nexus.v1.ReportNodeInventoryRequest.report:type_name -> nexus.v1.NodeInventoryReportV1
+	76, // 54: nexus.v1.BuilderNodeViewV1.last_handraise_profiles:type_name -> task.v1.DispatchProfileV1
+	43, // 55: nexus.v1.NodeInventoryEntryV1.report:type_name -> nexus.v1.NodeInventoryReportV1
+	5,  // 56: nexus.v1.NodeInventoryEntryV1.key_status:type_name -> nexus.v1.NodeInventoryKeyStatus
+	47, // 57: nexus.v1.NodeInventoryEntryV1.builder_view:type_name -> nexus.v1.BuilderNodeViewV1
+	48, // 58: nexus.v1.ListNodeInventoriesResponse.entries:type_name -> nexus.v1.NodeInventoryEntryV1
+	48, // 59: nexus.v1.GetNodeInventoryResponse.entry:type_name -> nexus.v1.NodeInventoryEntryV1
+	68, // 60: nexus.v1.SubscribeOutputRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
+	19, // 61: nexus.v1.SubscribeOutputResponse.chunk:type_name -> nexus.v1.OutputChunkV1
+	20, // 62: nexus.v1.SubscribeOutputResponse.fin:type_name -> nexus.v1.OutputFinV1
+	71, // 63: nexus.v1.SubscribeOutputResponse.dispatch_result:type_name -> nexus.v1.DispatchResultHeaderV1
+	68, // 64: nexus.v1.AckOutputRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
+	68, // 65: nexus.v1.GetTaskEventsRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
+	59, // 66: nexus.v1.GetTaskEventsResponse.detail:type_name -> nexus.v1.TaskEventDetailV1
+	77, // 67: nexus.v1.TaskEventDetailV1.reject_code:type_name -> task.v1.DispatchRejectCodeV1
+	68, // 68: nexus.v1.PrepareChallengeRequest.request_envelope:type_name -> nexus.v1.SDKRequestEnvelopeV2
+	62, // 69: nexus.v1.PrepareChallengeResponse.estimated_bond:type_name -> nexus.v1.Coin
+	54, // 70: nexus.v1.ResumeOutputResponse.frame:type_name -> nexus.v1.SubscribeOutputResponse
+	13, // 71: nexus.v1.IngressAPI.OpenTask:input_type -> nexus.v1.OpenTaskRequest
+	53, // 72: nexus.v1.IngressAPI.SubscribeOutput:input_type -> nexus.v1.SubscribeOutputRequest
+	55, // 73: nexus.v1.IngressAPI.AckOutput:input_type -> nexus.v1.AckOutputRequest
+	63, // 74: nexus.v1.IngressAPI.GetTaskStatus:input_type -> nexus.v1.GetTaskStatusRequest
+	57, // 75: nexus.v1.IngressAPI.GetTaskEvents:input_type -> nexus.v1.GetTaskEventsRequest
+	60, // 76: nexus.v1.IngressAPI.PrepareChallenge:input_type -> nexus.v1.PrepareChallengeRequest
+	16, // 77: nexus.v1.IngressAPI.UploadTaskResultObject:input_type -> nexus.v1.UploadTaskResultObjectRequest
+	21, // 78: nexus.v1.IngressAPI.UploadTaskOutputStream:input_type -> nexus.v1.UploadTaskOutputStreamRequest
+	25, // 79: nexus.v1.IngressAPI.GetTaskDataMetadata:input_type -> nexus.v1.GetTaskDataMetadataRequest
+	27, // 80: nexus.v1.IngressAPI.FetchTaskData:input_type -> nexus.v1.FetchTaskDataRequest
+	31, // 81: nexus.v1.IngressAPI.FinalizeTaskResult:input_type -> nexus.v1.FinalizeTaskResultRequest
+	33, // 82: nexus.v1.IngressAPI.FinalizeVerifierEvidence:input_type -> nexus.v1.FinalizeVerifierEvidenceRequest
+	35, // 83: nexus.v1.IngressAPI.SubmitInferReceipt:input_type -> nexus.v1.SubmitInferReceiptRequest
+	37, // 84: nexus.v1.IngressAPI.SubmitVerifyCommit:input_type -> nexus.v1.SubmitVerifyCommitRequest
+	39, // 85: nexus.v1.IngressAPI.SubmitVerifyResult:input_type -> nexus.v1.SubmitVerifyResultRequest
+	41, // 86: nexus.v1.IngressAPI.SubmitModelSupportConfirmation:input_type -> nexus.v1.SubmitModelSupportConfirmationRequest
+	45, // 87: nexus.v1.IngressAPI.ReportNodeInventory:input_type -> nexus.v1.ReportNodeInventoryRequest
+	49, // 88: nexus.v1.IngressAPI.ListNodeInventories:input_type -> nexus.v1.ListNodeInventoriesRequest
+	51, // 89: nexus.v1.IngressAPI.GetNodeInventory:input_type -> nexus.v1.GetNodeInventoryRequest
+	78, // 90: nexus.v1.IngressAPI.DispatchStream:input_type -> nexus.v1.DispatchStreamRequest
+	79, // 91: nexus.v1.IngressAPI.ResumeOutput:input_type -> nexus.v1.ResumeOutputRequest
+	80, // 92: nexus.v1.IngressAPI.GetDispatchRoster:input_type -> nexus.v1.GetDispatchRosterRequest
+	14, // 93: nexus.v1.IngressAPI.OpenTask:output_type -> nexus.v1.OpenTaskResponse
+	54, // 94: nexus.v1.IngressAPI.SubscribeOutput:output_type -> nexus.v1.SubscribeOutputResponse
+	56, // 95: nexus.v1.IngressAPI.AckOutput:output_type -> nexus.v1.AckOutputResponse
+	64, // 96: nexus.v1.IngressAPI.GetTaskStatus:output_type -> nexus.v1.GetTaskStatusResponse
+	58, // 97: nexus.v1.IngressAPI.GetTaskEvents:output_type -> nexus.v1.GetTaskEventsResponse
+	61, // 98: nexus.v1.IngressAPI.PrepareChallenge:output_type -> nexus.v1.PrepareChallengeResponse
+	17, // 99: nexus.v1.IngressAPI.UploadTaskResultObject:output_type -> nexus.v1.UploadTaskResultObjectResponse
+	24, // 100: nexus.v1.IngressAPI.UploadTaskOutputStream:output_type -> nexus.v1.UploadTaskOutputStreamResponse
+	26, // 101: nexus.v1.IngressAPI.GetTaskDataMetadata:output_type -> nexus.v1.GetTaskDataMetadataResponse
+	30, // 102: nexus.v1.IngressAPI.FetchTaskData:output_type -> nexus.v1.FetchTaskDataResponse
+	32, // 103: nexus.v1.IngressAPI.FinalizeTaskResult:output_type -> nexus.v1.FinalizeTaskResultResponse
+	34, // 104: nexus.v1.IngressAPI.FinalizeVerifierEvidence:output_type -> nexus.v1.FinalizeVerifierEvidenceResponse
+	36, // 105: nexus.v1.IngressAPI.SubmitInferReceipt:output_type -> nexus.v1.SubmitInferReceiptResponse
+	38, // 106: nexus.v1.IngressAPI.SubmitVerifyCommit:output_type -> nexus.v1.SubmitVerifyCommitResponse
+	40, // 107: nexus.v1.IngressAPI.SubmitVerifyResult:output_type -> nexus.v1.SubmitVerifyResultResponse
+	42, // 108: nexus.v1.IngressAPI.SubmitModelSupportConfirmation:output_type -> nexus.v1.SubmitModelSupportConfirmationResponse
+	46, // 109: nexus.v1.IngressAPI.ReportNodeInventory:output_type -> nexus.v1.ReportNodeInventoryResponse
+	50, // 110: nexus.v1.IngressAPI.ListNodeInventories:output_type -> nexus.v1.ListNodeInventoriesResponse
+	52, // 111: nexus.v1.IngressAPI.GetNodeInventory:output_type -> nexus.v1.GetNodeInventoryResponse
+	81, // 112: nexus.v1.IngressAPI.DispatchStream:output_type -> nexus.v1.DispatchStreamResponse
+	65, // 113: nexus.v1.IngressAPI.ResumeOutput:output_type -> nexus.v1.ResumeOutputResponse
+	82, // 114: nexus.v1.IngressAPI.GetDispatchRoster:output_type -> nexus.v1.GetDispatchRosterResponse
+	93, // [93:115] is the sub-list for method output_type
+	71, // [71:93] is the sub-list for method input_type
+	71, // [71:71] is the sub-list for extension type_name
+	71, // [71:71] is the sub-list for extension extendee
+	0,  // [0:71] is the sub-list for field type_name
 }
 
 func init() { file_nexus_v1_ingress_proto_init() }

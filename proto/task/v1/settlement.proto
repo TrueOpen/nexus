@@ -178,6 +178,11 @@ message TaskGasReimbursementV1 {
 
 // SettlementPlanV1 is the complete immutable transfer plan applied at Task
 // finality. Callers never submit it.
+//
+// A fee rule 2 plan commits under TRUEOPEN_SETTLEMENT_PLAN_V1 over fields 1-19,
+// and fields 20-28 must be zero or empty. A fee rule 3 plan commits under
+// TRUEOPEN_SETTLEMENT_PLAN_V2 over fields 1-19 followed by fields 20-28, and
+// both payees must be present.
 // SettlementPlanV1 defines the SettlementPlanV1 wire type.
 message SettlementPlanV1 {
   bytes task_id = 1;
@@ -199,6 +204,82 @@ message SettlementPlanV1 {
   bytes settlement_facts_hash = 17;
   bytes task_round_summary_hash = 18;
   bytes settlement_bill_hash = 19;
+  // The verify share paid to the Worker of an anchor-only task, already
+  // included in worker_gross. Its maintenance is computed on its own and is
+  // already included in worker_maintenance.
+  shared.v1.Amount worker_verify_share_gross = 20;
+  shared.v1.Amount worker_verify_share_maintenance = 21;
+  // Seats of anchor-audit panel members that did not vote, already included in
+  // maintenance_fee and sent to the treasury with it.
+  shared.v1.Amount unpaid_seat_total = 22;
+  // The routing fee and the model revenue are floor(charge_base * bps / 10000)
+  // with charge_base = worker_gross - worker_verify_share_gross, the inference
+  // part of the Worker's payable gross. Both are charged exactly when the Worker
+  // is paid for the inference: the verdict is PASS and the Worker is not
+  // falsified. For an anchor audit the verdict it leaves the task with decides:
+  // an audit that ends without a verdict yet pays the Worker leaves the task
+  // PASS and charges both, and one that settles the task NO_CONSENSUS charges
+  // neither. Neither fee pays maintenance, and the rates and payees are the
+  // admission snapshots.
+  uint32 routing_fee_bps = 23;
+  string routing_fee_payee = 24;
+  shared.v1.Amount routing_fee = 25;
+  uint32 model_revenue_bps = 26;
+  string model_revenue_payee = 27;
+  shared.v1.Amount model_revenue = 28;
+}
+
+// SettlementItemKindV1 names where one amount of a settled task went. Items
+// are listed in ascending kind order.
+enum SettlementItemKindV1 {
+  // Unset; rejected.
+  SETTLEMENT_ITEM_KIND_V1_UNSPECIFIED = 0;
+  // The Worker's inference net. Under fee rule 3 it is
+  // (worker_gross - worker_verify_share_gross) -
+  // (worker_maintenance - worker_verify_share_maintenance); under fee rule 2 it
+  // is the whole worker_net.
+  SETTLEMENT_ITEM_KIND_V1_WORKER_INFERENCE = 1;
+  // The verify share paid to the Worker of an anchor-only task, net of its
+  // maintenance. Fee rule 3 only.
+  SETTLEMENT_ITEM_KIND_V1_WORKER_VERIFY_SHARE = 2;
+  // One Verifier payout net, one item per payout in plan order.
+  SETTLEMENT_ITEM_KIND_V1_VERIFIER_FEE = 3;
+  // The routing fee, to routing_fee_payee. Fee rule 3 only.
+  SETTLEMENT_ITEM_KIND_V1_ROUTING_FEE = 4;
+  // The model revenue, to model_revenue_payee. Fee rule 3 only.
+  SETTLEMENT_ITEM_KIND_V1_MODEL_REVENUE = 5;
+  // One gas reimbursement, to its fee_payer, one item per reimbursement in
+  // plan order.
+  SETTLEMENT_ITEM_KIND_V1_GAS_REIMBURSEMENT = 6;
+  // Maintenance sent to the treasury, maintenance_fee - unpaid_seat_total. No
+  // beneficiary.
+  SETTLEMENT_ITEM_KIND_V1_NETWORK_FEE = 7;
+  // Seats of panel members that did not vote, sent to the treasury. No
+  // beneficiary. Fee rule 3 only.
+  SETTLEMENT_ITEM_KIND_V1_UNPAID_SEAT = 8;
+  // The refund, which stays in the session balance of the session owner.
+  SETTLEMENT_ITEM_KIND_V1_REFUND = 9;
+}
+
+// SettlementItemV1 is one amount of a settled task. The list is a pure function
+// of the SettlementPlanV1, the Worker and session owner addresses and
+// TaskSettlementState.worker_net_held_for_batch; it is not committed by any
+// hash. Items with a zero amount are omitted, and the amounts sum to
+// original_reserved_amount. Under fee rule 2 only kinds 1, 3, 6, 7 and 9
+// appear: worker_net and maintenance_fee are not split.
+//
+// QuerySettlement serves the list while the task's settlement row exists. Once
+// the task is compacted, EventTaskSettled.items is the record; an indexer that
+// kept a QuerySettlement response can still check its plan against
+// TaskTerminalSummaryState.settlement_plan_hash.
+message SettlementItemV1 {
+  SettlementItemKindV1 kind = 1;
+  // Empty for NETWORK_FEE and UNPAID_SEAT.
+  string beneficiary = 2;
+  shared.v1.Amount amount = 3;
+  // Set on the two Worker kinds when the Worker's net was held for its batch
+  // settlement rather than credited with the task. False on every other kind.
+  bool held_for_batch = 4;
 }
 
 // VerifierPayoutState is the Task-owned payout receipt keyed by
@@ -245,6 +326,23 @@ message TaskSettlementState {
   bytes settlement_plan_hash = 27;
   // Sum of TaskGasReimbursementV1.reimbursed_amount, frozen at settlement.
   shared.v1.Amount gas_reimbursed_total = 28;
+  // Fields 29-37 copy SettlementPlanV1 fields 20-28 so the plan can be rebuilt
+  // byte for byte; they are zero or empty under fee rule 2.
+  shared.v1.Amount worker_verify_share_gross = 29;
+  shared.v1.Amount worker_verify_share_maintenance = 30;
+  shared.v1.Amount unpaid_seat_total = 31;
+  uint32 routing_fee_bps = 32;
+  string routing_fee_payee = 33;
+  shared.v1.Amount routing_fee = 34;
+  uint32 model_revenue_bps = 35;
+  string model_revenue_payee = 36;
+  shared.v1.Amount model_revenue = 37;
+  // True when this task is a member of a Worker batch, so the Worker's net was
+  // held for the batch settlement instead of being credited with the task
+  // (the held amount may be zero). It is not part of the plan; it lets
+  // QuerySettlement derive the same SettlementItemV1 list as the settled
+  // event. Rows written before the field existed read false.
+  bool worker_net_held_for_batch = 38;
 }
 
 // SettlementFactsRetainedState keeps the fixed audit inputs needed after

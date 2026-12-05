@@ -311,9 +311,10 @@ type RegisterServiceV1 struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	ServicePubkey   []byte                 `protobuf:"bytes,1,opt,name=service_pubkey,json=servicePubkey,proto3" json:"service_pubkey,omitempty"`
 	ServiceKeyProof []byte                 `protobuf:"bytes,2,opt,name=service_key_proof,json=serviceKeyProof,proto3" json:"service_key_proof,omitempty"`
-	Amount          *v1.Amount             `protobuf:"bytes,3,opt,name=amount,proto3" json:"amount,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Positive, or zero when the Hub's stakeless_admission is true.
+	Amount        *v1.Amount `protobuf:"bytes,3,opt,name=amount,proto3" json:"amount,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RegisterServiceV1) Reset() {

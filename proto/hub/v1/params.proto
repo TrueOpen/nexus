@@ -24,6 +24,7 @@ message HubParamsV2 {
   Phase0ParamsV1 phase0 = 14;
   BridgeParamsV1 bridge = 15;
   ModelParamsV1 model = 16;
+  DispatchWeightParamsV1 dispatch_weight = 17;
 }
 
 // HubParamsMetaState is the authoritative Hub params version pointer. It is a
@@ -289,4 +290,77 @@ message BridgeParamsV1 {
   uint32 max_bridge_usage_prune_items_per_block = 5;
   uint32 max_bridge_cutover_inflight_messages = 6;
   uint64 bridge_bootstrap_max_gas = 7;
+}
+
+// DispatchWeightParamsV1 governs candidate weights, method-version-2
+// performance scores, per-duty penalty factors and admission without a bond.
+// weight_rule_version only moves from 1 to 2 and stakeless_admission only from
+// false to true; stakeless_admission true requires weight_rule_version 2. Both
+// are frozen into each candidate pool snapshot header on activation.
+//
+// The group has no unset state: counting runs from the upgrade under rule 1,
+// so the scores have history before rule 2 is switched on. The values the
+// upgrade writes are starting points that governance calibrates, not fixed
+// network constants.
+message DispatchWeightParamsV1 {
+  uint32 weight_rule_version = 1;
+  bool stakeless_admission = 2;
+  // Lowest score of every item; a score is floor + (1e6 - floor) * ratio / 1e6.
+  // In 1..999,999, and score_floor_ppm * penalty_cheat_ppm >= 1,000,000 so the
+  // lowest possible weight, floor * cheat / 1e6, is at least 1.
+  uint32 score_floor_ppm = 3;
+  // Worker performance items; the four sum to 1,000,000.
+  uint32 worker_reject_weight_ppm = 4;
+  uint32 worker_speed_weight_ppm = 5;
+  uint32 worker_volume_weight_ppm = 6;
+  uint32 worker_seniority_weight_ppm = 7;
+  // Verifier performance items; the four sum to 1,000,000.
+  uint32 verifier_reliability_weight_ppm = 8;
+  uint32 verifier_response_weight_ppm = 9;
+  uint32 verifier_audited_weight_ppm = 10;
+  uint32 verifier_seniority_weight_ppm = 11;
+  // Blocks per counting day, at least 1. Governance may change it; the update
+  // records a new PerformanceDayBaseState so day numbers stay continuous and
+  // existing day slots are kept.
+  uint64 performance_day_blocks = 12;
+  // Virtual normal events added to the denominator of rate items.
+  uint32 rate_smoothing_count = 13;
+  // Bucket-average orders mixed into the speed average.
+  uint32 speed_smoothing_orders = 14;
+  // Settled orders a week needs to count as an effective week.
+  uint32 effective_week_min_settled = 15;
+  uint32 anchor_verifier_effective_week_min_settled = 16;
+  // Effective weeks at which seniority reaches full score.
+  uint32 seniority_full_weeks = 17;
+  // Newbie protection: full score for the first count, linear ramp after.
+  uint32 newbie_full_count = 18;
+  uint32 newbie_ramp_count = 19;
+  uint32 anchor_verifier_newbie_full_count = 20;
+  uint32 anchor_verifier_newbie_ramp_count = 21;
+  // Penalty factors: cheat, and the three jail tiers (non-increasing, none
+  // below the cheat factor).
+  uint32 penalty_cheat_ppm = 22;
+  uint32 penalty_jail_tier1_ppm = 23;
+  uint32 penalty_jail_tier2_ppm = 24;
+  uint32 penalty_jail_tier3_ppm = 25;
+  // Fault-free released duties that lower one jail tier / lift a cheat mark.
+  uint32 recovery_jail_units = 26;
+  uint32 recovery_cheat_units = 27;
+  // Units one anchor-audit panel duty earns toward recovery.
+  uint32 anchor_verifier_recovery_unit = 28;
+  // Blocks within which a NO_CAPACITY reject and an accept collide. One
+  // accept offsets at most one such reject.
+  uint64 collision_window_blocks = 29;
+  // In-flight duty cap of a node with no bond.
+  uint32 unstaked_inflight_cap = 30;
+  // Share of candidate slots nodes with no bond may hold.
+  uint32 unstaked_slot_share_ppm = 31;
+  uint32 max_candidate_slot_waitlist_scan_per_release = 32;
+  uint32 max_jail_migration_items_per_block = 33;
+  // Inactivity after which a slot holder with no bond is replaced when such
+  // a node is waiting, and after which a node with no bond and no in-flight
+  // duty is exited.
+  uint64 unstaked_slot_idle_blocks = 34;
+  uint64 unstaked_idle_exit_blocks = 35;
+  uint32 max_idle_exit_items_per_block = 36;
 }

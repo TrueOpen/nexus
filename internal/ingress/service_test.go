@@ -141,14 +141,17 @@ func TestWorkerVerifierContractSurface(t *testing.T) {
 			t.Fatalf("API method %s must not be deprecated", want.name)
 		}
 	}
-	// An upload commits to a single object only: object_ref + size + media_type, with the receipt not among them --
-	// it is committed by FinalizeTaskResult's body domain.
+	// An upload commits to a single object; version-3 diffusion whole-file OUTPUT uploads also
+	// carry infer_receipt and output_file_path so the Builder verifies the file against the
+	// commitment root and relays MsgSubmitInferReceipt directly.
 	assertProtoFields(t, file.Messages().ByName("UploadTaskResultObjectHeaderV1"), map[protoreflect.Name]protoreflect.FieldNumber{
 		"object_ref": 1, "size_bytes": 2, "media_type": 3, "request_auth": 4,
+		"infer_receipt": 5, "output_file_path": 6,
 	})
-	// The acknowledgement only states that the object is STORED and no longer carries a storage confirmation.
+	// The acknowledgement states that the object is STORED; version-3 diffusion whole-file OUTPUT
+	// uploads also return the Builder's signed output_confirmation.
 	assertProtoFields(t, file.Messages().ByName("UploadTaskResultObjectResponse"), map[protoreflect.Name]protoreflect.FieldNumber{
-		"accepted": 1, "idempotent": 2, "metadata": 3,
+		"accepted": 1, "idempotent": 2, "metadata": 3, "output_confirmation": 4,
 	})
 	// The storage confirmation converges on 9 fields, evidence is addressed by the three producer items of object_ref,
 	// and there are no longer separate data_kind / evidence_type / evidence_hash fields.

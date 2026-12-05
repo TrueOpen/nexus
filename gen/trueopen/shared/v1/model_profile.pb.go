@@ -32,9 +32,12 @@ const (
 	TaskType_TASK_TYPE_TEXT_GENERATION TaskType = 1
 	// TASK_TYPE_CHAT accepts structured conversational tasks.
 	TaskType_TASK_TYPE_CHAT TaskType = 2
-	// Values 3..6 are reserved for future profile generations. Phase 0 profile
-	// admission accepts only TEXT_GENERATION and CHAT; enabling any value below
-	// requires a new Wire release and matching execution/verification contract.
+	// A text profile (runtime class CAUSAL_LM_PREFILL_LOGPROBS_V1) accepts only
+	// TEXT_GENERATION and CHAT. A diffusion profile (runtime class
+	// DIFFUSION_STEP_SAMPLE_V1) accepts only IMAGE_GENERATION and
+	// VIDEO_GENERATION; see docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md. Values 3,
+	// 4 and 6 are reserved: enabling one requires a new Wire release and a
+	// matching execution and verification contract.
 	// TASK_TYPE_EMBEDDING accepts embedding tasks.
 	TaskType_TASK_TYPE_EMBEDDING TaskType = 3
 	// TASK_TYPE_CLASSIFICATION accepts classification tasks.
@@ -43,6 +46,8 @@ const (
 	TaskType_TASK_TYPE_IMAGE_GENERATION TaskType = 5
 	// TASK_TYPE_MULTIMODAL accepts multimodal tasks.
 	TaskType_TASK_TYPE_MULTIMODAL TaskType = 6
+	// TASK_TYPE_VIDEO_GENERATION accepts video generation tasks.
+	TaskType_TASK_TYPE_VIDEO_GENERATION TaskType = 7
 )
 
 // Enum value maps for TaskType.
@@ -55,6 +60,7 @@ var (
 		4: "TASK_TYPE_CLASSIFICATION",
 		5: "TASK_TYPE_IMAGE_GENERATION",
 		6: "TASK_TYPE_MULTIMODAL",
+		7: "TASK_TYPE_VIDEO_GENERATION",
 	}
 	TaskType_value = map[string]int32{
 		"TASK_TYPE_UNSPECIFIED":      0,
@@ -64,6 +70,7 @@ var (
 		"TASK_TYPE_CLASSIFICATION":   4,
 		"TASK_TYPE_IMAGE_GENERATION": 5,
 		"TASK_TYPE_MULTIMODAL":       6,
+		"TASK_TYPE_VIDEO_GENERATION": 7,
 	}
 )
 
@@ -204,7 +211,8 @@ func (VerificationMode) EnumDescriptor() ([]byte, []int) {
 type TokenScope int32
 
 const (
-	// TOKEN_SCOPE_UNSPECIFIED is invalid in a registered profile.
+	// TOKEN_SCOPE_UNSPECIFIED is invalid in a text profile and required in a
+	// diffusion profile, which has no token metrics.
 	TokenScope_TOKEN_SCOPE_UNSPECIFIED TokenScope = 0
 	// TOKEN_SCOPE_ALL_GENERATED_OUTPUT_TOKENS covers every generated output token.
 	TokenScope_TOKEN_SCOPE_ALL_GENERATED_OUTPUT_TOKENS TokenScope = 1
@@ -253,7 +261,8 @@ func (TokenScope) EnumDescriptor() ([]byte, []int) {
 type NumericScale int32
 
 const (
-	// NUMERIC_SCALE_UNSPECIFIED is invalid in a registered profile.
+	// NUMERIC_SCALE_UNSPECIFIED is invalid in a text profile and required in a
+	// diffusion profile, which has no token metrics.
 	NumericScale_NUMERIC_SCALE_UNSPECIFIED NumericScale = 0
 	// NUMERIC_SCALE_FP_1E6 stores values in fixed point with scale 1e6.
 	NumericScale_NUMERIC_SCALE_FP_1E6 NumericScale = 1
@@ -1109,11 +1118,17 @@ type ModelProfileProjection struct {
 	ProfileVersion uint32                 `protobuf:"varint,2,opt,name=profile_version,json=profileVersion,proto3" json:"profile_version,omitempty"`
 	ManifestHash   []byte                 `protobuf:"bytes,3,opt,name=manifest_hash,json=manifestHash,proto3" json:"manifest_hash,omitempty"`
 	TokenizerHash  []byte                 `protobuf:"bytes,4,opt,name=tokenizer_hash,json=tokenizerHash,proto3" json:"tokenizer_hash,omitempty"`
-	RuntimeClass   string                 `protobuf:"bytes,5,opt,name=runtime_class,json=runtimeClass,proto3" json:"runtime_class,omitempty"`
-	RequiredTopK   uint32                 `protobuf:"varint,6,opt,name=required_top_k,json=requiredTopK,proto3" json:"required_top_k,omitempty"`
-	TaskTypes      []TaskType             `protobuf:"varint,7,rep,packed,name=task_types,json=taskTypes,proto3,enum=shared.v1.TaskType" json:"task_types,omitempty"`
-	GenerationType GenerationType         `protobuf:"varint,8,opt,name=generation_type,json=generationType,proto3,enum=shared.v1.GenerationType" json:"generation_type,omitempty"`
-	ResourceTier   uint32                 `protobuf:"varint,9,opt,name=resource_tier,json=resourceTier,proto3" json:"resource_tier,omitempty"`
+	// CAUSAL_LM_PREFILL_LOGPROBS_V1 (text) or DIFFUSION_STEP_SAMPLE_V1 (image and
+	// video). The runtime class selects the registration rules: a diffusion
+	// profile takes the fixed field values of
+	// docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 2, and its manifest is
+	// hashed under TRUEOPEN_DIFFUSION_MODEL_MANIFEST_V1. A new profile version
+	// keeps the runtime class of the model's previous version.
+	RuntimeClass   string         `protobuf:"bytes,5,opt,name=runtime_class,json=runtimeClass,proto3" json:"runtime_class,omitempty"`
+	RequiredTopK   uint32         `protobuf:"varint,6,opt,name=required_top_k,json=requiredTopK,proto3" json:"required_top_k,omitempty"`
+	TaskTypes      []TaskType     `protobuf:"varint,7,rep,packed,name=task_types,json=taskTypes,proto3,enum=shared.v1.TaskType" json:"task_types,omitempty"`
+	GenerationType GenerationType `protobuf:"varint,8,opt,name=generation_type,json=generationType,proto3,enum=shared.v1.GenerationType" json:"generation_type,omitempty"`
+	ResourceTier   uint32         `protobuf:"varint,9,opt,name=resource_tier,json=resourceTier,proto3" json:"resource_tier,omitempty"`
 	// denom must equal hub.v1 Params phase0.business_denom and amount must be a
 	// positive u64; ProfileState keeps the amount only.
 	MinStake                  *types.Coin              `protobuf:"bytes,10,opt,name=min_stake,json=minStake,proto3" json:"min_stake,omitempty"`
@@ -1571,7 +1586,7 @@ const file_shared_v1_model_profile_proto_rawDesc = "" +
 	"\x17verification_thresholds\x18\a \x01(\v2!.shared.v1.VerificationThresholdsR\x16verificationThresholds\x12K\n" +
 	"\x12batch_verification\x18\b \x01(\v2\x1c.shared.v1.BatchVerificationR\x11batchVerification\x12\x1f\n" +
 	"\vschema_hash\x18\t \x01(\fR\n" +
-	"schemaHash*\xc9\x01\n" +
+	"schemaHash*\xe9\x01\n" +
 	"\bTaskType\x12\x19\n" +
 	"\x15TASK_TYPE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19TASK_TYPE_TEXT_GENERATION\x10\x01\x12\x12\n" +
@@ -1579,7 +1594,8 @@ const file_shared_v1_model_profile_proto_rawDesc = "" +
 	"\x13TASK_TYPE_EMBEDDING\x10\x03\x12\x1c\n" +
 	"\x18TASK_TYPE_CLASSIFICATION\x10\x04\x12\x1e\n" +
 	"\x1aTASK_TYPE_IMAGE_GENERATION\x10\x05\x12\x18\n" +
-	"\x14TASK_TYPE_MULTIMODAL\x10\x06*q\n" +
+	"\x14TASK_TYPE_MULTIMODAL\x10\x06\x12\x1e\n" +
+	"\x1aTASK_TYPE_VIDEO_GENERATION\x10\a*q\n" +
 	"\x0eGenerationType\x12\x1f\n" +
 	"\x1bGENERATION_TYPE_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dGENERATION_TYPE_DETERMINISTIC\x10\x01\x12\x1b\n" +

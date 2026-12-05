@@ -45,6 +45,7 @@ message MsgSetProfileStatusResponse {
 message RegisterServiceV1 {
   bytes service_pubkey = 1;
   bytes service_key_proof = 2;
+  // Positive, or zero when the Hub's stakeless_admission is true.
   shared.v1.Amount amount = 3;
 }
 

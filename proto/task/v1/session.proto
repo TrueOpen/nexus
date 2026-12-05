@@ -234,6 +234,22 @@ message TaskBudgetState {
   uint32 gas_reimbursement_count = 16;
   shared.v1.Amount gas_reimbursed_total = 17;
   TaskBudgetStatus budget_status = 18;
+  // Fields 19-24 are written at admission under fee rule 3 and stay zero or
+  // empty under fee rule 2. The payees are snapshots: a later Builder takeover
+  // of the session or a change to the model registration does not move the fee
+  // of a task already admitted.
+  uint32 routing_fee_bps_snapshot = 19;
+  uint32 model_revenue_bps_snapshot = 20;
+  // floor(worker_max * routing_fee_bps_snapshot / 10000); reserved inside
+  // max_fee but not part of order_value.
+  shared.v1.Amount routing_fee_max = 21;
+  // floor(worker_max * model_revenue_bps_snapshot / 10000); reserved inside
+  // max_fee but not part of order_value.
+  shared.v1.Amount model_revenue_max = 22;
+  // Operator address of the Builder that recorded the task.
+  string routing_fee_payee = 23;
+  // The model's registered proposer_address at admission.
+  string model_revenue_payee = 24;
 }
 
 // SessionKeyGrantV1 registers a delegated order/request signer for one session.

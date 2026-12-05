@@ -10,6 +10,7 @@ import "hub/v1/fault.proto";
 import "hub/v1/model_profile_state.proto";
 import "hub/v1/params.proto";
 import "hub/v1/participant_identity.proto";
+import "hub/v1/performance.proto";
 import "hub/v1/reward.proto";
 import "hub/v1/service_bond.proto";
 import "shared/v1/common.proto";
@@ -365,4 +366,119 @@ message CurrentServiceKeyViewV1 {
 message ServiceLifecycleViewV1 {
   optional CortexNodeState node = 1;
   ServiceBondState bond = 2;
+}
+
+// QueryPerformanceCounterRequest selects one counter row.
+message QueryPerformanceCounterRequest {
+  string operator_address = 1;
+  bytes bucket_id = 2;
+  shared.v1.Duty duty = 3;
+}
+
+// QueryPerformanceCounterResponse returns the stored row.
+message QueryPerformanceCounterResponse {
+  PerformanceCounterState counter = 1;
+  // The counting day at the query height. Slots are not cleared when a row
+  // goes idle, so a reader sums only slots dated in
+  // [current_day - 6, current_day] (reliability: [current_day - 29, current_day]).
+  uint64 current_day = 2;
+}
+
+// QueryPerformanceScorePreviewRequest selects a node, a profile and a duty.
+message QueryPerformanceScorePreviewRequest {
+  string operator_address = 1;
+  bytes model_id = 2;
+  uint32 profile_version = 3;
+  shared.v1.Duty duty = 4;
+}
+
+// QueryPerformanceScorePreviewResponse lists the four item scores in fixed
+// order (Worker: reject rate, speed, volume, seniority; Verifier: reliability,
+// response, audited, seniority), the combined score and the score after
+// newbie protection.
+message QueryPerformanceScorePreviewResponse {
+  bytes bucket_id = 1;
+  // Four item scores with the floor applied, in order reject rate, speed,
+  // volume, seniority for a Worker and reliability, response, audited volume,
+  // seniority for a Verifier. Their weighted sum is performance_ppm.
+  repeated uint32 item_scores_ppm = 2;
+  uint32 performance_ppm = 3;
+  uint32 newbie_adjusted_ppm = 4;
+}
+
+// QueryPerformanceScoresRequest pages the performance counter rows.
+message QueryPerformanceScoresRequest {
+  shared.v1.QueryPageRequestV1 page = 1;
+}
+
+// PerformanceScoreEntryV1 is one counter row's scores, computed from live
+// counters and bucket totals for reference. Dispatch reads the values frozen
+// into snapshot members instead.
+message PerformanceScoreEntryV1 {
+  string operator_address = 1;
+  bytes bucket_id = 2;
+  shared.v1.Duty duty = 3;
+  // Same order and meaning as QueryPerformanceScorePreviewResponse.
+  repeated uint32 item_scores_ppm = 4;
+  uint32 performance_ppm = 5;
+  uint32 newbie_adjusted_ppm = 6;
+  // The duty's current penalty factor; 1000000 without a penalty.
+  uint32 penalty_factor_ppm = 7;
+}
+
+// QueryPerformanceScoresResponse is one page of counter rows with their scores.
+message QueryPerformanceScoresResponse {
+  repeated PerformanceScoreEntryV1 entries = 1;
+  shared.v1.QueryPageResponseV1 page = 2;
+}
+
+// QueryPerformanceBucketTotalsRequest selects one bucket and duty.
+message QueryPerformanceBucketTotalsRequest {
+  bytes bucket_id = 1;
+  shared.v1.Duty duty = 2;
+}
+
+// QueryPerformanceBucketTotalsResponse returns the stored totals.
+message QueryPerformanceBucketTotalsResponse {
+  PerformanceBucketTotalsState totals = 1;
+  // The counting day at the query height; sum only slots dated in
+  // [current_day - 6, current_day].
+  uint64 current_day = 2;
+}
+
+// QueryPerformanceBucketIDRequest selects one profile.
+message QueryPerformanceBucketIDRequest {
+  bytes model_id = 1;
+  uint32 profile_version = 2;
+}
+
+// QueryPerformanceBucketIDResponse returns the bucket and its verification
+// mode (1 = logprob verification, 2 = anchor audit).
+message QueryPerformanceBucketIDResponse {
+  bytes bucket_id = 1;
+  uint32 verification_mode = 2;
+}
+
+// QueryPenaltyStateRequest selects one node.
+message QueryPenaltyStateRequest {
+  string operator_address = 1;
+}
+
+// QueryPenaltyStateResponse returns the stored rows (empty when the node has
+// no penalty) and the factor per duty (1,000,000 without a penalty).
+message QueryPenaltyStateResponse {
+  repeated PenaltyState states = 1;
+  uint32 worker_penalty_factor_ppm = 2;
+  uint32 verifier_penalty_factor_ppm = 3;
+}
+
+// QueryCandidateSlotWaitlistRequest pages the waitlist.
+message QueryCandidateSlotWaitlistRequest {
+  shared.v1.QueryPageRequestV1 page = 1;
+}
+
+// QueryCandidateSlotWaitlistResponse returns waitlist entries in key order.
+message QueryCandidateSlotWaitlistResponse {
+  repeated CandidateSlotWaitlistState entries = 1;
+  shared.v1.QueryPageResponseV1 page = 2;
 }
