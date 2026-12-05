@@ -237,6 +237,60 @@ func ValidatePlaintextInferReceiptV3(receipt *taskv1.InferReceiptV3) error {
 	return nil
 }
 
+// IsDiffusionEvidenceCommitments reports whether the commitment list has the version-3 diffusion
+// shape: exactly one WORKER_ANCHOR_OPENING commitment.
+func IsDiffusionEvidenceCommitments(commitments []*taskv1.EvidenceCommitmentV1) bool {
+	return len(commitments) == 1 &&
+		commitments[0].GetEvidenceKind() == sharedv1.EvidenceKind_EVIDENCE_KIND_WORKER_ANCHOR_OPENING
+}
+
+// ValidateDiffusionInferReceiptV3 checks the admission shape of a version-3 diffusion receipt:
+// schema_version 3, output_leaf_count 1, positive generated_token_count and output_size_bytes,
+// all four plaintext encryption commitments 32 zero bytes, and required_evidence_commitments
+// containing exactly one WORKER_ANCHOR_OPENING entry with a non-zero 32-byte root and positive size.
+func ValidateDiffusionInferReceiptV3(receipt *taskv1.InferReceiptV3) error {
+	if receipt == nil {
+		return fmt.Errorf("receipt is required")
+	}
+	if receipt.GetSchemaVersion() != InferReceiptSchemaVersionV3 {
+		return fmt.Errorf("schema_version must be %d", InferReceiptSchemaVersionV3)
+	}
+	if receipt.GetOutputLeafCount() != 1 {
+		return fmt.Errorf("diffusion receipt output_leaf_count must be 1, got %d", receipt.GetOutputLeafCount())
+	}
+	if receipt.GetGeneratedTokenCount() == 0 {
+		return fmt.Errorf("diffusion receipt generated_token_count (work units W) must be positive")
+	}
+	if receipt.GetOutputSizeBytes() == 0 {
+		return fmt.Errorf("diffusion receipt output_size_bytes must be positive")
+	}
+	commitments := receipt.GetRequiredEvidenceCommitments()
+	if !IsDiffusionEvidenceCommitments(commitments) {
+		return fmt.Errorf("diffusion receipt required_evidence_commitments must contain exactly one WORKER_ANCHOR_OPENING")
+	}
+	anchor := commitments[0]
+	if len(anchor.GetEvidenceHashOrRoot()) != sha256.Size || IsZeroHash32(anchor.GetEvidenceHashOrRoot()) {
+		return fmt.Errorf("diffusion receipt WORKER_ANCHOR_OPENING root must be a non-zero 32-byte hash")
+	}
+	if anchor.GetEncodedSizeBytes() == 0 {
+		return fmt.Errorf("diffusion receipt WORKER_ANCHOR_OPENING encoded_size_bytes must be positive")
+	}
+	for _, field := range []struct {
+		name  string
+		value []byte
+	}{
+		{"output_key_commitment", receipt.GetOutputKeyCommitment()},
+		{"worker_token_key_commitment", receipt.GetWorkerTokenKeyCommitment()},
+		{"worker_value_key_commitment", receipt.GetWorkerValueKeyCommitment()},
+		{"ciphertext_output_root", receipt.GetCiphertextOutputRoot()},
+	} {
+		if !IsZeroHash32(field.value) {
+			return fmt.Errorf("%s must be 32 zero bytes for a plaintext task", field.name)
+		}
+	}
+	return nil
+}
+
 // InferReceiptV3FromSubmission converts the Nexus-internal submission object into the frozen-wire
 // task.v1.InferReceiptV3, for the coordinator to build MsgSubmitInferReceipt and for ingress and
 // taskdata to recompute the signing digest. The conversion is a pure mapping: Hash32 is decoded from

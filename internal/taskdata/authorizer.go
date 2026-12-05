@@ -15,8 +15,10 @@ import (
 	"sync"
 	"time"
 
+	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	"github.com/TrueOpen/nexus/internal/attempt"
 	"github.com/TrueOpen/nexus/internal/chaincli"
+	"github.com/TrueOpen/nexus/internal/diffusion"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/servicekey"
@@ -48,6 +50,19 @@ type AttemptSource interface {
 	Current(taskID string) (attempt.Attempt, bool)
 }
 
+// LocalTaskMeta carries the immutable order facts the dispatching Builder holds locally
+// before MsgRecordDispatch is accepted on chain.
+type LocalTaskMeta struct {
+	ModelID                string
+	ProfileVersion         uint32
+	TaskType               sharedv1.TaskType
+	MaxOutputTokens        uint64
+	GenerationParamsDigest string
+}
+
+// LocalTaskMetaFunc returns local order facts for a task this Builder is dispatching.
+type LocalTaskMetaFunc func(sessionID, taskID string) (LocalTaskMeta, bool)
+
 type AuthorizerConfig struct {
 	// ChainID is this chain's chain_id. A USER request's typed chainId string must name it; the
 	// EIP-712 domain chainId is the request's own signature_chain_id and isolates nothing.
@@ -78,6 +93,14 @@ type AuthorizerConfig struct {
 	// the Worker whose accept this Builder holds, and before the chain knows the task the winner
 	// reads its INPUT by that accept. Nil holds none.
 	Attempts AttemptSource
+	// AnchorPanels queries anchor audit panel rounds so drawn panel members can read INPUT and OUTPUT.
+	AnchorPanels chaincli.AnchorPanelQuerier
+	// TaskBudgets queries TaskBudgetState.max_output_tokens (work units W) for diffusion OUTPUT verification.
+	TaskBudgets chaincli.TaskBudgetQuerier
+	// DiffusionLoader fetches and caches verified diffusion manifests and step-checker registries.
+	DiffusionLoader *diffusion.Loader
+	// LocalTaskMeta supplies pending order metadata before MsgRecordDispatch is accepted on chain.
+	LocalTaskMeta LocalTaskMetaFunc
 	// Log receives authorization notices; nil discards them.
 	Log *slog.Logger
 }
@@ -100,6 +123,7 @@ type Authorizer struct {
 
 type metadataAccess struct {
 	height       uint64
+	task         chaincli.OnChainTask
 	inferReceipt chaincli.InferReceiptState
 }
 
@@ -150,12 +174,18 @@ func (a *Authorizer) verifyMetadataRequest(ctx context.Context, request RequestA
 	}
 	permissions := permissionsFor(task, request.RequesterAddress, height)
 	if !permissions.canInspect(request.Key, request.RequesterAddress) {
-		return metadataAccess{}, fmt.Errorf("%w: metadata role", roleDenied(request))
+		panelMember, err := a.isAnchorPanelMember(ctx, request)
+		if err != nil {
+			return metadataAccess{}, err
+		}
+		if !panelMember {
+			return metadataAccess{}, fmt.Errorf("%w: metadata role", roleDenied(request))
+		}
 	}
 	if !a.acceptedInputVersion(task, request) {
 		return metadataAccess{}, fmt.Errorf("%w: input version is not the accepted one", roleDenied(request))
 	}
-	return metadataAccess{height: height, inferReceipt: task.InferReceipt}, nil
+	return metadataAccess{height: height, task: task, inferReceipt: task.InferReceipt}, nil
 }
 
 func (a *Authorizer) finishMetadata(request RequestAuth, access metadataAccess, metadata *Metadata) error {
@@ -173,6 +203,9 @@ func (a *Authorizer) finishMetadata(request RequestAuth, access metadataAccess, 
 }
 
 func (a *Authorizer) AuthorizeUploadObject(ctx context.Context, request RequestAuth, header UploadHeader) (string, uint64, error) {
+	if isDiffusionUpload(header) {
+		return a.authorizeDiffusionUpload(ctx, request, header)
+	}
 	digest, err := UploadBodyDigest(header)
 	if err != nil {
 		return "", 0, formatErr(request, err)
@@ -295,8 +328,16 @@ func (a *Authorizer) AuthorizeFetch(
 		return FetchGrant{}, err
 	}
 	permissions := permissionsFor(task, request.RequesterAddress, height)
+	panelMember := false
 	if !permissions.canDownload(request.Key, request.RequesterAddress) {
-		return FetchGrant{}, fmt.Errorf("%w: download role", roleDenied(request))
+		var err error
+		panelMember, err = a.isAnchorPanelMember(ctx, request)
+		if err != nil {
+			return FetchGrant{}, err
+		}
+		if !panelMember {
+			return FetchGrant{}, fmt.Errorf("%w: download role", roleDenied(request))
+		}
 	}
 	if !a.acceptedInputVersion(task, request) {
 		return FetchGrant{}, fmt.Errorf("%w: input version is not the accepted one", roleDenied(request))
@@ -304,7 +345,7 @@ func (a *Authorizer) AuthorizeFetch(
 	if err := a.consumeRequestNonce(request, height); err != nil {
 		return FetchGrant{}, err
 	}
-	return FetchGrant{Task: task, Height: height, RequesterKey: requesterKey}, nil
+	return FetchGrant{Task: task, Height: height, RequesterKey: requesterKey, PanelMember: panelMember}, nil
 }
 
 // pendingAttempt returns the task's attempt when a Cortex asks for the INPUT of a task whose
@@ -376,6 +417,19 @@ type FetchGrant struct {
 	// RequesterKey is the Cortex service key the request signature verified against; nil for
 	// a USER request, whose address is recovered from the signature.
 	RequesterKey []byte
+	// PanelMember is true when access was granted via AnchorAuditState.panel_rounds[].members.
+	PanelMember bool
+}
+
+// SignStoredOutputConfirmation signs a BuilderStorageConfirmationV1 for a verified version-3
+// diffusion OUTPUT stored in StateStored (before the receipt is accepted on chain) or StateReady.
+func (a *Authorizer) SignStoredOutputConfirmation(ctx context.Context, metadata Metadata) (StorageConfirmation, error) {
+	if metadata.Key.Kind != ObjectKindOutput ||
+		(metadata.State != StateStored && metadata.State != StateReady) ||
+		metadata.RetentionStatus == RetentionDeleted {
+		return StorageConfirmation{}, fmt.Errorf("%w: confirmation object state", ErrConflict)
+	}
+	return a.signConfirmation(ctx, metadata, 0)
 }
 
 // SignStorageConfirmation issues a BuilderStorageConfirmationV1
@@ -389,6 +443,10 @@ func (a *Authorizer) SignStorageConfirmation(ctx context.Context, metadata Metad
 	if metadata.State != StateReady || metadata.RetentionStatus == RetentionDeleted {
 		return StorageConfirmation{}, fmt.Errorf("%w: confirmation object state", ErrConflict)
 	}
+	return a.signConfirmation(ctx, metadata, artifactTotalSizeBytes)
+}
+
+func (a *Authorizer) signConfirmation(ctx context.Context, metadata Metadata, artifactTotalSizeBytes uint64) (StorageConfirmation, error) {
 	currentPub, nonce, err := a.currentBuilderServiceBinding(ctx)
 	if err != nil {
 		return StorageConfirmation{}, err

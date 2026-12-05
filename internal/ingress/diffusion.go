@@ -1,0 +1,285 @@
+package ingress
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"sync"
+
+	"connectrpc.com/connect"
+
+	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+	"github.com/TrueOpen/nexus/internal/chaincli"
+	"github.com/TrueOpen/nexus/internal/diffusion"
+	"github.com/TrueOpen/nexus/internal/nodecontract"
+	"github.com/TrueOpen/nexus/internal/taskdata"
+	"github.com/TrueOpen/nexus/internal/types"
+)
+
+// DiffusionProfileQuerier reads ModelProfile state for diffusion pre-dispatch validation.
+type DiffusionProfileQuerier interface {
+	QueryProfile(ctx context.Context, modelID string, profileVersion uint32) (chaincli.ProfileState, error)
+}
+
+// DiffusionTimeoutQuerier reads the TimeoutBucket table to check work-unit W coverage.
+type DiffusionTimeoutQuerier interface {
+	QueryTimeoutBucket(ctx context.Context, bucketKey string, version, height uint64) (chaincli.TimeoutBucketState, error)
+}
+
+// DiffusionReceiptRelayer submits (or stages until dispatch acceptance) a verified version-3
+// diffusion InferReceipt. Coordinator implements this interface.
+type DiffusionReceiptRelayer interface {
+	OnDiffusionInferReceipt(ctx context.Context, receipt types.InferReceiptSubmission) error
+}
+
+// DiffusionChecker performs the dispatching Builder's pre-dispatch checks on diffusion orders:
+// profile lookup, fixed generation params, work-unit W spec lookup in the verified step-checker
+// registry, Verifier panel parameters, timeout bucket coverage, and strict order input parsing.
+type DiffusionChecker struct {
+	profiles    DiffusionProfileQuerier
+	panelParams chaincli.AnchorPanelParamsQuerier
+	timeouts    DiffusionTimeoutQuerier
+	loader      *diffusion.Loader
+
+	profileMu    sync.Mutex
+	profileCache map[profileCacheKey]chaincli.ProfileState
+}
+
+type profileCacheKey struct {
+	modelID        string
+	profileVersion uint32
+}
+
+// NewDiffusionChecker constructs a DiffusionChecker. profiles and loader are required;
+// panelParams and timeouts are checked whenever non-nil.
+func NewDiffusionChecker(
+	profiles DiffusionProfileQuerier,
+	panelParams chaincli.AnchorPanelParamsQuerier,
+	timeouts DiffusionTimeoutQuerier,
+	loader *diffusion.Loader,
+) *DiffusionChecker {
+	if profiles == nil {
+		return nil
+	}
+	if loader == nil {
+		loader = diffusion.NewLoader(nil)
+	}
+	return &DiffusionChecker{
+		profiles:     profiles,
+		panelParams:  panelParams,
+		timeouts:     timeouts,
+		loader:       loader,
+		profileCache: make(map[profileCacheKey]chaincli.ProfileState),
+	}
+}
+
+func (c *DiffusionChecker) loadProfile(ctx context.Context, modelID string, version uint32) (chaincli.ProfileState, error) {
+	key := profileCacheKey{modelID: modelID, profileVersion: version}
+	c.profileMu.Lock()
+	if cached, ok := c.profileCache[key]; ok {
+		c.profileMu.Unlock()
+		return cached, nil
+	}
+	c.profileMu.Unlock()
+
+	profile, err := c.profiles.QueryProfile(ctx, modelID, version)
+	if err != nil {
+		if errors.Is(err, chaincli.ErrNotFound) {
+			return chaincli.ProfileState{}, fmt.Errorf("%w: model profile not found", diffusion.ErrInvalidOrder)
+		}
+		return chaincli.ProfileState{}, fmt.Errorf("%w: query profile: %v", diffusion.ErrUnavailable, err)
+	}
+	// Profile runtime_class, task_types, manifest_hash, and registration_hash are immutable per version.
+	c.profileMu.Lock()
+	if len(c.profileCache) >= 1024 {
+		clear(c.profileCache)
+	}
+	c.profileCache[key] = profile
+	c.profileMu.Unlock()
+	return profile, nil
+}
+
+// CheckHeader checks whether order targets a diffusion profile; if so, it validates the fixed
+// diffusion TaskOrderV3 fields, work-unit W spec match in the verified step-checker registry,
+// Verifier panel parameters, and timeout bucket coverage. Text orders return (false, nil).
+func (c *DiffusionChecker) CheckHeader(ctx context.Context, order *taskv1.TaskOrderV3) (bool, error) {
+	if c == nil || order == nil {
+		return false, nil
+	}
+	modelID := hex.EncodeToString(order.GetModelId())
+	profile, err := c.loadProfile(ctx, modelID, order.GetProfileVersion())
+	if err != nil {
+		// If profile query fails on a non-diffusion task type, let the normal chain precheck
+		// report it; for explicit IMAGE_GENERATION / VIDEO_GENERATION orders, fail closed here.
+		if diffusion.IsDiffusionTaskType(order.GetTaskType()) {
+			return false, err
+		}
+		return false, nil
+	}
+	if !profile.IsDiffusion() {
+		if diffusion.IsDiffusionTaskType(order.GetTaskType()) {
+			return false, fmt.Errorf("%w: task_type %s requires a diffusion profile", diffusion.ErrInvalidOrder, order.GetTaskType())
+		}
+		return false, nil
+	}
+
+	w, err := diffusion.ValidateOrderGenerationParams(order, profile.TaskTypes)
+	if err != nil {
+		return true, err
+	}
+
+	entry, err := c.loader.LoadEntry(ctx, diffusion.ProfileRef{
+		ModelID:          modelID,
+		ProfileVersion:   order.GetProfileVersion(),
+		ManifestURI:      profile.ManifestURI,
+		ManifestHash:     profile.ManifestHash,
+		RegistrationHash: profile.AnchorRegistrationHash,
+	})
+	if err != nil {
+		return true, err
+	}
+	if _, err := entry.SpecByWorkUnits(w, order.GetTaskType()); err != nil {
+		return true, err
+	}
+
+	if c.panelParams != nil {
+		params, err := c.panelParams.QueryAnchorPanelParams(ctx)
+		if err != nil {
+			return true, fmt.Errorf("%w: query anchor panel params: %v", diffusion.ErrUnavailable, err)
+		}
+		if err := diffusion.ValidatePanelParams(params.PanelSize, params.PanelThreshold, params.VoteWindowBlocks); err != nil {
+			return true, err
+		}
+		if err := diffusion.ValidatePanelRetention(diffusion.PanelRetentionParams{
+			VoteWindowBlocks:                   params.VoteWindowBlocks,
+			OpenWindowBlocks:                   params.OpenWindowBlocks,
+			ProofWindowBlocks:                  params.ProofWindowBlocks,
+			VerdictWindowBlocks:                params.VerdictWindowBlocks,
+			PublicationWindowBlocks:            params.PublicationWindowBlocks,
+			LateWindowBlocks:                   params.LateWindowBlocks,
+			ListWindowBlocks:                   params.ListWindowBlocks,
+			PositionBeaconBlocks:               params.PositionBeaconBlocks,
+			CandidateWindowDelayBlocks:         params.CandidateWindowDelayBlocks,
+			HandraiseWindowBlocks:              params.HandraiseWindowBlocks,
+			AssignmentDelayBlocks:              params.AssignmentDelayBlocks,
+			TaskTerminalSummaryRetentionBlocks: params.TaskTerminalSummaryRetentionBlocks,
+		}); err != nil {
+			return true, err
+		}
+		if params.GenerationMaxOutputTokens > 0 && w > params.GenerationMaxOutputTokens {
+			return true, fmt.Errorf("%w: work units W=%d exceeds chain max_output_tokens %d",
+				diffusion.ErrInvalidOrder, w, params.GenerationMaxOutputTokens)
+		}
+	}
+
+	if c.timeouts != nil && order.GetTimeoutBucketVersion() > 0 {
+		bucket, err := c.timeouts.QueryTimeoutBucket(ctx, defaultTimeoutBucketKey, order.GetTimeoutBucketVersion(), 0)
+		if err != nil {
+			if errors.Is(err, chaincli.ErrNotFound) {
+				return true, fmt.Errorf("%w: timeout bucket %q version %d not found",
+					diffusion.ErrInvalidOrder, defaultTimeoutBucketKey, order.GetTimeoutBucketVersion())
+			}
+			return true, fmt.Errorf("%w: query timeout bucket: %v", diffusion.ErrUnavailable, err)
+		}
+		if !timeoutBucketCovers(bucket.Entries, w) {
+			return true, fmt.Errorf("%w: timeout bucket %q version %d has no entry covering W=%d",
+				diffusion.ErrInvalidOrder, defaultTimeoutBucketKey, order.GetTimeoutBucketVersion(), w)
+		}
+	}
+
+	return true, nil
+}
+
+// CheckInput strictly validates diffusion order input bytes before dispatch.
+func (c *DiffusionChecker) CheckInput(raw []byte) error {
+	_, err := diffusion.ParseOrderInput(raw)
+	return err
+}
+
+const defaultTimeoutBucketKey = "default"
+
+func timeoutBucketCovers(entries []chaincli.TimeoutBucketEntry, w uint64) bool {
+	for _, e := range entries {
+		if e.MaxWorkUnits >= w && e.TimeoutBlocks > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func mapDiffusionErr(err error) error {
+	switch {
+	case errors.Is(err, diffusion.ErrUnavailable):
+		return connect.NewError(connect.CodeUnavailable, err)
+	case errors.Is(err, diffusion.ErrInvalidOrder):
+		return connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("%w: %v", taskdata.ErrRequestMalformed, err))
+	default:
+		return connect.NewError(connect.CodeFailedPrecondition, err)
+	}
+}
+
+// WithDiffusionChecker enables pre-dispatch validation for diffusion orders on OpenTask.
+func WithDiffusionChecker(checker *DiffusionChecker) Option {
+	return func(s *Server) {
+		s.diffusion = checker
+	}
+}
+
+func withDiffusionChecker(checker *DiffusionChecker) serviceOption {
+	return func(s *service) {
+		s.diffusion = checker
+	}
+}
+
+// diffusionReceiptSubmission validates a version-3 diffusion InferReceiptV3 from
+// UploadTaskResultObjectHeaderV1 and converts it into a Coordinator InferReceiptSubmission.
+func diffusionReceiptSubmission(sessionID string, pb *taskv1.InferReceiptV3, chainID string) (types.InferReceiptSubmission, error) {
+	if pb == nil {
+		return types.InferReceiptSubmission{}, fmt.Errorf("%w: infer_receipt is required", taskdata.ErrMalformed)
+	}
+	if pb.GetChainId() != chainID {
+		return types.InferReceiptSubmission{}, fmt.Errorf("%w: receipt chain_id mismatch", taskdata.ErrMalformed)
+	}
+	if err := nodecontract.ValidateDiffusionInferReceiptV3(pb); err != nil {
+		return types.InferReceiptSubmission{}, fmt.Errorf("%w: %v", taskdata.ErrMalformed, err)
+	}
+	digest, err := nodecontract.InferReceiptSigningDigest(pb)
+	if err != nil {
+		return types.InferReceiptSubmission{}, fmt.Errorf("%w: %v", taskdata.ErrMalformed, err)
+	}
+	if len(pb.GetServiceSignature()) != 64 {
+		return types.InferReceiptSubmission{}, fmt.Errorf("%w: receipt service_signature must be 64 bytes", taskdata.ErrMalformed)
+	}
+	commitments := make([]types.EvidenceCommitment, 0, len(pb.GetRequiredEvidenceCommitments()))
+	for _, c := range pb.GetRequiredEvidenceCommitments() {
+		commitments = append(commitments, types.EvidenceCommitment{
+			Kind:             uint32(c.GetEvidenceKind()),
+			HashOrRoot:       append([]byte(nil), c.GetEvidenceHashOrRoot()...),
+			EncodedSizeBytes: c.GetEncodedSizeBytes(),
+		})
+	}
+	return types.InferReceiptSubmission{
+		SchemaVersion:             pb.GetSchemaVersion(),
+		ChainID:                   pb.GetChainId(),
+		SessionID:                 sessionID,
+		TaskID:                    hex.EncodeToString(pb.GetTaskId()),
+		TaskHash:                  hex.EncodeToString(pb.GetTaskHash()),
+		WorkerAddress:             pb.GetWorkerOperatorAddress(),
+		ServiceAuthorizationNonce: pb.GetServiceAuthorizationNonce(),
+		GenerationParamsDigest:    append([]byte(nil), pb.GetGenerationParamsDigest()...),
+		OutputHash:                append([]byte(nil), pb.GetOutputHash()...),
+		OutputSizeBytes:           pb.GetOutputSizeBytes(),
+		EvidenceCommitments:       commitments,
+		ExpiryHeight:              pb.GetExpiryHeight(),
+		GeneratedTokenCount:       pb.GetGeneratedTokenCount(),
+		OutputLeafCount:           pb.GetOutputLeafCount(),
+		OutputKeyCommitment:       append([]byte(nil), pb.GetOutputKeyCommitment()...),
+		WorkerTokenKeyCommitment:  append([]byte(nil), pb.GetWorkerTokenKeyCommitment()...),
+		WorkerValueKeyCommitment:  append([]byte(nil), pb.GetWorkerValueKeyCommitment()...),
+		CiphertextOutputRoot:      append([]byte(nil), pb.GetCiphertextOutputRoot()...),
+		DispatchTicketHash:        append([]byte(nil), pb.GetDispatchTicketHash()...),
+		InferReceiptHash:          append([]byte(nil), digest[:]...),
+		WorkerServiceSignature:    append([]byte(nil), pb.GetServiceSignature()...),
+	}, nil
+}

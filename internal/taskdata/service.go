@@ -137,6 +137,21 @@ func (s *Service) GetMetadata(ctx context.Context, request RequestAuth) (Metadat
 	if metadata.State != StateStored && metadata.State != StateReady {
 		return Metadata{Key: request.Key}, false, nil
 	}
+	if metadata.State == StateStored && metadata.Key.Kind == ObjectKindOutput &&
+		metadata.Receipt != nil && IsDiffusionReceipt(*metadata.Receipt) &&
+		access.task.ReceiptAccepted &&
+		(access.inferReceipt.InferReceiptHash != "" || access.inferReceipt.AcceptedItemHash != "") &&
+		receiptMatchesChain(*metadata.Receipt, access.inferReceipt) {
+		// Release maintenance RLock before promoting to READY so Store.MarkReady can run cleanly.
+		s.store.maintenance.RUnlock()
+		promoted, err := s.store.MarkReady(ctx, metadata.Key)
+		s.store.maintenance.RLock()
+		if err != nil {
+			return Metadata{}, false, err
+		}
+		promoted.AcceptedReceiptHash = access.inferReceipt.AcceptedItemHash
+		metadata = promoted
+	}
 	return metadata, true, nil
 }
 
@@ -166,6 +181,14 @@ func (s *Service) OpenFetch(
 	if metadata.RetentionStatus == RetentionDeleted {
 		return nil, ByteRange{}, Metadata{}, fmt.Errorf("%w: object deleted by retention", ErrRetentionExpired)
 	}
+	if metadata.State == StateStored && metadata.Key.Kind == ObjectKindOutput &&
+		metadata.Receipt != nil && IsDiffusionReceipt(*metadata.Receipt) {
+		var err error
+		metadata, err = s.promoteDiffusionOutputIfAccepted(ctx, task, metadata)
+		if err != nil {
+			return nil, ByteRange{}, Metadata{}, err
+		}
+	}
 	if metadata.State != StateReady {
 		return nil, ByteRange{}, Metadata{}, fmt.Errorf("%w: object is %s", ErrNotReady, metadata.State)
 	}
@@ -184,7 +207,7 @@ func (s *Service) OpenFetch(
 	// READY, range checked, then the signed request is written, and a failed write stops the
 	// fetch.
 	receiptKey := ""
-	if recordsFetch(task, request) {
+	if recordsFetch(grant, request) {
 		receiptKey, err = s.store.recordFetchReceipt(newFetchReceipt(grant, request, byteRange, served))
 		if err != nil {
 			return nil, ByteRange{}, Metadata{}, err
@@ -209,6 +232,12 @@ func (s *Service) BeginUpload(ctx context.Context, request RequestAuth, header U
 	acceptedHash, height, err := s.authorizer.AuthorizeUploadObject(ctx, request, header)
 	if err != nil {
 		return nil, err
+	}
+	if isDiffusionUpload(header) {
+		if err := s.checkDiffusionOutputConflict(header); err != nil {
+			return nil, err
+		}
+		header.OutputLeafCount = 1
 	}
 	header.AcceptedReceiptHash = acceptedHash
 	header.Uploader = request.RequesterAddress

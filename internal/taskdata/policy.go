@@ -167,7 +167,10 @@ func (p *RecoveryPolicy) Retention(ctx context.Context, metadata Metadata, heigh
 		// storage confirmation). Returning 0 would let a later sweep erase a signed commitment.
 		return RetentionDecision{Status: RetentionActive, RetainUntilHeight: metadata.RetainUntilHeight}, nil
 	}
-	if !errors.Is(err, chaincli.ErrNotFound) || metadata.Key.Kind != ObjectKindInput {
+	isPreChainDiffusionOutput := metadata.Key.Kind == ObjectKindOutput &&
+		metadata.State == StateStored &&
+		metadata.Receipt != nil && IsDiffusionReceipt(*metadata.Receipt)
+	if !errors.Is(err, chaincli.ErrNotFound) || (metadata.Key.Kind != ObjectKindInput && !isPreChainDiffusionOutput) {
 		return RetentionDecision{}, fmt.Errorf("%w: retention cleanup query", ErrAuthorityUnavailable)
 	}
 	release := metadata.RetainUntilHeight + preChainInputReleaseMarginBlocks

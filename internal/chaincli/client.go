@@ -608,13 +608,28 @@ func (c *client) QueryProfile(ctx context.Context, modelID string, profileVersio
 	if !bytes.Equal(profile.GetModelId(), rawModelID) || profile.GetProfileVersion() != profileVersion {
 		return ProfileState{}, fmt.Errorf("query profile: response key does not match request")
 	}
-	return ProfileState{
+	state := ProfileState{
 		ModelID: modelID, ProfileVersion: profile.GetProfileVersion(), Status: profile.GetStatus().String(),
 		ChallengeOpenWindowBlocks: profile.GetChallengeOpenWindowBlocks(),
 		EvidenceSchemaHash:        hex.EncodeToString(profile.GetVerificationProfile().GetEvidenceSchemaHash()),
 		VerifyRatioBps:            profile.GetPricingProfile().GetVerifyRatioBps(),
 		ResourceTier:              profile.GetResourceTier(),
-	}, nil
+		RuntimeClass:              profile.GetRuntimeClass(),
+		ManifestURI:               profile.GetManifestUri(),
+		ManifestHash:              hex.EncodeToString(profile.GetManifestHash()),
+		TaskTypes:                 append([]sharedv1.TaskType(nil), profile.GetTaskTypes()...),
+	}
+	for _, req := range profile.GetVerificationProfile().GetEvidenceSchema().GetRequiredInferEvidence() {
+		if req.GetEvidenceKind() == sharedv1.EvidenceKind_EVIDENCE_KIND_WORKER_ANCHOR_OPENING {
+			state.AnchorCommitmentSchemaVersion = req.GetCommitmentSchemaVersion()
+			state.AnchorMaxEncodedSizeBytes = req.GetMaxEncodedSizeBytes()
+			if len(req.GetRegistrationHash()) > 0 {
+				state.AnchorRegistrationHash = hex.EncodeToString(req.GetRegistrationHash())
+			}
+			break
+		}
+	}
+	return state, nil
 }
 
 func (c *client) QueryBuilder(ctx context.Context, address string) (BuilderState, error) {
@@ -1050,8 +1065,17 @@ func (c *client) QueryTimeoutBucket(ctx context.Context, bucketKey string, versi
 	// Infer/Verify/Reveal/ChallengeTimeoutBlocks, Source, CreatedHeight,
 	// SupersededByVersion have no corresponding fields on the new wire (the entry table
 	// gives timeout_blocks per work-unit upper bound); left zero until a follow-up rewires them.
+	rawEntries := bucket.GetTimeoutEntries().GetEntries()
+	entries := make([]TimeoutBucketEntry, 0, len(rawEntries))
+	for _, e := range rawEntries {
+		entries = append(entries, TimeoutBucketEntry{
+			MaxWorkUnits:  e.GetUpperWorkUnitsInclusive(),
+			TimeoutBlocks: e.GetTimeoutBlocks(),
+		})
+	}
 	return TimeoutBucketState{
 		BucketKey: bucket.GetBucketKey(), Version: bucket.GetVersion(), EffectiveHeight: bucket.GetEffectiveHeight(),
+		Entries: entries,
 	}, nil
 }
 
@@ -1102,6 +1126,7 @@ func (c *client) mapTask(ctx context.Context, key TaskKey, response *taskv1.Quer
 		Assignment: TaskAssignmentState{
 			UserAddress: core.GetUserAddress(), OrderSequence: core.GetOrderSequence(),
 			ModelID: hex.EncodeToString(core.GetModelId()), ProfileVersion: core.GetProfileVersion(),
+			TaskType:          core.GetTaskType(),
 			AcceptedTaskHash:  hex.EncodeToString(core.GetAcceptedTaskHash()),
 			AcceptedInputHash: hex.EncodeToString(core.GetAcceptedInputHash()),
 		},
