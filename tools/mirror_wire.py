@@ -33,6 +33,7 @@ PACKAGES = {
     "hub": "github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1",
     "task": "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1",
     "shared": "github.com/TrueOpen/nexus/gen/trueopen/shared/v1;sharedv1",
+    "shield": "github.com/TrueOpen/nexus/gen/trueopen/shield/v1;shieldv1",
     "nexus": "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1;nexusv1",
 }
 SKIP_FILES = {"shared/v1/rest_encoding.proto"}

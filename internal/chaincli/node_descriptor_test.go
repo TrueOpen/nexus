@@ -18,9 +18,20 @@ import (
 // Moving to a new wire release means re-running the tool, regenerating, and updating this value.
 func TestNodeMirrorDescriptorFingerprint(t *testing.T) {
 	got, summary := protofingerprint.Descriptor("hub/v1/", "shared/v1/", "task/v1/")
-	const want = "c23cab8d469c6e63858f229367f8d79bcfe48658efb0a1417266f07b87ad429e"
+	const want = "bc53bdc487f9749072ce93ef4bb82e549c044e1c61d0d655896a4c9e8843619c"
 	if got != want {
 		t.Fatalf("Node mirror descriptor fingerprint = %s, want %s (messages=%d enums=%d methods=%d)", got, want, summary.Messages, summary.Enums, summary.Methods)
+	}
+}
+
+func TestShieldMirrorDescriptorFingerprint(t *testing.T) {
+	got, summary := protofingerprint.Descriptor("shield/v1/")
+	if summary.Messages == 0 || summary.Methods == 0 {
+		t.Fatalf("shield.v1 descriptor is empty: messages=%d enums=%d methods=%d", summary.Messages, summary.Enums, summary.Methods)
+	}
+	const want = "38ae6c5b6d1344025fa4eeebfd1771b7555b52f6cec9009e63fc0ebd6dc5b983"
+	if got != want {
+		t.Fatalf("shield.v1 mirror descriptor fingerprint = %s, want %s (messages=%d enums=%d methods=%d)", got, want, summary.Messages, summary.Enums, summary.Methods)
 	}
 }
 

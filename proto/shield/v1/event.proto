@@ -1,0 +1,113 @@
+syntax = "proto3";
+
+package shield.v1;
+
+import "shared/v1/amount.proto";
+import "shield/v1/shield.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/shield/v1;shieldv1";
+
+// EventShieldParamsUpdated is event code 200, emitted once when a new Shield
+// parameter version takes effect atomically.
+message EventShieldParamsUpdated {
+  uint64 old_version = 1;
+  uint64 new_version = 2;
+  bytes params_hash = 3;
+}
+
+// EventShieldDeposited is event code 201, emitted once on a committed fixed-denomination deposit.
+message EventShieldDeposited {
+  string depositor_address = 1;
+  shared.v1.Amount amount = 2;
+  uint64 leaf_index = 3;
+  bytes note_commitment = 4;
+  bytes new_root = 5;
+}
+
+// EventShieldSessionCreated is event code 202, emitted once when a shielded pool spend
+// opens an isolated session.
+message EventShieldSessionCreated {
+  string relayer_address = 1;
+  uint32 circuit_version = 2;
+  bytes session_id = 3;
+  string owner_address = 4;
+  repeated bytes nullifiers = 5;
+  shared.v1.Amount initial_deposit = 6;
+  shared.v1.Amount admin_reserve = 7;
+  shared.v1.Amount relay_fee = 8;
+  optional uint64 change_leaf_index = 9;
+  bytes change_commitment = 10;
+  bytes refund_owner_binding = 11;
+  bytes new_root = 12;
+}
+
+// EventShieldSessionDeposited is event code 203, emitted once when a shielded pool spend
+// tops up an existing shielded-funded isolated session.
+message EventShieldSessionDeposited {
+  string relayer_address = 1;
+  uint32 circuit_version = 2;
+  bytes session_id = 3;
+  repeated bytes nullifiers = 4;
+  shared.v1.Amount deposit_amount = 5;
+  shared.v1.Amount relay_fee = 6;
+  optional uint64 change_leaf_index = 7;
+  bytes change_commitment = 8;
+  bytes new_root = 9;
+}
+
+// EventShieldMergedSplit is event code 204, emitted once on a committed pool merge/split.
+message EventShieldMergedSplit {
+  string relayer_address = 1;
+  uint32 circuit_version = 2;
+  repeated bytes nullifiers = 3;
+  repeated ShieldInsertedLeafV1 inserted_leaves = 4;
+  shared.v1.Amount relay_fee = 5;
+  bytes new_root = 6;
+}
+
+// EventShieldWithdrawn is event code 205, emitted once on a committed fixed-denomination withdrawal.
+message EventShieldWithdrawn {
+  string signer_address = 1;
+  string recipient_address = 2;
+  uint32 circuit_version = 3;
+  repeated bytes nullifiers = 4;
+  shared.v1.Amount withdraw_amount = 5;
+  shared.v1.Amount relay_fee = 6;
+  optional uint64 change_leaf_index = 7;
+  bytes change_commitment = 8;
+  bytes new_root = 9;
+}
+
+// EventShieldRefundNoteInserted is event code 206, emitted when a session withdrawal or close
+// refund note is inserted into the shielded pool Merkle tree.
+message EventShieldRefundNoteInserted {
+  bytes session_id = 1;
+  uint64 payout_seq = 2;
+  shared.v1.Amount amount = 3;
+  uint64 leaf_index = 4;
+  bytes note_commitment = 5;
+  bytes new_root = 6;
+}
+
+// EventShieldCircuitStatusUpdated is event code 207, emitted when governance changes a circuit's status.
+message EventShieldCircuitStatusUpdated {
+  uint32 circuit_version = 1;
+  ShieldCircuitStatusV1 old_status = 2;
+  ShieldCircuitStatusV1 new_status = 3;
+}
+
+// ShieldProtocolEventPayloadV1 is the Shield-owned branch of the protocol event payload registry.
+// Each member's field number equals its shared.v1.ProtocolEventCodeV1 value.
+message ShieldProtocolEventPayloadV1 {
+  // Exactly one payload matching the envelope code is set.
+  oneof typed_event {
+    EventShieldParamsUpdated shield_params_updated = 200;
+    EventShieldDeposited shield_deposited = 201;
+    EventShieldSessionCreated shield_session_created = 202;
+    EventShieldSessionDeposited shield_session_deposited = 203;
+    EventShieldMergedSplit shield_merged_split = 204;
+    EventShieldWithdrawn shield_withdrawn = 205;
+    EventShieldRefundNoteInserted shield_refund_note_inserted = 206;
+    EventShieldCircuitStatusUpdated shield_circuit_status_updated = 207;
+  }
+}

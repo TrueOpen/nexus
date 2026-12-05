@@ -1,0 +1,262 @@
+syntax = "proto3";
+package shield.v1;
+
+import "shared/v1/amount.proto";
+import "shared/v1/common.proto";
+import "shield/v1/params.proto";
+import "shield/v1/shield.proto";
+import "task/v1/session.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/shield/v1;shieldv1";
+
+// MsgUpdateShieldParams applies one governed ShieldParamsV1 update.
+message MsgUpdateShieldParams {
+  uint64 expected_version = 1;
+  ShieldParamsV1 params = 2;
+  string authority = 3;
+}
+
+// MsgUpdateShieldParamsResponse returns the newly committed version and hash.
+message MsgUpdateShieldParamsResponse {
+  uint64 new_version = 1;
+  bytes params_hash = 2;
+  shared.v1.MutationStatusV1 status = 3;
+}
+
+// MsgUpdateShieldCircuitStatus transitions an already-registered circuit version's status
+// via governance without altering verifying keys. WITHDRAW_ONLY is permitted only for
+// SHIELD_CIRCUIT_KIND_V1_WITHDRAW circuits; non-WITHDRAW circuits may only be ACTIVE or DISABLED.
+message MsgUpdateShieldCircuitStatus {
+  string authority = 1;
+  uint32 circuit_version = 2;
+  ShieldCircuitStatusV1 status = 3;
+}
+
+// MsgUpdateShieldCircuitStatusResponse returns the committed circuit status.
+message MsgUpdateShieldCircuitStatusResponse {
+  uint32 circuit_version = 1;
+  ShieldCircuitStatusV1 status = 2;
+  shared.v1.MutationStatusV1 mutation_status = 3;
+}
+
+// MsgDepositShield deposits a fixed denomination from depositor_address into the shielded pool.
+// Rejected when shield_paused is true, amount is not in shield_denominations,
+// shield_pool_cap or shield_deposit_cap_per_address would be exceeded, or tree capacity
+// (next_leaf_index + pending_refund_count + reserved_close_leaf_slots + 1 <= 2^32) would be exceeded.
+//
+// No zero-knowledge proof is required: the chain computes
+//   owner_binding   = Poseidon2(depositor_addr_fr, note_secret_commitment)
+//   note_commitment = Poseidon3(amount, owner_binding, 0)
+// ensuring every deposited note is unforgeably bound to depositor_address. Zero note
+// commitments are rejected.
+message MsgDepositShield {
+  string depositor_address = 1;
+  // Must match one of ShieldParamsV1.shield_denominations.
+  shared.v1.Amount amount = 2;
+  // 32-byte canonical BN254 Fr scalar (< r): Poseidon3(DOMAIN_NOTE_SECRET, pk, rho).
+  bytes note_secret_commitment = 3;
+  // Optional bounded ciphertext for the depositor's viewing key (length <= max_encrypted_memo_bytes).
+  bytes encrypted_memo = 4;
+}
+
+// MsgDepositShieldResponse returns the inserted leaf index, commitment, and new Merkle root.
+message MsgDepositShieldResponse {
+  uint64 leaf_index = 1;
+  bytes note_commitment = 2;
+  bytes new_root = 3;
+  shared.v1.MutationStatusV1 status = 4;
+}
+
+// MsgCreateShieldedSession spends one or more shielded pool notes to open a
+// shielded-funded isolated session with a fresh one-time owner account and a
+// fixed shielded refund binding.
+//
+// Admission rules:
+// - Requires !shield_paused, Task isolated_session_enabled == true, and
+//   SESSION_FUNDER_KIND_V1_SHIELD_POOL enabled in Task isolated_session_funder_types.
+// - relayer_address must be an active BuilderSet member; relay_fee <= shield_relay_fee_max.
+// - circuit_version must resolve to an ACTIVE CREATE_SESSION circuit at current_height >= activated_height.
+// - len(nullifiers) must equal circuit.input_count; all nullifiers must be canonical BN254 Fr (< r),
+//   pairwise distinct, and absent from the single pool-wide spent nullifier set (checked and marked atomically).
+// - Conservation: sum(input_amounts) == initial_deposit + admin_reserve + relay_fee + change_amount,
+//   where initial_deposit moves from shield pool to task_escrow, admin_reserve moves from shield pool
+//   to the newly created one-time owner account, and relay_fee moves from shield pool to relayer_address.
+// - change_commitment == 0 iff change_amount == 0; when all-zero, no change leaf is inserted and
+//   change_encrypted_memo must be empty. Admission reserves 1 close-leaf slot
+//   (reserved_close_leaf_slots += 1) and requires
+//   next_leaf_index + pending_refund_count + reserved_close_leaf_slots + new_change_leaves + 1 <= 2^32
+//   so every open shielded session is guaranteed a leaf slot on eventual final close.
+// - The Groth16 proof binds circuit_version, relayer_address, owner_pubkey, initial_builder, session_key,
+//   refund_owner_binding, initial_deposit, admin_reserve, relay_fee, change_commitment,
+//   change_encrypted_memo, and refund_encrypted_memo via TRUEOPEN_SHIELD_CREATE_SESSION_BINDING_V1.
+// - Keeper independently verifies strict low-S owner_proof_signature over
+//   TRUEOPEN_ISOLATED_SESSION_OWNER_PROOF_V1 and enforces Task one-time-owner isolation.
+// - Records ShieldSessionRefundStateV1(session_id, next_payout_seq=1, refund_encrypted_memo).
+message MsgCreateShieldedSession {
+  string relayer_address = 1;
+  uint32 circuit_version = 2;
+  // 128-byte compressed BN254 Groth16 proof (A || B || C).
+  bytes proof = 3;
+  // Spendable 32-byte canonical BN254 Fr Merkle root satisfying age window rules.
+  bytes merkle_root = 4;
+  // Pairwise-distinct, unused 32-byte canonical BN254 Fr nullifiers; count must equal circuit.input_count.
+  repeated bytes nullifiers = 5;
+  // 32-byte canonical BN254 Fr change note commitment; all-zero 32 bytes means zero change (no leaf inserted).
+  bytes change_commitment = 6;
+  // Nonzero 32-byte canonical BN254 Fr owner_binding stored in StreamState.refund_target.note_commitment.
+  bytes refund_owner_binding = 7;
+  // 33-byte compressed secp256k1 public key of the one-time isolated session owner.
+  bytes owner_pubkey = 8;
+  // 64-byte strict low-S secp256k1 signature by owner_pubkey over TRUEOPEN_ISOLATED_SESSION_OWNER_PROOF_V1
+  // with funder_kind = SHIELD_POOL, empty funder_address, and refund_target = SHIELD_NOTE(refund_owner_binding).
+  bytes owner_proof_signature = 9;
+  task.v1.SessionKeyGrantV1 session_key = 10;
+  // Must match one of ShieldParamsV1.shield_denominations.
+  shared.v1.Amount initial_deposit = 11;
+  // Must equal Task IsolatedSessionParamsV1.isolated_session_admin_reserve.
+  shared.v1.Amount admin_reserve = 12;
+  // Paid to relayer_address from the spent note; must not exceed shield_relay_fee_max.
+  shared.v1.Amount relay_fee = 13;
+  string initial_builder = 14;
+  // Optional bounded memo for change_commitment; must be empty when change_commitment is all zero.
+  bytes change_encrypted_memo = 15;
+  // Optional bounded memo persisted in ShieldSessionRefundStateV1 and copied onto future refund leaves.
+  bytes refund_encrypted_memo = 16;
+}
+
+// MsgCreateShieldedSessionResponse returns the created session identity and optional change leaf.
+message MsgCreateShieldedSessionResponse {
+  bytes session_id = 1;
+  string owner_address = 2;
+  uint64 session_nonce = 3;
+  // Present only when a nonzero change_commitment was inserted into the Merkle tree.
+  optional uint64 change_leaf_index = 4;
+  bytes new_root = 5;
+  shared.v1.MutationStatusV1 status = 6;
+}
+
+// MsgDepositShieldedSession tops up an existing shielded-funded isolated session
+// using pool notes proven to share the exact same deposit address as the
+// session's immutable refund_owner_binding.
+//
+// Admission rules:
+// - Ordinary task.v1.MsgDepositSession MUST reject SHIELD_POOL-funded sessions; this
+//   message is the sole top-up path for SHIELD_POOL sessions.
+// - Requires !shield_paused, active BuilderSet relayer_address, relay_fee <= shield_relay_fee_max,
+//   and an ACTIVE DEPOSIT_SESSION circuit at current_height >= activated_height.
+// - len(nullifiers) must equal circuit.input_count; all nullifiers must be canonical BN254 Fr (< r),
+//   pairwise distinct, and unused in the pool-wide spent set (atomically checked and marked).
+// - Conservation: sum(input_amounts) == deposit_amount + relay_fee + change_amount.
+// - Resulting session balance MUST NOT exceed uint64 max (2^64 - 1) so every future
+//   withdrawal or close refund fits in a single uint64 shielded note.
+// - change_commitment == 0 iff change_amount == 0; when all-zero, no leaf is inserted and
+//   change_encrypted_memo must be empty.
+// - Proof binds circuit_version, relayer_address, session_id, refund_owner_binding,
+//   deposit_amount, relay_fee, change_commitment, and change_encrypted_memo via
+//   TRUEOPEN_SHIELD_DEPOSIT_SESSION_BINDING_V1.
+message MsgDepositShieldedSession {
+  string relayer_address = 1;
+  uint32 circuit_version = 2;
+  bytes proof = 3;
+  bytes merkle_root = 4;
+  // Pairwise-distinct, unused 32-byte canonical BN254 Fr nullifiers; count must equal circuit.input_count.
+  repeated bytes nullifiers = 5;
+  bytes change_commitment = 6;
+  // Target non-CLOSED isolated session funded by SHIELD_POOL with a SHIELD_NOTE refund target.
+  bytes session_id = 7;
+  // Must match one of ShieldParamsV1.shield_denominations.
+  shared.v1.Amount deposit_amount = 8;
+  shared.v1.Amount relay_fee = 9;
+  // Must be empty when change_commitment is all zero.
+  bytes change_encrypted_memo = 10;
+}
+
+// MsgDepositShieldedSessionResponse returns the updated session balance and optional change leaf.
+message MsgDepositShieldedSessionResponse {
+  shared.v1.Amount balance = 1;
+  optional uint64 change_leaf_index = 2;
+  bytes new_root = 3;
+  shared.v1.MutationStatusV1 status = 4;
+}
+
+// MsgMergeSplitShield merges or splits shielded pool notes while preserving the
+// same deposit address across all inputs and outputs. Submitted by an active
+// BuilderSet relayer so the depositor wallet remains offline.
+//
+// Admission rules:
+// - Requires !shield_paused, active BuilderSet relayer_address, relay_fee <= shield_relay_fee_max,
+//   and an ACTIVE MERGE_SPLIT circuit at current_height >= activated_height.
+// - len(nullifiers) must equal circuit.input_count; all nullifiers must be canonical BN254 Fr (< r),
+//   pairwise distinct, and unused in the pool-wide spent set (atomically checked and marked).
+// - len(output_commitments) must equal circuit.output_count; each entry must be canonical BN254 Fr (< r).
+//   An all-zero entry represents a zero-amount unused slot (biconditional amount == 0 <=> commitment == 0)
+//   and is not inserted; at least one entry must be nonzero. Tree capacity must hold all nonzero inserts.
+// - Conservation: sum(input_amounts) == sum(output_amounts) + relay_fee.
+// - encrypted_memos must be either empty or length == len(output_commitments); entries paired with
+//   all-zero commitments must be empty.
+// - Proof binds circuit_version, relayer_address, output_commitments, relay_fee, and encrypted_memos
+//   via TRUEOPEN_SHIELD_MERGE_SPLIT_BINDING_V1.
+message MsgMergeSplitShield {
+  string relayer_address = 1;
+  uint32 circuit_version = 2;
+  bytes proof = 3;
+  bytes merkle_root = 4;
+  // Pairwise-distinct, unused 32-byte canonical BN254 Fr nullifiers; count must equal circuit.input_count.
+  repeated bytes nullifiers = 5;
+  // Fixed count matching circuit.output_count; all-zero slots are skipped, at least one must be nonzero.
+  repeated bytes output_commitments = 6;
+  shared.v1.Amount relay_fee = 7;
+  // Either empty or length == len(output_commitments); entries paired with all-zero commitments must be empty.
+  repeated bytes encrypted_memos = 8;
+}
+
+// MsgMergeSplitShieldResponse returns slot-mapped inserted leaves and the updated root.
+message MsgMergeSplitShieldResponse {
+  repeated ShieldInsertedLeafV1 inserted_leaves = 1;
+  bytes new_root = 2;
+  shared.v1.MutationStatusV1 status = 3;
+}
+
+// MsgWithdrawShield spends pool notes to withdraw a fixed denomination back to
+// recipient_address, which the zero-knowledge proof enforces to equal the input
+// notes' original deposit address.
+//
+// Admission rules:
+// - Requires !shield_paused and a WITHDRAW circuit in ACTIVE or WITHDRAW_ONLY status
+//   at current_height >= activated_height.
+// - Either recipient_address signs directly (relay_fee must be 0), or an active
+//   BuilderSet relayer signs and receives relay_fee <= shield_relay_fee_max.
+// - len(nullifiers) must equal circuit.input_count; all nullifiers must be canonical BN254 Fr (< r),
+//   pairwise distinct, and unused in the pool-wide spent set (atomically checked and marked).
+// - Fixed-denomination privacy rule: withdraw_amount MUST match an entry in
+//   shield_denominations; arbitrary sub-minimum-denomination residual balances
+//   cannot be withdrawn standalone (to prevent amount fingerprinting) and remain
+//   spendable in-pool by merging with other notes via MsgMergeSplitShield or
+//   multi-input spends/withdrawals.
+// - Conservation: sum(input_amounts) == withdraw_amount + relay_fee + change_amount.
+// - change_commitment == 0 iff change_amount == 0; when all-zero, no leaf is inserted and
+//   change_encrypted_memo must be empty.
+// - Proof binds circuit_version, signer_address, recipient_address, withdraw_amount,
+//   relay_fee, change_commitment, and change_encrypted_memo via TRUEOPEN_SHIELD_WITHDRAW_BINDING_V1.
+message MsgWithdrawShield {
+  string signer_address = 1;
+  string recipient_address = 2;
+  uint32 circuit_version = 3;
+  bytes proof = 4;
+  bytes merkle_root = 5;
+  // Pairwise-distinct, unused 32-byte canonical BN254 Fr nullifiers; count must equal circuit.input_count.
+  repeated bytes nullifiers = 6;
+  bytes change_commitment = 7;
+  // Must match one of ShieldParamsV1.shield_denominations.
+  shared.v1.Amount withdraw_amount = 8;
+  shared.v1.Amount relay_fee = 9;
+  // Must be empty when change_commitment is all zero.
+  bytes change_encrypted_memo = 10;
+}
+
+// MsgWithdrawShieldResponse returns the optional change leaf and updated root.
+message MsgWithdrawShieldResponse {
+  optional uint64 change_leaf_index = 1;
+  bytes new_root = 2;
+  shared.v1.MutationStatusV1 status = 3;
+}

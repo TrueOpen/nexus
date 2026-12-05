@@ -1,0 +1,160 @@
+syntax = "proto3";
+package shield.v1;
+
+import "shared/v1/amount.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/shield/v1;shieldv1";
+
+// ShieldCircuitKindV1 identifies which shielded pool statement a registered circuit verifies.
+enum ShieldCircuitKindV1 {
+  // Never stored or accepted.
+  SHIELD_CIRCUIT_KIND_V1_UNSPECIFIED = 0;
+  // Spends pool notes to create a shielded-funded isolated session with a fixed refund binding.
+  SHIELD_CIRCUIT_KIND_V1_CREATE_SESSION = 1;
+  // Spends pool notes to top up an existing shielded-funded isolated session belonging to the same deposit address.
+  SHIELD_CIRCUIT_KIND_V1_DEPOSIT_SESSION = 2;
+  // Merges or splits pool notes while keeping all inputs and outputs bound to one deposit address.
+  SHIELD_CIRCUIT_KIND_V1_MERGE_SPLIT = 3;
+  // Spends pool notes to withdraw a fixed denomination back to the original deposit address.
+  SHIELD_CIRCUIT_KIND_V1_WITHDRAW = 4;
+}
+
+// ShieldCircuitStatusV1 controls whether a registered circuit version may verify new proofs.
+// WITHDRAW_ONLY is valid only for SHIELD_CIRCUIT_KIND_V1_WITHDRAW circuits (indicating
+// deprecated-generation exit-only availability); setting a non-WITHDRAW circuit to
+// WITHDRAW_ONLY is rejected (non-WITHDRAW circuits transition directly to DISABLED).
+enum ShieldCircuitStatusV1 {
+  // Never stored or accepted.
+  SHIELD_CIRCUIT_STATUS_V1_UNSPECIFIED = 0;
+  // Accepts all valid proofs for its registered kind.
+  SHIELD_CIRCUIT_STATUS_V1_ACTIVE = 1;
+  // Valid only on WITHDRAW circuits: accepts exit/migration withdrawals for a deprecated generation.
+  SHIELD_CIRCUIT_STATUS_V1_WITHDRAW_ONLY = 2;
+  // Fully disabled; all proofs targeting this circuit_version are rejected.
+  SHIELD_CIRCUIT_STATUS_V1_DISABLED = 3;
+}
+
+// ShieldProofSystemV1 identifies the zero-knowledge proof system and curve of a circuit.
+enum ShieldProofSystemV1 {
+  // Never stored or accepted.
+  SHIELD_PROOF_SYSTEM_V1_UNSPECIFIED = 0;
+  // Groth16 over BN254 with 128-byte compressed A || B || C proof encoding and canonical big-endian Fr public inputs.
+  SHIELD_PROOF_SYSTEM_V1_GROTH16_BN254 = 1;
+}
+
+// ShieldCircuitRecordV1 stores one registered verifying key and its statement arity.
+// New circuit versions are installed via consensus upgrades; governance may transition
+// an existing circuit's status (to WITHDRAW_ONLY for WITHDRAW circuits, or DISABLED).
+// Admission requires exact circuit_version lookup, matching kind, status allowing execution,
+// current_height >= activated_height, and len(IC) == public_input_count + 1.
+message ShieldCircuitRecordV1 {
+  uint32 circuit_version = 1;
+  ShieldCircuitKindV1 kind = 2;
+  ShieldProofSystemV1 proof_system = 3;
+  // Fixed number of input note nullifiers verified by this circuit (e.g. 1 or 2).
+  uint32 input_count = 4;
+  // Fixed number of output note commitments verified by this circuit (e.g. 1 for change, 2 for merge-split).
+  uint32 output_count = 5;
+  // Exact number of BN254 Fr public inputs expected by verifying_key (len(IC) must equal public_input_count + 1).
+  uint32 public_input_count = 6;
+  ShieldCircuitStatusV1 status = 7;
+  // Canonical serialized verifying key bytes (uncompressed BN254 alpha | beta | gamma | delta | u32_be(len(IC)) | IC...).
+  bytes verifying_key = 8;
+  // SHA-256 digest of verifying_key.
+  bytes verifying_key_hash = 9;
+  uint64 activated_height = 10;
+}
+
+// ShieldTreeState stores the depth-32 Poseidon incremental Merkle tree frontier.
+message ShieldTreeState {
+  // Fixed tree depth (32 in V1; maximum 2^32 leaves).
+  uint32 depth = 1;
+  // Number of leaves inserted so far; also the index assigned to the next leaf.
+  uint64 next_leaf_index = 2;
+  // Current 32-byte canonical BN254 Fr Merkle root.
+  bytes current_root = 3;
+  // Exactly depth canonical BN254 Fr hashes representing the incremental left frontier.
+  repeated bytes filled_subtrees = 4;
+  // Leaf slots reserved for open shielded-funded isolated sessions' eventual final close payouts
+  // (+1 on MsgCreateShieldedSession, -1 when final close queues or inserts its refund leaf).
+  uint64 reserved_close_leaf_slots = 5;
+}
+
+// ShieldRefundProvenanceV1 identifies the session payout that produced a refund note leaf,
+// allowing full deterministic recovery from Query.Note / Query.Notes even after event
+// retention expires or across genesis export/import.
+message ShieldRefundProvenanceV1 {
+  bytes session_id = 1;
+  // Strictly monotonic per-session refund payout sequence starting at 1.
+  uint64 payout_seq = 2;
+}
+
+// ShieldInsertedLeafV1 pairs an output slot index with its inserted Merkle tree leaf index
+// and commitment, avoiding ambiguous slot mapping when some output slots are zero/unused.
+message ShieldInsertedLeafV1 {
+  uint32 output_slot = 1;
+  uint64 leaf_index = 2;
+  bytes note_commitment = 3;
+}
+
+// ShieldNoteLeafV1 records one nonzero commitment appended to the shielded pool Merkle tree.
+message ShieldNoteLeafV1 {
+  uint64 leaf_index = 1;
+  // Nonzero 32-byte canonical BN254 Fr note commitment: Poseidon3(amount, owner_binding, salt).
+  bytes note_commitment = 2;
+  uint64 inserted_height = 3;
+  // Optional bounded ciphertext carrying note recovery data for the depositor's viewing key.
+  bytes encrypted_memo = 4;
+  // Present only on session withdrawal/close refund leaves; absent on direct deposits, changes, and merge-splits.
+  optional ShieldRefundProvenanceV1 refund_provenance = 5;
+}
+
+// ShieldRootHistoryEntryV1 records one committed Merkle root and its immutable first_committed_height.
+// A previously recorded root's height is never overwritten if the same root is later observed.
+message ShieldRootHistoryEntryV1 {
+  bytes root = 1;
+  // Immutable block height at which this root was first committed.
+  uint64 height = 2;
+  uint64 leaf_count = 3;
+}
+
+// ShieldNullifierEntryV1 records one spent nullifier in the single pool-wide spent set
+// shared across all actions and circuit versions to prevent double spends.
+message ShieldNullifierEntryV1 {
+  bytes nullifier = 1;
+  uint64 spent_height = 2;
+}
+
+// ShieldDepositorTotalV1 tracks cumulative deposits for optional per-address deposit caps.
+message ShieldDepositorTotalV1 {
+  string depositor_address = 1;
+  shared.v1.Amount total_deposited = 2;
+}
+
+// ShieldSessionRefundStateV1 persists the per-session refund payout high-water sequence
+// and recovery memo across partial withdrawals, final close, and genesis export/import.
+message ShieldSessionRefundStateV1 {
+  bytes session_id = 1;
+  // Next payout sequence to allocate (>= 1); incremented atomically on every queued/inserted payout.
+  uint64 next_payout_seq = 2;
+  // Bounded recovery memo supplied at MsgCreateShieldedSession and copied onto every refund leaf.
+  bytes refund_encrypted_memo = 3;
+}
+
+// ShieldPendingRefundV1 queues one close-to-pool or withdrawal-to-pool refund from an
+// isolated session when EndBlock insertions exceed max_shield_refund_inserts_per_block.
+// When processed, the chain derives salt_fr from TRUEOPEN_SHIELD_REFUND_SALT_V1
+// over (chain_id, session_id, payout_seq), inserts Poseidon3(amount, refund_owner_binding, salt_fr),
+// and records encrypted_memo and refund_provenance on the resulting ShieldNoteLeafV1.
+message ShieldPendingRefundV1 {
+  uint64 queue_id = 1;
+  bytes session_id = 2;
+  // Strictly monotonic per-session refund payout sequence starting at 1.
+  uint64 payout_seq = 3;
+  // 32-byte canonical BN254 Fr refund_owner_binding copied from StreamState.refund_target.note_commitment.
+  bytes refund_owner_binding = 4;
+  shared.v1.Amount amount = 5;
+  uint64 queued_height = 6;
+  // Recovery memo copied from ShieldSessionRefundStateV1 onto the inserted leaf.
+  bytes encrypted_memo = 7;
+}

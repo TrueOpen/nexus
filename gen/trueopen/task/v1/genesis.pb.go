@@ -101,8 +101,12 @@ type GenesisState struct {
 	WorkerTimeoutLedgers   []*WorkerTimeoutLedgerState   `protobuf:"bytes,101,rep,name=worker_timeout_ledgers,json=workerTimeoutLedgers,proto3" json:"worker_timeout_ledgers,omitempty"`
 	VerifierAuditStandings []*VerifierAuditStandingState `protobuf:"bytes,102,rep,name=verifier_audit_standings,json=verifierAuditStandings,proto3" json:"verifier_audit_standings,omitempty"`
 	AnchorBrakes           []*AnchorBrakeState           `protobuf:"bytes,103,rep,name=anchor_brakes,json=anchorBrakes,proto3" json:"anchor_brakes,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// Bank-restricted one-time owner accounts created for isolated sessions.
+	// Balances in these accounts may only pay transaction fees and may not receive
+	// subsequent transfers.
+	IsolatedOwnerAccounts []string `protobuf:"bytes,104,rep,name=isolated_owner_accounts,json=isolatedOwnerAccounts,proto3" json:"isolated_owner_accounts,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *GenesisState) Reset() {
@@ -548,6 +552,13 @@ func (x *GenesisState) GetAnchorBrakes() []*AnchorBrakeState {
 	return nil
 }
 
+func (x *GenesisState) GetIsolatedOwnerAccounts() []string {
+	if x != nil {
+		return x.IsolatedOwnerAccounts
+	}
+	return nil
+}
+
 // TaskParamsHistoryState retains one superseded parameter body. Version zero
 // may name the chain's initial parameter set. Heights can coincide when several
 // governance updates execute in one block; the highest version wins at that H.
@@ -683,7 +694,7 @@ var File_task_v1_genesis_proto protoreflect.FileDescriptor
 
 const file_task_v1_genesis_proto_rawDesc = "" +
 	"\n" +
-	"\x15task/v1/genesis.proto\x12\atask.v1\x1a\x14task/v1/anchor.proto\x1a\x1atask/v1/anchor_panel.proto\x1a\x18task/v1/assignment.proto\x1a\x17task/v1/challenge.proto\x1a\x15task/v1/cleanup.proto\x1a\x14task/v1/commit.proto\x1a\x1ctask/v1/dispatch_state.proto\x1a\x1btask/v1/epoch_summary.proto\x1a\x16task/v1/evidence.proto\x1a\x1btask/v1/infer_receipt.proto\x1a\x19task/v1/open_verify.proto\x1a\x14task/v1/params.proto\x1a\x14task/v1/result.proto\x1a\x15task/v1/session.proto\x1a\x18task/v1/settlement.proto\x1a\x1ctask/v1/timeout_bucket.proto\x1a\x1ctask/v1/value_evidence.proto\"\xa9(\n" +
+	"\x15task/v1/genesis.proto\x12\atask.v1\x1a\x14task/v1/anchor.proto\x1a\x1atask/v1/anchor_panel.proto\x1a\x18task/v1/assignment.proto\x1a\x17task/v1/challenge.proto\x1a\x15task/v1/cleanup.proto\x1a\x14task/v1/commit.proto\x1a\x1ctask/v1/dispatch_state.proto\x1a\x1btask/v1/epoch_summary.proto\x1a\x16task/v1/evidence.proto\x1a\x1btask/v1/infer_receipt.proto\x1a\x19task/v1/open_verify.proto\x1a\x14task/v1/params.proto\x1a\x14task/v1/result.proto\x1a\x15task/v1/session.proto\x1a\x18task/v1/settlement.proto\x1a\x1ctask/v1/timeout_bucket.proto\x1a\x1ctask/v1/value_evidence.proto\"\xe1(\n" +
 	"\fGenesisState\x12-\n" +
 	"\x06params\x18\x01 \x01(\v2\x15.task.v1.TaskParamsV1R\x06params\x12=\n" +
 	"\vparams_meta\x18\x02 \x01(\v2\x1c.task.v1.TaskParamsMetaStateR\n" +
@@ -746,7 +757,8 @@ const file_task_v1_genesis_proto_rawDesc = "" +
 	"\x12worker_batch_tasks\x18d \x03(\v2\x1d.task.v1.WorkerBatchTaskStateR\x10workerBatchTasks\x12W\n" +
 	"\x16worker_timeout_ledgers\x18e \x03(\v2!.task.v1.WorkerTimeoutLedgerStateR\x14workerTimeoutLedgers\x12]\n" +
 	"\x18verifier_audit_standings\x18f \x03(\v2#.task.v1.VerifierAuditStandingStateR\x16verifierAuditStandings\x12>\n" +
-	"\ranchor_brakes\x18g \x03(\v2\x19.task.v1.AnchorBrakeStateR\fanchorBrakesJ\x04\b\x16\x10\x17R\x19assignment_candidate_sets\"\xc2\x01\n" +
+	"\ranchor_brakes\x18g \x03(\v2\x19.task.v1.AnchorBrakeStateR\fanchorBrakes\x126\n" +
+	"\x17isolated_owner_accounts\x18h \x03(\tR\x15isolatedOwnerAccountsJ\x04\b\x16\x10\x17R\x19assignment_candidate_sets\"\xc2\x01\n" +
 	"\x16TaskParamsHistoryState\x12%\n" +
 	"\x0eparams_version\x18\x01 \x01(\x04R\rparamsVersion\x12-\n" +
 	"\x06params\x18\x02 \x01(\v2\x15.task.v1.TaskParamsV1R\x06params\x12%\n" +

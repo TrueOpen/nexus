@@ -113,6 +113,11 @@ message GenesisState {
   repeated WorkerTimeoutLedgerState worker_timeout_ledgers = 101;
   repeated VerifierAuditStandingState verifier_audit_standings = 102;
   repeated AnchorBrakeState anchor_brakes = 103;
+
+  // Bank-restricted one-time owner accounts created for isolated sessions.
+  // Balances in these accounts may only pay transaction fees and may not receive
+  // subsequent transfers.
+  repeated string isolated_owner_accounts = 104;
 }
 
 // TaskParamsHistoryState retains one superseded parameter body. Version zero

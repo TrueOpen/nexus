@@ -123,6 +123,9 @@ const (
 	MsgDepositSessionProcedure = "/task.v1.Msg/DepositSession"
 	// MsgWithdrawSessionProcedure is the fully-qualified name of the Msg's WithdrawSession RPC.
 	MsgWithdrawSessionProcedure = "/task.v1.Msg/WithdrawSession"
+	// MsgCreateIsolatedSessionProcedure is the fully-qualified name of the Msg's CreateIsolatedSession
+	// RPC.
+	MsgCreateIsolatedSessionProcedure = "/task.v1.Msg/CreateIsolatedSession"
 )
 
 // MsgClient is a client for the task.v1.Msg service.
@@ -207,6 +210,8 @@ type MsgClient interface {
 	DepositSession(context.Context, *connect.Request[v1.MsgDepositSession]) (*connect.Response[v1.MsgDepositSessionResponse], error)
 	// WithdrawSession executes the WithdrawSession operation.
 	WithdrawSession(context.Context, *connect.Request[v1.MsgWithdrawSession]) (*connect.Response[v1.MsgWithdrawSessionResponse], error)
+	// CreateIsolatedSession opens a session with a fresh one-time owner separated from its funder.
+	CreateIsolatedSession(context.Context, *connect.Request[v1.MsgCreateIsolatedSession]) (*connect.Response[v1.MsgCreateIsolatedSessionResponse], error)
 }
 
 // NewMsgClient constructs a client for the task.v1.Msg service. By default, it uses the Connect
@@ -430,6 +435,12 @@ func NewMsgClient(httpClient connect.HTTPClient, baseURL string, opts ...connect
 			connect.WithSchema(msgMethods.ByName("WithdrawSession")),
 			connect.WithClientOptions(opts...),
 		),
+		createIsolatedSession: connect.NewClient[v1.MsgCreateIsolatedSession, v1.MsgCreateIsolatedSessionResponse](
+			httpClient,
+			baseURL+MsgCreateIsolatedSessionProcedure,
+			connect.WithSchema(msgMethods.ByName("CreateIsolatedSession")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -470,6 +481,7 @@ type msgClient struct {
 	respondDispatchChallenge        *connect.Client[v1.MsgRespondDispatchChallenge, v1.MsgRespondDispatchChallengeResponse]
 	depositSession                  *connect.Client[v1.MsgDepositSession, v1.MsgDepositSessionResponse]
 	withdrawSession                 *connect.Client[v1.MsgWithdrawSession, v1.MsgWithdrawSessionResponse]
+	createIsolatedSession           *connect.Client[v1.MsgCreateIsolatedSession, v1.MsgCreateIsolatedSessionResponse]
 }
 
 // UpdateTaskParams calls task.v1.Msg.UpdateTaskParams.
@@ -647,6 +659,11 @@ func (c *msgClient) WithdrawSession(ctx context.Context, req *connect.Request[v1
 	return c.withdrawSession.CallUnary(ctx, req)
 }
 
+// CreateIsolatedSession calls task.v1.Msg.CreateIsolatedSession.
+func (c *msgClient) CreateIsolatedSession(ctx context.Context, req *connect.Request[v1.MsgCreateIsolatedSession]) (*connect.Response[v1.MsgCreateIsolatedSessionResponse], error) {
+	return c.createIsolatedSession.CallUnary(ctx, req)
+}
+
 // MsgHandler is an implementation of the task.v1.Msg service.
 type MsgHandler interface {
 	// UpdateTaskParams applies one governance Task params version.
@@ -729,6 +746,8 @@ type MsgHandler interface {
 	DepositSession(context.Context, *connect.Request[v1.MsgDepositSession]) (*connect.Response[v1.MsgDepositSessionResponse], error)
 	// WithdrawSession executes the WithdrawSession operation.
 	WithdrawSession(context.Context, *connect.Request[v1.MsgWithdrawSession]) (*connect.Response[v1.MsgWithdrawSessionResponse], error)
+	// CreateIsolatedSession opens a session with a fresh one-time owner separated from its funder.
+	CreateIsolatedSession(context.Context, *connect.Request[v1.MsgCreateIsolatedSession]) (*connect.Response[v1.MsgCreateIsolatedSessionResponse], error)
 }
 
 // NewMsgHandler builds an HTTP handler from the service implementation. It returns the path on
@@ -948,6 +967,12 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 		connect.WithSchema(msgMethods.ByName("WithdrawSession")),
 		connect.WithHandlerOptions(opts...),
 	)
+	msgCreateIsolatedSessionHandler := connect.NewUnaryHandler(
+		MsgCreateIsolatedSessionProcedure,
+		svc.CreateIsolatedSession,
+		connect.WithSchema(msgMethods.ByName("CreateIsolatedSession")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/task.v1.Msg/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case MsgUpdateTaskParamsProcedure:
@@ -1020,6 +1045,8 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 			msgDepositSessionHandler.ServeHTTP(w, r)
 		case MsgWithdrawSessionProcedure:
 			msgWithdrawSessionHandler.ServeHTTP(w, r)
+		case MsgCreateIsolatedSessionProcedure:
+			msgCreateIsolatedSessionHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1167,4 +1194,8 @@ func (UnimplementedMsgHandler) DepositSession(context.Context, *connect.Request[
 
 func (UnimplementedMsgHandler) WithdrawSession(context.Context, *connect.Request[v1.MsgWithdrawSession]) (*connect.Response[v1.MsgWithdrawSessionResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.WithdrawSession is not implemented"))
+}
+
+func (UnimplementedMsgHandler) CreateIsolatedSession(context.Context, *connect.Request[v1.MsgCreateIsolatedSession]) (*connect.Response[v1.MsgCreateIsolatedSessionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.CreateIsolatedSession is not implemented"))
 }

@@ -1,0 +1,127 @@
+syntax = "proto3";
+
+package nexus.v1;
+
+import "shared/v1/amount.proto";
+import "shield/v1/msg.proto";
+import "shield/v1/shield.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1;nexusv1";
+
+// ShieldRelayStatusV1 distinguishes local precheck rejection, mempool broadcast
+// submission, committed chain execution, and chain-side execution failure.
+enum ShieldRelayStatusV1 {
+  // Never returned.
+  SHIELD_RELAY_STATUS_V1_UNSPECIFIED = 0;
+  // Rejected locally by the Builder before broadcast (rate limit, policy, root, nullifier, or proof check).
+  SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK = 1;
+  // Accepted into broadcast/mempool; chain finality has not yet been confirmed.
+  SHIELD_RELAY_STATUS_V1_SUBMITTED = 2;
+  // Confirmed committed on chain; result fields reflect the committed state transition.
+  SHIELD_RELAY_STATUS_V1_COMMITTED = 3;
+  // Broadcast to chain but rejected during CheckTx or DeliverTx/FinalizeBlock.
+  SHIELD_RELAY_STATUS_V1_REJECTED_CHAIN = 4;
+}
+
+// ShieldRelayService is the native gRPC-only (no HTTP/REST projection), unauthenticated
+// Builder relay surface for shielded pool transactions.
+//
+// Privacy and DoS scope:
+// - Requests intentionally omit wallet authentication so CreateShieldedSession,
+//   DepositShieldedSession, and MergeSplitShield cannot be linked to a user wallet by the
+//   relayer (network-layer IP privacy is outside this RPC contract).
+// - RelayWithdrawShield carries recipient_address in plaintext because withdrawals to the
+//   original deposit address are public by design; relaying withdrawals only avoids requiring
+//   the recipient wallet to sign and pay gas directly.
+// - Because requests are unauthenticated, Builders MUST enforce independent ingress rate
+//   limits, concurrency bounds, and cheap stateless checks (pause flag, circuit status,
+//   proof length, canonical Fr bounds, root window, unused nullifiers, relay_fee bounds)
+//   BEFORE executing Groth16 pairing checks.
+service ShieldRelayService {
+  // GetShieldRelayPolicy returns this Builder's relayer address, accepted fee
+  // range, and supported circuit versions so clients can bind them into proofs.
+  rpc GetShieldRelayPolicy(GetShieldRelayPolicyRequest) returns (GetShieldRelayPolicyResponse);
+  // RelayCreateShieldedSession pre-verifies and submits MsgCreateShieldedSession as this Builder.
+  rpc RelayCreateShieldedSession(RelayCreateShieldedSessionRequest) returns (RelayCreateShieldedSessionResponse);
+  // RelayDepositShieldedSession pre-verifies and submits MsgDepositShieldedSession as this Builder.
+  rpc RelayDepositShieldedSession(RelayDepositShieldedSessionRequest) returns (RelayDepositShieldedSessionResponse);
+  // RelayMergeSplitShield pre-verifies and submits MsgMergeSplitShield as this Builder.
+  rpc RelayMergeSplitShield(RelayMergeSplitShieldRequest) returns (RelayMergeSplitShieldResponse);
+  // RelayWithdrawShield pre-verifies and submits MsgWithdrawShield as this Builder.
+  rpc RelayWithdrawShield(RelayWithdrawShieldRequest) returns (RelayWithdrawShieldResponse);
+}
+
+// GetShieldRelayPolicyRequest queries one Builder's shielded relay policy.
+message GetShieldRelayPolicyRequest {}
+
+// GetShieldRelayPolicyResponse advertises parameters clients bind before proving.
+message GetShieldRelayPolicyResponse {
+  bool relay_enabled = 1;
+  string relayer_address = 2;
+  shared.v1.Amount min_relay_fee = 3;
+  shared.v1.Amount max_relay_fee = 4;
+  repeated uint32 supported_circuit_versions = 5;
+}
+
+// RelayCreateShieldedSessionRequest wraps a MsgCreateShieldedSession bound to this Builder.
+message RelayCreateShieldedSessionRequest {
+  shield.v1.MsgCreateShieldedSession msg = 1;
+}
+
+// RelayCreateShieldedSessionResponse reports the outcome of a relayed shielded session creation.
+message RelayCreateShieldedSessionResponse {
+  ShieldRelayStatusV1 relay_status = 1;
+  optional bytes tx_hash = 2;
+  uint32 code = 3;
+  string reason = 4;
+  optional bytes session_id = 5;
+  optional string owner_address = 6;
+  optional uint64 change_leaf_index = 7;
+  optional bytes new_root = 8;
+}
+
+// RelayDepositShieldedSessionRequest wraps a MsgDepositShieldedSession bound to this Builder.
+message RelayDepositShieldedSessionRequest {
+  shield.v1.MsgDepositShieldedSession msg = 1;
+}
+
+// RelayDepositShieldedSessionResponse reports the outcome of a relayed shielded session top-up.
+message RelayDepositShieldedSessionResponse {
+  ShieldRelayStatusV1 relay_status = 1;
+  optional bytes tx_hash = 2;
+  uint32 code = 3;
+  string reason = 4;
+  optional shared.v1.Amount balance = 5;
+  optional uint64 change_leaf_index = 6;
+  optional bytes new_root = 7;
+}
+
+// RelayMergeSplitShieldRequest wraps a MsgMergeSplitShield bound to this Builder.
+message RelayMergeSplitShieldRequest {
+  shield.v1.MsgMergeSplitShield msg = 1;
+}
+
+// RelayMergeSplitShieldResponse reports the outcome of a relayed shielded note merge/split.
+message RelayMergeSplitShieldResponse {
+  ShieldRelayStatusV1 relay_status = 1;
+  optional bytes tx_hash = 2;
+  uint32 code = 3;
+  string reason = 4;
+  repeated shield.v1.ShieldInsertedLeafV1 inserted_leaves = 5;
+  optional bytes new_root = 6;
+}
+
+// RelayWithdrawShieldRequest wraps a MsgWithdrawShield bound to this Builder.
+message RelayWithdrawShieldRequest {
+  shield.v1.MsgWithdrawShield msg = 1;
+}
+
+// RelayWithdrawShieldResponse reports the outcome of a relayed shielded pool withdrawal.
+message RelayWithdrawShieldResponse {
+  ShieldRelayStatusV1 relay_status = 1;
+  optional bytes tx_hash = 2;
+  uint32 code = 3;
+  string reason = 4;
+  optional uint64 change_leaf_index = 5;
+  optional bytes new_root = 6;
+}
