@@ -1,0 +1,27 @@
+syntax = "proto3";
+
+package shield.v1;
+
+import "shield/v1/msg.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/shield/v1;shieldv1";
+
+// Msg defines Shield-owned privacy pool transactions. Every rpc carries one
+// explicit canonical Address field bound by option (cosmos.msg.v1.signer) and
+// a stable amino.name under trueopen/x/shield/.
+service Msg {
+  // UpdateShieldParams applies one governed Shield parameters version.
+  rpc UpdateShieldParams(MsgUpdateShieldParams) returns (MsgUpdateShieldParamsResponse);
+  // UpdateShieldCircuitStatus transitions an existing circuit's status via governance.
+  rpc UpdateShieldCircuitStatus(MsgUpdateShieldCircuitStatus) returns (MsgUpdateShieldCircuitStatusResponse);
+  // DepositShield deposits a fixed denomination into the shielded pool.
+  rpc DepositShield(MsgDepositShield) returns (MsgDepositShieldResponse);
+  // CreateShieldedSession spends pool notes to create a shielded-funded isolated session.
+  rpc CreateShieldedSession(MsgCreateShieldedSession) returns (MsgCreateShieldedSessionResponse);
+  // DepositShieldedSession spends pool notes to top up an existing shielded-funded isolated session.
+  rpc DepositShieldedSession(MsgDepositShieldedSession) returns (MsgDepositShieldedSessionResponse);
+  // MergeSplitShield merges or splits shielded pool notes under the same deposit address.
+  rpc MergeSplitShield(MsgMergeSplitShield) returns (MsgMergeSplitShieldResponse);
+  // WithdrawShield spends pool notes to withdraw a fixed denomination back to the original deposit address.
+  rpc WithdrawShield(MsgWithdrawShield) returns (MsgWithdrawShieldResponse);
+}

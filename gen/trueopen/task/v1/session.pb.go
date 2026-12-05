@@ -285,6 +285,113 @@ func (TaskBudgetStatus) EnumDescriptor() ([]byte, []int) {
 	return file_task_v1_session_proto_rawDescGZIP(), []int{3}
 }
 
+// SessionFunderKindV1 identifies what funded an isolated session.
+type SessionFunderKindV1 int32
+
+const (
+	// Never stored inside a present SessionFunderV1; represents a public session when absent.
+	SessionFunderKindV1_SESSION_FUNDER_KIND_V1_UNSPECIFIED SessionFunderKindV1 = 0
+	// Funded by a regular account (used for localnet and devnet base verification; disabled on testnet).
+	SessionFunderKindV1_SESSION_FUNDER_KIND_V1_ACCOUNT SessionFunderKindV1 = 1
+	// Funded by the shielded pool module.
+	SessionFunderKindV1_SESSION_FUNDER_KIND_V1_SHIELD_POOL SessionFunderKindV1 = 2
+)
+
+// Enum value maps for SessionFunderKindV1.
+var (
+	SessionFunderKindV1_name = map[int32]string{
+		0: "SESSION_FUNDER_KIND_V1_UNSPECIFIED",
+		1: "SESSION_FUNDER_KIND_V1_ACCOUNT",
+		2: "SESSION_FUNDER_KIND_V1_SHIELD_POOL",
+	}
+	SessionFunderKindV1_value = map[string]int32{
+		"SESSION_FUNDER_KIND_V1_UNSPECIFIED": 0,
+		"SESSION_FUNDER_KIND_V1_ACCOUNT":     1,
+		"SESSION_FUNDER_KIND_V1_SHIELD_POOL": 2,
+	}
+)
+
+func (x SessionFunderKindV1) Enum() *SessionFunderKindV1 {
+	p := new(SessionFunderKindV1)
+	*p = x
+	return p
+}
+
+func (x SessionFunderKindV1) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SessionFunderKindV1) Descriptor() protoreflect.EnumDescriptor {
+	return file_task_v1_session_proto_enumTypes[4].Descriptor()
+}
+
+func (SessionFunderKindV1) Type() protoreflect.EnumType {
+	return &file_task_v1_session_proto_enumTypes[4]
+}
+
+func (x SessionFunderKindV1) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SessionFunderKindV1.Descriptor instead.
+func (SessionFunderKindV1) EnumDescriptor() ([]byte, []int) {
+	return file_task_v1_session_proto_rawDescGZIP(), []int{4}
+}
+
+// SessionRefundKindV1 identifies where an isolated session's withdrawals and close refunds go.
+type SessionRefundKindV1 int32
+
+const (
+	// Never stored inside a present SessionRefundTargetV1; represents a public session when absent.
+	SessionRefundKindV1_SESSION_REFUND_KIND_V1_UNSPECIFIED SessionRefundKindV1 = 0
+	// Pays to a fixed Cosmos account address.
+	SessionRefundKindV1_SESSION_REFUND_KIND_V1_ACCOUNT SessionRefundKindV1 = 1
+	// Returns funds to a fixed shielded pool owner binding recorded at session creation;
+	// each withdrawal or close payout derives its leaf commitment Poseidon3(amount, refund_owner_binding, salt_fr).
+	SessionRefundKindV1_SESSION_REFUND_KIND_V1_SHIELD_NOTE SessionRefundKindV1 = 2
+)
+
+// Enum value maps for SessionRefundKindV1.
+var (
+	SessionRefundKindV1_name = map[int32]string{
+		0: "SESSION_REFUND_KIND_V1_UNSPECIFIED",
+		1: "SESSION_REFUND_KIND_V1_ACCOUNT",
+		2: "SESSION_REFUND_KIND_V1_SHIELD_NOTE",
+	}
+	SessionRefundKindV1_value = map[string]int32{
+		"SESSION_REFUND_KIND_V1_UNSPECIFIED": 0,
+		"SESSION_REFUND_KIND_V1_ACCOUNT":     1,
+		"SESSION_REFUND_KIND_V1_SHIELD_NOTE": 2,
+	}
+)
+
+func (x SessionRefundKindV1) Enum() *SessionRefundKindV1 {
+	p := new(SessionRefundKindV1)
+	*p = x
+	return p
+}
+
+func (x SessionRefundKindV1) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SessionRefundKindV1) Descriptor() protoreflect.EnumDescriptor {
+	return file_task_v1_session_proto_enumTypes[5].Descriptor()
+}
+
+func (SessionRefundKindV1) Type() protoreflect.EnumType {
+	return &file_task_v1_session_proto_enumTypes[5]
+}
+
+func (x SessionRefundKindV1) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SessionRefundKindV1.Descriptor instead.
+func (SessionRefundKindV1) EnumDescriptor() ([]byte, []int) {
+	return file_task_v1_session_proto_rawDescGZIP(), []int{5}
+}
+
 // SessionWithdrawKindV1 is the closed SessionWithdrawKindV1 registry.
 type SessionWithdrawKindV1 int32
 
@@ -326,11 +433,11 @@ func (x SessionWithdrawKindV1) String() string {
 }
 
 func (SessionWithdrawKindV1) Descriptor() protoreflect.EnumDescriptor {
-	return file_task_v1_session_proto_enumTypes[4].Descriptor()
+	return file_task_v1_session_proto_enumTypes[6].Descriptor()
 }
 
 func (SessionWithdrawKindV1) Type() protoreflect.EnumType {
-	return &file_task_v1_session_proto_enumTypes[4]
+	return &file_task_v1_session_proto_enumTypes[6]
 }
 
 func (x SessionWithdrawKindV1) Number() protoreflect.EnumNumber {
@@ -339,7 +446,7 @@ func (x SessionWithdrawKindV1) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SessionWithdrawKindV1.Descriptor instead.
 func (SessionWithdrawKindV1) EnumDescriptor() ([]byte, []int) {
-	return file_task_v1_session_proto_rawDescGZIP(), []int{4}
+	return file_task_v1_session_proto_rawDescGZIP(), []int{6}
 }
 
 // SessionKeyChangeKindV1 is the closed SessionKeyChangeKindV1 registry.
@@ -379,11 +486,11 @@ func (x SessionKeyChangeKindV1) String() string {
 }
 
 func (SessionKeyChangeKindV1) Descriptor() protoreflect.EnumDescriptor {
-	return file_task_v1_session_proto_enumTypes[5].Descriptor()
+	return file_task_v1_session_proto_enumTypes[7].Descriptor()
 }
 
 func (SessionKeyChangeKindV1) Type() protoreflect.EnumType {
-	return &file_task_v1_session_proto_enumTypes[5]
+	return &file_task_v1_session_proto_enumTypes[7]
 }
 
 func (x SessionKeyChangeKindV1) Number() protoreflect.EnumNumber {
@@ -392,7 +499,7 @@ func (x SessionKeyChangeKindV1) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SessionKeyChangeKindV1.Descriptor instead.
 func (SessionKeyChangeKindV1) EnumDescriptor() ([]byte, []int) {
-	return file_task_v1_session_proto_rawDescGZIP(), []int{5}
+	return file_task_v1_session_proto_rawDescGZIP(), []int{7}
 }
 
 // SessionNonceState is the per-user session counter (key = user_address).
@@ -497,7 +604,13 @@ type StreamState struct {
 	// Positive exactly for CLOSED, set once on entry into that state. A closed
 	// Session accepts a claim only for max(ticket bound height, order ESH) below
 	// this height, until history compaction removes the StreamState.
-	ClosedHeight  uint64 `protobuf:"varint,26,opt,name=closed_height,json=closedHeight,proto3" json:"closed_height,omitempty"`
+	ClosedHeight uint64 `protobuf:"varint,26,opt,name=closed_height,json=closedHeight,proto3" json:"closed_height,omitempty"`
+	// Absent on a public session where the owner funds and receives refunds directly.
+	// Present on an isolated session where funding is separated from the one-time owner.
+	Funder *SessionFunderV1 `protobuf:"bytes,27,opt,name=funder,proto3,oneof" json:"funder,omitempty"`
+	// Absent on a public session where withdrawals and close refunds return to owner.
+	// Present and immutable on an isolated session.
+	RefundTarget  *SessionRefundTargetV1 `protobuf:"bytes,28,opt,name=refund_target,json=refundTarget,proto3,oneof" json:"refund_target,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -714,6 +827,172 @@ func (x *StreamState) GetClosedHeight() uint64 {
 	return 0
 }
 
+func (x *StreamState) GetFunder() *SessionFunderV1 {
+	if x != nil {
+		return x.Funder
+	}
+	return nil
+}
+
+func (x *StreamState) GetRefundTarget() *SessionRefundTargetV1 {
+	if x != nil {
+		return x.RefundTarget
+	}
+	return nil
+}
+
+// SessionFunderV1 records the funding source of an isolated session.
+type SessionFunderV1 struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Kind  SessionFunderKindV1    `protobuf:"varint,1,opt,name=kind,proto3,enum=task.v1.SessionFunderKindV1" json:"kind,omitempty"`
+	// Canonical Cosmos address when kind is ACCOUNT; empty for SHIELD_POOL.
+	AccountAddress string `protobuf:"bytes,2,opt,name=account_address,json=accountAddress,proto3" json:"account_address,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *SessionFunderV1) Reset() {
+	*x = SessionFunderV1{}
+	mi := &file_task_v1_session_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionFunderV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionFunderV1) ProtoMessage() {}
+
+func (x *SessionFunderV1) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_session_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionFunderV1.ProtoReflect.Descriptor instead.
+func (*SessionFunderV1) Descriptor() ([]byte, []int) {
+	return file_task_v1_session_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *SessionFunderV1) GetKind() SessionFunderKindV1 {
+	if x != nil {
+		return x.Kind
+	}
+	return SessionFunderKindV1_SESSION_FUNDER_KIND_V1_UNSPECIFIED
+}
+
+func (x *SessionFunderV1) GetAccountAddress() string {
+	if x != nil {
+		return x.AccountAddress
+	}
+	return ""
+}
+
+// SessionRefundTargetV1 fixes where an isolated session's withdrawals and close refunds are paid.
+type SessionRefundTargetV1 struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Kind  SessionRefundKindV1    `protobuf:"varint,1,opt,name=kind,proto3,enum=task.v1.SessionRefundKindV1" json:"kind,omitempty"`
+	// Exactly one branch must be selected, matching kind. An unselected branch is
+	// omitted from canonical REST JSON; a selected note_commitment must be raw32
+	// (and a nonzero canonical BN254 Fr scalar < r representing refund_owner_binding
+	// when kind is SHIELD_NOTE).
+	//
+	// Types that are valid to be assigned to Destination:
+	//
+	//	*SessionRefundTargetV1_AccountAddress
+	//	*SessionRefundTargetV1_NoteCommitment
+	Destination   isSessionRefundTargetV1_Destination `protobuf_oneof:"destination"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SessionRefundTargetV1) Reset() {
+	*x = SessionRefundTargetV1{}
+	mi := &file_task_v1_session_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SessionRefundTargetV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SessionRefundTargetV1) ProtoMessage() {}
+
+func (x *SessionRefundTargetV1) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_session_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SessionRefundTargetV1.ProtoReflect.Descriptor instead.
+func (*SessionRefundTargetV1) Descriptor() ([]byte, []int) {
+	return file_task_v1_session_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *SessionRefundTargetV1) GetKind() SessionRefundKindV1 {
+	if x != nil {
+		return x.Kind
+	}
+	return SessionRefundKindV1_SESSION_REFUND_KIND_V1_UNSPECIFIED
+}
+
+func (x *SessionRefundTargetV1) GetDestination() isSessionRefundTargetV1_Destination {
+	if x != nil {
+		return x.Destination
+	}
+	return nil
+}
+
+func (x *SessionRefundTargetV1) GetAccountAddress() string {
+	if x != nil {
+		if x, ok := x.Destination.(*SessionRefundTargetV1_AccountAddress); ok {
+			return x.AccountAddress
+		}
+	}
+	return ""
+}
+
+func (x *SessionRefundTargetV1) GetNoteCommitment() []byte {
+	if x != nil {
+		if x, ok := x.Destination.(*SessionRefundTargetV1_NoteCommitment); ok {
+			return x.NoteCommitment
+		}
+	}
+	return nil
+}
+
+type isSessionRefundTargetV1_Destination interface {
+	isSessionRefundTargetV1_Destination()
+}
+
+type SessionRefundTargetV1_AccountAddress struct {
+	// Canonical Cosmos address when kind is ACCOUNT.
+	AccountAddress string `protobuf:"bytes,2,opt,name=account_address,json=accountAddress,proto3,oneof"`
+}
+
+type SessionRefundTargetV1_NoteCommitment struct {
+	// 32-byte canonical BN254 Fr refund_owner_binding when kind is SHIELD_NOTE.
+	NoteCommitment []byte `protobuf:"bytes,3,opt,name=note_commitment,json=noteCommitment,proto3,oneof"`
+}
+
+func (*SessionRefundTargetV1_AccountAddress) isSessionRefundTargetV1_Destination() {}
+
+func (*SessionRefundTargetV1_NoteCommitment) isSessionRefundTargetV1_Destination() {}
+
 // OrderSequenceState records how one order sequence was used (this contract, key =
 // (session_id, order_sequence)). StreamState.next_expected_sequence stays the
 // only authority for the next acceptable sequence.
@@ -737,7 +1016,7 @@ type OrderSequenceState struct {
 
 func (x *OrderSequenceState) Reset() {
 	*x = OrderSequenceState{}
-	mi := &file_task_v1_session_proto_msgTypes[2]
+	mi := &file_task_v1_session_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -749,7 +1028,7 @@ func (x *OrderSequenceState) String() string {
 func (*OrderSequenceState) ProtoMessage() {}
 
 func (x *OrderSequenceState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_session_proto_msgTypes[2]
+	mi := &file_task_v1_session_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -762,7 +1041,7 @@ func (x *OrderSequenceState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OrderSequenceState.ProtoReflect.Descriptor instead.
 func (*OrderSequenceState) Descriptor() ([]byte, []int) {
-	return file_task_v1_session_proto_rawDescGZIP(), []int{2}
+	return file_task_v1_session_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *OrderSequenceState) GetSessionId() []byte {
@@ -845,7 +1124,7 @@ type SessionHistoryPruneCursorState struct {
 
 func (x *SessionHistoryPruneCursorState) Reset() {
 	*x = SessionHistoryPruneCursorState{}
-	mi := &file_task_v1_session_proto_msgTypes[3]
+	mi := &file_task_v1_session_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -857,7 +1136,7 @@ func (x *SessionHistoryPruneCursorState) String() string {
 func (*SessionHistoryPruneCursorState) ProtoMessage() {}
 
 func (x *SessionHistoryPruneCursorState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_session_proto_msgTypes[3]
+	mi := &file_task_v1_session_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -870,7 +1149,7 @@ func (x *SessionHistoryPruneCursorState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionHistoryPruneCursorState.ProtoReflect.Descriptor instead.
 func (*SessionHistoryPruneCursorState) Descriptor() ([]byte, []int) {
-	return file_task_v1_session_proto_rawDescGZIP(), []int{3}
+	return file_task_v1_session_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *SessionHistoryPruneCursorState) GetSessionId() []byte {
@@ -952,7 +1231,7 @@ type SessionTerminalSummaryState struct {
 
 func (x *SessionTerminalSummaryState) Reset() {
 	*x = SessionTerminalSummaryState{}
-	mi := &file_task_v1_session_proto_msgTypes[4]
+	mi := &file_task_v1_session_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -964,7 +1243,7 @@ func (x *SessionTerminalSummaryState) String() string {
 func (*SessionTerminalSummaryState) ProtoMessage() {}
 
 func (x *SessionTerminalSummaryState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_session_proto_msgTypes[4]
+	mi := &file_task_v1_session_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -977,7 +1256,7 @@ func (x *SessionTerminalSummaryState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionTerminalSummaryState.ProtoReflect.Descriptor instead.
 func (*SessionTerminalSummaryState) Descriptor() ([]byte, []int) {
-	return file_task_v1_session_proto_rawDescGZIP(), []int{4}
+	return file_task_v1_session_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *SessionTerminalSummaryState) GetSessionId() []byte {
@@ -1070,7 +1349,7 @@ type FeePerGasRateV1 struct {
 
 func (x *FeePerGasRateV1) Reset() {
 	*x = FeePerGasRateV1{}
-	mi := &file_task_v1_session_proto_msgTypes[5]
+	mi := &file_task_v1_session_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1082,7 +1361,7 @@ func (x *FeePerGasRateV1) String() string {
 func (*FeePerGasRateV1) ProtoMessage() {}
 
 func (x *FeePerGasRateV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_session_proto_msgTypes[5]
+	mi := &file_task_v1_session_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1095,7 +1374,7 @@ func (x *FeePerGasRateV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FeePerGasRateV1.ProtoReflect.Descriptor instead.
 func (*FeePerGasRateV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_session_proto_rawDescGZIP(), []int{5}
+	return file_task_v1_session_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *FeePerGasRateV1) GetNumerator() uint64 {
@@ -1161,7 +1440,7 @@ type TaskBudgetState struct {
 
 func (x *TaskBudgetState) Reset() {
 	*x = TaskBudgetState{}
-	mi := &file_task_v1_session_proto_msgTypes[6]
+	mi := &file_task_v1_session_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1173,7 +1452,7 @@ func (x *TaskBudgetState) String() string {
 func (*TaskBudgetState) ProtoMessage() {}
 
 func (x *TaskBudgetState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_session_proto_msgTypes[6]
+	mi := &file_task_v1_session_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1186,7 +1465,7 @@ func (x *TaskBudgetState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskBudgetState.ProtoReflect.Descriptor instead.
 func (*TaskBudgetState) Descriptor() ([]byte, []int) {
-	return file_task_v1_session_proto_rawDescGZIP(), []int{6}
+	return file_task_v1_session_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *TaskBudgetState) GetTaskId() []byte {
@@ -1375,7 +1654,7 @@ type SessionKeyGrantV1 struct {
 
 func (x *SessionKeyGrantV1) Reset() {
 	*x = SessionKeyGrantV1{}
-	mi := &file_task_v1_session_proto_msgTypes[7]
+	mi := &file_task_v1_session_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1387,7 +1666,7 @@ func (x *SessionKeyGrantV1) String() string {
 func (*SessionKeyGrantV1) ProtoMessage() {}
 
 func (x *SessionKeyGrantV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_session_proto_msgTypes[7]
+	mi := &file_task_v1_session_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1400,7 +1679,7 @@ func (x *SessionKeyGrantV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionKeyGrantV1.ProtoReflect.Descriptor instead.
 func (*SessionKeyGrantV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_session_proto_rawDescGZIP(), []int{7}
+	return file_task_v1_session_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *SessionKeyGrantV1) GetSessionKey() []byte {
@@ -1433,7 +1712,7 @@ type ClearSessionKeyV1 struct {
 
 func (x *ClearSessionKeyV1) Reset() {
 	*x = ClearSessionKeyV1{}
-	mi := &file_task_v1_session_proto_msgTypes[8]
+	mi := &file_task_v1_session_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1445,7 +1724,7 @@ func (x *ClearSessionKeyV1) String() string {
 func (*ClearSessionKeyV1) ProtoMessage() {}
 
 func (x *ClearSessionKeyV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_session_proto_msgTypes[8]
+	mi := &file_task_v1_session_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1458,7 +1737,7 @@ func (x *ClearSessionKeyV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearSessionKeyV1.ProtoReflect.Descriptor instead.
 func (*ClearSessionKeyV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_session_proto_rawDescGZIP(), []int{8}
+	return file_task_v1_session_proto_rawDescGZIP(), []int{10}
 }
 
 // PendingTakeoverV1 defines the canonical PendingTakeoverV1 fields.
@@ -1475,7 +1754,7 @@ type PendingTakeoverV1 struct {
 
 func (x *PendingTakeoverV1) Reset() {
 	*x = PendingTakeoverV1{}
-	mi := &file_task_v1_session_proto_msgTypes[9]
+	mi := &file_task_v1_session_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1487,7 +1766,7 @@ func (x *PendingTakeoverV1) String() string {
 func (*PendingTakeoverV1) ProtoMessage() {}
 
 func (x *PendingTakeoverV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_session_proto_msgTypes[9]
+	mi := &file_task_v1_session_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1500,7 +1779,7 @@ func (x *PendingTakeoverV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PendingTakeoverV1.ProtoReflect.Descriptor instead.
 func (*PendingTakeoverV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_session_proto_rawDescGZIP(), []int{9}
+	return file_task_v1_session_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *PendingTakeoverV1) GetCandidateBuilder() string {
@@ -1550,7 +1829,7 @@ type PendingSessionKeyChangeV1 struct {
 
 func (x *PendingSessionKeyChangeV1) Reset() {
 	*x = PendingSessionKeyChangeV1{}
-	mi := &file_task_v1_session_proto_msgTypes[10]
+	mi := &file_task_v1_session_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1562,7 +1841,7 @@ func (x *PendingSessionKeyChangeV1) String() string {
 func (*PendingSessionKeyChangeV1) ProtoMessage() {}
 
 func (x *PendingSessionKeyChangeV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_session_proto_msgTypes[10]
+	mi := &file_task_v1_session_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1575,7 +1854,7 @@ func (x *PendingSessionKeyChangeV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PendingSessionKeyChangeV1.ProtoReflect.Descriptor instead.
 func (*PendingSessionKeyChangeV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_session_proto_rawDescGZIP(), []int{10}
+	return file_task_v1_session_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *PendingSessionKeyChangeV1) GetKind() SessionKeyChangeKindV1 {
@@ -1606,7 +1885,7 @@ const file_task_v1_session_proto_rawDesc = "" +
 	"\x15task/v1/session.proto\x12\atask.v1\x1a\x16shared/v1/amount.proto\"d\n" +
 	"\x11SessionNonceState\x12!\n" +
 	"\fuser_address\x18\x01 \x01(\tR\vuserAddress\x12,\n" +
-	"\x12next_session_nonce\x18\x02 \x01(\x04R\x10nextSessionNonce\"\xfe\v\n" +
+	"\x12next_session_nonce\x18\x02 \x01(\x04R\x10nextSessionNonce\"\x9c\r\n" +
 	"\vStreamState\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\fR\tsessionId\x12,\n" +
@@ -1636,11 +1915,23 @@ const file_task_v1_session_proto_rawDesc = "" +
 	"\x10sticky_run_count\x18\x17 \x01(\rR\x0estickyRunCount\x12d\n" +
 	"\x1apending_session_key_change\x18\x18 \x01(\v2\".task.v1.PendingSessionKeyChangeV1H\x02R\x17pendingSessionKeyChange\x88\x01\x01\x12J\n" +
 	"\x10pending_takeover\x18\x19 \x01(\v2\x1a.task.v1.PendingTakeoverV1H\x03R\x0fpendingTakeover\x88\x01\x01\x12#\n" +
-	"\rclosed_height\x18\x1a \x01(\x04R\fclosedHeightB\x0e\n" +
+	"\rclosed_height\x18\x1a \x01(\x04R\fclosedHeight\x125\n" +
+	"\x06funder\x18\x1b \x01(\v2\x18.task.v1.SessionFunderV1H\x04R\x06funder\x88\x01\x01\x12H\n" +
+	"\rrefund_target\x18\x1c \x01(\v2\x1e.task.v1.SessionRefundTargetV1H\x05R\frefundTarget\x88\x01\x01B\x0e\n" +
 	"\f_session_keyB\x15\n" +
 	"\x13_last_record_winnerB\x1d\n" +
 	"\x1b_pending_session_key_changeB\x13\n" +
-	"\x11_pending_takeover\"\xe2\x02\n" +
+	"\x11_pending_takeoverB\t\n" +
+	"\a_funderB\x10\n" +
+	"\x0e_refund_target\"l\n" +
+	"\x0fSessionFunderV1\x120\n" +
+	"\x04kind\x18\x01 \x01(\x0e2\x1c.task.v1.SessionFunderKindV1R\x04kind\x12'\n" +
+	"\x0faccount_address\x18\x02 \x01(\tR\x0eaccountAddress\"\xae\x01\n" +
+	"\x15SessionRefundTargetV1\x120\n" +
+	"\x04kind\x18\x01 \x01(\x0e2\x1c.task.v1.SessionRefundKindV1R\x04kind\x12)\n" +
+	"\x0faccount_address\x18\x02 \x01(\tH\x00R\x0eaccountAddress\x12)\n" +
+	"\x0fnote_commitment\x18\x03 \x01(\fH\x00R\x0enoteCommitmentB\r\n" +
+	"\vdestination\"\xe2\x02\n" +
 	"\x12OrderSequenceState\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\fR\tsessionId\x12%\n" +
@@ -1743,7 +2034,15 @@ const file_task_v1_session_proto_rawDesc = "" +
 	"\x10TaskBudgetStatus\x12\"\n" +
 	"\x1eTASK_BUDGET_STATUS_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bTASK_BUDGET_STATUS_RESERVED\x10\x01\x12 \n" +
-	"\x1cTASK_BUDGET_STATUS_FINALIZED\x10\x02*\xad\x01\n" +
+	"\x1cTASK_BUDGET_STATUS_FINALIZED\x10\x02*\x89\x01\n" +
+	"\x13SessionFunderKindV1\x12&\n" +
+	"\"SESSION_FUNDER_KIND_V1_UNSPECIFIED\x10\x00\x12\"\n" +
+	"\x1eSESSION_FUNDER_KIND_V1_ACCOUNT\x10\x01\x12&\n" +
+	"\"SESSION_FUNDER_KIND_V1_SHIELD_POOL\x10\x02*\x89\x01\n" +
+	"\x13SessionRefundKindV1\x12&\n" +
+	"\"SESSION_REFUND_KIND_V1_UNSPECIFIED\x10\x00\x12\"\n" +
+	"\x1eSESSION_REFUND_KIND_V1_ACCOUNT\x10\x01\x12&\n" +
+	"\"SESSION_REFUND_KIND_V1_SHIELD_NOTE\x10\x02*\xad\x01\n" +
 	"\x15SessionWithdrawKindV1\x12(\n" +
 	"$SESSION_WITHDRAW_KIND_V1_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dSESSION_WITHDRAW_KIND_V1_NONE\x10\x01\x12#\n" +
@@ -1766,60 +2065,68 @@ func file_task_v1_session_proto_rawDescGZIP() []byte {
 	return file_task_v1_session_proto_rawDescData
 }
 
-var file_task_v1_session_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_task_v1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_task_v1_session_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
+var file_task_v1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_task_v1_session_proto_goTypes = []any{
 	(SessionStatus)(0),                     // 0: task.v1.SessionStatus
 	(SessionLifecycleAction)(0),            // 1: task.v1.SessionLifecycleAction
 	(OrderSequenceStatus)(0),               // 2: task.v1.OrderSequenceStatus
 	(TaskBudgetStatus)(0),                  // 3: task.v1.TaskBudgetStatus
-	(SessionWithdrawKindV1)(0),             // 4: task.v1.SessionWithdrawKindV1
-	(SessionKeyChangeKindV1)(0),            // 5: task.v1.SessionKeyChangeKindV1
-	(*SessionNonceState)(nil),              // 6: task.v1.SessionNonceState
-	(*StreamState)(nil),                    // 7: task.v1.StreamState
-	(*OrderSequenceState)(nil),             // 8: task.v1.OrderSequenceState
-	(*SessionHistoryPruneCursorState)(nil), // 9: task.v1.SessionHistoryPruneCursorState
-	(*SessionTerminalSummaryState)(nil),    // 10: task.v1.SessionTerminalSummaryState
-	(*FeePerGasRateV1)(nil),                // 11: task.v1.FeePerGasRateV1
-	(*TaskBudgetState)(nil),                // 12: task.v1.TaskBudgetState
-	(*SessionKeyGrantV1)(nil),              // 13: task.v1.SessionKeyGrantV1
-	(*ClearSessionKeyV1)(nil),              // 14: task.v1.ClearSessionKeyV1
-	(*PendingTakeoverV1)(nil),              // 15: task.v1.PendingTakeoverV1
-	(*PendingSessionKeyChangeV1)(nil),      // 16: task.v1.PendingSessionKeyChangeV1
-	(*v1.Amount)(nil),                      // 17: shared.v1.Amount
+	(SessionFunderKindV1)(0),               // 4: task.v1.SessionFunderKindV1
+	(SessionRefundKindV1)(0),               // 5: task.v1.SessionRefundKindV1
+	(SessionWithdrawKindV1)(0),             // 6: task.v1.SessionWithdrawKindV1
+	(SessionKeyChangeKindV1)(0),            // 7: task.v1.SessionKeyChangeKindV1
+	(*SessionNonceState)(nil),              // 8: task.v1.SessionNonceState
+	(*StreamState)(nil),                    // 9: task.v1.StreamState
+	(*SessionFunderV1)(nil),                // 10: task.v1.SessionFunderV1
+	(*SessionRefundTargetV1)(nil),          // 11: task.v1.SessionRefundTargetV1
+	(*OrderSequenceState)(nil),             // 12: task.v1.OrderSequenceState
+	(*SessionHistoryPruneCursorState)(nil), // 13: task.v1.SessionHistoryPruneCursorState
+	(*SessionTerminalSummaryState)(nil),    // 14: task.v1.SessionTerminalSummaryState
+	(*FeePerGasRateV1)(nil),                // 15: task.v1.FeePerGasRateV1
+	(*TaskBudgetState)(nil),                // 16: task.v1.TaskBudgetState
+	(*SessionKeyGrantV1)(nil),              // 17: task.v1.SessionKeyGrantV1
+	(*ClearSessionKeyV1)(nil),              // 18: task.v1.ClearSessionKeyV1
+	(*PendingTakeoverV1)(nil),              // 19: task.v1.PendingTakeoverV1
+	(*PendingSessionKeyChangeV1)(nil),      // 20: task.v1.PendingSessionKeyChangeV1
+	(*v1.Amount)(nil),                      // 21: shared.v1.Amount
 }
 var file_task_v1_session_proto_depIdxs = []int32{
 	0,  // 0: task.v1.StreamState.status:type_name -> task.v1.SessionStatus
-	17, // 1: task.v1.StreamState.session_key_spend_cap:type_name -> shared.v1.Amount
-	17, // 2: task.v1.StreamState.session_key_spent:type_name -> shared.v1.Amount
-	17, // 3: task.v1.StreamState.balance:type_name -> shared.v1.Amount
-	17, // 4: task.v1.StreamState.frozen_total:type_name -> shared.v1.Amount
-	4,  // 5: task.v1.StreamState.pending_withdraw_kind:type_name -> task.v1.SessionWithdrawKindV1
-	17, // 6: task.v1.StreamState.pending_withdraw_amount:type_name -> shared.v1.Amount
-	16, // 7: task.v1.StreamState.pending_session_key_change:type_name -> task.v1.PendingSessionKeyChangeV1
-	15, // 8: task.v1.StreamState.pending_takeover:type_name -> task.v1.PendingTakeoverV1
-	2,  // 9: task.v1.OrderSequenceState.status:type_name -> task.v1.OrderSequenceStatus
-	17, // 10: task.v1.TaskBudgetState.original_reserved_amount:type_name -> shared.v1.Amount
-	17, // 11: task.v1.TaskBudgetState.reserved_amount:type_name -> shared.v1.Amount
-	17, // 12: task.v1.TaskBudgetState.tx_fee_reserve_remaining:type_name -> shared.v1.Amount
-	17, // 13: task.v1.TaskBudgetState.price_bid:type_name -> shared.v1.Amount
-	17, // 14: task.v1.TaskBudgetState.worker_max:type_name -> shared.v1.Amount
-	17, // 15: task.v1.TaskBudgetState.verify_max:type_name -> shared.v1.Amount
-	11, // 16: task.v1.TaskBudgetState.max_reimbursable_fee_per_gas_snapshot:type_name -> task.v1.FeePerGasRateV1
-	17, // 17: task.v1.TaskBudgetState.max_reimbursement_per_tx_snapshot:type_name -> shared.v1.Amount
-	17, // 18: task.v1.TaskBudgetState.max_reimbursement_per_task_snapshot:type_name -> shared.v1.Amount
-	17, // 19: task.v1.TaskBudgetState.gas_reimbursed_total:type_name -> shared.v1.Amount
-	3,  // 20: task.v1.TaskBudgetState.budget_status:type_name -> task.v1.TaskBudgetStatus
-	17, // 21: task.v1.TaskBudgetState.routing_fee_max:type_name -> shared.v1.Amount
-	17, // 22: task.v1.TaskBudgetState.model_revenue_max:type_name -> shared.v1.Amount
-	17, // 23: task.v1.SessionKeyGrantV1.spend_cap:type_name -> shared.v1.Amount
-	5,  // 24: task.v1.PendingSessionKeyChangeV1.kind:type_name -> task.v1.SessionKeyChangeKindV1
-	13, // 25: task.v1.PendingSessionKeyChangeV1.grant:type_name -> task.v1.SessionKeyGrantV1
-	26, // [26:26] is the sub-list for method output_type
-	26, // [26:26] is the sub-list for method input_type
-	26, // [26:26] is the sub-list for extension type_name
-	26, // [26:26] is the sub-list for extension extendee
-	0,  // [0:26] is the sub-list for field type_name
+	21, // 1: task.v1.StreamState.session_key_spend_cap:type_name -> shared.v1.Amount
+	21, // 2: task.v1.StreamState.session_key_spent:type_name -> shared.v1.Amount
+	21, // 3: task.v1.StreamState.balance:type_name -> shared.v1.Amount
+	21, // 4: task.v1.StreamState.frozen_total:type_name -> shared.v1.Amount
+	6,  // 5: task.v1.StreamState.pending_withdraw_kind:type_name -> task.v1.SessionWithdrawKindV1
+	21, // 6: task.v1.StreamState.pending_withdraw_amount:type_name -> shared.v1.Amount
+	20, // 7: task.v1.StreamState.pending_session_key_change:type_name -> task.v1.PendingSessionKeyChangeV1
+	19, // 8: task.v1.StreamState.pending_takeover:type_name -> task.v1.PendingTakeoverV1
+	10, // 9: task.v1.StreamState.funder:type_name -> task.v1.SessionFunderV1
+	11, // 10: task.v1.StreamState.refund_target:type_name -> task.v1.SessionRefundTargetV1
+	4,  // 11: task.v1.SessionFunderV1.kind:type_name -> task.v1.SessionFunderKindV1
+	5,  // 12: task.v1.SessionRefundTargetV1.kind:type_name -> task.v1.SessionRefundKindV1
+	2,  // 13: task.v1.OrderSequenceState.status:type_name -> task.v1.OrderSequenceStatus
+	21, // 14: task.v1.TaskBudgetState.original_reserved_amount:type_name -> shared.v1.Amount
+	21, // 15: task.v1.TaskBudgetState.reserved_amount:type_name -> shared.v1.Amount
+	21, // 16: task.v1.TaskBudgetState.tx_fee_reserve_remaining:type_name -> shared.v1.Amount
+	21, // 17: task.v1.TaskBudgetState.price_bid:type_name -> shared.v1.Amount
+	21, // 18: task.v1.TaskBudgetState.worker_max:type_name -> shared.v1.Amount
+	21, // 19: task.v1.TaskBudgetState.verify_max:type_name -> shared.v1.Amount
+	15, // 20: task.v1.TaskBudgetState.max_reimbursable_fee_per_gas_snapshot:type_name -> task.v1.FeePerGasRateV1
+	21, // 21: task.v1.TaskBudgetState.max_reimbursement_per_tx_snapshot:type_name -> shared.v1.Amount
+	21, // 22: task.v1.TaskBudgetState.max_reimbursement_per_task_snapshot:type_name -> shared.v1.Amount
+	21, // 23: task.v1.TaskBudgetState.gas_reimbursed_total:type_name -> shared.v1.Amount
+	3,  // 24: task.v1.TaskBudgetState.budget_status:type_name -> task.v1.TaskBudgetStatus
+	21, // 25: task.v1.TaskBudgetState.routing_fee_max:type_name -> shared.v1.Amount
+	21, // 26: task.v1.TaskBudgetState.model_revenue_max:type_name -> shared.v1.Amount
+	21, // 27: task.v1.SessionKeyGrantV1.spend_cap:type_name -> shared.v1.Amount
+	7,  // 28: task.v1.PendingSessionKeyChangeV1.kind:type_name -> task.v1.SessionKeyChangeKindV1
+	17, // 29: task.v1.PendingSessionKeyChangeV1.grant:type_name -> task.v1.SessionKeyGrantV1
+	30, // [30:30] is the sub-list for method output_type
+	30, // [30:30] is the sub-list for method input_type
+	30, // [30:30] is the sub-list for extension type_name
+	30, // [30:30] is the sub-list for extension extendee
+	0,  // [0:30] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_session_proto_init() }
@@ -1828,14 +2135,18 @@ func file_task_v1_session_proto_init() {
 		return
 	}
 	file_task_v1_session_proto_msgTypes[1].OneofWrappers = []any{}
-	file_task_v1_session_proto_msgTypes[10].OneofWrappers = []any{}
+	file_task_v1_session_proto_msgTypes[3].OneofWrappers = []any{
+		(*SessionRefundTargetV1_AccountAddress)(nil),
+		(*SessionRefundTargetV1_NoteCommitment)(nil),
+	}
+	file_task_v1_session_proto_msgTypes[12].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_session_proto_rawDesc), len(file_task_v1_session_proto_rawDesc)),
-			NumEnums:      6,
-			NumMessages:   11,
+			NumEnums:      8,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -135,6 +135,8 @@ message EventSessionDeposited {
   string owner = 2;
   shared.v1.Amount amount = 3;
   shared.v1.Amount balance = 4;
+  // Present on isolated sessions; absent on public sessions.
+  optional SessionFunderV1 funder = 5;
 }
 // EventSessionWithdrawRequested records the committed transition; exact replay emits nothing.
 message EventSessionWithdrawRequested {
@@ -149,6 +151,8 @@ message EventSessionWithdrawEffective {
   SessionWithdrawKindV1 kind = 2;
   shared.v1.Amount paid_amount = 3;
   shared.v1.Amount remaining_balance = 4;
+  // Present on isolated sessions; absent on public sessions.
+  optional SessionRefundTargetV1 refund_target = 5;
 }
 // EventSessionKeyChangeRequested records the committed transition; exact replay emits nothing.
 message EventSessionKeyChangeRequested {

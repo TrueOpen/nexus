@@ -1003,6 +1003,202 @@ func (x *MsgWithdrawSessionResponse) GetStatus() v1.MutationStatusV1 {
 	return v1.MutationStatusV1(0)
 }
 
+// MsgCreateIsolatedSession opens an isolated session funded by funder_address
+// whose owner is a fresh one-time secp256k1 key unrelated to the funder wallet.
+// The funder signs this transaction and pays initial_deposit into task escrow
+// plus admin_reserve into the newly created one-time owner account. The funder
+// acquires no session permissions; only the one-time owner (or its registered
+// session key) can sign orders, and only the one-time owner can sign management
+// transactions (withdraw, close, key updates, order cancellation).
+//
+// Anti-replay and one-time owner rules:
+//   - owner_address is derived from owner_pubkey as keccak256(uncompressed[1:])[12:].
+//   - Creation is atomically rejected if owner_address is already in
+//     isolated_owner_accounts (which persists across session close, history pruning,
+//     and genesis export/import), or if an existing account already holds a public
+//     key or nonzero sequence.
+//   - owner_proof_signature binds the full creation parameters, including the
+//     optional session_key grant, so the funder cannot substitute or alter delegation.
+//   - initial_deposit, admin_reserve, and session_key.spend_cap (when present) must
+//     be canonical non-negative base-10 integers fitting in uint64; values above
+//     2^64-1 are rejected.
+type MsgCreateIsolatedSession struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	FunderAddress string                 `protobuf:"bytes,1,opt,name=funder_address,json=funderAddress,proto3" json:"funder_address,omitempty"`
+	// 33-byte compressed secp256k1 public key of the one-time session owner.
+	OwnerPubkey []byte `protobuf:"bytes,2,opt,name=owner_pubkey,json=ownerPubkey,proto3" json:"owner_pubkey,omitempty"`
+	// 64-byte strict low-S secp256k1 signature by owner_pubkey over the
+	// TRUEOPEN_ISOLATED_SESSION_OWNER_PROOF_V1 digest.
+	OwnerProofSignature []byte `protobuf:"bytes,3,opt,name=owner_proof_signature,json=ownerProofSignature,proto3" json:"owner_proof_signature,omitempty"`
+	// Fixed refund destination for withdrawals and close payouts. For account-funded
+	// isolated sessions, kind must be ACCOUNT and account_address must equal funder_address.
+	RefundTarget   *SessionRefundTargetV1 `protobuf:"bytes,4,opt,name=refund_target,json=refundTarget,proto3" json:"refund_target,omitempty"`
+	SessionKey     *SessionKeyGrantV1     `protobuf:"bytes,5,opt,name=session_key,json=sessionKey,proto3" json:"session_key,omitempty"`
+	InitialDeposit *v1.Amount             `protobuf:"bytes,6,opt,name=initial_deposit,json=initialDeposit,proto3" json:"initial_deposit,omitempty"`
+	// Non-refundable fee reserve transferred to the one-time owner account; must equal
+	// IsolatedSessionParamsV1.isolated_session_admin_reserve.
+	AdminReserve   *v1.Amount `protobuf:"bytes,7,opt,name=admin_reserve,json=adminReserve,proto3" json:"admin_reserve,omitempty"`
+	InitialBuilder string     `protobuf:"bytes,8,opt,name=initial_builder,json=initialBuilder,proto3" json:"initial_builder,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *MsgCreateIsolatedSession) Reset() {
+	*x = MsgCreateIsolatedSession{}
+	mi := &file_task_v1_msg_session_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgCreateIsolatedSession) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgCreateIsolatedSession) ProtoMessage() {}
+
+func (x *MsgCreateIsolatedSession) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_session_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgCreateIsolatedSession.ProtoReflect.Descriptor instead.
+func (*MsgCreateIsolatedSession) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_session_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *MsgCreateIsolatedSession) GetFunderAddress() string {
+	if x != nil {
+		return x.FunderAddress
+	}
+	return ""
+}
+
+func (x *MsgCreateIsolatedSession) GetOwnerPubkey() []byte {
+	if x != nil {
+		return x.OwnerPubkey
+	}
+	return nil
+}
+
+func (x *MsgCreateIsolatedSession) GetOwnerProofSignature() []byte {
+	if x != nil {
+		return x.OwnerProofSignature
+	}
+	return nil
+}
+
+func (x *MsgCreateIsolatedSession) GetRefundTarget() *SessionRefundTargetV1 {
+	if x != nil {
+		return x.RefundTarget
+	}
+	return nil
+}
+
+func (x *MsgCreateIsolatedSession) GetSessionKey() *SessionKeyGrantV1 {
+	if x != nil {
+		return x.SessionKey
+	}
+	return nil
+}
+
+func (x *MsgCreateIsolatedSession) GetInitialDeposit() *v1.Amount {
+	if x != nil {
+		return x.InitialDeposit
+	}
+	return nil
+}
+
+func (x *MsgCreateIsolatedSession) GetAdminReserve() *v1.Amount {
+	if x != nil {
+		return x.AdminReserve
+	}
+	return nil
+}
+
+func (x *MsgCreateIsolatedSession) GetInitialBuilder() string {
+	if x != nil {
+		return x.InitialBuilder
+	}
+	return ""
+}
+
+// MsgCreateIsolatedSessionResponse returns the created isolated session identity
+// and the derived canonical address of its one-time owner account.
+type MsgCreateIsolatedSessionResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SessionId     []byte                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	OwnerAddress  string                 `protobuf:"bytes,2,opt,name=owner_address,json=ownerAddress,proto3" json:"owner_address,omitempty"`
+	SessionNonce  uint64                 `protobuf:"varint,3,opt,name=session_nonce,json=sessionNonce,proto3" json:"session_nonce,omitempty"`
+	Status        v1.MutationStatusV1    `protobuf:"varint,4,opt,name=status,proto3,enum=shared.v1.MutationStatusV1" json:"status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgCreateIsolatedSessionResponse) Reset() {
+	*x = MsgCreateIsolatedSessionResponse{}
+	mi := &file_task_v1_msg_session_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgCreateIsolatedSessionResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgCreateIsolatedSessionResponse) ProtoMessage() {}
+
+func (x *MsgCreateIsolatedSessionResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_session_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgCreateIsolatedSessionResponse.ProtoReflect.Descriptor instead.
+func (*MsgCreateIsolatedSessionResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_session_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *MsgCreateIsolatedSessionResponse) GetSessionId() []byte {
+	if x != nil {
+		return x.SessionId
+	}
+	return nil
+}
+
+func (x *MsgCreateIsolatedSessionResponse) GetOwnerAddress() string {
+	if x != nil {
+		return x.OwnerAddress
+	}
+	return ""
+}
+
+func (x *MsgCreateIsolatedSessionResponse) GetSessionNonce() uint64 {
+	if x != nil {
+		return x.SessionNonce
+	}
+	return 0
+}
+
+func (x *MsgCreateIsolatedSessionResponse) GetStatus() v1.MutationStatusV1 {
+	if x != nil {
+		return x.Status
+	}
+	return v1.MutationStatusV1(0)
+}
+
 var File_task_v1_msg_session_proto protoreflect.FileDescriptor
 
 const file_task_v1_msg_session_proto_rawDesc = "" +
@@ -1081,7 +1277,23 @@ const file_task_v1_msg_session_proto_rawDesc = "" +
 	"\x1aMsgWithdrawSessionResponse\x12)\n" +
 	"\x10effective_height\x18\x01 \x01(\x04R\x0feffectiveHeight\x128\n" +
 	"\x0epending_amount\x18\x02 \x01(\v2\x11.shared.v1.AmountR\rpendingAmount\x123\n" +
-	"\x06status\x18\x03 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06statusB7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
+	"\x06status\x18\x03 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06status\"\xb7\x03\n" +
+	"\x18MsgCreateIsolatedSession\x12%\n" +
+	"\x0efunder_address\x18\x01 \x01(\tR\rfunderAddress\x12!\n" +
+	"\fowner_pubkey\x18\x02 \x01(\fR\vownerPubkey\x122\n" +
+	"\x15owner_proof_signature\x18\x03 \x01(\fR\x13ownerProofSignature\x12C\n" +
+	"\rrefund_target\x18\x04 \x01(\v2\x1e.task.v1.SessionRefundTargetV1R\frefundTarget\x12;\n" +
+	"\vsession_key\x18\x05 \x01(\v2\x1a.task.v1.SessionKeyGrantV1R\n" +
+	"sessionKey\x12:\n" +
+	"\x0finitial_deposit\x18\x06 \x01(\v2\x11.shared.v1.AmountR\x0einitialDeposit\x126\n" +
+	"\radmin_reserve\x18\a \x01(\v2\x11.shared.v1.AmountR\fadminReserve\x12'\n" +
+	"\x0finitial_builder\x18\b \x01(\tR\x0einitialBuilder\"\xc0\x01\n" +
+	" MsgCreateIsolatedSessionResponse\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\fR\tsessionId\x12#\n" +
+	"\rowner_address\x18\x02 \x01(\tR\fownerAddress\x12#\n" +
+	"\rsession_nonce\x18\x03 \x01(\x04R\fsessionNonce\x123\n" +
+	"\x06status\x18\x04 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06statusB7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
 
 var (
 	file_task_v1_msg_session_proto_rawDescOnce sync.Once
@@ -1095,55 +1307,63 @@ func file_task_v1_msg_session_proto_rawDescGZIP() []byte {
 	return file_task_v1_msg_session_proto_rawDescData
 }
 
-var file_task_v1_msg_session_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_task_v1_msg_session_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_task_v1_msg_session_proto_goTypes = []any{
-	(*MsgUpdateTaskParams)(nil),         // 0: task.v1.MsgUpdateTaskParams
-	(*MsgUpdateTaskParamsResponse)(nil), // 1: task.v1.MsgUpdateTaskParamsResponse
-	(*MsgCreateSession)(nil),            // 2: task.v1.MsgCreateSession
-	(*MsgUpdateSessionKey)(nil),         // 3: task.v1.MsgUpdateSessionKey
-	(*MsgUpdateSessionKeyResponse)(nil), // 4: task.v1.MsgUpdateSessionKeyResponse
-	(*MsgCreateSessionResponse)(nil),    // 5: task.v1.MsgCreateSessionResponse
-	(*MsgCancelOrder)(nil),              // 6: task.v1.MsgCancelOrder
-	(*MsgCancelOrderResponse)(nil),      // 7: task.v1.MsgCancelOrderResponse
-	(*MsgDepositSession)(nil),           // 8: task.v1.MsgDepositSession
-	(*MsgDepositSessionResponse)(nil),   // 9: task.v1.MsgDepositSessionResponse
-	(*WithdrawAmountV1)(nil),            // 10: task.v1.WithdrawAmountV1
-	(*CloseSessionV1)(nil),              // 11: task.v1.CloseSessionV1
-	(*MsgWithdrawSession)(nil),          // 12: task.v1.MsgWithdrawSession
-	(*MsgWithdrawSessionResponse)(nil),  // 13: task.v1.MsgWithdrawSessionResponse
-	(*TaskParamsV1)(nil),                // 14: task.v1.TaskParamsV1
-	(v1.MutationStatusV1)(0),            // 15: shared.v1.MutationStatusV1
-	(*SessionKeyGrantV1)(nil),           // 16: task.v1.SessionKeyGrantV1
-	(*v1.Amount)(nil),                   // 17: shared.v1.Amount
-	(*ClearSessionKeyV1)(nil),           // 18: task.v1.ClearSessionKeyV1
-	(*PendingSessionKeyChangeV1)(nil),   // 19: task.v1.PendingSessionKeyChangeV1
+	(*MsgUpdateTaskParams)(nil),              // 0: task.v1.MsgUpdateTaskParams
+	(*MsgUpdateTaskParamsResponse)(nil),      // 1: task.v1.MsgUpdateTaskParamsResponse
+	(*MsgCreateSession)(nil),                 // 2: task.v1.MsgCreateSession
+	(*MsgUpdateSessionKey)(nil),              // 3: task.v1.MsgUpdateSessionKey
+	(*MsgUpdateSessionKeyResponse)(nil),      // 4: task.v1.MsgUpdateSessionKeyResponse
+	(*MsgCreateSessionResponse)(nil),         // 5: task.v1.MsgCreateSessionResponse
+	(*MsgCancelOrder)(nil),                   // 6: task.v1.MsgCancelOrder
+	(*MsgCancelOrderResponse)(nil),           // 7: task.v1.MsgCancelOrderResponse
+	(*MsgDepositSession)(nil),                // 8: task.v1.MsgDepositSession
+	(*MsgDepositSessionResponse)(nil),        // 9: task.v1.MsgDepositSessionResponse
+	(*WithdrawAmountV1)(nil),                 // 10: task.v1.WithdrawAmountV1
+	(*CloseSessionV1)(nil),                   // 11: task.v1.CloseSessionV1
+	(*MsgWithdrawSession)(nil),               // 12: task.v1.MsgWithdrawSession
+	(*MsgWithdrawSessionResponse)(nil),       // 13: task.v1.MsgWithdrawSessionResponse
+	(*MsgCreateIsolatedSession)(nil),         // 14: task.v1.MsgCreateIsolatedSession
+	(*MsgCreateIsolatedSessionResponse)(nil), // 15: task.v1.MsgCreateIsolatedSessionResponse
+	(*TaskParamsV1)(nil),                     // 16: task.v1.TaskParamsV1
+	(v1.MutationStatusV1)(0),                 // 17: shared.v1.MutationStatusV1
+	(*SessionKeyGrantV1)(nil),                // 18: task.v1.SessionKeyGrantV1
+	(*v1.Amount)(nil),                        // 19: shared.v1.Amount
+	(*ClearSessionKeyV1)(nil),                // 20: task.v1.ClearSessionKeyV1
+	(*PendingSessionKeyChangeV1)(nil),        // 21: task.v1.PendingSessionKeyChangeV1
+	(*SessionRefundTargetV1)(nil),            // 22: task.v1.SessionRefundTargetV1
 }
 var file_task_v1_msg_session_proto_depIdxs = []int32{
-	14, // 0: task.v1.MsgUpdateTaskParams.params:type_name -> task.v1.TaskParamsV1
-	15, // 1: task.v1.MsgUpdateTaskParamsResponse.status:type_name -> shared.v1.MutationStatusV1
-	16, // 2: task.v1.MsgCreateSession.session_key:type_name -> task.v1.SessionKeyGrantV1
-	17, // 3: task.v1.MsgCreateSession.initial_deposit:type_name -> shared.v1.Amount
-	16, // 4: task.v1.MsgUpdateSessionKey.set:type_name -> task.v1.SessionKeyGrantV1
-	18, // 5: task.v1.MsgUpdateSessionKey.clear:type_name -> task.v1.ClearSessionKeyV1
-	17, // 6: task.v1.MsgUpdateSessionKeyResponse.spend_cap:type_name -> shared.v1.Amount
-	17, // 7: task.v1.MsgUpdateSessionKeyResponse.spent:type_name -> shared.v1.Amount
-	15, // 8: task.v1.MsgUpdateSessionKeyResponse.status:type_name -> shared.v1.MutationStatusV1
-	19, // 9: task.v1.MsgUpdateSessionKeyResponse.pending_change:type_name -> task.v1.PendingSessionKeyChangeV1
-	15, // 10: task.v1.MsgCreateSessionResponse.status:type_name -> shared.v1.MutationStatusV1
-	15, // 11: task.v1.MsgCancelOrderResponse.status:type_name -> shared.v1.MutationStatusV1
-	17, // 12: task.v1.MsgDepositSession.amount:type_name -> shared.v1.Amount
-	17, // 13: task.v1.MsgDepositSessionResponse.balance:type_name -> shared.v1.Amount
-	15, // 14: task.v1.MsgDepositSessionResponse.status:type_name -> shared.v1.MutationStatusV1
-	17, // 15: task.v1.WithdrawAmountV1.amount:type_name -> shared.v1.Amount
+	16, // 0: task.v1.MsgUpdateTaskParams.params:type_name -> task.v1.TaskParamsV1
+	17, // 1: task.v1.MsgUpdateTaskParamsResponse.status:type_name -> shared.v1.MutationStatusV1
+	18, // 2: task.v1.MsgCreateSession.session_key:type_name -> task.v1.SessionKeyGrantV1
+	19, // 3: task.v1.MsgCreateSession.initial_deposit:type_name -> shared.v1.Amount
+	18, // 4: task.v1.MsgUpdateSessionKey.set:type_name -> task.v1.SessionKeyGrantV1
+	20, // 5: task.v1.MsgUpdateSessionKey.clear:type_name -> task.v1.ClearSessionKeyV1
+	19, // 6: task.v1.MsgUpdateSessionKeyResponse.spend_cap:type_name -> shared.v1.Amount
+	19, // 7: task.v1.MsgUpdateSessionKeyResponse.spent:type_name -> shared.v1.Amount
+	17, // 8: task.v1.MsgUpdateSessionKeyResponse.status:type_name -> shared.v1.MutationStatusV1
+	21, // 9: task.v1.MsgUpdateSessionKeyResponse.pending_change:type_name -> task.v1.PendingSessionKeyChangeV1
+	17, // 10: task.v1.MsgCreateSessionResponse.status:type_name -> shared.v1.MutationStatusV1
+	17, // 11: task.v1.MsgCancelOrderResponse.status:type_name -> shared.v1.MutationStatusV1
+	19, // 12: task.v1.MsgDepositSession.amount:type_name -> shared.v1.Amount
+	19, // 13: task.v1.MsgDepositSessionResponse.balance:type_name -> shared.v1.Amount
+	17, // 14: task.v1.MsgDepositSessionResponse.status:type_name -> shared.v1.MutationStatusV1
+	19, // 15: task.v1.WithdrawAmountV1.amount:type_name -> shared.v1.Amount
 	10, // 16: task.v1.MsgWithdrawSession.amount:type_name -> task.v1.WithdrawAmountV1
 	11, // 17: task.v1.MsgWithdrawSession.close:type_name -> task.v1.CloseSessionV1
-	17, // 18: task.v1.MsgWithdrawSessionResponse.pending_amount:type_name -> shared.v1.Amount
-	15, // 19: task.v1.MsgWithdrawSessionResponse.status:type_name -> shared.v1.MutationStatusV1
-	20, // [20:20] is the sub-list for method output_type
-	20, // [20:20] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	19, // 18: task.v1.MsgWithdrawSessionResponse.pending_amount:type_name -> shared.v1.Amount
+	17, // 19: task.v1.MsgWithdrawSessionResponse.status:type_name -> shared.v1.MutationStatusV1
+	22, // 20: task.v1.MsgCreateIsolatedSession.refund_target:type_name -> task.v1.SessionRefundTargetV1
+	18, // 21: task.v1.MsgCreateIsolatedSession.session_key:type_name -> task.v1.SessionKeyGrantV1
+	19, // 22: task.v1.MsgCreateIsolatedSession.initial_deposit:type_name -> shared.v1.Amount
+	19, // 23: task.v1.MsgCreateIsolatedSession.admin_reserve:type_name -> shared.v1.Amount
+	17, // 24: task.v1.MsgCreateIsolatedSessionResponse.status:type_name -> shared.v1.MutationStatusV1
+	25, // [25:25] is the sub-list for method output_type
+	25, // [25:25] is the sub-list for method input_type
+	25, // [25:25] is the sub-list for extension type_name
+	25, // [25:25] is the sub-list for extension extendee
+	0,  // [0:25] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_msg_session_proto_init() }
@@ -1168,7 +1388,7 @@ func file_task_v1_msg_session_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_msg_session_proto_rawDesc), len(file_task_v1_msg_session_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   14,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

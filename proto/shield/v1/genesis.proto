@@ -1,0 +1,30 @@
+syntax = "proto3";
+package shield.v1;
+
+import "shared/v1/amount.proto";
+import "shield/v1/params.proto";
+import "shield/v1/shield.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/shield/v1;shieldv1";
+
+// GenesisState contains every Shield primary state needed for an exact
+// export/import round trip. Tree frontier, leaf count, session refund counters,
+// and pool balance invariants (pool_balance_total covering active notes plus
+// pending_refunds) are verified on InitGenesis.
+message GenesisState {
+  ShieldParamsV1 params = 1;
+  ShieldParamsMetaState params_meta = 2;
+  ShieldTreeState tree = 3;
+  repeated ShieldNoteLeafV1 notes = 4;
+  repeated ShieldRootHistoryEntryV1 root_history = 5;
+  repeated ShieldNullifierEntryV1 nullifiers = 6;
+  repeated ShieldCircuitRecordV1 circuits = 7;
+  repeated ShieldDepositorTotalV1 depositor_totals = 8;
+  repeated ShieldPendingRefundV1 pending_refunds = 9;
+  uint64 next_pending_refund_id = 10;
+  // Authoritative pool balance accounting total (active notes + queued pending_refunds).
+  shared.v1.Amount pool_balance_total = 11;
+  repeated ShieldParamsHistoryState params_history = 12;
+  // Per-session refund payout high-water marks and durable recovery memos.
+  repeated ShieldSessionRefundStateV1 session_refund_states = 13;
+}

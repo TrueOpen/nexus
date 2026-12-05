@@ -1,0 +1,57 @@
+syntax = "proto3";
+
+package shield.v1;
+
+import "shared/v1/event.proto";
+import "shield/v1/event.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/shield/v1;shieldv1";
+
+// ShieldEventService exposes committed typed Shield-owned events as a resumable
+// gRPC server stream. Events are notifications only; clients reconcile with
+// authoritative Queries and deduplicate with (chain_height, tx_hash, tx_index, event_index).
+// Cross-stream total ordering uses (chain_height, source_order, tx_index, event_index),
+// where source_order is derived from shared.v1.TaskEventSource (TX(1) < FINALIZE_BLOCK(2)).
+service ShieldEventService {
+  // SubscribeShieldEvents streams Shield-owned pool events and position checkpoints.
+  rpc SubscribeShieldEvents(SubscribeShieldEventsRequest) returns (stream SubscribeShieldEventsResponse);
+}
+
+// SubscribeShieldEventsRequest selects a Shield event stream starting from a cursor or height.
+message SubscribeShieldEventsRequest {
+  // Resumes strictly after the identified event or checkpoint; when non-empty from_height must be 0.
+  string after_cursor = 1;
+  // Inclusive starting height when after_cursor is empty; 0 starts at the next committed block.
+  uint64 from_height = 2;
+  // Empty selects every Shield-owned event code; non-Shield codes return InvalidArgument.
+  repeated shared.v1.ProtocolEventCodeV1 codes = 3;
+}
+
+// SubscribeShieldEventsResponse carries one committed Shield event or position checkpoint.
+message SubscribeShieldEventsResponse {
+  // item is either a matching Shield event or a committed position checkpoint.
+  oneof item {
+    ShieldEvent event = 1;
+    shared.v1.StreamCheckpoint checkpoint = 2;
+  }
+}
+
+// ShieldEvent is the stable stream envelope around one committed Shield-owned event.
+// Cross-stream ordering uses (chain_height, source_order, tx_index, event_index)
+// with source_order derived from source (TASK_EVENT_SOURCE_TX(1) < TASK_EVENT_SOURCE_FINALIZE_BLOCK(2)).
+message ShieldEvent {
+  string cursor = 1;
+  uint64 chain_height = 2;
+  bytes block_hash = 3;
+  // tx_hash must be present and exactly 32 raw bytes when source is
+  // TASK_EVENT_SOURCE_TX, and must be absent when source is
+  // TASK_EVENT_SOURCE_FINALIZE_BLOCK.
+  optional bytes tx_hash = 4;
+  uint32 tx_index = 5;
+  uint32 event_index = 6;
+  shared.v1.TaskEventSource source = 7;
+  shared.v1.ProtocolEventCodeV1 code = 8;
+  repeated shared.v1.EventTarget targets = 9;
+  // payload carries exactly one Shield-owned typed event whose oneof field number equals code.
+  ShieldProtocolEventPayloadV1 payload = 10;
+}
