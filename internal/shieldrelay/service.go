@@ -34,6 +34,9 @@ const (
 	maxNullifiersPerTx = 16
 	// metadataCacheTTL caches rarely-changing params and circuit records to curb query amplification.
 	metadataCacheTTL = 5 * time.Second
+	// recentNullifierTTL suppresses duplicate re-broadcasts while a SUBMITTED tx awaits block inclusion.
+	recentNullifierTTL = 15 * time.Second
+	maxRecentNullifier = 4096
 )
 
 var bn254FrModulus, _ = new(big.Int).SetString(
@@ -130,8 +133,9 @@ type Service struct {
 	limiter   *tokenBucket
 	nowFn     func() time.Time
 
-	inFlightMu sync.Mutex
-	inFlight   map[string]struct{}
+	inFlightMu       sync.Mutex
+	inFlight         map[string]struct{}
+	recentNullifiers map[string]time.Time
 
 	cacheMu       sync.Mutex
 	paramsCache   cachedParams
@@ -157,15 +161,16 @@ func New(log *slog.Logger, cfg Config, backend ChainBackend) *Service {
 		maxConc = 16
 	}
 	return &Service{
-		log:           log,
-		cfg:           cfg,
-		backend:       backend,
-		supported:     supported,
-		sem:           make(chan struct{}, maxConc),
-		limiter:       newTokenBucket(cfg.RequestsPerSecond, cfg.Burst),
-		nowFn:         time.Now,
-		inFlight:      make(map[string]struct{}),
-		circuitCaches: make(map[uint32]cachedCircuit),
+		log:              log,
+		cfg:              cfg,
+		backend:          backend,
+		supported:        supported,
+		sem:              make(chan struct{}, maxConc),
+		limiter:          newTokenBucket(cfg.RequestsPerSecond, cfg.Burst),
+		nowFn:            time.Now,
+		inFlight:         make(map[string]struct{}),
+		recentNullifiers: make(map[string]time.Time),
+		circuitCaches:    make(map[uint32]cachedCircuit),
 	}
 }
 
@@ -224,12 +229,20 @@ func (s *Service) acquireSlot() (func(), string) {
 	return func() { <-s.sem }, ""
 }
 
-func (s *Service) reserveInFlightNullifiers(nullifiers [][]byte) (func(), bool) {
+func (s *Service) reserveInFlightNullifiers(nullifiers [][]byte) (func(retainSubmitted bool), bool) {
+	now := s.nowFn()
 	s.inFlightMu.Lock()
 	defer s.inFlightMu.Unlock()
 	for _, nf := range nullifiers {
-		if _, busy := s.inFlight[string(nf)]; busy {
+		k := string(nf)
+		if _, busy := s.inFlight[k]; busy {
 			return nil, false
+		}
+		if exp, recent := s.recentNullifiers[k]; recent {
+			if now.Before(exp) {
+				return nil, false
+			}
+			delete(s.recentNullifiers, k)
 		}
 	}
 	keys := make([]string, len(nullifiers))
@@ -238,11 +251,25 @@ func (s *Service) reserveInFlightNullifiers(nullifiers [][]byte) (func(), bool) 
 		s.inFlight[k] = struct{}{}
 		keys[i] = k
 	}
-	return func() {
+	return func(retainSubmitted bool) {
+		releaseNow := s.nowFn()
 		s.inFlightMu.Lock()
 		defer s.inFlightMu.Unlock()
 		for _, k := range keys {
 			delete(s.inFlight, k)
+			if retainSubmitted {
+				if len(s.recentNullifiers) >= maxRecentNullifier {
+					for rk, exp := range s.recentNullifiers {
+						if !releaseNow.Before(exp) {
+							delete(s.recentNullifiers, rk)
+						}
+					}
+					if len(s.recentNullifiers) >= maxRecentNullifier {
+						clear(s.recentNullifiers)
+					}
+				}
+				s.recentNullifiers[k] = releaseNow.Add(recentNullifierTTL)
+			}
 		}
 	}, true
 }
@@ -481,7 +508,8 @@ func (s *Service) simulateAndSubmit(ctx context.Context, kind, typeURL string, m
 			reason: "nullifier is already in flight",
 		}
 	}
-	defer releaseInFlight()
+	retainSubmitted := false
+	defer func() { releaseInFlight(retainSubmitted) }()
 
 	// Authoritative dry-run simulation (verifies Groth16 proof, binding_hash_fr,
 	// owner_proof_signature, denominations, ActivatedHeight, and gas) BEFORE
@@ -530,6 +558,7 @@ func (s *Service) simulateAndSubmit(ctx context.Context, kind, typeURL string, m
 		}
 	}
 	if !s.cfg.WaitConfirm {
+		retainSubmitted = true
 		return broadcastOutcome{
 			status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_SUBMITTED,
 			txHash: res.TxHash,
@@ -539,8 +568,10 @@ func (s *Service) simulateAndSubmit(ctx context.Context, kind, typeURL string, m
 	waitCfg := s.cfg.TxWait
 	waitCfg.Kind = kind
 	waitCfg.TaskID = ""
-	committed, waitErr := chaincli.WaitTx(ctx, s.log, s.backend, res.TxHash, waitCfg)
+	// Pass nil logger so WaitTx / LogTxFailure never emits WARN logs containing tx_hash.
+	committed, waitErr := chaincli.WaitTx(ctx, nil, s.backend, res.TxHash, waitCfg)
 	if waitErr != nil {
+		retainSubmitted = true
 		return broadcastOutcome{
 			status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_SUBMITTED,
 			txHash: res.TxHash,

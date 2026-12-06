@@ -3,7 +3,9 @@ package ingress
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"connectrpc.com/connect"
@@ -13,9 +15,37 @@ import (
 
 const (
 	shieldRelayReadMaxBytes      = 256 << 10 // 256 KiB cap for unauthenticated shielded relay RPCs
+	shieldRelayBodyReadTimeout   = 5 * time.Second
 	defaultShieldRelayPeerPerSec = 20.0
 	defaultShieldRelayPeerBurst  = 40.0
 )
+
+type timedBodyReader struct {
+	rc       io.ReadCloser
+	deadline time.Time
+}
+
+func (b *timedBodyReader) Read(p []byte) (int, error) {
+	if time.Now().After(b.deadline) {
+		return 0, context.DeadlineExceeded
+	}
+	return b.rc.Read(p)
+}
+
+func (b *timedBodyReader) Close() error { return b.rc.Close() }
+
+// shieldRelayBodyReadTimeoutMiddleware bounds how long an unauthenticated
+// client can trickle a unary gRPC request body before Connect decodes it.
+func shieldRelayBodyReadTimeoutMiddleware(timeout time.Duration, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deadline := time.Now().Add(timeout)
+		_ = http.NewResponseController(w).SetReadDeadline(deadline)
+		if r.Body != nil {
+			r.Body = &timedBodyReader{rc: r.Body, deadline: deadline}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 var errShieldRelayRateLimited = connect.NewError(connect.CodeResourceExhausted, errors.New("shield relay peer rate limit exceeded"))
 

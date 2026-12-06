@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +16,8 @@ import (
 )
 
 const shieldSubmitTimeout = 10 * time.Second
+
+var reExpectedSequence = regexp.MustCompile(`expected\s+([0-9]+)`)
 
 // ShieldSubmitter simulates and submits shielded pool relay transactions using
 // the Builder's sequence-locked Cosmos account signer.
@@ -37,30 +41,51 @@ func NewShieldSubmitter(
 	return &defaultSubmitter{log: log, chain: chain, hub: chain, signer: accountSigner, chainCfg: chainCfg}
 }
 
-func (s *defaultSubmitter) snapshotShieldTxParams(ctx context.Context, forceRefresh bool) (chaincli.TxParams, error) {
+func (s *defaultSubmitter) readCachedSequence() (chaincli.TxParams, bool) {
 	s.seqMu.Lock()
 	defer s.seqMu.Unlock()
-	if forceRefresh || s.sequenceStale() {
-		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shieldSubmitTimeout)
-		defer cancel()
-		if err := s.refreshSequence(refreshCtx); err != nil {
-			return chaincli.TxParams{}, err
-		}
+	if s.sequenceStale() {
+		return chaincli.TxParams{}, false
 	}
-	return s.txParams(), nil
+	return s.txParams(), true
+}
+
+func parseExpectedSequence(errText string) (uint64, bool) {
+	m := reExpectedSequence.FindStringSubmatch(errText)
+	if len(m) != 2 {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(m[1], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
 }
 
 // SimulateShieldMsg dry-runs a shielded pool relay transaction via Cosmos
-// Simulate WITHOUT holding seqMu during gRPC/pairing execution, preventing
-// invalid proofs or business-logic errors from burning Builder gas or stalling
-// core Assign/Settle broadcasts.
+// Simulate WITHOUT holding seqMu during any network RPC and WITHOUT ever
+// mutating shared s.sequence / s.seqValid. BaseApp.Simulate runs against
+// checkState (including mempool sequence increments) while AccountInfo reads
+// committed state, so retrying sequence mismatches strictly in local params
+// prevents anonymous relay traffic from rewinding or blocking Assign/Settle.
 func (s *defaultSubmitter) SimulateShieldMsg(ctx context.Context, kind, typeURL string, msg proto.Message, gasLimit uint64) (chaincli.SimResult, error) {
 	if s.signer == nil {
 		return chaincli.SimResult{}, fmt.Errorf("simulate %s: account signer is required", kind)
 	}
-	params, err := s.snapshotShieldTxParams(ctx, false)
-	if err != nil {
-		return chaincli.SimResult{}, fmt.Errorf("simulate %s: account info: %w", kind, err)
+	params, ok := s.readCachedSequence()
+	if !ok {
+		acc, err := s.chain.AccountInfo(ctx, s.signer.Address())
+		if err != nil {
+			return chaincli.SimResult{}, fmt.Errorf("simulate %s: account info: %w", kind, err)
+		}
+		params = chaincli.TxParams{
+			ChainID:       s.chainCfg.ChainID,
+			AccountNumber: acc.AccountNumber,
+			Sequence:      acc.Sequence,
+			GasLimit:      s.chainCfg.GasLimit,
+			FeeDenom:      s.chainCfg.FeeDenom,
+			FeeAmount:     s.chainCfg.TxFee(s.chainCfg.GasLimit),
+		}
 	}
 	raw, err := chaincli.BuildShieldMsgTx(s.signer, s.withGas(params, gasLimit), typeURL, msg)
 	if err != nil {
@@ -70,10 +95,17 @@ func (s *defaultSubmitter) SimulateShieldMsg(ctx context.Context, kind, typeURL 
 	if err != nil || sim.OK || !strings.Contains(sim.Error, "account sequence mismatch") {
 		return sim, err
 	}
-	params, err = s.snapshotShieldTxParams(ctx, true)
-	if err != nil {
-		return chaincli.SimResult{}, fmt.Errorf("simulate %s: refresh account info: %w", kind, err)
+
+	// Retry once using a local-only sequence update (never writing back to s.sequence).
+	retrySeq := params.Sequence
+	if expected, parsed := parseExpectedSequence(sim.Error); parsed && expected != params.Sequence {
+		retrySeq = expected
+	} else if latest, valid := s.readCachedSequence(); valid && latest.Sequence != params.Sequence {
+		retrySeq = latest.Sequence
+	} else {
+		return sim, nil
 	}
+	params.Sequence = retrySeq
 	raw, err = chaincli.BuildShieldMsgTx(s.signer, s.withGas(params, gasLimit), typeURL, msg)
 	if err != nil {
 		return chaincli.SimResult{}, fmt.Errorf("simulate %s: rebuild tx: %w", kind, err)
@@ -82,10 +114,9 @@ func (s *defaultSubmitter) SimulateShieldMsg(ctx context.Context, kind, typeURL 
 }
 
 // SubmitShieldMsg signs and broadcasts one shielded pool relay Msg.
-// Inside seqMu it detaches caller cancellation with a bounded timeout so an
-// anonymous client disconnecting mid-broadcast cannot poison seqValid and
-// disrupt core Builder Assign/Settle transactions, and avoids INFO tx_hash logs
-// that could correlate client timing with on-chain transactions.
+// It acquires seqMu first, exits cleanly without touching seqValid if the caller
+// already cancelled while queued, and then detaches caller cancellation with a
+// bounded timeout so mid-broadcast disconnects cannot poison shared sequence state.
 func (s *defaultSubmitter) SubmitShieldMsg(ctx context.Context, kind, typeURL string, msg proto.Message, gasLimit uint64) (chaincli.TxResult, error) {
 	if s.signer == nil {
 		return chaincli.TxResult{}, prepareSubmissionError("%s: account signer is required", kind)
@@ -93,11 +124,15 @@ func (s *defaultSubmitter) SubmitShieldMsg(ctx context.Context, kind, typeURL st
 	build := func(p chaincli.TxParams) ([]byte, error) {
 		return chaincli.BuildShieldMsgTx(s.signer, s.withGas(p, gasLimit), typeURL, msg)
 	}
-	submitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shieldSubmitTimeout)
-	defer cancel()
 
 	s.seqMu.Lock()
 	defer s.seqMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Err: err}
+	}
+	submitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shieldSubmitTimeout)
+	defer cancel()
+
 	if s.sequenceStale() {
 		if err := s.refreshSequence(submitCtx); err != nil {
 			return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Err: fmt.Errorf("submit %s: account info: %w", kind, err)}

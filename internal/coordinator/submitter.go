@@ -718,8 +718,10 @@ func (s *defaultSubmitter) signAndBroadcast(ctx context.Context, kind, typeURL s
 	if err != nil {
 		return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Definitive: true, Err: fmt.Errorf("submit %s: %w", kind, err)}
 	}
-	s.log.Debug("submit tx signed", "kind", kind, "type_url", typeURL,
-		"signer", s.signer.Address(), "sequence", s.sequence, "bytes", len(raw))
+	if s.log != nil {
+		s.log.Debug("submit tx signed", "kind", kind, "type_url", typeURL,
+			"signer", s.signer.Address(), "sequence", s.sequence, "bytes", len(raw))
+	}
 	if persist != nil {
 		if err := persist(raw); err != nil {
 			return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Err: fmt.Errorf("submit %s: persist signed tx: %w", kind, err)}

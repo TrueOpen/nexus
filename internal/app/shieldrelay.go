@@ -33,7 +33,11 @@ func newShieldRelay(
 		return nil, nil, err
 	}
 	if minTxFeeStr := chainCfg.TxFee(cfg.GasLimit); minTxFeeStr != "" {
-		if minTxFee, err := strconv.ParseUint(minTxFeeStr, 10, 64); err == nil && minTxFee > 0 && cfg.MinRelayFee < minTxFee {
+		minTxFee, err := strconv.ParseUint(minTxFeeStr, 10, 64)
+		if err != nil {
+			return nil, nil, fmt.Errorf("parse estimated shield relay tx fee %q: %w", minTxFeeStr, err)
+		}
+		if minTxFee > 0 && cfg.MinRelayFee < minTxFee {
 			return nil, nil, fmt.Errorf("shield_relay.min_relay_fee (%d) must be >= estimated tx fee (%d)", cfg.MinRelayFee, minTxFee)
 		}
 	}

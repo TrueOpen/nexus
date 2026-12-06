@@ -293,7 +293,7 @@ func (s *Server) handler() http.Handler {
 			connect.WithCodec(refusedSyncCodec{name: "json; charset=utf-8"}),
 			connect.WithReadMaxBytes(shieldRelayReadMaxBytes),
 		)
-		mux.Handle(shieldPath, shieldrelay.GRPCOnlyMiddleware(http.MaxBytesHandler(shieldHandler, 2*shieldRelayReadMaxBytes)))
+		mux.Handle(shieldPath, shieldrelay.GRPCOnlyMiddleware(shieldRelayBodyReadTimeoutMiddleware(shieldRelayBodyReadTimeout, http.MaxBytesHandler(shieldHandler, 2*shieldRelayReadMaxBytes))))
 	}
 
 	// gRPC reflection (grpcurl debugging)
