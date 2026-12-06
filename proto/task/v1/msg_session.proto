@@ -153,3 +153,49 @@ message MsgWithdrawSessionResponse {
   shared.v1.Amount pending_amount = 2;
   shared.v1.MutationStatusV1 status = 3;
 }
+
+// MsgCreateIsolatedSession opens an isolated session funded by funder_address
+// whose owner is a fresh one-time secp256k1 key unrelated to the funder wallet.
+// The funder signs this transaction and pays initial_deposit into task escrow
+// plus admin_reserve into the newly created one-time owner account. The funder
+// acquires no session permissions; only the one-time owner (or its registered
+// session key) can sign orders, and only the one-time owner can sign management
+// transactions (withdraw, close, key updates, order cancellation).
+//
+// Anti-replay and one-time owner rules:
+// - owner_address is derived from owner_pubkey as keccak256(uncompressed[1:])[12:].
+// - Creation is atomically rejected if owner_address is already in
+//   isolated_owner_accounts (which persists across session close, history pruning,
+//   and genesis export/import), or if an existing account already holds a public
+//   key or nonzero sequence.
+// - owner_proof_signature binds the full creation parameters, including the
+//   optional session_key grant, so the funder cannot substitute or alter delegation.
+// - initial_deposit, admin_reserve, and session_key.spend_cap (when present) must
+//   be canonical non-negative base-10 integers fitting in uint64; values above
+//   2^64-1 are rejected.
+message MsgCreateIsolatedSession {
+  string funder_address = 1;
+  // 33-byte compressed secp256k1 public key of the one-time session owner.
+  bytes owner_pubkey = 2;
+  // 64-byte strict low-S secp256k1 signature by owner_pubkey over the
+  // TRUEOPEN_ISOLATED_SESSION_OWNER_PROOF_V1 digest.
+  bytes owner_proof_signature = 3;
+  // Fixed refund destination for withdrawals and close payouts. For account-funded
+  // isolated sessions, kind must be ACCOUNT and account_address must equal funder_address.
+  SessionRefundTargetV1 refund_target = 4;
+  SessionKeyGrantV1 session_key = 5;
+  shared.v1.Amount initial_deposit = 6;
+  // Non-refundable fee reserve transferred to the one-time owner account; must equal
+  // IsolatedSessionParamsV1.isolated_session_admin_reserve.
+  shared.v1.Amount admin_reserve = 7;
+  string initial_builder = 8;
+}
+
+// MsgCreateIsolatedSessionResponse returns the created isolated session identity
+// and the derived canonical address of its one-time owner account.
+message MsgCreateIsolatedSessionResponse {
+  bytes session_id = 1;
+  string owner_address = 2;
+  uint64 session_nonce = 3;
+  shared.v1.MutationStatusV1 status = 4;
+}

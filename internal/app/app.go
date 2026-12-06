@@ -700,6 +700,18 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	} else {
 		log.Warn("model support relay NOT served (support_relay.enabled is false or no account signer)")
 	}
+	shieldRelay, closeShieldRelay, err := newShieldRelay(log, cfg.ShieldRelay, cfg.Chain, taskChain, sg, taskSubmitter)
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("shield relay: %w", err)
+	}
+	if shieldRelay != nil {
+		ingressOpts = append(ingressOpts, ingress.WithShieldRelay(shieldRelay))
+		log.Info("shield relay enabled", "min_relay_fee", cfg.ShieldRelay.MinRelayFee,
+			"max_relay_fee", cfg.ShieldRelay.EffectiveMaxRelayFee(),
+			"supported_circuit_versions", cfg.ShieldRelay.SupportedCircuitVersions,
+			"max_concurrent", cfg.ShieldRelay.MaxConcurrent)
+	}
 	// Node inventory reports are display data Cortex nodes sign with their service key; they are
 	// checked against the registration chain's keys and judged at the task chain's height, like
 	// standing handraises.
@@ -757,6 +769,13 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if inventory != nil {
 		// Stored reports are loaded at construction; the module only prunes them.
 		modules = insertBefore(modules, "ingress", module{"node-inventory", inventory.Start, inventory.Stop})
+	}
+	if closeShieldRelay != nil {
+		modules = insertBefore(modules, "ingress", module{
+			name:  "shield-relay-query",
+			start: func(context.Context) error { return nil },
+			stop:  func(context.Context) error { closeShieldRelay(); return nil },
+		})
 	}
 	// A drain request left while the daemon was down is taken before the order path resumes its
 	// orders (which would otherwise issue tickets) and before ingress takes new ones.

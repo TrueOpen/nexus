@@ -142,6 +142,55 @@ message StreamState {
   // Session accepts a claim only for max(ticket bound height, order ESH) below
   // this height, until history compaction removes the StreamState.
   uint64 closed_height = 26;
+  // Absent on a public session where the owner funds and receives refunds directly.
+  // Present on an isolated session where funding is separated from the one-time owner.
+  optional SessionFunderV1 funder = 27;
+  // Absent on a public session where withdrawals and close refunds return to owner.
+  // Present and immutable on an isolated session.
+  optional SessionRefundTargetV1 refund_target = 28;
+}
+
+// SessionFunderKindV1 identifies what funded an isolated session.
+enum SessionFunderKindV1 {
+  // Never stored inside a present SessionFunderV1; represents a public session when absent.
+  SESSION_FUNDER_KIND_V1_UNSPECIFIED = 0;
+  // Funded by a regular account (used for localnet and devnet base verification; disabled on testnet).
+  SESSION_FUNDER_KIND_V1_ACCOUNT = 1;
+  // Funded by the shielded pool module.
+  SESSION_FUNDER_KIND_V1_SHIELD_POOL = 2;
+}
+
+// SessionRefundKindV1 identifies where an isolated session's withdrawals and close refunds go.
+enum SessionRefundKindV1 {
+  // Never stored inside a present SessionRefundTargetV1; represents a public session when absent.
+  SESSION_REFUND_KIND_V1_UNSPECIFIED = 0;
+  // Pays to a fixed Cosmos account address.
+  SESSION_REFUND_KIND_V1_ACCOUNT = 1;
+  // Returns funds to a fixed shielded pool owner binding recorded at session creation;
+  // each withdrawal or close payout derives its leaf commitment Poseidon3(amount, refund_owner_binding, salt_fr).
+  SESSION_REFUND_KIND_V1_SHIELD_NOTE = 2;
+}
+
+// SessionFunderV1 records the funding source of an isolated session.
+message SessionFunderV1 {
+  SessionFunderKindV1 kind = 1;
+  // Canonical Cosmos address when kind is ACCOUNT; empty for SHIELD_POOL.
+  string account_address = 2;
+}
+
+// SessionRefundTargetV1 fixes where an isolated session's withdrawals and close refunds are paid.
+message SessionRefundTargetV1 {
+  SessionRefundKindV1 kind = 1;
+  // Exactly one branch must be selected, matching kind. An unselected branch is
+  // omitted from canonical REST JSON; a selected note_commitment must be raw32
+  // (and a nonzero canonical BN254 Fr scalar < r representing refund_owner_binding
+  // when kind is SHIELD_NOTE).
+  oneof destination {
+    // Canonical Cosmos address when kind is ACCOUNT.
+    string account_address = 2;
+    // 32-byte canonical BN254 Fr refund_owner_binding when kind is SHIELD_NOTE.
+    bytes note_commitment = 3;
+  }
 }
 
 // OrderSequenceState records how one order sequence was used (this contract, key =

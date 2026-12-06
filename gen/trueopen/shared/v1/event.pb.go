@@ -283,6 +283,22 @@ const (
 	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_JAIL_MIGRATED ProtocolEventCodeV1 = 149
 	// A node with no bond was exited after a long inactivity.
 	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_SERVICE_AUTO_EXITED ProtocolEventCodeV1 = 150
+	// Shield-domain payload: a new Shield params version took effect.
+	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_SHIELD_PARAMS_UPDATED ProtocolEventCodeV1 = 200
+	// Shield-domain payload: a fixed-denomination shielded pool deposit committed.
+	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_SHIELD_DEPOSITED ProtocolEventCodeV1 = 201
+	// Shield-domain payload: a shielded pool spend created an isolated session.
+	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_SHIELD_SESSION_CREATED ProtocolEventCodeV1 = 202
+	// Shield-domain payload: a shielded pool spend topped up a shielded-funded isolated session.
+	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_SHIELD_SESSION_DEPOSITED ProtocolEventCodeV1 = 203
+	// Shield-domain payload: a shielded pool merge/split committed.
+	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_SHIELD_MERGED_SPLIT ProtocolEventCodeV1 = 204
+	// Shield-domain payload: a fixed-denomination withdrawal back to the original deposit address committed.
+	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_SHIELD_WITHDRAWN ProtocolEventCodeV1 = 205
+	// Shield-domain payload: an isolated session withdrawal or close refund note was inserted into the pool tree.
+	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_SHIELD_REFUND_NOTE_INSERTED ProtocolEventCodeV1 = 206
+	// Shield-domain payload: governance updated a registered circuit version's status.
+	ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_SHIELD_CIRCUIT_STATUS_UPDATED ProtocolEventCodeV1 = 207
 )
 
 // Enum value maps for ProtocolEventCodeV1.
@@ -378,6 +394,14 @@ var (
 		148: "PROTOCOL_EVENT_CODE_V1_CANDIDATE_SLOT_EVICTED",
 		149: "PROTOCOL_EVENT_CODE_V1_JAIL_MIGRATED",
 		150: "PROTOCOL_EVENT_CODE_V1_SERVICE_AUTO_EXITED",
+		200: "PROTOCOL_EVENT_CODE_V1_SHIELD_PARAMS_UPDATED",
+		201: "PROTOCOL_EVENT_CODE_V1_SHIELD_DEPOSITED",
+		202: "PROTOCOL_EVENT_CODE_V1_SHIELD_SESSION_CREATED",
+		203: "PROTOCOL_EVENT_CODE_V1_SHIELD_SESSION_DEPOSITED",
+		204: "PROTOCOL_EVENT_CODE_V1_SHIELD_MERGED_SPLIT",
+		205: "PROTOCOL_EVENT_CODE_V1_SHIELD_WITHDRAWN",
+		206: "PROTOCOL_EVENT_CODE_V1_SHIELD_REFUND_NOTE_INSERTED",
+		207: "PROTOCOL_EVENT_CODE_V1_SHIELD_CIRCUIT_STATUS_UPDATED",
 	}
 	ProtocolEventCodeV1_value = map[string]int32{
 		"PROTOCOL_EVENT_CODE_V1_UNSPECIFIED":                      0,
@@ -470,6 +494,14 @@ var (
 		"PROTOCOL_EVENT_CODE_V1_CANDIDATE_SLOT_EVICTED":           148,
 		"PROTOCOL_EVENT_CODE_V1_JAIL_MIGRATED":                    149,
 		"PROTOCOL_EVENT_CODE_V1_SERVICE_AUTO_EXITED":              150,
+		"PROTOCOL_EVENT_CODE_V1_SHIELD_PARAMS_UPDATED":            200,
+		"PROTOCOL_EVENT_CODE_V1_SHIELD_DEPOSITED":                 201,
+		"PROTOCOL_EVENT_CODE_V1_SHIELD_SESSION_CREATED":           202,
+		"PROTOCOL_EVENT_CODE_V1_SHIELD_SESSION_DEPOSITED":         203,
+		"PROTOCOL_EVENT_CODE_V1_SHIELD_MERGED_SPLIT":              204,
+		"PROTOCOL_EVENT_CODE_V1_SHIELD_WITHDRAWN":                 205,
+		"PROTOCOL_EVENT_CODE_V1_SHIELD_REFUND_NOTE_INSERTED":      206,
+		"PROTOCOL_EVENT_CODE_V1_SHIELD_CIRCUIT_STATUS_UPDATED":    207,
 	}
 )
 
@@ -758,7 +790,7 @@ const file_shared_v1_event_proto_rawDesc = "" +
 	"\fchain_height\x18\x02 \x01(\x04R\vchainHeight\"Q\n" +
 	"\vEventTarget\x12(\n" +
 	"\x04role\x18\x01 \x01(\x0e2\x14.shared.v1.EventRoleR\x04role\x12\x18\n" +
-	"\aaddress\x18\x02 \x01(\tR\aaddress*\xb6%\n" +
+	"\aaddress\x18\x02 \x01(\tR\aaddress*\xd4(\n" +
 	"\x13ProtocolEventCodeV1\x12&\n" +
 	"\"PROTOCOL_EVENT_CODE_V1_UNSPECIFIED\x10\x00\x12*\n" +
 	"&PROTOCOL_EVENT_CODE_V1_SESSION_CREATED\x10\x01\x12*\n" +
@@ -849,7 +881,15 @@ const file_shared_v1_event_proto_rawDesc = "" +
 	"0PROTOCOL_EVENT_CODE_V1_CANDIDATE_SLOT_WAITLISTED\x10\x93\x01\x122\n" +
 	"-PROTOCOL_EVENT_CODE_V1_CANDIDATE_SLOT_EVICTED\x10\x94\x01\x12)\n" +
 	"$PROTOCOL_EVENT_CODE_V1_JAIL_MIGRATED\x10\x95\x01\x12/\n" +
-	"*PROTOCOL_EVENT_CODE_V1_SERVICE_AUTO_EXITED\x10\x96\x01\"\x04\b\n" +
+	"*PROTOCOL_EVENT_CODE_V1_SERVICE_AUTO_EXITED\x10\x96\x01\x121\n" +
+	",PROTOCOL_EVENT_CODE_V1_SHIELD_PARAMS_UPDATED\x10\xc8\x01\x12,\n" +
+	"'PROTOCOL_EVENT_CODE_V1_SHIELD_DEPOSITED\x10\xc9\x01\x122\n" +
+	"-PROTOCOL_EVENT_CODE_V1_SHIELD_SESSION_CREATED\x10\xca\x01\x124\n" +
+	"/PROTOCOL_EVENT_CODE_V1_SHIELD_SESSION_DEPOSITED\x10\xcb\x01\x12/\n" +
+	"*PROTOCOL_EVENT_CODE_V1_SHIELD_MERGED_SPLIT\x10\xcc\x01\x12,\n" +
+	"'PROTOCOL_EVENT_CODE_V1_SHIELD_WITHDRAWN\x10\xcd\x01\x127\n" +
+	"2PROTOCOL_EVENT_CODE_V1_SHIELD_REFUND_NOTE_INSERTED\x10\xce\x01\x129\n" +
+	"4PROTOCOL_EVENT_CODE_V1_SHIELD_CIRCUIT_STATUS_UPDATED\x10\xcf\x01\"\x04\b\n" +
 	"\x10\n" +
 	"\"\x04\b\v\x10\v\"\x04\b\x16\x10\x16*1PROTOCOL_EVENT_CODE_V1_WORKER_HANDRAISES_ACCEPTED*2PROTOCOL_EVENT_CODE_V1_WORKER_ASSIGNMENT_FINALIZED*(PROTOCOL_EVENT_CODE_V1_ASSIGNMENT_FAILED*t\n" +
 	"\x0fTaskEventSource\x12!\n" +

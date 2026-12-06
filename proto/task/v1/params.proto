@@ -4,6 +4,7 @@ package task.v1;
 import "shared/v1/amount.proto";
 import "shared/v1/common.proto";
 import "task/v1/dispatch.proto";
+import "task/v1/session.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
 
@@ -23,6 +24,10 @@ message TaskParamsV1 {
   ChallengeParamsV1 challenge = 12;
 
   DispatchParamsV1 dispatch = 13;
+  // Present and framed in TRUEOPEN_TASK_PARAMS_V1 only when schema_version >= 2.
+  // Historical schema_version 1 bodies frame fields 1-13 and leave these values
+  // disabled/empty/zero so their published parameter commitments stay unchanged.
+  IsolatedSessionParamsV1 isolated_session = 14;
 }
 
 // TaskParamsMetaState is written atomically with TaskParamsV1.
@@ -57,6 +62,19 @@ message SessionParamsV1 {
   uint64 session_change_delay_blocks = 13;
   shared.v1.Amount session_min_prefund = 14;
   uint32 max_active_sessions_per_account = 15;
+}
+
+// IsolatedSessionParamsV1 governs isolated session creation and funding modes.
+// Framed in TRUEOPEN_TASK_PARAMS_V1 when TaskParamsV1.schema_version >= 2.
+message IsolatedSessionParamsV1 {
+  // Master switch for isolated sessions. Default false.
+  bool isolated_session_enabled = 1;
+  // Allowed funder kinds for isolated sessions (e.g. ACCOUNT on devnet, SHIELD_POOL on testnet).
+  // Empty by default; entries must be distinct and nonzero.
+  repeated SessionFunderKindV1 isolated_session_funder_types = 2;
+  // Fixed non-refundable fee reserve transferred to an isolated session's one-time
+  // owner account at creation to pay for owner-signed management transactions.
+  shared.v1.Amount isolated_session_admin_reserve = 3;
 }
 
 // TaskDeadlineParamsV1 defines verification clocks and deadline sweep work.

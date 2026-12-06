@@ -1016,11 +1016,13 @@ func (x *EventBuilderDispatchFaultRecorded) GetCompensatedAmount() *v1.Amount {
 
 // EventSessionDeposited records the committed transition; exact replay emits nothing.
 type EventSessionDeposited struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	SessionId     []byte                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Owner         string                 `protobuf:"bytes,2,opt,name=owner,proto3" json:"owner,omitempty"`
-	Amount        *v1.Amount             `protobuf:"bytes,3,opt,name=amount,proto3" json:"amount,omitempty"`
-	Balance       *v1.Amount             `protobuf:"bytes,4,opt,name=balance,proto3" json:"balance,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	SessionId []byte                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Owner     string                 `protobuf:"bytes,2,opt,name=owner,proto3" json:"owner,omitempty"`
+	Amount    *v1.Amount             `protobuf:"bytes,3,opt,name=amount,proto3" json:"amount,omitempty"`
+	Balance   *v1.Amount             `protobuf:"bytes,4,opt,name=balance,proto3" json:"balance,omitempty"`
+	// Present on isolated sessions; absent on public sessions.
+	Funder        *SessionFunderV1 `protobuf:"bytes,5,opt,name=funder,proto3,oneof" json:"funder,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1079,6 +1081,13 @@ func (x *EventSessionDeposited) GetAmount() *v1.Amount {
 func (x *EventSessionDeposited) GetBalance() *v1.Amount {
 	if x != nil {
 		return x.Balance
+	}
+	return nil
+}
+
+func (x *EventSessionDeposited) GetFunder() *SessionFunderV1 {
+	if x != nil {
+		return x.Funder
 	}
 	return nil
 }
@@ -1159,8 +1168,10 @@ type EventSessionWithdrawEffective struct {
 	Kind             SessionWithdrawKindV1  `protobuf:"varint,2,opt,name=kind,proto3,enum=task.v1.SessionWithdrawKindV1" json:"kind,omitempty"`
 	PaidAmount       *v1.Amount             `protobuf:"bytes,3,opt,name=paid_amount,json=paidAmount,proto3" json:"paid_amount,omitempty"`
 	RemainingBalance *v1.Amount             `protobuf:"bytes,4,opt,name=remaining_balance,json=remainingBalance,proto3" json:"remaining_balance,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Present on isolated sessions; absent on public sessions.
+	RefundTarget  *SessionRefundTargetV1 `protobuf:"bytes,5,opt,name=refund_target,json=refundTarget,proto3,oneof" json:"refund_target,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *EventSessionWithdrawEffective) Reset() {
@@ -1217,6 +1228,13 @@ func (x *EventSessionWithdrawEffective) GetPaidAmount() *v1.Amount {
 func (x *EventSessionWithdrawEffective) GetRemainingBalance() *v1.Amount {
 	if x != nil {
 		return x.RemainingBalance
+	}
+	return nil
+}
+
+func (x *EventSessionWithdrawEffective) GetRefundTarget() *SessionRefundTargetV1 {
+	if x != nil {
+		return x.RefundTarget
 	}
 	return nil
 }
@@ -1432,26 +1450,30 @@ const file_task_v1_dispatch_event_proto_rawDesc = "" +
 	"\x0funfilled_amount\x18\x06 \x01(\v2\x11.shared.v1.AmountR\x0eunfilledAmount\x12B\n" +
 	"\x1bcompensated_worker_or_empty\x18\a \x01(\tH\x00R\x18compensatedWorkerOrEmpty\x88\x01\x01\x12@\n" +
 	"\x12compensated_amount\x18\b \x01(\v2\x11.shared.v1.AmountR\x11compensatedAmountB\x1e\n" +
-	"\x1c_compensated_worker_or_empty\"\xa4\x01\n" +
+	"\x1c_compensated_worker_or_empty\"\xe6\x01\n" +
 	"\x15EventSessionDeposited\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\fR\tsessionId\x12\x14\n" +
 	"\x05owner\x18\x02 \x01(\tR\x05owner\x12)\n" +
 	"\x06amount\x18\x03 \x01(\v2\x11.shared.v1.AmountR\x06amount\x12+\n" +
-	"\abalance\x18\x04 \x01(\v2\x11.shared.v1.AmountR\abalance\"\xc8\x01\n" +
+	"\abalance\x18\x04 \x01(\v2\x11.shared.v1.AmountR\abalance\x125\n" +
+	"\x06funder\x18\x05 \x01(\v2\x18.task.v1.SessionFunderV1H\x00R\x06funder\x88\x01\x01B\t\n" +
+	"\a_funder\"\xc8\x01\n" +
 	"\x1dEventSessionWithdrawRequested\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\fR\tsessionId\x122\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1e.task.v1.SessionWithdrawKindV1R\x04kind\x12)\n" +
 	"\x06amount\x18\x03 \x01(\v2\x11.shared.v1.AmountR\x06amount\x12)\n" +
-	"\x10effective_height\x18\x04 \x01(\x04R\x0feffectiveHeight\"\xe6\x01\n" +
+	"\x10effective_height\x18\x04 \x01(\x04R\x0feffectiveHeight\"\xc2\x02\n" +
 	"\x1dEventSessionWithdrawEffective\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\fR\tsessionId\x122\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1e.task.v1.SessionWithdrawKindV1R\x04kind\x122\n" +
 	"\vpaid_amount\x18\x03 \x01(\v2\x11.shared.v1.AmountR\n" +
 	"paidAmount\x12>\n" +
-	"\x11remaining_balance\x18\x04 \x01(\v2\x11.shared.v1.AmountR\x10remainingBalance\"\x9f\x01\n" +
+	"\x11remaining_balance\x18\x04 \x01(\v2\x11.shared.v1.AmountR\x10remainingBalance\x12H\n" +
+	"\rrefund_target\x18\x05 \x01(\v2\x1e.task.v1.SessionRefundTargetV1H\x00R\frefundTarget\x88\x01\x01B\x10\n" +
+	"\x0e_refund_target\"\x9f\x01\n" +
 	"\x1eEventSessionKeyChangeRequested\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\fR\tsessionId\x123\n" +
@@ -1509,8 +1531,10 @@ var file_task_v1_dispatch_event_proto_goTypes = []any{
 	(DispatchRejectCodeV1)(0),                 // 19: task.v1.DispatchRejectCodeV1
 	(v1.DispatchChallengeKindV1)(0),           // 20: shared.v1.DispatchChallengeKindV1
 	(DispatchChallengeStatusV1)(0),            // 21: task.v1.DispatchChallengeStatusV1
-	(SessionWithdrawKindV1)(0),                // 22: task.v1.SessionWithdrawKindV1
-	(SessionKeyChangeKindV1)(0),               // 23: task.v1.SessionKeyChangeKindV1
+	(*SessionFunderV1)(nil),                   // 22: task.v1.SessionFunderV1
+	(SessionWithdrawKindV1)(0),                // 23: task.v1.SessionWithdrawKindV1
+	(*SessionRefundTargetV1)(nil),             // 24: task.v1.SessionRefundTargetV1
+	(SessionKeyChangeKindV1)(0),               // 25: task.v1.SessionKeyChangeKindV1
 }
 var file_task_v1_dispatch_event_proto_depIdxs = []int32{
 	17, // 0: task.v1.EventDispatchRecorded.reserved_amount:type_name -> shared.v1.Amount
@@ -1531,17 +1555,19 @@ var file_task_v1_dispatch_event_proto_depIdxs = []int32{
 	17, // 15: task.v1.EventBuilderDispatchFaultRecorded.compensated_amount:type_name -> shared.v1.Amount
 	17, // 16: task.v1.EventSessionDeposited.amount:type_name -> shared.v1.Amount
 	17, // 17: task.v1.EventSessionDeposited.balance:type_name -> shared.v1.Amount
-	22, // 18: task.v1.EventSessionWithdrawRequested.kind:type_name -> task.v1.SessionWithdrawKindV1
-	17, // 19: task.v1.EventSessionWithdrawRequested.amount:type_name -> shared.v1.Amount
-	22, // 20: task.v1.EventSessionWithdrawEffective.kind:type_name -> task.v1.SessionWithdrawKindV1
-	17, // 21: task.v1.EventSessionWithdrawEffective.paid_amount:type_name -> shared.v1.Amount
-	17, // 22: task.v1.EventSessionWithdrawEffective.remaining_balance:type_name -> shared.v1.Amount
-	23, // 23: task.v1.EventSessionKeyChangeRequested.kind:type_name -> task.v1.SessionKeyChangeKindV1
-	24, // [24:24] is the sub-list for method output_type
-	24, // [24:24] is the sub-list for method input_type
-	24, // [24:24] is the sub-list for extension type_name
-	24, // [24:24] is the sub-list for extension extendee
-	0,  // [0:24] is the sub-list for field type_name
+	22, // 18: task.v1.EventSessionDeposited.funder:type_name -> task.v1.SessionFunderV1
+	23, // 19: task.v1.EventSessionWithdrawRequested.kind:type_name -> task.v1.SessionWithdrawKindV1
+	17, // 20: task.v1.EventSessionWithdrawRequested.amount:type_name -> shared.v1.Amount
+	23, // 21: task.v1.EventSessionWithdrawEffective.kind:type_name -> task.v1.SessionWithdrawKindV1
+	17, // 22: task.v1.EventSessionWithdrawEffective.paid_amount:type_name -> shared.v1.Amount
+	17, // 23: task.v1.EventSessionWithdrawEffective.remaining_balance:type_name -> shared.v1.Amount
+	24, // 24: task.v1.EventSessionWithdrawEffective.refund_target:type_name -> task.v1.SessionRefundTargetV1
+	25, // 25: task.v1.EventSessionKeyChangeRequested.kind:type_name -> task.v1.SessionKeyChangeKindV1
+	26, // [26:26] is the sub-list for method output_type
+	26, // [26:26] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_dispatch_event_proto_init() }
@@ -1554,6 +1580,8 @@ func file_task_v1_dispatch_event_proto_init() {
 	file_task_v1_dispatch_event_proto_msgTypes[1].OneofWrappers = []any{}
 	file_task_v1_dispatch_event_proto_msgTypes[6].OneofWrappers = []any{}
 	file_task_v1_dispatch_event_proto_msgTypes[9].OneofWrappers = []any{}
+	file_task_v1_dispatch_event_proto_msgTypes[10].OneofWrappers = []any{}
+	file_task_v1_dispatch_event_proto_msgTypes[12].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

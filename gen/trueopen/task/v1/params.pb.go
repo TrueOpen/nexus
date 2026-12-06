@@ -38,8 +38,12 @@ type TaskParamsV1 struct {
 	Fee           *TaskFeeParamsV1         `protobuf:"bytes,11,opt,name=fee,proto3" json:"fee,omitempty"`
 	Challenge     *ChallengeParamsV1       `protobuf:"bytes,12,opt,name=challenge,proto3" json:"challenge,omitempty"`
 	Dispatch      *DispatchParamsV1        `protobuf:"bytes,13,opt,name=dispatch,proto3" json:"dispatch,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Present and framed in TRUEOPEN_TASK_PARAMS_V1 only when schema_version >= 2.
+	// Historical schema_version 1 bodies frame fields 1-13 and leave these values
+	// disabled/empty/zero so their published parameter commitments stay unchanged.
+	IsolatedSession *IsolatedSessionParamsV1 `protobuf:"bytes,14,opt,name=isolated_session,json=isolatedSession,proto3" json:"isolated_session,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *TaskParamsV1) Reset() {
@@ -159,6 +163,13 @@ func (x *TaskParamsV1) GetChallenge() *ChallengeParamsV1 {
 func (x *TaskParamsV1) GetDispatch() *DispatchParamsV1 {
 	if x != nil {
 		return x.Dispatch
+	}
+	return nil
+}
+
+func (x *TaskParamsV1) GetIsolatedSession() *IsolatedSessionParamsV1 {
+	if x != nil {
+		return x.IsolatedSession
 	}
 	return nil
 }
@@ -378,6 +389,73 @@ func (x *SessionParamsV1) GetMaxActiveSessionsPerAccount() uint32 {
 	return 0
 }
 
+// IsolatedSessionParamsV1 governs isolated session creation and funding modes.
+// Framed in TRUEOPEN_TASK_PARAMS_V1 when TaskParamsV1.schema_version >= 2.
+type IsolatedSessionParamsV1 struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Master switch for isolated sessions. Default false.
+	IsolatedSessionEnabled bool `protobuf:"varint,1,opt,name=isolated_session_enabled,json=isolatedSessionEnabled,proto3" json:"isolated_session_enabled,omitempty"`
+	// Allowed funder kinds for isolated sessions (e.g. ACCOUNT on devnet, SHIELD_POOL on testnet).
+	// Empty by default; entries must be distinct and nonzero.
+	IsolatedSessionFunderTypes []SessionFunderKindV1 `protobuf:"varint,2,rep,packed,name=isolated_session_funder_types,json=isolatedSessionFunderTypes,proto3,enum=task.v1.SessionFunderKindV1" json:"isolated_session_funder_types,omitempty"`
+	// Fixed non-refundable fee reserve transferred to an isolated session's one-time
+	// owner account at creation to pay for owner-signed management transactions.
+	IsolatedSessionAdminReserve *v1.Amount `protobuf:"bytes,3,opt,name=isolated_session_admin_reserve,json=isolatedSessionAdminReserve,proto3" json:"isolated_session_admin_reserve,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
+}
+
+func (x *IsolatedSessionParamsV1) Reset() {
+	*x = IsolatedSessionParamsV1{}
+	mi := &file_task_v1_params_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IsolatedSessionParamsV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IsolatedSessionParamsV1) ProtoMessage() {}
+
+func (x *IsolatedSessionParamsV1) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_params_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IsolatedSessionParamsV1.ProtoReflect.Descriptor instead.
+func (*IsolatedSessionParamsV1) Descriptor() ([]byte, []int) {
+	return file_task_v1_params_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *IsolatedSessionParamsV1) GetIsolatedSessionEnabled() bool {
+	if x != nil {
+		return x.IsolatedSessionEnabled
+	}
+	return false
+}
+
+func (x *IsolatedSessionParamsV1) GetIsolatedSessionFunderTypes() []SessionFunderKindV1 {
+	if x != nil {
+		return x.IsolatedSessionFunderTypes
+	}
+	return nil
+}
+
+func (x *IsolatedSessionParamsV1) GetIsolatedSessionAdminReserve() *v1.Amount {
+	if x != nil {
+		return x.IsolatedSessionAdminReserve
+	}
+	return nil
+}
+
 // TaskDeadlineParamsV1 defines verification clocks and deadline sweep work.
 type TaskDeadlineParamsV1 struct {
 	state                    protoimpl.MessageState `protogen:"open.v1"`
@@ -394,7 +472,7 @@ type TaskDeadlineParamsV1 struct {
 
 func (x *TaskDeadlineParamsV1) Reset() {
 	*x = TaskDeadlineParamsV1{}
-	mi := &file_task_v1_params_proto_msgTypes[3]
+	mi := &file_task_v1_params_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -406,7 +484,7 @@ func (x *TaskDeadlineParamsV1) String() string {
 func (*TaskDeadlineParamsV1) ProtoMessage() {}
 
 func (x *TaskDeadlineParamsV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_params_proto_msgTypes[3]
+	mi := &file_task_v1_params_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -419,7 +497,7 @@ func (x *TaskDeadlineParamsV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskDeadlineParamsV1.ProtoReflect.Descriptor instead.
 func (*TaskDeadlineParamsV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_params_proto_rawDescGZIP(), []int{3}
+	return file_task_v1_params_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *TaskDeadlineParamsV1) GetVerifyOpenDeadlineBlocks() uint64 {
@@ -486,7 +564,7 @@ type TaskProposalParamsV1 struct {
 
 func (x *TaskProposalParamsV1) Reset() {
 	*x = TaskProposalParamsV1{}
-	mi := &file_task_v1_params_proto_msgTypes[4]
+	mi := &file_task_v1_params_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -498,7 +576,7 @@ func (x *TaskProposalParamsV1) String() string {
 func (*TaskProposalParamsV1) ProtoMessage() {}
 
 func (x *TaskProposalParamsV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_params_proto_msgTypes[4]
+	mi := &file_task_v1_params_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -511,7 +589,7 @@ func (x *TaskProposalParamsV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskProposalParamsV1.ProtoReflect.Descriptor instead.
 func (*TaskProposalParamsV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_params_proto_rawDescGZIP(), []int{4}
+	return file_task_v1_params_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *TaskProposalParamsV1) GetMaxCandidateHandraisesPerProposal() uint32 {
@@ -576,7 +654,7 @@ type CandidateWeightParamsV1 struct {
 
 func (x *CandidateWeightParamsV1) Reset() {
 	*x = CandidateWeightParamsV1{}
-	mi := &file_task_v1_params_proto_msgTypes[5]
+	mi := &file_task_v1_params_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -588,7 +666,7 @@ func (x *CandidateWeightParamsV1) String() string {
 func (*CandidateWeightParamsV1) ProtoMessage() {}
 
 func (x *CandidateWeightParamsV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_params_proto_msgTypes[5]
+	mi := &file_task_v1_params_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -601,7 +679,7 @@ func (x *CandidateWeightParamsV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CandidateWeightParamsV1.ProtoReflect.Descriptor instead.
 func (*CandidateWeightParamsV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_params_proto_rawDescGZIP(), []int{5}
+	return file_task_v1_params_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *CandidateWeightParamsV1) GetWorkerStakeWeightPpm() uint32 {
@@ -778,7 +856,7 @@ type VerificationParamsV1 struct {
 
 func (x *VerificationParamsV1) Reset() {
 	*x = VerificationParamsV1{}
-	mi := &file_task_v1_params_proto_msgTypes[6]
+	mi := &file_task_v1_params_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -790,7 +868,7 @@ func (x *VerificationParamsV1) String() string {
 func (*VerificationParamsV1) ProtoMessage() {}
 
 func (x *VerificationParamsV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_params_proto_msgTypes[6]
+	mi := &file_task_v1_params_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -803,7 +881,7 @@ func (x *VerificationParamsV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerificationParamsV1.ProtoReflect.Descriptor instead.
 func (*VerificationParamsV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_params_proto_rawDescGZIP(), []int{6}
+	return file_task_v1_params_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *VerificationParamsV1) GetWorkerInferTimeoutSlashBps() uint32 {
@@ -1089,7 +1167,7 @@ type EvidenceLimitParamsV1 struct {
 
 func (x *EvidenceLimitParamsV1) Reset() {
 	*x = EvidenceLimitParamsV1{}
-	mi := &file_task_v1_params_proto_msgTypes[7]
+	mi := &file_task_v1_params_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1101,7 +1179,7 @@ func (x *EvidenceLimitParamsV1) String() string {
 func (*EvidenceLimitParamsV1) ProtoMessage() {}
 
 func (x *EvidenceLimitParamsV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_params_proto_msgTypes[7]
+	mi := &file_task_v1_params_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1114,7 +1192,7 @@ func (x *EvidenceLimitParamsV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EvidenceLimitParamsV1.ProtoReflect.Descriptor instead.
 func (*EvidenceLimitParamsV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_params_proto_rawDescGZIP(), []int{7}
+	return file_task_v1_params_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *EvidenceLimitParamsV1) GetMaxEvidenceRetentionBlocks() uint64 {
@@ -1231,7 +1309,7 @@ type TaskCleanupParamsV1 struct {
 
 func (x *TaskCleanupParamsV1) Reset() {
 	*x = TaskCleanupParamsV1{}
-	mi := &file_task_v1_params_proto_msgTypes[8]
+	mi := &file_task_v1_params_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1243,7 +1321,7 @@ func (x *TaskCleanupParamsV1) String() string {
 func (*TaskCleanupParamsV1) ProtoMessage() {}
 
 func (x *TaskCleanupParamsV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_params_proto_msgTypes[8]
+	mi := &file_task_v1_params_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1256,7 +1334,7 @@ func (x *TaskCleanupParamsV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskCleanupParamsV1.ProtoReflect.Descriptor instead.
 func (*TaskCleanupParamsV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_params_proto_rawDescGZIP(), []int{8}
+	return file_task_v1_params_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *TaskCleanupParamsV1) GetMaxTaskCleanupItemsPerBlock() uint32 {
@@ -1321,7 +1399,7 @@ type BatchParamsV1 struct {
 
 func (x *BatchParamsV1) Reset() {
 	*x = BatchParamsV1{}
-	mi := &file_task_v1_params_proto_msgTypes[9]
+	mi := &file_task_v1_params_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1333,7 +1411,7 @@ func (x *BatchParamsV1) String() string {
 func (*BatchParamsV1) ProtoMessage() {}
 
 func (x *BatchParamsV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_params_proto_msgTypes[9]
+	mi := &file_task_v1_params_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1346,7 +1424,7 @@ func (x *BatchParamsV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BatchParamsV1.ProtoReflect.Descriptor instead.
 func (*BatchParamsV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_params_proto_rawDescGZIP(), []int{9}
+	return file_task_v1_params_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *BatchParamsV1) GetMaxBatchCommitItems() uint32 {
@@ -1394,7 +1472,7 @@ type GenerationLimitParamsV1 struct {
 
 func (x *GenerationLimitParamsV1) Reset() {
 	*x = GenerationLimitParamsV1{}
-	mi := &file_task_v1_params_proto_msgTypes[10]
+	mi := &file_task_v1_params_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1406,7 +1484,7 @@ func (x *GenerationLimitParamsV1) String() string {
 func (*GenerationLimitParamsV1) ProtoMessage() {}
 
 func (x *GenerationLimitParamsV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_params_proto_msgTypes[10]
+	mi := &file_task_v1_params_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1419,7 +1497,7 @@ func (x *GenerationLimitParamsV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerationLimitParamsV1.ProtoReflect.Descriptor instead.
 func (*GenerationLimitParamsV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_params_proto_rawDescGZIP(), []int{10}
+	return file_task_v1_params_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *GenerationLimitParamsV1) GetStopSequenceMaxItems() uint32 {
@@ -1497,7 +1575,7 @@ type TaskFeeParamsV1 struct {
 
 func (x *TaskFeeParamsV1) Reset() {
 	*x = TaskFeeParamsV1{}
-	mi := &file_task_v1_params_proto_msgTypes[11]
+	mi := &file_task_v1_params_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1509,7 +1587,7 @@ func (x *TaskFeeParamsV1) String() string {
 func (*TaskFeeParamsV1) ProtoMessage() {}
 
 func (x *TaskFeeParamsV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_params_proto_msgTypes[11]
+	mi := &file_task_v1_params_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1522,7 +1600,7 @@ func (x *TaskFeeParamsV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskFeeParamsV1.ProtoReflect.Descriptor instead.
 func (*TaskFeeParamsV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_params_proto_rawDescGZIP(), []int{11}
+	return file_task_v1_params_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *TaskFeeParamsV1) GetFeeRuleVersion() uint64 {
@@ -1609,7 +1687,7 @@ type ChallengeParamsV1 struct {
 
 func (x *ChallengeParamsV1) Reset() {
 	*x = ChallengeParamsV1{}
-	mi := &file_task_v1_params_proto_msgTypes[12]
+	mi := &file_task_v1_params_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1621,7 +1699,7 @@ func (x *ChallengeParamsV1) String() string {
 func (*ChallengeParamsV1) ProtoMessage() {}
 
 func (x *ChallengeParamsV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_params_proto_msgTypes[12]
+	mi := &file_task_v1_params_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1634,7 +1712,7 @@ func (x *ChallengeParamsV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChallengeParamsV1.ProtoReflect.Descriptor instead.
 func (*ChallengeParamsV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_params_proto_rawDescGZIP(), []int{12}
+	return file_task_v1_params_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ChallengeParamsV1) GetMaxVerifyRound() uint32 {
@@ -1760,7 +1838,7 @@ type DispatchParamsV1 struct {
 
 func (x *DispatchParamsV1) Reset() {
 	*x = DispatchParamsV1{}
-	mi := &file_task_v1_params_proto_msgTypes[13]
+	mi := &file_task_v1_params_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1772,7 +1850,7 @@ func (x *DispatchParamsV1) String() string {
 func (*DispatchParamsV1) ProtoMessage() {}
 
 func (x *DispatchParamsV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_params_proto_msgTypes[13]
+	mi := &file_task_v1_params_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1785,7 +1863,7 @@ func (x *DispatchParamsV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DispatchParamsV1.ProtoReflect.Descriptor instead.
 func (*DispatchParamsV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_params_proto_rawDescGZIP(), []int{13}
+	return file_task_v1_params_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *DispatchParamsV1) GetRecordDeadlineBlocks() uint64 {
@@ -1960,7 +2038,7 @@ type PrefillCompensationV1 struct {
 
 func (x *PrefillCompensationV1) Reset() {
 	*x = PrefillCompensationV1{}
-	mi := &file_task_v1_params_proto_msgTypes[14]
+	mi := &file_task_v1_params_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1972,7 +2050,7 @@ func (x *PrefillCompensationV1) String() string {
 func (*PrefillCompensationV1) ProtoMessage() {}
 
 func (x *PrefillCompensationV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_params_proto_msgTypes[14]
+	mi := &file_task_v1_params_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1985,7 +2063,7 @@ func (x *PrefillCompensationV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrefillCompensationV1.ProtoReflect.Descriptor instead.
 func (*PrefillCompensationV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_params_proto_rawDescGZIP(), []int{14}
+	return file_task_v1_params_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *PrefillCompensationV1) GetResourceTier() uint32 {
@@ -2013,7 +2091,7 @@ type DispatchFaultPenaltyV1 struct {
 
 func (x *DispatchFaultPenaltyV1) Reset() {
 	*x = DispatchFaultPenaltyV1{}
-	mi := &file_task_v1_params_proto_msgTypes[15]
+	mi := &file_task_v1_params_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2025,7 +2103,7 @@ func (x *DispatchFaultPenaltyV1) String() string {
 func (*DispatchFaultPenaltyV1) ProtoMessage() {}
 
 func (x *DispatchFaultPenaltyV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_params_proto_msgTypes[15]
+	mi := &file_task_v1_params_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2038,7 +2116,7 @@ func (x *DispatchFaultPenaltyV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DispatchFaultPenaltyV1.ProtoReflect.Descriptor instead.
 func (*DispatchFaultPenaltyV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_params_proto_rawDescGZIP(), []int{15}
+	return file_task_v1_params_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *DispatchFaultPenaltyV1) GetKind() v1.DispatchChallengeKindV1 {
@@ -2066,7 +2144,7 @@ type DispatchChallengeGasCapV1 struct {
 
 func (x *DispatchChallengeGasCapV1) Reset() {
 	*x = DispatchChallengeGasCapV1{}
-	mi := &file_task_v1_params_proto_msgTypes[16]
+	mi := &file_task_v1_params_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2078,7 +2156,7 @@ func (x *DispatchChallengeGasCapV1) String() string {
 func (*DispatchChallengeGasCapV1) ProtoMessage() {}
 
 func (x *DispatchChallengeGasCapV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_params_proto_msgTypes[16]
+	mi := &file_task_v1_params_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2091,7 +2169,7 @@ func (x *DispatchChallengeGasCapV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DispatchChallengeGasCapV1.ProtoReflect.Descriptor instead.
 func (*DispatchChallengeGasCapV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_params_proto_rawDescGZIP(), []int{16}
+	return file_task_v1_params_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *DispatchChallengeGasCapV1) GetKind() v1.DispatchChallengeKindV1 {
@@ -2112,7 +2190,7 @@ var File_task_v1_params_proto protoreflect.FileDescriptor
 
 const file_task_v1_params_proto_rawDesc = "" +
 	"\n" +
-	"\x14task/v1/params.proto\x12\atask.v1\x1a\x16shared/v1/amount.proto\x1a\x16shared/v1/common.proto\x1a\x16task/v1/dispatch.proto\"\xe3\x05\n" +
+	"\x14task/v1/params.proto\x12\atask.v1\x1a\x16shared/v1/amount.proto\x1a\x16shared/v1/common.proto\x1a\x16task/v1/dispatch.proto\x1a\x15task/v1/session.proto\"\xb0\x06\n" +
 	"\fTaskParamsV1\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x122\n" +
 	"\asession\x18\x02 \x01(\v2\x18.task.v1.SessionParamsV1R\asession\x12;\n" +
@@ -2129,7 +2207,8 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"generation\x12*\n" +
 	"\x03fee\x18\v \x01(\v2\x18.task.v1.TaskFeeParamsV1R\x03fee\x128\n" +
 	"\tchallenge\x18\f \x01(\v2\x1a.task.v1.ChallengeParamsV1R\tchallenge\x125\n" +
-	"\bdispatch\x18\r \x01(\v2\x19.task.v1.DispatchParamsV1R\bdispatch\"\x84\x01\n" +
+	"\bdispatch\x18\r \x01(\v2\x19.task.v1.DispatchParamsV1R\bdispatch\x12K\n" +
+	"\x10isolated_session\x18\x0e \x01(\v2 .task.v1.IsolatedSessionParamsV1R\x0fisolatedSession\"\x84\x01\n" +
 	"\x13TaskParamsMetaState\x12%\n" +
 	"\x0eparams_version\x18\x01 \x01(\x04R\rparamsVersion\x12\x1f\n" +
 	"\vparams_hash\x18\x02 \x01(\fR\n" +
@@ -2150,7 +2229,11 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"\x1bsession_change_delay_blocks\x18\r \x01(\x04R\x18sessionChangeDelayBlocks\x12A\n" +
 	"\x13session_min_prefund\x18\x0e \x01(\v2\x11.shared.v1.AmountR\x11sessionMinPrefund\x12D\n" +
 	"\x1fmax_active_sessions_per_account\x18\x0f \x01(\rR\x1bmaxActiveSessionsPerAccountJ\x04\b\n" +
-	"\x10\vR\x1eanchor_freshness_window_blocks\"\xa0\x03\n" +
+	"\x10\vR\x1eanchor_freshness_window_blocks\"\x8c\x02\n" +
+	"\x17IsolatedSessionParamsV1\x128\n" +
+	"\x18isolated_session_enabled\x18\x01 \x01(\bR\x16isolatedSessionEnabled\x12_\n" +
+	"\x1disolated_session_funder_types\x18\x02 \x03(\x0e2\x1c.task.v1.SessionFunderKindV1R\x1aisolatedSessionFunderTypes\x12V\n" +
+	"\x1eisolated_session_admin_reserve\x18\x03 \x01(\v2\x11.shared.v1.AmountR\x1bisolatedSessionAdminReserve\"\xa0\x03\n" +
 	"\x14TaskDeadlineParamsV1\x12=\n" +
 	"\x1bverify_open_deadline_blocks\x18\x01 \x01(\x04R\x18verifyOpenDeadlineBlocks\x120\n" +
 	"\x14commit_window_blocks\x18\x02 \x01(\x04R\x12commitWindowBlocks\x120\n" +
@@ -2324,58 +2407,63 @@ func file_task_v1_params_proto_rawDescGZIP() []byte {
 	return file_task_v1_params_proto_rawDescData
 }
 
-var file_task_v1_params_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_task_v1_params_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_task_v1_params_proto_goTypes = []any{
 	(*TaskParamsV1)(nil),              // 0: task.v1.TaskParamsV1
 	(*TaskParamsMetaState)(nil),       // 1: task.v1.TaskParamsMetaState
 	(*SessionParamsV1)(nil),           // 2: task.v1.SessionParamsV1
-	(*TaskDeadlineParamsV1)(nil),      // 3: task.v1.TaskDeadlineParamsV1
-	(*TaskProposalParamsV1)(nil),      // 4: task.v1.TaskProposalParamsV1
-	(*CandidateWeightParamsV1)(nil),   // 5: task.v1.CandidateWeightParamsV1
-	(*VerificationParamsV1)(nil),      // 6: task.v1.VerificationParamsV1
-	(*EvidenceLimitParamsV1)(nil),     // 7: task.v1.EvidenceLimitParamsV1
-	(*TaskCleanupParamsV1)(nil),       // 8: task.v1.TaskCleanupParamsV1
-	(*BatchParamsV1)(nil),             // 9: task.v1.BatchParamsV1
-	(*GenerationLimitParamsV1)(nil),   // 10: task.v1.GenerationLimitParamsV1
-	(*TaskFeeParamsV1)(nil),           // 11: task.v1.TaskFeeParamsV1
-	(*ChallengeParamsV1)(nil),         // 12: task.v1.ChallengeParamsV1
-	(*DispatchParamsV1)(nil),          // 13: task.v1.DispatchParamsV1
-	(*PrefillCompensationV1)(nil),     // 14: task.v1.PrefillCompensationV1
-	(*DispatchFaultPenaltyV1)(nil),    // 15: task.v1.DispatchFaultPenaltyV1
-	(*DispatchChallengeGasCapV1)(nil), // 16: task.v1.DispatchChallengeGasCapV1
-	(*v1.Amount)(nil),                 // 17: shared.v1.Amount
-	(v1.DispatchChallengeKindV1)(0),   // 18: shared.v1.DispatchChallengeKindV1
+	(*IsolatedSessionParamsV1)(nil),   // 3: task.v1.IsolatedSessionParamsV1
+	(*TaskDeadlineParamsV1)(nil),      // 4: task.v1.TaskDeadlineParamsV1
+	(*TaskProposalParamsV1)(nil),      // 5: task.v1.TaskProposalParamsV1
+	(*CandidateWeightParamsV1)(nil),   // 6: task.v1.CandidateWeightParamsV1
+	(*VerificationParamsV1)(nil),      // 7: task.v1.VerificationParamsV1
+	(*EvidenceLimitParamsV1)(nil),     // 8: task.v1.EvidenceLimitParamsV1
+	(*TaskCleanupParamsV1)(nil),       // 9: task.v1.TaskCleanupParamsV1
+	(*BatchParamsV1)(nil),             // 10: task.v1.BatchParamsV1
+	(*GenerationLimitParamsV1)(nil),   // 11: task.v1.GenerationLimitParamsV1
+	(*TaskFeeParamsV1)(nil),           // 12: task.v1.TaskFeeParamsV1
+	(*ChallengeParamsV1)(nil),         // 13: task.v1.ChallengeParamsV1
+	(*DispatchParamsV1)(nil),          // 14: task.v1.DispatchParamsV1
+	(*PrefillCompensationV1)(nil),     // 15: task.v1.PrefillCompensationV1
+	(*DispatchFaultPenaltyV1)(nil),    // 16: task.v1.DispatchFaultPenaltyV1
+	(*DispatchChallengeGasCapV1)(nil), // 17: task.v1.DispatchChallengeGasCapV1
+	(*v1.Amount)(nil),                 // 18: shared.v1.Amount
+	(SessionFunderKindV1)(0),          // 19: task.v1.SessionFunderKindV1
+	(v1.DispatchChallengeKindV1)(0),   // 20: shared.v1.DispatchChallengeKindV1
 }
 var file_task_v1_params_proto_depIdxs = []int32{
 	2,  // 0: task.v1.TaskParamsV1.session:type_name -> task.v1.SessionParamsV1
-	3,  // 1: task.v1.TaskParamsV1.deadlines:type_name -> task.v1.TaskDeadlineParamsV1
-	4,  // 2: task.v1.TaskParamsV1.proposals:type_name -> task.v1.TaskProposalParamsV1
-	5,  // 3: task.v1.TaskParamsV1.weights:type_name -> task.v1.CandidateWeightParamsV1
-	6,  // 4: task.v1.TaskParamsV1.verification:type_name -> task.v1.VerificationParamsV1
-	7,  // 5: task.v1.TaskParamsV1.evidence:type_name -> task.v1.EvidenceLimitParamsV1
-	8,  // 6: task.v1.TaskParamsV1.cleanup:type_name -> task.v1.TaskCleanupParamsV1
-	9,  // 7: task.v1.TaskParamsV1.batch:type_name -> task.v1.BatchParamsV1
-	10, // 8: task.v1.TaskParamsV1.generation:type_name -> task.v1.GenerationLimitParamsV1
-	11, // 9: task.v1.TaskParamsV1.fee:type_name -> task.v1.TaskFeeParamsV1
-	12, // 10: task.v1.TaskParamsV1.challenge:type_name -> task.v1.ChallengeParamsV1
-	13, // 11: task.v1.TaskParamsV1.dispatch:type_name -> task.v1.DispatchParamsV1
-	17, // 12: task.v1.SessionParamsV1.session_min_prefund:type_name -> shared.v1.Amount
-	17, // 13: task.v1.TaskFeeParamsV1.max_reimbursement_per_tx:type_name -> shared.v1.Amount
-	17, // 14: task.v1.TaskFeeParamsV1.max_reimbursement_per_task:type_name -> shared.v1.Amount
-	17, // 15: task.v1.ChallengeParamsV1.challenge_open_bond:type_name -> shared.v1.Amount
-	14, // 16: task.v1.DispatchParamsV1.prefill_compensation_by_model_tier:type_name -> task.v1.PrefillCompensationV1
-	15, // 17: task.v1.DispatchParamsV1.dispatch_fault_penalty_by_kind:type_name -> task.v1.DispatchFaultPenaltyV1
-	16, // 18: task.v1.DispatchParamsV1.dispatch_challenge_gas_cap_by_kind:type_name -> task.v1.DispatchChallengeGasCapV1
-	17, // 19: task.v1.DispatchParamsV1.builder_compensation_account_min_balance:type_name -> shared.v1.Amount
-	17, // 20: task.v1.PrefillCompensationV1.amount:type_name -> shared.v1.Amount
-	18, // 21: task.v1.DispatchFaultPenaltyV1.kind:type_name -> shared.v1.DispatchChallengeKindV1
-	17, // 22: task.v1.DispatchFaultPenaltyV1.amount:type_name -> shared.v1.Amount
-	18, // 23: task.v1.DispatchChallengeGasCapV1.kind:type_name -> shared.v1.DispatchChallengeKindV1
-	24, // [24:24] is the sub-list for method output_type
-	24, // [24:24] is the sub-list for method input_type
-	24, // [24:24] is the sub-list for extension type_name
-	24, // [24:24] is the sub-list for extension extendee
-	0,  // [0:24] is the sub-list for field type_name
+	4,  // 1: task.v1.TaskParamsV1.deadlines:type_name -> task.v1.TaskDeadlineParamsV1
+	5,  // 2: task.v1.TaskParamsV1.proposals:type_name -> task.v1.TaskProposalParamsV1
+	6,  // 3: task.v1.TaskParamsV1.weights:type_name -> task.v1.CandidateWeightParamsV1
+	7,  // 4: task.v1.TaskParamsV1.verification:type_name -> task.v1.VerificationParamsV1
+	8,  // 5: task.v1.TaskParamsV1.evidence:type_name -> task.v1.EvidenceLimitParamsV1
+	9,  // 6: task.v1.TaskParamsV1.cleanup:type_name -> task.v1.TaskCleanupParamsV1
+	10, // 7: task.v1.TaskParamsV1.batch:type_name -> task.v1.BatchParamsV1
+	11, // 8: task.v1.TaskParamsV1.generation:type_name -> task.v1.GenerationLimitParamsV1
+	12, // 9: task.v1.TaskParamsV1.fee:type_name -> task.v1.TaskFeeParamsV1
+	13, // 10: task.v1.TaskParamsV1.challenge:type_name -> task.v1.ChallengeParamsV1
+	14, // 11: task.v1.TaskParamsV1.dispatch:type_name -> task.v1.DispatchParamsV1
+	3,  // 12: task.v1.TaskParamsV1.isolated_session:type_name -> task.v1.IsolatedSessionParamsV1
+	18, // 13: task.v1.SessionParamsV1.session_min_prefund:type_name -> shared.v1.Amount
+	19, // 14: task.v1.IsolatedSessionParamsV1.isolated_session_funder_types:type_name -> task.v1.SessionFunderKindV1
+	18, // 15: task.v1.IsolatedSessionParamsV1.isolated_session_admin_reserve:type_name -> shared.v1.Amount
+	18, // 16: task.v1.TaskFeeParamsV1.max_reimbursement_per_tx:type_name -> shared.v1.Amount
+	18, // 17: task.v1.TaskFeeParamsV1.max_reimbursement_per_task:type_name -> shared.v1.Amount
+	18, // 18: task.v1.ChallengeParamsV1.challenge_open_bond:type_name -> shared.v1.Amount
+	15, // 19: task.v1.DispatchParamsV1.prefill_compensation_by_model_tier:type_name -> task.v1.PrefillCompensationV1
+	16, // 20: task.v1.DispatchParamsV1.dispatch_fault_penalty_by_kind:type_name -> task.v1.DispatchFaultPenaltyV1
+	17, // 21: task.v1.DispatchParamsV1.dispatch_challenge_gas_cap_by_kind:type_name -> task.v1.DispatchChallengeGasCapV1
+	18, // 22: task.v1.DispatchParamsV1.builder_compensation_account_min_balance:type_name -> shared.v1.Amount
+	18, // 23: task.v1.PrefillCompensationV1.amount:type_name -> shared.v1.Amount
+	20, // 24: task.v1.DispatchFaultPenaltyV1.kind:type_name -> shared.v1.DispatchChallengeKindV1
+	18, // 25: task.v1.DispatchFaultPenaltyV1.amount:type_name -> shared.v1.Amount
+	20, // 26: task.v1.DispatchChallengeGasCapV1.kind:type_name -> shared.v1.DispatchChallengeKindV1
+	27, // [27:27] is the sub-list for method output_type
+	27, // [27:27] is the sub-list for method input_type
+	27, // [27:27] is the sub-list for extension type_name
+	27, // [27:27] is the sub-list for extension extendee
+	0,  // [0:27] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_params_proto_init() }
@@ -2384,13 +2472,14 @@ func file_task_v1_params_proto_init() {
 		return
 	}
 	file_task_v1_dispatch_proto_init()
+	file_task_v1_session_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_params_proto_rawDesc), len(file_task_v1_params_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   17,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

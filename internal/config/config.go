@@ -28,6 +28,7 @@ type Config struct {
 	TaskData       TaskDataConfig       `yaml:"task_data"`
 	Dispatch       DispatchConfig       `yaml:"dispatch"`
 	SupportRelay   SupportRelayConfig   `yaml:"support_relay"`
+	ShieldRelay    ShieldRelayConfig    `yaml:"shield_relay"`
 	NodeInventory  NodeInventoryConfig  `yaml:"node_inventory"`
 }
 
@@ -717,6 +718,7 @@ func defaults() Config {
 		},
 		Dispatch:      defaultDispatch(),
 		SupportRelay:  defaultSupportRelay(),
+		ShieldRelay:   defaultShieldRelay(),
 		NodeInventory: defaultNodeInventory(),
 		Identity: IdentityConfig{
 			Bech32Prefix:                "trueopen",
@@ -764,6 +766,7 @@ func applyEnv(cfg *Config) {
 	cfg.TaskData.OutputStream.SubscriberBufferFrames = envUint32("NEXUS_TASK_DATA_OUTPUT_STREAM_SUBSCRIBER_BUFFER_FRAMES", cfg.TaskData.OutputStream.SubscriberBufferFrames)
 	applyDispatchEnv(&cfg.Dispatch)
 	applySupportRelayEnv(&cfg.SupportRelay)
+	applyShieldRelayEnv(&cfg.ShieldRelay)
 	applyNodeInventoryEnv(&cfg.NodeInventory)
 	if value, ok := nonEmptyEnv("NEXUS_API_KEYS"); ok {
 		cfg.Ingress.APIKeys = splitNonEmpty(value)

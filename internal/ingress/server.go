@@ -25,6 +25,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/middleware"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
+	"github.com/TrueOpen/nexus/internal/shieldrelay"
 	"github.com/TrueOpen/nexus/internal/taskdata"
 )
 
@@ -109,6 +110,7 @@ type Server struct {
 	dispatchStream       dispatchStreamServer
 	dispatchRosters      DispatchRosters
 	supportRelay         SupportRelay
+	shieldRelay          nexusv1connect.ShieldRelayServiceHandler
 	nodeInventory        *nodeInventoryAPI
 	memberReplicas       MemberReplicas
 	taskBuilders         TaskBuilders
@@ -275,9 +277,31 @@ func (s *Server) handler() http.Handler {
 			connect.WithInterceptors(loggingInterceptor(s.log)), connect.WithReadMaxBytes(builderSyncReadMaxBytes))
 		mux.Handle(syncPath, http.MaxBytesHandler(syncHandler, 2*builderSyncReadMaxBytes))
 	}
+	if s.shieldRelay != nil {
+		// ShieldRelayService is strictly native gRPC-only and intentionally bypasses SDK wallet
+		// authentication, API keys, and IP allowlists so shielded spends remain unlinkable.
+		// It uses a privacy-preserving logger (no peer/IP/headers), a bounded per-RemoteAddr
+		// rate limiter covering GetShieldRelayPolicy, and explicit JSON codec refusal.
+		peerLimit := newAddressLimiter(defaultShieldRelayPeerPerSec, defaultShieldRelayPeerBurst, time.Now)
+		shieldPath, shieldHandler := nexusv1connect.NewShieldRelayServiceHandler(
+			s.shieldRelay,
+			connect.WithInterceptors(
+				shieldRelayLoggingInterceptor(s.log),
+				shieldRelayPeerLimitInterceptor(peerLimit),
+			),
+			connect.WithCodec(refusedSyncCodec{name: "json"}),
+			connect.WithCodec(refusedSyncCodec{name: "json; charset=utf-8"}),
+			connect.WithReadMaxBytes(shieldRelayReadMaxBytes),
+		)
+		mux.Handle(shieldPath, shieldrelay.GRPCOnlyMiddleware(shieldRelayBodyReadTimeoutMiddleware(shieldRelayBodyReadTimeout, http.MaxBytesHandler(shieldHandler, 2*shieldRelayReadMaxBytes))))
+	}
 
 	// gRPC reflection (grpcurl debugging)
-	reflector := grpcreflect.NewStaticReflector(nexusv1connect.IngressAPIName)
+	reflectedServices := []string{nexusv1connect.IngressAPIName}
+	if s.shieldRelay != nil {
+		reflectedServices = append(reflectedServices, nexusv1connect.ShieldRelayServiceName)
+	}
+	reflector := grpcreflect.NewStaticReflector(reflectedServices...)
 	mux.Handle(grpcreflect.NewHandlerV1(reflector))
 	mux.Handle(grpcreflect.NewHandlerV1Alpha(reflector))
 

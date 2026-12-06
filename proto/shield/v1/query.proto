@@ -1,0 +1,160 @@
+syntax = "proto3";
+
+package shield.v1;
+
+import "shared/v1/amount.proto";
+import "shared/v1/query_page.proto";
+import "shield/v1/params.proto";
+import "shield/v1/shield.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/shield/v1;shieldv1";
+
+// Query defines Shield-owned read-only pool, note, Merkle proof, nullifier,
+// circuit, and parameter queries.
+service Query {
+  // Params returns current Shield module parameters and metadata.
+  rpc Params(QueryShieldParamsRequest) returns (QueryShieldParamsResponse);
+  // PoolStatus returns the current tree root, leaf count, total pool balance, and pause state.
+  rpc PoolStatus(QueryShieldPoolStatusRequest) returns (QueryShieldPoolStatusResponse);
+  // Note returns one inserted note leaf by its 0-based leaf_index.
+  rpc Note(QueryShieldNoteRequest) returns (QueryShieldNoteResponse);
+  // Notes pages over inserted note leaves starting at or above from_leaf_index.
+  rpc Notes(QueryShieldNotesRequest) returns (QueryShieldNotesResponse);
+  // MerkleProof returns the depth-32 Poseidon sibling path for one leaf against the current
+  // tree or an optional historical leaf_count snapshot (for mature roots under min-note-age).
+  rpc MerkleProof(QueryShieldMerkleProofRequest) returns (QueryShieldMerkleProofResponse);
+  // Nullifier reports whether a canonical BN254 Fr nullifier has been spent.
+  rpc Nullifier(QueryShieldNullifierRequest) returns (QueryShieldNullifierResponse);
+  // RootHistory reports whether a Merkle root is known and currently spendable under current params.
+  rpc RootHistory(QueryShieldRootHistoryRequest) returns (QueryShieldRootHistoryResponse);
+  // Circuit returns one registered circuit record by circuit_version.
+  rpc Circuit(QueryShieldCircuitRequest) returns (QueryShieldCircuitResponse);
+  // Circuits pages over all registered circuit records in ascending circuit_version order.
+  rpc Circuits(QueryShieldCircuitsRequest) returns (QueryShieldCircuitsResponse);
+  // DepositorTotal returns one address's cumulative deposited total.
+  rpc DepositorTotal(QueryShieldDepositorTotalRequest) returns (QueryShieldDepositorTotalResponse);
+}
+
+// QueryShieldParamsRequest is the request for Query/Params.
+message QueryShieldParamsRequest {}
+
+// QueryShieldParamsResponse returns current Shield parameters and metadata.
+message QueryShieldParamsResponse {
+  ShieldParamsV1 params = 1;
+  ShieldParamsMetaState meta = 2;
+}
+
+// QueryShieldPoolStatusRequest is the request for Query/PoolStatus.
+message QueryShieldPoolStatusRequest {}
+
+// QueryShieldPoolStatusResponse summarizes current shielded pool tree and balance state.
+message QueryShieldPoolStatusResponse {
+  uint32 tree_depth = 1;
+  uint64 next_leaf_index = 2;
+  bytes current_root = 3;
+  shared.v1.Amount pool_balance_total = 4;
+  uint64 pending_refund_count = 5;
+  bool shield_paused = 6;
+}
+
+// QueryShieldNoteRequest selects one note leaf by index.
+message QueryShieldNoteRequest {
+  uint64 leaf_index = 1;
+}
+
+// QueryShieldNoteResponse returns the requested note leaf.
+message QueryShieldNoteResponse {
+  ShieldNoteLeafV1 note = 1;
+}
+
+// QueryShieldNotesRequest pages over note leaves starting at or above from_leaf_index.
+message QueryShieldNotesRequest {
+  uint64 from_leaf_index = 1;
+  shared.v1.QueryPageRequestV1 page = 2;
+}
+
+// QueryShieldNotesResponse returns one page of note leaves in ascending leaf_index order.
+message QueryShieldNotesResponse {
+  repeated ShieldNoteLeafV1 notes = 1;
+  shared.v1.QueryPageResponseV1 page = 2;
+}
+
+// QueryShieldMerkleProofRequest requests the Merkle path for leaf_index.
+// When at_leaf_count is absent, the path is computed against the current tree;
+// when present (leaf_index < at_leaf_count <= next_leaf_index), the path is computed
+// against the deterministic prefix tree of the first at_leaf_count leaves so clients
+// can build witnesses against a mature historical root when shield_min_note_age_blocks > 0.
+message QueryShieldMerkleProofRequest {
+  uint64 leaf_index = 1;
+  optional uint64 at_leaf_count = 2;
+}
+
+// QueryShieldMerkleProofResponse returns the sibling path from leaf to root.
+message QueryShieldMerkleProofResponse {
+  uint64 leaf_index = 1;
+  bytes note_commitment = 2;
+  bytes root = 3;
+  uint64 root_height = 4;
+  // Exactly tree_depth sibling hashes ordered from level 0 (leaf sibling) to depth - 1.
+  repeated bytes path_elements = 5;
+  // Tree leaf count corresponding to root.
+  uint64 leaf_count = 6;
+}
+
+// QueryShieldNullifierRequest selects one nullifier by its 32-byte canonical Fr encoding.
+message QueryShieldNullifierRequest {
+  bytes nullifier = 1;
+}
+
+// QueryShieldNullifierResponse reports nullifier spend status.
+message QueryShieldNullifierResponse {
+  bool spent = 1;
+  uint64 spent_height = 2;
+}
+
+// QueryShieldRootHistoryRequest selects one Merkle root by its 32-byte canonical Fr encoding.
+message QueryShieldRootHistoryRequest {
+  bytes root = 1;
+}
+
+// QueryShieldRootHistoryResponse reports root membership and spendability under current params.
+message QueryShieldRootHistoryResponse {
+  bool known = 1;
+  // Immutable first_committed_height of this root.
+  uint64 height = 2;
+  uint64 leaf_count = 3;
+  // True when height <= current_height, current_height >= height + shield_min_note_age_blocks,
+  // and either root == current_root or current_height - height <= shield_root_history_blocks.
+  bool spendable = 4;
+}
+
+// QueryShieldCircuitRequest selects one registered circuit by version.
+message QueryShieldCircuitRequest {
+  uint32 circuit_version = 1;
+}
+
+// QueryShieldCircuitResponse returns one circuit record.
+message QueryShieldCircuitResponse {
+  ShieldCircuitRecordV1 circuit = 1;
+}
+
+// QueryShieldCircuitsRequest pages over all registered circuits.
+message QueryShieldCircuitsRequest {
+  shared.v1.QueryPageRequestV1 page = 1;
+}
+
+// QueryShieldCircuitsResponse returns one page of registered circuit records.
+message QueryShieldCircuitsResponse {
+  repeated ShieldCircuitRecordV1 circuits = 1;
+  shared.v1.QueryPageResponseV1 page = 2;
+}
+
+// QueryShieldDepositorTotalRequest selects one depositor address.
+message QueryShieldDepositorTotalRequest {
+  string depositor_address = 1;
+}
+
+// QueryShieldDepositorTotalResponse returns the cumulative deposited amount for the address.
+message QueryShieldDepositorTotalResponse {
+  shared.v1.Amount total_deposited = 1;
+}
