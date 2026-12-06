@@ -280,9 +280,17 @@ func (s *Server) handler() http.Handler {
 	if s.shieldRelay != nil {
 		// ShieldRelayService is strictly native gRPC-only and intentionally bypasses SDK wallet
 		// authentication, API keys, and IP allowlists so shielded spends remain unlinkable.
+		// It uses a privacy-preserving logger (no peer/IP/headers), a bounded per-RemoteAddr
+		// rate limiter covering GetShieldRelayPolicy, and explicit JSON codec refusal.
+		peerLimit := newAddressLimiter(defaultShieldRelayPeerPerSec, defaultShieldRelayPeerBurst, time.Now)
 		shieldPath, shieldHandler := nexusv1connect.NewShieldRelayServiceHandler(
 			s.shieldRelay,
-			connect.WithInterceptors(loggingInterceptor(s.log)),
+			connect.WithInterceptors(
+				shieldRelayLoggingInterceptor(s.log),
+				shieldRelayPeerLimitInterceptor(peerLimit),
+			),
+			connect.WithCodec(refusedSyncCodec{name: "json"}),
+			connect.WithCodec(refusedSyncCodec{name: "json; charset=utf-8"}),
 			connect.WithReadMaxBytes(shieldRelayReadMaxBytes),
 		)
 		mux.Handle(shieldPath, shieldrelay.GRPCOnlyMiddleware(http.MaxBytesHandler(shieldHandler, 2*shieldRelayReadMaxBytes)))

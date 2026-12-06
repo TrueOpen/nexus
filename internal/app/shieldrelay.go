@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/TrueOpen/nexus/internal/chaincli"
@@ -24,28 +25,34 @@ func newShieldRelay(
 	chain chaincli.Client,
 	accountSigner chaincli.TxSigner,
 	shared coordinator.Submitter,
-) (*shieldrelay.Service, error) {
+) (*shieldrelay.Service, func(), error) {
 	if !cfg.Enabled || accountSigner == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err := cfg.Validate(); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if minTxFeeStr := chainCfg.TxFee(cfg.GasLimit); minTxFeeStr != "" {
+		if minTxFee, err := strconv.ParseUint(minTxFeeStr, 10, 64); err == nil && minTxFee > 0 && cfg.MinRelayFee < minTxFee {
+			return nil, nil, fmt.Errorf("shield_relay.min_relay_fee (%d) must be >= estimated tx fee (%d)", cfg.MinRelayFee, minTxFee)
+		}
 	}
 	txs, ok := chain.(chaincli.TxQuerier)
 	if !ok {
-		return nil, fmt.Errorf("shield relay needs a chain client that reads transaction results")
+		return nil, nil, fmt.Errorf("shield relay needs a chain client that reads transaction results")
 	}
 	interval, blocks := chainCfg.TxConfirm.Effective()
+	queryClient := chaincli.NewShieldQueryClient(chainCfg.GRPCAddr)
 	backend := shieldRelayBackend{
-		ShieldQueryClient: chaincli.NewShieldQueryClient(chainCfg.GRPCAddr),
+		ShieldQueryClient: queryClient,
 		ShieldSubmitter:   coordinator.NewShieldSubmitter(log, chain, accountSigner, chainCfg, shared),
 		TxQuerier:         txs,
 	}
-	return shieldrelay.New(log, shieldrelay.Config{
+	svc := shieldrelay.New(log, shieldrelay.Config{
 		Enabled:                  cfg.Enabled,
 		RelayerAddress:           accountSigner.Address(),
 		MinRelayFee:              cfg.MinRelayFee,
-		MaxRelayFee:              cfg.MaxRelayFee,
+		MaxRelayFee:              cfg.EffectiveMaxRelayFee(),
 		SupportedCircuitVersions: cfg.SupportedCircuitVersions,
 		GasLimit:                 cfg.GasLimit,
 		MaxConcurrent:            cfg.MaxConcurrent,
@@ -57,5 +64,6 @@ func newShieldRelay(
 			Interval: interval,
 			Timeout:  interval * time.Duration(blocks),
 		},
-	}, backend), nil
+	}, backend)
+	return svc, queryClient.Close, nil
 }

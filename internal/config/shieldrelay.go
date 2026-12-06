@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -14,7 +15,7 @@ type ShieldRelayConfig struct {
 	Enabled bool `yaml:"enabled"`
 	// MinRelayFee is the minimum relay_fee (in base units) accepted by this Builder.
 	MinRelayFee uint64 `yaml:"min_relay_fee"`
-	// MaxRelayFee is the maximum relay_fee accepted by this Builder (0 means equal to MinRelayFee when MinRelayFee > 0, or unbounded if both are 0).
+	// MaxRelayFee is the maximum relay_fee accepted by this Builder (0 means equal to MinRelayFee).
 	MaxRelayFee uint64 `yaml:"max_relay_fee"`
 	// SupportedCircuitVersions lists the circuit versions this Builder agrees to relay.
 	SupportedCircuitVersions []uint32 `yaml:"supported_circuit_versions"`
@@ -28,11 +29,14 @@ type ShieldRelayConfig struct {
 	Burst int `yaml:"burst"`
 	// WaitConfirm waits for block inclusion before answering the relay RPC.
 	WaitConfirm bool `yaml:"wait_confirm"`
+
+	badCircuitVersions bool
+	badRPS             bool
 }
 
 const (
 	maxShieldRelayGas        = 10_000_000
-	maxShieldRelayConcurrent = 1024
+	maxShieldRelayConcurrent = 64
 )
 
 func defaultShieldRelay() ShieldRelayConfig {
@@ -46,27 +50,48 @@ func defaultShieldRelay() ShieldRelayConfig {
 	}
 }
 
-// Validate checks an enabled shield_relay configuration.
+// EffectiveMaxRelayFee returns MaxRelayFee when set, or MinRelayFee when MaxRelayFee == 0.
+func (c ShieldRelayConfig) EffectiveMaxRelayFee() uint64 {
+	if c.MaxRelayFee > 0 {
+		return c.MaxRelayFee
+	}
+	return c.MinRelayFee
+}
+
+// Validate checks an enabled shield_relay configuration fail-closed.
 func (c ShieldRelayConfig) Validate() error {
 	if !c.Enabled {
 		return nil
 	}
 	switch {
+	case c.badCircuitVersions:
+		return fmt.Errorf("shield_relay.supported_circuit_versions contains an invalid uint32 value")
+	case c.badRPS:
+		return fmt.Errorf("shield_relay.requests_per_second contains an invalid float value")
+	case c.MinRelayFee == 0:
+		return fmt.Errorf("shield_relay.min_relay_fee must be > 0 when enabled")
 	case c.MaxRelayFee > 0 && c.MinRelayFee > c.MaxRelayFee:
 		return fmt.Errorf("shield_relay.min_relay_fee (%d) must not exceed max_relay_fee (%d)", c.MinRelayFee, c.MaxRelayFee)
+	case len(c.SupportedCircuitVersions) == 0:
+		return fmt.Errorf("shield_relay.supported_circuit_versions must not be empty when enabled")
 	case c.GasLimit == 0 || c.GasLimit > maxShieldRelayGas:
 		return fmt.Errorf("shield_relay.gas_limit must be between 1 and %d", maxShieldRelayGas)
 	case c.MaxConcurrent <= 0 || c.MaxConcurrent > maxShieldRelayConcurrent:
 		return fmt.Errorf("shield_relay.max_concurrent must be between 1 and %d", maxShieldRelayConcurrent)
-	case c.RequestsPerSecond < 0:
-		return fmt.Errorf("shield_relay.requests_per_second must not be negative")
-	case c.Burst < 0:
-		return fmt.Errorf("shield_relay.burst must not be negative")
+	case math.IsNaN(c.RequestsPerSecond) || math.IsInf(c.RequestsPerSecond, 0) || c.RequestsPerSecond <= 0:
+		return fmt.Errorf("shield_relay.requests_per_second must be a finite positive number")
+	case c.Burst <= 0:
+		return fmt.Errorf("shield_relay.burst must be > 0 when enabled")
 	}
+	seen := make(map[uint32]struct{}, len(c.SupportedCircuitVersions))
 	for _, v := range c.SupportedCircuitVersions {
 		if v == 0 {
 			return fmt.Errorf("shield_relay.supported_circuit_versions must not contain 0")
 		}
+		if _, dup := seen[v]; dup {
+			return fmt.Errorf("shield_relay.supported_circuit_versions contains duplicate version %d", v)
+		}
+		seen[v] = struct{}{}
 	}
 	return nil
 }
@@ -76,21 +101,36 @@ func applyShieldRelayEnv(c *ShieldRelayConfig) {
 	c.MinRelayFee = envUint64("NEXUS_SHIELD_RELAY_MIN_FEE", c.MinRelayFee)
 	c.MaxRelayFee = envUint64("NEXUS_SHIELD_RELAY_MAX_FEE", c.MaxRelayFee)
 	if v, ok := nonEmptyEnv("NEXUS_SHIELD_RELAY_CIRCUIT_VERSIONS"); ok {
-		c.SupportedCircuitVersions = splitUint32s(v)
+		parsed, ok := parseUint32sStrict(v)
+		if !ok {
+			c.badCircuitVersions = true
+		} else {
+			c.SupportedCircuitVersions = parsed
+		}
 	}
 	c.GasLimit = envUint64("NEXUS_SHIELD_RELAY_GAS_LIMIT", c.GasLimit)
 	c.MaxConcurrent = envInt("NEXUS_SHIELD_RELAY_MAX_CONCURRENT", c.MaxConcurrent)
+	if v, ok := nonEmptyEnv("NEXUS_SHIELD_RELAY_RPS"); ok {
+		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			c.badRPS = true
+		} else {
+			c.RequestsPerSecond = f
+		}
+	}
 	c.Burst = envInt("NEXUS_SHIELD_RELAY_BURST", c.Burst)
 	c.WaitConfirm = envBool("NEXUS_SHIELD_RELAY_WAIT_CONFIRM", c.WaitConfirm)
 }
 
-func splitUint32s(s string) []uint32 {
+func parseUint32sStrict(s string) ([]uint32, bool) {
 	parts := splitNonEmpty(s)
 	out := make([]uint32, 0, len(parts))
 	for _, p := range parts {
-		if n, err := strconv.ParseUint(strings.TrimSpace(p), 10, 32); err == nil {
-			out = append(out, uint32(n))
+		n, err := strconv.ParseUint(strings.TrimSpace(p), 10, 32)
+		if err != nil {
+			return nil, false
 		}
+		out = append(out, uint32(n))
 	}
-	return out
+	return out, true
 }

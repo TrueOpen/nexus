@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect"
@@ -50,10 +50,12 @@ func grpcFrame(t *testing.T, msg proto.Message) []byte {
 	return frame
 }
 
-func TestShieldRelayMountIsGRPCOnlyAndBypassesAPIKeyAndWhitelist(t *testing.T) {
+func TestShieldRelayMountIsGRPCOnlyPrivacyPreservingAndRateLimited(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	stub := &stubShieldRelay{}
 	srv, err := New(
-		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		logger,
 		config.IngressConfig{
 			APIKeys:     []string{"secret-key"},
 			IPWhitelist: []string{"127.0.0.1/32"},
@@ -67,33 +69,70 @@ func TestShieldRelayMountIsGRPCOnlyAndBypassesAPIKeyAndWhitelist(t *testing.T) {
 	}
 	h := srv.handler()
 
-	// Connect JSON must be rejected with HTTP 415.
-	jsonReq := httptest.NewRequest(http.MethodPost, nexusv1connect.ShieldRelayServiceGetShieldRelayPolicyProcedure, bytes.NewReader([]byte(`{}`)))
-	jsonReq.Header.Set("Content-Type", "application/json")
-	jsonReq.RemoteAddr = "198.51.100.7:12345"
-	jsonRec := httptest.NewRecorder()
-	h.ServeHTTP(jsonRec, jsonReq)
-	if jsonRec.Code != http.StatusUnsupportedMediaType {
-		t.Fatalf("expected 415 for application/json, got %d", jsonRec.Code)
-	}
-	if stub.policyCalls != 0 {
-		t.Fatalf("handler should not be called on 415")
+	// HTTP/1.1 gRPC must be rejected with HTTP 426.
+	h1Req := httptest.NewRequest(http.MethodPost, nexusv1connect.ShieldRelayServiceGetShieldRelayPolicyProcedure, bytes.NewReader(grpcFrame(t, &nexusv1.GetShieldRelayPolicyRequest{})))
+	h1Req.ProtoMajor = 1
+	h1Req.Header.Set("Content-Type", "application/grpc")
+	h1Req.RemoteAddr = "198.51.100.7:12345"
+	h1Rec := httptest.NewRecorder()
+	h.ServeHTTP(h1Rec, h1Req)
+	if h1Rec.Code != http.StatusUpgradeRequired {
+		t.Fatalf("expected 426 for HTTP/1.1 gRPC, got %d", h1Rec.Code)
 	}
 
-	// Native gRPC from a non-allowlisted IP with NO API key and NO wallet auth must succeed.
-	grpcReq := httptest.NewRequest(
-		http.MethodPost,
-		nexusv1connect.ShieldRelayServiceGetShieldRelayPolicyProcedure,
-		bytes.NewReader(grpcFrame(t, &nexusv1.GetShieldRelayPolicyRequest{})),
-	)
-	grpcReq.Header.Set("Content-Type", "application/grpc")
-	grpcReq.RemoteAddr = "198.51.100.7:12345"
+	// Connect JSON, grpc+json, and grpc-web over HTTP/2 must be rejected with HTTP 415.
+	for _, ct := range []string{"application/json", "application/grpc+json", "application/grpc-web+proto"} {
+		badReq := httptest.NewRequest(http.MethodPost, nexusv1connect.ShieldRelayServiceGetShieldRelayPolicyProcedure, bytes.NewReader([]byte(`{}`)))
+		badReq.ProtoMajor = 2
+		badReq.Header.Set("Content-Type", ct)
+		badReq.RemoteAddr = "198.51.100.7:12345"
+		badRec := httptest.NewRecorder()
+		h.ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusUnsupportedMediaType {
+			t.Fatalf("content-type %q: expected 415, got %d", ct, badRec.Code)
+		}
+	}
+	if stub.policyCalls != 0 {
+		t.Fatalf("handler should not be called on rejected encodings")
+	}
+
+	// Native HTTP/2 gRPC from a non-allowlisted IP with NO API key and NO wallet auth must succeed,
+	// and MUST NOT log the client's IP address.
+	newGRPCReq := func() *http.Request {
+		r := httptest.NewRequest(
+			http.MethodPost,
+			nexusv1connect.ShieldRelayServiceGetShieldRelayPolicyProcedure,
+			bytes.NewReader(grpcFrame(t, &nexusv1.GetShieldRelayPolicyRequest{})),
+		)
+		r.ProtoMajor = 2
+		r.Header.Set("Content-Type", "application/grpc")
+		r.RemoteAddr = "198.51.100.7:12345"
+		return r
+	}
 	grpcRec := httptest.NewRecorder()
-	h.ServeHTTP(grpcRec, grpcReq)
+	h.ServeHTTP(grpcRec, newGRPCReq())
 	if grpcRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 for native gRPC without API key, got %d (body=%q)", grpcRec.Code, grpcRec.Body.String())
+		t.Fatalf("expected 200 for native HTTP/2 gRPC without API key, got %d (body=%q)", grpcRec.Code, grpcRec.Body.String())
 	}
 	if stub.policyCalls != 1 {
 		t.Fatalf("expected 1 policy call, got %d", stub.policyCalls)
+	}
+	if strings.Contains(logBuf.String(), "198.51.100.7") || strings.Contains(logBuf.String(), "peer=") {
+		t.Fatalf("shield relay log leaked client peer/IP: %s", logBuf.String())
+	}
+
+	// Bursting past per-RemoteAddr limit must throttle GetShieldRelayPolicy (gRPC ResourceExhausted = 8).
+	throttled := false
+	for i := 0; i < int(defaultShieldRelayPeerBurst)+10; i++ {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, newGRPCReq())
+		res := rec.Result()
+		if rec.Header().Get("Grpc-Status") == "8" || res.Trailer.Get("Grpc-Status") == "8" {
+			throttled = true
+			break
+		}
+	}
+	if !throttled || stub.policyCalls > int(defaultShieldRelayPeerBurst) {
+		t.Fatalf("expected per-RemoteAddr rate limiter to throttle GetShieldRelayPolicy burst (throttled=%v calls=%d)", throttled, stub.policyCalls)
 	}
 }

@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestShieldRelayConfigValidation(t *testing.T) {
 	cfg := defaultShieldRelay()
@@ -19,27 +22,50 @@ func TestShieldRelayConfigValidation(t *testing.T) {
 		t.Fatalf("valid enabled config rejected: %v", err)
 	}
 
-	badFee := cfg
-	badFee.MinRelayFee = 600
-	if err := badFee.Validate(); err == nil {
-		t.Fatalf("expected error when min_relay_fee > max_relay_fee")
+	zeroMax := cfg
+	zeroMax.MaxRelayFee = 0
+	if err := zeroMax.Validate(); err != nil {
+		t.Fatalf("max_relay_fee == 0 should default to min_relay_fee: %v", err)
+	}
+	if got := zeroMax.EffectiveMaxRelayFee(); got != 100 {
+		t.Fatalf("EffectiveMaxRelayFee() = %d, want 100", got)
 	}
 
-	badGas := cfg
-	badGas.GasLimit = 0
-	if err := badGas.Validate(); err == nil {
-		t.Fatalf("expected error when gas_limit == 0")
+	cases := []struct {
+		name   string
+		mutate func(*ShieldRelayConfig)
+	}{
+		{"zero min_relay_fee", func(c *ShieldRelayConfig) { c.MinRelayFee = 0 }},
+		{"min > max fee", func(c *ShieldRelayConfig) { c.MinRelayFee = 600 }},
+		{"empty circuits", func(c *ShieldRelayConfig) { c.SupportedCircuitVersions = nil }},
+		{"circuit 0", func(c *ShieldRelayConfig) { c.SupportedCircuitVersions = []uint32{1, 0} }},
+		{"duplicate circuit", func(c *ShieldRelayConfig) { c.SupportedCircuitVersions = []uint32{1, 1} }},
+		{"zero gas", func(c *ShieldRelayConfig) { c.GasLimit = 0 }},
+		{"zero concurrent", func(c *ShieldRelayConfig) { c.MaxConcurrent = 0 }},
+		{"excessive concurrent", func(c *ShieldRelayConfig) { c.MaxConcurrent = 65 }},
+		{"zero rps", func(c *ShieldRelayConfig) { c.RequestsPerSecond = 0 }},
+		{"nan rps", func(c *ShieldRelayConfig) { c.RequestsPerSecond = math.NaN() }},
+		{"inf rps", func(c *ShieldRelayConfig) { c.RequestsPerSecond = math.Inf(1) }},
+		{"zero burst", func(c *ShieldRelayConfig) { c.Burst = 0 }},
+	}
+	for _, tc := range cases {
+		c := cfg
+		tc.mutate(&c)
+		if err := c.Validate(); err == nil {
+			t.Fatalf("case %q: expected validation error", tc.name)
+		}
 	}
 
-	badConcurrent := cfg
-	badConcurrent.MaxConcurrent = 0
-	if err := badConcurrent.Validate(); err == nil {
-		t.Fatalf("expected error when max_concurrent == 0")
+	t.Setenv("NEXUS_SHIELD_RELAY_ENABLED", "true")
+	t.Setenv("NEXUS_SHIELD_RELAY_MIN_FEE", "250")
+	t.Setenv("NEXUS_SHIELD_RELAY_RPS", "5.5")
+	t.Setenv("NEXUS_SHIELD_RELAY_CIRCUIT_VERSIONS", "1,bad")
+	envCfg := defaultShieldRelay()
+	applyShieldRelayEnv(&envCfg)
+	if envCfg.RequestsPerSecond != 5.5 {
+		t.Fatalf("expected NEXUS_SHIELD_RELAY_RPS=5.5, got %v", envCfg.RequestsPerSecond)
 	}
-
-	badCircuit := cfg
-	badCircuit.SupportedCircuitVersions = []uint32{1, 0}
-	if err := badCircuit.Validate(); err == nil {
-		t.Fatalf("expected error when supported_circuit_versions contains 0")
+	if err := envCfg.Validate(); err == nil {
+		t.Fatalf("expected invalid NEXUS_SHIELD_RELAY_CIRCUIT_VERSIONS to fail Validate()")
 	}
 }

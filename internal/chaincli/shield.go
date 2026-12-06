@@ -30,18 +30,28 @@ func BuildShieldMsgTx(s TxSigner, p TxParams, typeURL string, msg proto.Message)
 
 // ShieldQueryClient queries x/shield read-only state over the Node's gRPC endpoint.
 type ShieldQueryClient struct {
-	q shieldv1connect.QueryClient
+	q         shieldv1connect.QueryClient
+	closeIdle func()
 }
 
 // NewShieldQueryClient creates a lazy gRPC query client for shield.v1.Query.
 func NewShieldQueryClient(grpcAddr string) *ShieldQueryClient {
 	base := grpcBaseURL(grpcAddr)
+	tr := newGRPCTransport(base)
 	httpClient := &http.Client{
-		Transport: newGRPCTransport(base),
+		Transport: tr,
 		Timeout:   10 * time.Second,
 	}
 	return &ShieldQueryClient{
-		q: shieldv1connect.NewQueryClient(httpClient, base, connect.WithGRPC()),
+		q:         shieldv1connect.NewQueryClient(httpClient, base, connect.WithGRPC()),
+		closeIdle: tr.CloseIdleConnections,
+	}
+}
+
+// Close releases idle HTTP/2 connections held by the shield query client.
+func (c *ShieldQueryClient) Close() {
+	if c != nil && c.closeIdle != nil {
+		c.closeIdle()
 	}
 }
 
