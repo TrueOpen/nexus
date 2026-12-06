@@ -10,6 +10,9 @@ func TestShieldRelayConfigValidation(t *testing.T) {
 	if cfg.Enabled {
 		t.Fatalf("expected shield_relay disabled by default")
 	}
+	if cfg.GasLimit != 1_200_000 {
+		t.Fatalf("expected default shield_relay gas_limit 1200000, got %d", cfg.GasLimit)
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("disabled default should validate: %v", err)
 	}

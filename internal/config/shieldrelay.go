@@ -42,7 +42,7 @@ const (
 func defaultShieldRelay() ShieldRelayConfig {
 	return ShieldRelayConfig{
 		Enabled:           false,
-		GasLimit:          600_000,
+		GasLimit:          1_200_000,
 		MaxConcurrent:     16,
 		RequestsPerSecond: 10,
 		Burst:             20,
