@@ -166,12 +166,12 @@ func TestTaskEventToChainEventKeepsUnknownCodeQueryFirst(t *testing.T) {
 	event, err := taskEventToChainEvent(&taskv1.TaskEvent{
 		Cursor: "opaque", ChainHeight: 99, BlockHash: []byte("BLOCK"), TxHash: []byte("TX"), TxIndex: 1, EventIndex: 2,
 		Source: sharedv1.TaskEventSource_TASK_EVENT_SOURCE_TX, SessionId: testSessionIDBytes, TaskId: testTaskIDBytes,
-		Code: sharedv1.ProtocolEventCodeV1(200),
+		Code: sharedv1.ProtocolEventCodeV1(9999),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if event.Type != EventTaskStateChanged || !event.TaskNotification || event.EventCode != "200" {
+	if event.Type != EventTaskStateChanged || !event.TaskNotification || event.EventCode != "9999" {
 		t.Fatalf("event = %+v", event)
 	}
 }
