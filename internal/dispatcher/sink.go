@@ -11,6 +11,7 @@ import (
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+	"github.com/TrueOpen/nexus/internal/diffusion"
 	"github.com/TrueOpen/nexus/internal/dispatchdraw"
 	"github.com/TrueOpen/nexus/internal/dispatchstream"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
@@ -198,8 +199,11 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 
 // HandleDispatchReject takes a Worker's reject of the ticket out: the attempt is REJECTED with
 // the reject's digest (its bytes are kept for a skip challenge), it counts as a skip and in the
-// Worker's reject rate when it advertised a free slot, and the walk goes on. A reject of a ticket
-// no longer out changes nothing.
+// Worker's reject rate when it advertised a free slot, and the walk goes on. An INVALID_TICKET
+// reject is the dispatch Builder's fault and feeds no rate, as on chain; once
+// dispatch.input_refusal_limit Workers that read the input at the offer stage refused it so, the
+// order fails instead (ErrInputRefusedByWorkers). A reject of a ticket no longer out changes
+// nothing.
 func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstream.Origin, m *taskv1.DispatchRejectV1) error {
 	o, a, _, err := d.answered(from, m.GetDispatchTicketHash(), m.GetChainId(), m.GetTaskId(), m.GetTaskHash(), m.GetMember(), m.GetSchemaVersion())
 	if err != nil {
@@ -219,6 +223,15 @@ func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstre
 	prev := cloneState(st)
 	a.Outcome, a.Reject, a.RejectDigest, a.RejectReason = outcomeRejected, from.Raw, append([]byte(nil), from.Digest[:]...), reason
 	st.Skips++
+	invalid := reason == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_INVALID_TICKET
+	refused := false
+	if invalid && a.InputReads > 0 {
+		// The Worker read the input before it answered: its input rules refuse what this
+		// Builder's accepted (wire PHASE1_CONTRACT "Offer-stage input read").
+		st.InputRefusals++
+		limit := d.cfg.Dispatch.InputRefusalLimit
+		refused = limit != 0 && st.InputRefusals >= limit
+	}
 	if err := d.save(st); err != nil {
 		o.st = prev
 		o.mu.Unlock()
@@ -240,7 +253,10 @@ func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstre
 		outcome = opsmetrics.OutcomeRejected
 	}
 	d.cfg.Metrics.Inc(opsmetrics.CounterSkips, opsmetrics.SkipRejected)
-	if reason == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_NO_CAPACITY && d.overExemptBudget(o.signed.GetOrder()) {
+	if invalid {
+		// The dispatch Builder's fault, not the Worker's: like the chain, neither rate counts it.
+		d.cfg.Metrics.WorkerOutcome(a.Operator, a.Tier, opsmetrics.OutcomeRejectedInvalidTicket)
+	} else if reason == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_NO_CAPACITY && d.overExemptBudget(o.signed.GetOrder()) {
 		// Not a ticket the reject rate is measured on: the order asks for more than every Worker
 		// is expected to serve, so refusing it says nothing about the Worker.
 		d.cfg.Metrics.WorkerOutcome(a.Operator, a.Tier, opsmetrics.OutcomeRejectedOverExemptBudget)
@@ -248,8 +264,13 @@ func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstre
 		d.recordOutcome(o, a, outcome)
 	}
 	d.log.Info("dispatch rejected", append([]any{"session_id", st.SessionID, "order_sequence", st.Sequence, "operator", a.Operator,
-		"reject_reason", reason.String(), "free_slot", outcome == opsmetrics.OutcomeRejected}, timing...)...)
-	out := d.step(ctx, o)
+		"reject_reason", reason.String(), "free_slot", outcome == opsmetrics.OutcomeRejected, "input_read", a.InputReads > 0}, timing...)...)
+	var out done
+	if refused {
+		out = d.fail(o, fmt.Errorf("%w: %d of them refused it INVALID_TICKET", ErrInputRefusedByWorkers, st.InputRefusals))
+	} else {
+		out = d.step(ctx, o)
+	}
 	o.mu.Unlock()
 	d.finish(ctx, out)
 	return nil
@@ -263,11 +284,23 @@ func (d *Dispatcher) overExemptBudget(o *taskv1.TaskOrderV3) bool {
 		Exempts(uint64(o.GetGenerationParams().GetMaxOutputTokens()), o.GetInputSizeBytes())
 }
 
+// offerStageAcceptDigest is the dispatch_accept_digest of an offer-stage input read: 32 zero
+// bytes, which no accept digest is.
+var offerStageAcceptDigest [32]byte
+
+// maxOfferInputReads bounds the offer-stage reads served for one ticket: a Worker that lost the
+// stream mid-read asks again, nothing else needs more.
+const maxOfferInputReads = 3
+
 // HandleDispatchInputRequest serves the order's input to the Worker that won it: the request must
 // name the winner ticket of an ACCEPTED order, come from its target and carry the
 // dispatch_accept_digest of the accept this Builder holds. The input goes back as signed
-// DispatchInputResponseV1 chunks of at most InputChunkBytes.
+// DispatchInputResponseV1 chunks of at most InputChunkBytes. A request whose
+// dispatch_accept_digest is 32 zero bytes is an offer-stage read (serveOfferInput).
 func (d *Dispatcher) HandleDispatchInputRequest(ctx context.Context, from dispatchstream.Origin, m *nexusv1.DispatchInputRequestV1) error {
+	if bytes.Equal(m.GetDispatchAcceptDigest(), offerStageAcceptDigest[:]) {
+		return d.serveOfferInput(ctx, from, m)
+	}
 	d.mu.Lock()
 	o := d.tickets[string(m.GetDispatchTicketHash())]
 	d.mu.Unlock()
@@ -331,4 +364,49 @@ func (d *Dispatcher) sendInput(ctx context.Context, operator, sessionID, taskID,
 		return fmt.Errorf("%w: send input: %v", dispatchstream.ErrTransient, err)
 	}
 	return nil
+}
+
+// serveOfferInput serves an offer-stage read (wire PHASE1_CONTRACT "Offer-stage input read"): the
+// input of an image, video or speech order goes to the Worker whose ticket is out, before it
+// answers, so it can check the input against its own rules and refuse INVALID_TICKET rather than
+// accept an order it cannot build a request from and time out on it. The request must name the
+// ticket out, come from its target, arrive before the ticket's accept deadline, and the order's
+// input must be at most dispatch.offer_input_max_bytes; at most maxOfferInputReads are served
+// per ticket. The Worker already sees the input of every order it wins, so this shows it nothing
+// it would not see anyway. The chunks are the same signed DispatchInputResponseV1 as after the
+// accept.
+func (d *Dispatcher) serveOfferInput(ctx context.Context, from dispatchstream.Origin, m *nexusv1.DispatchInputRequestV1) error {
+	d.mu.Lock()
+	o := d.tickets[string(m.GetDispatchTicketHash())]
+	d.mu.Unlock()
+	if o == nil {
+		return fmt.Errorf("%w: offer-stage read of unknown ticket %x", ErrInputRefused, m.GetDispatchTicketHash())
+	}
+	o.mu.Lock()
+	st, order := o.st, o.signed.GetOrder()
+	a := st.pending()
+	var ticket taskv1.DispatchTicketV1
+	refusal := ""
+	switch limit := d.cfg.Dispatch.OfferInputMaxBytes; {
+	case st.Phase != phaseDispatching || a == nil || !a.Sent || !bytes.Equal(a.Hash, m.GetDispatchTicketHash()) || a.Operator != from.Operator ||
+		proto.Unmarshal(a.Ticket, &ticket) != nil || !proto.Equal(m.GetMember(), ticket.GetTarget()) || !bytes.Equal(m.GetTaskId(), ticket.GetTaskId()):
+		refusal = "it does not name the ticket out to this Worker"
+	case limit == 0 || !diffusion.IsDiffusionTaskType(order.GetTaskType()):
+		refusal = "this Builder serves no offer-stage read for the order"
+	case order.GetInputSizeBytes() > limit:
+		refusal = fmt.Sprintf("the input of %d bytes is above dispatch.offer_input_max_bytes %d", order.GetInputSizeBytes(), limit)
+	case uint64(d.clock.Now().UnixMilli()) >= a.DeadlineMs:
+		refusal = "the ticket's accept deadline passed"
+	case a.InputReads >= maxOfferInputReads:
+		refusal = "the ticket's offer-stage reads are used up"
+	}
+	if refusal != "" {
+		o.mu.Unlock()
+		return fmt.Errorf("%w: offer-stage read of ticket %x: %s", ErrInputRefused, m.GetDispatchTicketHash(), refusal)
+	}
+	a.InputReads++
+	sessionID, taskID, taskHash, inputHash := st.SessionID, st.TaskID, st.TaskHash, order.GetInputHash()
+	o.mu.Unlock()
+	return d.sendInput(ctx, from.Operator, sessionID, taskID, taskHash, ticket.GetTaskId(), m.GetDispatchTicketHash(), inputHash,
+		ticket.GetServiceAuthorizationNonce())
 }
