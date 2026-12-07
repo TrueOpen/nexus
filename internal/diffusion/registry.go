@@ -38,6 +38,8 @@ type Spec struct {
 	WorkUnits *uint64
 	// MaxUnits is the input length tier of a speech spec; zero on image and video specs.
 	MaxUnits uint64
+	// MaxFrames is the frame cap of a text-form speech spec (zero when not registered).
+	MaxFrames uint64
 }
 
 // Entry is the verified subset of a step-checker registry model entry that Nexus needs

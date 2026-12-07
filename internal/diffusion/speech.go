@@ -51,6 +51,8 @@ type SpeechParams struct {
 	RefFramesMin    uint64
 	RefFramesMax    uint64
 	RefTextMaxUnits uint64
+	// SamplesPerFrame (text forms) is the number of sample frames one model frame decodes to.
+	SamplesPerFrame uint64
 }
 
 // SpeechInput is a validated speech order input: phonemes and voice for the phonemes form, or
@@ -433,7 +435,36 @@ func extractSpeechEntry(name, envClassID, modelID string, entryMap map[string]an
 			seenW[w] = struct{}{}
 			wPtr = &w
 		}
-		specs = append(specs, Spec{MaxUnits: maxUnits, BatchCap: batchCap, WorkUnits: wPtr})
+		var maxFrames uint64
+		if IsQwenSpeechForm(speech.Input) {
+			// A text-form spec registers its frame cap: the delivered file holds at most that many frames.
+			if maxFrames, err = parsePositiveUint64(m["max_frames"]); err != nil {
+				return Entry{}, fmt.Errorf("registry entry %q specs[%d].max_frames: %w", name, i, err)
+			}
+		}
+		specs = append(specs, Spec{MaxUnits: maxUnits, BatchCap: batchCap, WorkUnits: wPtr, MaxFrames: maxFrames})
+	}
+	if IsQwenSpeechForm(speech.Input) {
+		if speech.SamplesPerFrame, err = parsePositiveUint64(entryMap["samples_per_frame"]); err != nil {
+			return Entry{}, fmt.Errorf("registry entry %q samples_per_frame: %w", name, err)
+		}
 	}
 	return Entry{Name: name, EnvClassID: envClassID, ModelID: modelID, Kind: KindSpeech, Speech: speech, Specs: specs}, nil
+}
+
+// CheckSpeechSampleCount refuses a delivered WAV of a text-form entry that does not hold whole
+// model frames, or holds more than the frame cap of the order's spec. Other entries register no
+// frame size and pass.
+func (e Entry) CheckSpeechSampleCount(spec Spec, sampleFrames uint64) error {
+	if e.Speech == nil || !IsQwenSpeechForm(e.Speech.Input) {
+		return nil
+	}
+	spf := e.Speech.SamplesPerFrame
+	if spf == 0 || spec.MaxFrames == 0 {
+		return fmt.Errorf("%w: speech entry %q registers no frame size or cap", ErrInvalidProof, e.Name)
+	}
+	if sampleFrames%spf != 0 || sampleFrames/spf > spec.MaxFrames {
+		return fmt.Errorf("%w: a WAV of %d sample frames is not whole frames of %d within the cap of %d frames", ErrInvalidProof, sampleFrames, spf, spec.MaxFrames)
+	}
+	return nil
 }
