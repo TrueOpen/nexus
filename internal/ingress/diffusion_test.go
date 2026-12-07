@@ -1,13 +1,16 @@
 package ingress
 
 import (
+	"connectrpc.com/connect"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"testing"
+	"time"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
@@ -410,4 +413,54 @@ func TestUploadHeaderFromPBDiffusionValidation(t *testing.T) {
 			t.Fatalf("non-OUTPUT infer_receipt err = %v, want OUTPUT ErrMalformed", err)
 		}
 	})
+}
+
+// The timeout the chain finds for W (the first entry covering it, in table order) must cover what an
+// honest Worker needs: W x 10 ms of generation, the GPU queue it may wait in and the upload, check and
+// inclusion allowance. An entry that merely exists is not enough.
+func TestDiffusionCheckerTimeoutCoversTheWork(t *testing.T) {
+	panel := chaincli.AnchorPanelParams{
+		PanelSize: 3, PanelThreshold: 2, VoteWindowBlocks: 30, OpenWindowBlocks: 1800, ProofWindowBlocks: 1800,
+		VerdictWindowBlocks: 7200, PublicationWindowBlocks: 100, LateWindowBlocks: 600, CandidateWindowDelayBlocks: 10,
+		HandraiseWindowBlocks: 20, AssignmentDelayBlocks: 15, TaskTerminalSummaryRetentionBlocks: 60480,
+		GenerationMaxOutputTokens: 100000,
+	}
+	specs := []any{
+		map[string]any{"width": 512, "height": 512, "steps": 20, "batch_cap": 1, "work_units": 20},
+		map[string]any{"width": 1024, "height": 1024, "steps": 30, "batch_cap": 1, "work_units": 6000},
+	}
+	// 20 blocks for W <= 100, then 400 blocks; a later, longer entry covering W=20 must not count.
+	buckets := []chaincli.TimeoutBucketEntry{{MaxWorkUnits: 100, TimeoutBlocks: 20}, {MaxWorkUnits: 10000, TimeoutBlocks: 400}}
+	image := []sharedv1.TaskType{sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION}
+	check := func(timing DiffusionTiming, w uint64) error {
+		checker, modelID := newTestDiffusionChecker(t, "image", specs, image, panel, buckets)
+		_, err := checker.WithTiming(timing).CheckHeader(context.Background(),
+			makeDiffusionOrder(modelID, sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION, w))
+		return err
+	}
+	devnet := DiffusionTiming{BlockInterval: time.Second, Allowance: 10 * time.Second}
+	if err := check(devnet, 20); err != nil {
+		t.Fatalf("20 s for 0.2 s of work + 10 s: %v", err)
+	}
+	if err := check(devnet, 6000); err != nil {
+		t.Fatalf("400 s for 60 s of work + 10 s: %v", err)
+	}
+	queued := devnet
+	queued.QueueWait = 6 * time.Minute
+	err := check(queued, 20)
+	if err == nil || !strings.Contains(err.Error(), "honest Worker needs") {
+		t.Fatalf("20 s for a 6 min GPU queue was accepted: %v", err)
+	}
+	if code := connect.CodeOf(mapDiffusionErr(err)); code != connect.CodeFailedPrecondition {
+		t.Fatalf("a too-short timeout maps to %v, want FailedPrecondition", code)
+	}
+	if err := check(queued, 6000); err == nil {
+		t.Fatal("400 s for 60 s of work + 6 min queue + 10 s was accepted")
+	}
+	if err := check(DiffusionTiming{}, 6000); err != nil {
+		t.Fatalf("without a block interval only coverage is checked: %v", err)
+	}
+	if got := (DiffusionTiming{QueueWait: time.Minute, Allowance: time.Second}).Need(math.MaxUint64); got != math.MaxInt64 {
+		t.Fatalf("Need saturates: %v", got)
+	}
 }

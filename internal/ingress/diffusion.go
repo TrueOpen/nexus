@@ -5,7 +5,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -45,6 +47,48 @@ type DiffusionChecker struct {
 
 	profileMu    sync.Mutex
 	profileCache map[profileCacheKey]chaincli.ProfileState
+
+	timing DiffusionTiming
+}
+
+// DiffusionTiming is what the Builder needs to tell whether the timeout the chain finds for an
+// order's W is long enough for an honest Worker (wire ANCHOR_DIFFUSION_STEP_SAMPLING_V1 section
+// 4.1: the timeout covers generation, upload, check and inclusion). With BlockInterval zero only
+// the existence of a covering entry is checked.
+type DiffusionTiming struct {
+	// BlockInterval converts timeout_blocks to time.
+	BlockInterval time.Duration
+	// Allowance covers upload, the Builder's file check and the receipt's inclusion.
+	Allowance time.Duration
+	// QueueWait is the GPU wait an honest Worker may meet before it generates.
+	QueueWait time.Duration
+}
+
+// WorkUnitTime is the registered batch-1 generation time of W: W is counted in units of 10 ms.
+const WorkUnitTime = 10 * time.Millisecond
+
+// Need is the time an order of W work units needs before its inference deadline.
+func (t DiffusionTiming) Need(w uint64) time.Duration {
+	gen := time.Duration(math.MaxInt64)
+	if w < uint64(math.MaxInt64/int64(WorkUnitTime)) {
+		gen = time.Duration(w) * WorkUnitTime
+	}
+	return satAdd(satAdd(gen, t.QueueWait), t.Allowance)
+}
+
+func satAdd(a, b time.Duration) time.Duration {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+// WithTiming sets the timing the timeout check uses and returns the checker.
+func (c *DiffusionChecker) WithTiming(timing DiffusionTiming) *DiffusionChecker {
+	if c != nil {
+		c.timing = timing
+	}
+	return c
 }
 
 type profileCacheKey struct {
@@ -184,9 +228,25 @@ func (c *DiffusionChecker) CheckHeader(ctx context.Context, order *taskv1.TaskOr
 			}
 			return true, fmt.Errorf("%w: query timeout bucket: %v", diffusion.ErrUnavailable, err)
 		}
-		if !timeoutBucketCovers(bucket.Entries, w) {
+		blocks, ok := timeoutForWorkUnits(bucket.Entries, w)
+		if !ok {
 			return true, fmt.Errorf("%w: timeout bucket %q version %d has no entry covering W=%d",
 				diffusion.ErrInvalidOrder, defaultTimeoutBucketKey, order.GetTimeoutBucketVersion(), w)
+		}
+		if interval := c.timing.BlockInterval; interval > 0 {
+			// An honest Worker must be able to finish inside the timeout, or it is slashed for the
+			// network's sizing. Neither the user nor a retry can change that: the order is not
+			// dispatched (FailedPrecondition), and the operator raises the bucket or the profile's W.
+			have := time.Duration(math.MaxInt64)
+			if blocks < uint64(math.MaxInt64/int64(interval)) {
+				have = time.Duration(blocks) * interval
+			}
+			if need := c.timing.Need(w); have < need {
+				return true, fmt.Errorf("timeout bucket %q version %d gives W=%d %d blocks (%s at %s per block), "+
+					"less than the %s an honest Worker needs (W x 10 ms generation + %s GPU queue + %s upload, check and inclusion)",
+					defaultTimeoutBucketKey, order.GetTimeoutBucketVersion(), w, blocks, have, interval, need,
+					c.timing.QueueWait, c.timing.Allowance)
+			}
 		}
 	}
 
@@ -272,13 +332,16 @@ func (c *DiffusionChecker) orderEntry(ctx context.Context, order *taskv1.TaskOrd
 
 const defaultTimeoutBucketKey = "default"
 
-func timeoutBucketCovers(entries []chaincli.TimeoutBucketEntry, w uint64) bool {
+// timeoutForWorkUnits is the chain's lookup (node x/task timeoutForWorkUnits): the first entry, in
+// table order, whose upper bound covers W gives the timeout. An entry with zero blocks covers
+// nothing a Worker could finish.
+func timeoutForWorkUnits(entries []chaincli.TimeoutBucketEntry, w uint64) (uint64, bool) {
 	for _, e := range entries {
-		if e.MaxWorkUnits >= w && e.TimeoutBlocks > 0 {
-			return true
+		if w <= e.MaxWorkUnits {
+			return e.TimeoutBlocks, e.TimeoutBlocks > 0
 		}
 	}
-	return false
+	return 0, false
 }
 
 func mapDiffusionErr(err error) error {

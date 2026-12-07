@@ -12,6 +12,14 @@ log:
 
 ingress:
   listen_addr: ":8080"
+  # An image, video or speech order is dispatched only when the timeout the chain finds for its W
+  # (timeout_blocks x block_interval) covers W x 10 ms of generation + queue_wait + allowance.
+  # block_interval defaults to chain.tx_confirm.block_interval; set it to the network's real block
+  # time. queue_wait is the GPU wait an honest Worker may meet (a GPU shared through a host lock).
+  # diffusion_timeout:
+  #   block_interval: 1s
+  #   allowance: 10s
+  #   queue_wait: 0s
   api_keys: []
   ip_whitelist: []
   require_sdk_envelope: false
