@@ -264,10 +264,11 @@ type IngressConfig struct {
 }
 
 // DiffusionTimeoutConfig is the Builder's estimate of the wall-clock time an honest Worker needs
-// for a diffusion order of W work units: the registered generation time W x 10 ms, plus
-// QueueWait (the longest the Worker may wait for its GPU, e.g. a host lock shared with other
-// services), plus Allowance (upload, the Builder's file check and the receipt's inclusion). The
-// timeout the chain gives the order, timeout_blocks x BlockInterval, must be at least that.
+// for a diffusion order of W work units: the registered generation time W x 10 ms scaled by
+// WorkFactor, plus QueueWait (the longest the Worker may wait for its GPU, e.g. a host lock
+// shared with other services), plus Allowance (upload, the Builder's file check and the receipt's
+// inclusion). The timeout the chain gives the order, timeout_blocks x BlockInterval, must be at
+// least that.
 type DiffusionTimeoutConfig struct {
 	// BlockInterval is the expected block time; 0 = chain.tx_confirm.block_interval.
 	BlockInterval time.Duration `yaml:"block_interval"`
@@ -275,15 +276,29 @@ type DiffusionTimeoutConfig struct {
 	Allowance time.Duration `yaml:"allowance"`
 	// QueueWait is the GPU wait an honest Worker may meet before generating (0 = none).
 	QueueWait time.Duration `yaml:"queue_wait"`
+	// WorkFactor scales W x 10 ms, the registered generation time, to the time the Workers this
+	// Builder dispatches to really take: a GPU slower than the registration GPU, or one shared with
+	// other work, takes longer in proportion to W, which no constant QueueWait or Allowance covers
+	// for a large W (a Wan 720p order, W = 74000, 12.3 min registered, took about 27 min on a
+	// shared devnet GPU). 0 = 1 (the registered time); otherwise at least 1 and at most
+	// MaxDiffusionWorkFactor.
+	WorkFactor float64 `yaml:"work_factor"`
 }
+
+// MaxDiffusionWorkFactor bounds ingress.diffusion_timeout.work_factor: a factor above it says the
+// registration's W does not describe the Workers at all, which the profile's W should fix.
+const MaxDiffusionWorkFactor = 100
 
 // DefaultDiffusionTimeoutAllowance is ingress.diffusion_timeout.allowance when unset.
 const DefaultDiffusionTimeoutAllowance = 10 * time.Second
 
-// Validate refuses negative durations.
+// Validate refuses negative durations and a work_factor that is not 0 (= 1) or in [1, MaxDiffusionWorkFactor].
 func (c DiffusionTimeoutConfig) Validate() error {
 	if c.BlockInterval < 0 || c.Allowance < 0 || c.QueueWait < 0 {
 		return fmt.Errorf("ingress.diffusion_timeout durations must not be negative")
+	}
+	if f := c.WorkFactor; f != 0 && (math.IsNaN(f) || f < 1 || f > MaxDiffusionWorkFactor) {
+		return fmt.Errorf("ingress.diffusion_timeout.work_factor must be between 1 and %d (0 = 1), got %v", MaxDiffusionWorkFactor, f)
 	}
 	return nil
 }

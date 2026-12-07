@@ -62,18 +62,32 @@ type DiffusionTiming struct {
 	Allowance time.Duration
 	// QueueWait is the GPU wait an honest Worker may meet before it generates.
 	QueueWait time.Duration
+	// WorkFactor scales the registered generation time W x 10 ms to what the Workers really take
+	// (a slower or shared GPU takes longer in proportion to W). Below 1 counts as 1.
+	WorkFactor float64
 }
 
 // WorkUnitTime is the registered batch-1 generation time of W: W is counted in units of 10 ms.
 const WorkUnitTime = 10 * time.Millisecond
 
-// Need is the time an order of W work units needs before its inference deadline.
+// Need is the time an order of W work units needs before its inference deadline:
+// W x 10 ms x WorkFactor + QueueWait + Allowance, saturating at the largest duration.
 func (t DiffusionTiming) Need(w uint64) time.Duration {
-	gen := time.Duration(math.MaxInt64)
-	if w < uint64(math.MaxInt64/int64(WorkUnitTime)) {
-		gen = time.Duration(w) * WorkUnitTime
+	return satAdd(satAdd(t.Generation(w), t.QueueWait), t.Allowance)
+}
+
+// Generation is the generation time the Builder allows an order of W work units:
+// W x 10 ms x WorkFactor (a factor below 1, or NaN, counts as 1), saturating at the largest duration.
+func (t DiffusionTiming) Generation(w uint64) time.Duration {
+	f := t.WorkFactor
+	if !(f >= 1) {
+		f = 1
 	}
-	return satAdd(satAdd(gen, t.QueueWait), t.Allowance)
+	gen := float64(w) * float64(WorkUnitTime) * f
+	if gen >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return time.Duration(math.Ceil(gen))
 }
 
 func satAdd(a, b time.Duration) time.Duration {
@@ -243,9 +257,9 @@ func (c *DiffusionChecker) CheckHeader(ctx context.Context, order *taskv1.TaskOr
 			}
 			if need := c.timing.Need(w); have < need {
 				return true, fmt.Errorf("timeout bucket %q version %d gives W=%d %d blocks (%s at %s per block), "+
-					"less than the %s an honest Worker needs (W x 10 ms generation + %s GPU queue + %s upload, check and inclusion)",
+					"less than the %s an honest Worker needs (%s generation, W x 10 ms x work factor %g, + %s GPU queue + %s upload, check and inclusion)",
 					defaultTimeoutBucketKey, order.GetTimeoutBucketVersion(), w, blocks, have, interval, need,
-					c.timing.QueueWait, c.timing.Allowance)
+					c.timing.Generation(w), max(c.timing.WorkFactor, 1), c.timing.QueueWait, c.timing.Allowance)
 			}
 		}
 	}
