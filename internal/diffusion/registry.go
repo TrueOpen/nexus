@@ -42,6 +42,8 @@ type Spec struct {
 	MaxFrames uint64
 	// References is how many reference images an order for this spec takes (imgvid-ref-v1 entries).
 	References uint64
+	// Loras is how many LoRA files an order for this spec takes (entries with an order_input.lora block).
+	Loras uint64
 }
 
 // Entry is the verified subset of a step-checker registry model entry that Nexus needs
@@ -249,6 +251,10 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 		if err != nil || (references > 0 && orderInput == nil) {
 			return Entry{}, fmt.Errorf("registry entry %q specs[%d].references must be a non-negative integer, and needs an order_input block", name, i)
 		}
+		loras, err := parseSpecReferences(m["loras"])
+		if err != nil || (loras > 0 && (orderInput == nil || orderInput.Lora == nil)) {
+			return Entry{}, fmt.Errorf("registry entry %q specs[%d].loras must be a non-negative integer, and needs an order_input.lora block", name, i)
+		}
 		width, err := parsePositiveInt64(m["width"])
 		if err != nil {
 			return Entry{}, fmt.Errorf("registry entry %q specs[%d].width: %w", name, i, err)
@@ -293,6 +299,7 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 			BatchCap:   batchCap,
 			WorkUnits:  wPtr,
 			References: references,
+			Loras:      loras,
 		})
 	}
 	return Entry{

@@ -35,6 +35,8 @@ type OrderInputSpec struct {
 	RefWidth            uint32
 	RefHeight           uint32
 	RefMaxBytes         int
+	// Lora is the order_input.lora block; nil when the entry takes no LoRA (the five-member input).
+	Lora *LoraSpec
 }
 
 // RefOrderInput is a validated imgvid-ref-v1 input.
@@ -42,6 +44,8 @@ type RefOrderInput struct {
 	OrderInput
 	// References are the decoded PNG files, in input order.
 	References [][]byte
+	// Loras are the input's LoRA files in application order (entries with an order_input.lora block).
+	Loras []LoRA
 }
 
 // The refusal codes the reference form adds to the base input's.
@@ -89,8 +93,12 @@ func parseOrderInputSpec(v any) (*OrderInputSpec, error) {
 	if err1 != nil || err2 != nil || err3 != nil || w > math.MaxUint16 || h > math.MaxUint16 || maxBytes > MaxDiffusionInputBytes {
 		return nil, errors.New("order_input.reference width, height and max_bytes must be positive integers in range")
 	}
+	lora, err := parseLoraSpec(m["lora"])
+	if err != nil {
+		return nil, err
+	}
 	return &OrderInputSpec{Form: form, GuidanceMilliMin: gmin, GuidanceMilliMax: gmax, NegativePromptEmpty: neg == "empty",
-		RefWidth: uint32(w), RefHeight: uint32(h), RefMaxBytes: int(maxBytes)}, nil
+		RefWidth: uint32(w), RefHeight: uint32(h), RefMaxBytes: int(maxBytes), Lora: lora}, nil
 }
 
 func parseSpecReferences(v any) (uint64, error) {
@@ -109,7 +117,10 @@ func parseSpecReferences(v any) (uint64, error) {
 }
 
 // ParseRefOrderInput strictly validates an imgvid-ref-v1 input, refusing it for the first rule
-// broken in the contract's order (section 2).
+// broken in the contract's order (section 2). When spec has a lora block the input has a sixth
+// member, loras (wire docs/ANCHOR_DIFFUSION_LORA_V1.md section 2): it counts for unknown_key and
+// missing_key, its type is checked with the other members' types, and its rules follow the
+// reference images.
 func ParseRefOrderInput(raw []byte, spec *OrderInputSpec) (RefOrderInput, error) {
 	if !utf8.Valid(raw) {
 		return RefOrderInput{}, &InputError{Code: "invalid_utf8", Detail: "input bytes are not valid UTF-8"}
@@ -128,6 +139,9 @@ func ParseRefOrderInput(raw []byte, spec *OrderInputSpec) (RefOrderInput, error)
 		return RefOrderInput{}, &InputError{Code: "not_object", Detail: "input must be a JSON object"}
 	}
 	keys := []string{"prompt", "negative_prompt", "seed", "guidance_milli", "reference_images"}
+	if spec.Lora != nil {
+		keys = append(keys, "loras")
+	}
 	members := make(map[string]jsonMember, len(obj.members))
 	for _, m := range obj.members {
 		if _, exists := members[m.key]; exists {
@@ -152,6 +166,13 @@ func ParseRefOrderInput(raw []byte, spec *OrderInputSpec) (RefOrderInput, error)
 	refArr, ok5 := members["reference_images"].val.([]any)
 	if !ok1 || !ok2 || !ok3 || !ok4 || !guidanceNum.isInteger() || !ok5 {
 		return RefOrderInput{}, &InputError{Code: "wrong_type", Detail: "member of the wrong type"}
+	}
+	var loraEls []loraElement
+	if spec.Lora != nil {
+		var ok bool
+		if loraEls, ok = lorasElements(members["loras"].val); !ok {
+			return RefOrderInput{}, &InputError{Code: "wrong_type", Detail: "loras must be an array of {sha256, scale_milli}"}
+		}
 	}
 	refStrs := make([]jsonString, 0, len(refArr))
 	for _, item := range refArr {
@@ -199,8 +220,14 @@ func ParseRefOrderInput(raw []byte, spec *OrderInputSpec) (RefOrderInput, error)
 		}
 		refs = append(refs, png)
 	}
+	var loras []LoRA
+	if spec.Lora != nil {
+		if loras, err = checkLoras(loraEls, spec.Lora); err != nil {
+			return RefOrderInput{}, err
+		}
+	}
 	return RefOrderInput{OrderInput: OrderInput{Prompt: promptStr.value, NegativePrompt: negStr.value, Seed: int64(seedVal),
-		GuidanceMilli: guidanceVal}, References: refs}, nil
+		GuidanceMilli: guidanceVal}, References: refs, Loras: loras}, nil
 }
 
 // decodeReference applies section 3: canonical standard base64, then the PNG rules.
@@ -345,7 +372,8 @@ func CheckReferencePNG(b []byte, width, height uint32, maxBytes int) error {
 	return nil
 }
 
-// CheckRefRequest is section 4: the spec W names must take as many references as the input has.
+// CheckRefRequest is section 4: the spec W names must take as many references as the input has,
+// and (LoRA entries, wire docs/ANCHOR_DIFFUSION_LORA_V1.md section 4) as many LoRAs.
 func (e Entry) CheckRefRequest(w uint64, taskType sharedv1.TaskType, input RefOrderInput) (Spec, error) {
 	spec, err := e.SpecByWorkUnits(w, taskType)
 	if err != nil {
@@ -354,6 +382,10 @@ func (e Entry) CheckRefRequest(w uint64, taskType sharedv1.TaskType, input RefOr
 	if uint64(len(input.References)) != spec.References {
 		return Spec{}, &RequestError{Code: RequestReferenceCount,
 			Detail: fmt.Sprintf("the spec of W=%d takes %d reference images, the input has %d", w, spec.References, len(input.References))}
+	}
+	if e.OrderInput != nil && e.OrderInput.Lora != nil && uint64(len(input.Loras)) != spec.Loras {
+		return Spec{}, &RequestError{Code: RequestLoraCount,
+			Detail: fmt.Sprintf("the spec of W=%d takes %d LoRAs, the input has %d", w, spec.Loras, len(input.Loras))}
 	}
 	return spec, nil
 }
