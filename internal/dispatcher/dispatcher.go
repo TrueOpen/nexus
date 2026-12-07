@@ -65,6 +65,10 @@ var (
 	ErrAnswerInvalid = errors.New("dispatch answer does not match its ticket")
 	// ErrInputRefused refuses an input request that does not name the accept this Builder holds.
 	ErrInputRefused = errors.New("dispatch input request refused")
+	// ErrInputRefusedByWorkers fails an order whose input dispatch.input_refusal_limit Workers
+	// read at the offer stage and refused INVALID_TICKET: their input rules and this Builder's
+	// disagree, so no Worker would serve it. Nothing reaches the chain and nothing is charged.
+	ErrInputRefusedByWorkers = errors.New("order input refused by the Workers that read it")
 	// ErrRecordDeadline fails an order that could not be dispatched before its record deadline.
 	ErrRecordDeadline = errors.New("record deadline passed before a Worker accepted")
 	// ErrBoundElsewhere fails the orders of a session the chain bound to another Builder.

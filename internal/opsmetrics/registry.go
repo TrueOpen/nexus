@@ -105,6 +105,10 @@ const (
 	// OutcomeUnsent: the ticket never reached the Worker (no stream, a send failure or its key
 	// rotation pending); it timed out unsent.
 	OutcomeUnsent
+	// OutcomeRejectedInvalidTicket: a signed INVALID_TICKET reject, the dispatch Builder's fault
+	// (the order has no full request, or its input breaks the Worker's input rules); like the
+	// chain, it feeds neither rate.
+	OutcomeRejectedInvalidTicket
 )
 
 // Bounds of the accept times kept for the first output frame.
@@ -132,11 +136,13 @@ type WorkerStats struct {
 	RejectedWithoutFreeSlot uint64 `json:"rejected_without_free_slot"`
 	// RejectedOverExemptBudget counts signed rejects of orders above the reject-rate exemption
 	// bounds; they are not in Received.
-	RejectedOverExemptBudget uint64            `json:"rejected_over_exempt_budget"`
-	Timeouts                 uint64            `json:"timeouts"`
-	Unsent                   uint64            `json:"unsent"`
-	ReceivedByTier           map[uint32]uint64 `json:"received_by_rtt_tier,omitempty"`
-	TimeoutsByTier           map[uint32]uint64 `json:"timeouts_by_rtt_tier,omitempty"`
+	RejectedOverExemptBudget uint64 `json:"rejected_over_exempt_budget"`
+	// RejectedInvalidTicket counts signed INVALID_TICKET rejects; they are not in Received.
+	RejectedInvalidTicket uint64            `json:"rejected_invalid_ticket"`
+	Timeouts              uint64            `json:"timeouts"`
+	Unsent                uint64            `json:"unsent"`
+	ReceivedByTier        map[uint32]uint64 `json:"received_by_rtt_tier,omitempty"`
+	TimeoutsByTier        map[uint32]uint64 `json:"timeouts_by_rtt_tier,omitempty"`
 }
 
 // RejectRate is Rejected over Received; 0 without tickets.
@@ -238,6 +244,10 @@ func (r *Registry) WorkerOutcome(operator string, tier uint32, o Outcome) {
 	}
 	if o == OutcomeRejectedOverExemptBudget {
 		w.RejectedOverExemptBudget++
+		return
+	}
+	if o == OutcomeRejectedInvalidTicket {
+		w.RejectedInvalidTicket++
 		return
 	}
 	w.Received++

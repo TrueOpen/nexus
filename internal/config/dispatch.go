@@ -73,6 +73,18 @@ type DispatchConfig struct {
 	// what the Workers of that version are required to serve, and have them configure limits
 	// that are not below it. The bounds in effect are published in the public statistics.
 	RejectRateExemptByProfile map[string]RejectRateExemptBounds `yaml:"reject_rate_exempt_by_profile"`
+	// OfferInputMaxBytes is the largest order input this Builder serves to the Worker a ticket of
+	// an image, video or speech order is out to, before that Worker answers (an offer-stage read,
+	// wire PHASE1_CONTRACT "Offer-stage input read"): the Worker checks the input against its own
+	// input rules and refuses an order it cannot build a request from with INVALID_TICKET instead
+	// of accepting it and timing out. It must cover the largest input of the registered entries (a
+	// reference PNG of 3,000,000 bytes is about 4 MB of JSON). 0 serves no offer-stage read.
+	OfferInputMaxBytes uint64 `yaml:"offer_input_max_bytes"`
+	// InputRefusalLimit ends an order without a winner once this many Workers that read its input
+	// at the offer stage refused it INVALID_TICKET: the input breaks the Workers' rules, so offering
+	// it further only spends their accept windows. The order fails at once, nothing reaches the
+	// chain and nothing is charged. 0 never ends an order for this.
+	InputRefusalLimit uint32 `yaml:"input_refusal_limit"`
 	// WorkerQuotaRefreshMs is how long this Builder uses a Worker's order quota and pause state
 	// read from the chain (hub.v1.Query/WorkerQuota) before reading it again. Before a ticket goes
 	// out the Worker must not be paused for dispatch and its remaining quota of the settlement
@@ -118,6 +130,13 @@ type RTTTierConfig struct {
 	MaxRTTMs        uint64 `yaml:"max_rtt_ms"`
 	AcceptTimeoutMs uint64 `yaml:"accept_timeout_ms"`
 }
+
+// DefaultOfferInputMaxBytes and DefaultInputRefusalLimit are the offer-stage input read defaults.
+const (
+	DefaultOfferInputMaxBytes = 8 << 20
+	DefaultInputRefusalLimit  = 2
+	maxOfferInputBytes        = 64 << 20
+)
 
 func defaultDispatch() DispatchConfig {
 	return DispatchConfig{
@@ -288,6 +307,8 @@ func (c DispatchConfig) Validate() error {
 			c.RecordGasBase+c.RecordGasPerEntry, maxRecordGas)
 	case c.AnswerGasBase == 0 || c.AnswerGasBase > maxRecordGas || c.AnswerGasPerByte == 0 || c.AnswerGasPerByte > maxRecordGas:
 		return fmt.Errorf("dispatch answer_gas_base and answer_gas_per_byte must be between 1 and %d", maxRecordGas)
+	case c.OfferInputMaxBytes > maxOfferInputBytes:
+		return fmt.Errorf("dispatch offer_input_max_bytes must not exceed %d", maxOfferInputBytes)
 	case c.FailedOrderRetention <= 0 || c.FailedOrderRetention > maxFailedOrderRetention:
 		return fmt.Errorf("dispatch failed_order_retention must be positive and not exceed %s", maxFailedOrderRetention)
 	}
@@ -390,6 +411,8 @@ func applyDispatchEnv(c *DispatchConfig) {
 	c.RejectRateExemptInputBytes = envUint64("NEXUS_DISPATCH_REJECT_RATE_EXEMPT_INPUT_BYTES", c.RejectRateExemptInputBytes)
 	c.BuilderTimeoutRateThreshold = envFloat64("NEXUS_DISPATCH_BUILDER_TIMEOUT_RATE_THRESHOLD", c.BuilderTimeoutRateThreshold)
 	c.WorkerQuotaRefreshMs = envUint64("NEXUS_DISPATCH_WORKER_QUOTA_REFRESH_MS", c.WorkerQuotaRefreshMs)
+	c.OfferInputMaxBytes = envUint64("NEXUS_DISPATCH_OFFER_INPUT_MAX_BYTES", c.OfferInputMaxBytes)
+	c.InputRefusalLimit = envUint32Clamped("NEXUS_DISPATCH_INPUT_REFUSAL_LIMIT", c.InputRefusalLimit)
 	c.HandraiseIssuedHeightToleranceBlocks = envUint64("NEXUS_DISPATCH_HANDRAISE_ISSUED_HEIGHT_TOLERANCE_BLOCKS", c.HandraiseIssuedHeightToleranceBlocks)
 }
 
