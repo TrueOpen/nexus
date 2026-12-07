@@ -1,0 +1,196 @@
+package ingress
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"connectrpc.com/connect"
+
+	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
+	"github.com/TrueOpen/nexus/internal/chaincli"
+	"github.com/TrueOpen/nexus/internal/config"
+	"github.com/TrueOpen/nexus/internal/diffusion"
+	"github.com/TrueOpen/nexus/internal/lorastore"
+)
+
+func loraTestEntry() map[string]any {
+	return map[string]any{
+		"kind": "image", "calls_per_step": 1,
+		"order_input": map[string]any{
+			"form": "imgvid-ref-v1", "guidance_milli_min": 1001, "guidance_milli_max": 20000, "negative_prompt": "any",
+			"reference": map[string]any{"format": "png-rgb8", "width": 64, "height": 64, "max_bytes": 2000},
+			"lora": map[string]any{
+				"form": "imgvid-lora-v1", "max_loras": 2, "scale_milli_min": 1, "scale_milli_max": 2000, "apply": "fuse-fp32-gpu-v1",
+				"file": map[string]any{"format": "safetensors-lora-v1", "max_bytes": 4096, "max_rank": 4, "dtypes": []any{"BF16"},
+					"component": "unet", "targets": map[string]any{"blocks.0.attn.to_q": []any{4, 3}}},
+			},
+		},
+		"specs": []any{
+			map[string]any{"width": 64, "height": 64, "frames": nil, "steps": 4, "references": 0, "loras": 1, "batch_cap": 1, "work_units": 10},
+			map[string]any{"width": 64, "height": 64, "frames": nil, "steps": 4, "references": 0, "loras": 2, "batch_cap": 1, "work_units": 20},
+		},
+	}
+}
+
+func loraInput(loras ...string) []byte {
+	var b bytes.Buffer
+	b.WriteString(`{"prompt":"a knight","negative_prompt":"","seed":"42","guidance_milli":5000,"reference_images":[],"loras":[`)
+	for i, l := range loras {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"sha256":%q,"scale_milli":800}`, l)
+	}
+	b.WriteString("]}")
+	return b.Bytes()
+}
+
+func TestDiffusionCheckerLoraFiles(t *testing.T) {
+	checker, modelID, regHash := newTestDiffusionCheckerEntry(t, loraTestEntry(),
+		[]sharedv1.TaskType{sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION}, chaincli.AnchorPanelParams{}, nil)
+	ctx := context.Background()
+	check := func(w uint64, input []byte) error {
+		return checker.CheckOrderInput(ctx, makeDiffusionOrder(modelID, sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION, w), input)
+	}
+	fileA, fileB := []byte("lora file a"), []byte("lora file b")
+	shaA, shaB := hashHex(fileA), hashHex(fileB)
+	otherReg := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+	// No store configured: every order naming a LoRA is refused lora_unavailable.
+	wantRequestCode(t, "no store", check(10, loraInput(shaA)), diffusion.RequestLoraUnavailable)
+
+	store, err := lorastore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker.SetLoraStore(store)
+	wantRequestCode(t, "file missing", check(10, loraInput(shaA)), diffusion.RequestLoraUnavailable)
+
+	if _, err := store.Put(shaA, bytes.NewReader(fileA), []string{otherReg}); err != nil {
+		t.Fatal(err)
+	}
+	wantRequestCode(t, "checked for another registration", check(10, loraInput(shaA)), diffusion.RequestLoraFile)
+
+	if _, err := store.Put(shaA, bytes.NewReader(fileA), []string{"0x" + regHash}); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(10, loraInput(shaA)); err != nil {
+		t.Fatalf("checked file: %v", err)
+	}
+	// Two LoRAs: the second file is missing, then present but unchecked, then accepted.
+	wantRequestCode(t, "second file missing", check(20, loraInput(shaA, shaB)), diffusion.RequestLoraUnavailable)
+	if _, err := store.Put(shaB, bytes.NewReader(fileB), []string{otherReg}); err != nil {
+		t.Fatal(err)
+	}
+	wantRequestCode(t, "second file unchecked", check(20, loraInput(shaB, shaA)), diffusion.RequestLoraFile)
+	if _, err := store.Put(shaB, bytes.NewReader(fileB), []string{regHash}); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(20, loraInput(shaB, shaA)); err != nil {
+		t.Fatalf("two checked files: %v", err)
+	}
+
+	// The input and request rules come first, whatever the store holds.
+	wantRequestCode(t, "lora_count", check(20, loraInput(shaA)), diffusion.RequestLoraCount)
+	wantRequestCode(t, "no lora on a LoRA spec", check(10, loraInput()), diffusion.RequestLoraCount)
+	var ie *diffusion.InputError
+	if err := check(10, loraInput(strings.ToUpper(shaA))); !errors.As(err, &ie) || ie.Code != diffusion.InputLoraHashFormat {
+		t.Fatalf("hash format: %v", err)
+	}
+	wantRequestCode(t, "unknown file", check(10, loraInput(strings.Repeat("c", 64))), diffusion.RequestLoraUnavailable)
+}
+
+// An entry with the reference block but no lora block keeps the five-member input: an order with a
+// loras member is unknown_key, and the store is never asked.
+func TestDiffusionCheckerRefEntryWithoutLora(t *testing.T) {
+	entry := loraTestEntry()
+	delete(entry["order_input"].(map[string]any), "lora")
+	entry["specs"] = []any{map[string]any{"width": 64, "height": 64, "frames": nil, "steps": 4, "references": 0, "batch_cap": 1, "work_units": 10}}
+	checker, modelID, _ := newTestDiffusionCheckerEntry(t, entry,
+		[]sharedv1.TaskType{sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION}, chaincli.AnchorPanelParams{}, nil)
+	order := makeDiffusionOrder(modelID, sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION, 10)
+	five := []byte(`{"prompt":"a knight","negative_prompt":"","seed":"42","guidance_milli":5000,"reference_images":[]}`)
+	if err := checker.CheckOrderInput(context.Background(), order, five); err != nil {
+		t.Fatalf("five-member input: %v", err)
+	}
+	var ie *diffusion.InputError
+	if err := checker.CheckOrderInput(context.Background(), order, loraInput()); !errors.As(err, &ie) || ie.Code != "unknown_key" {
+		t.Fatalf("loras member without the block: %v", err)
+	}
+}
+
+func hashHex(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+func wantRequestCode(t *testing.T, name string, err error, code string) {
+	t.Helper()
+	var re *diffusion.RequestError
+	if !errors.As(err, &re) || re.Code != code {
+		t.Fatalf("%s: got %v, want %s", name, err, code)
+	}
+	var ce *connect.Error
+	if !errors.As(mapDiffusionErr(err), &ce) || ce.Code() != connect.CodeInvalidArgument {
+		t.Fatalf("%s: mapped to %v, want InvalidArgument", name, mapDiffusionErr(err))
+	}
+}
+
+// The LoRA store routes mount on the ingress mux next to the Connect API (the API key does not
+// apply; uploads have their own token), and are absent when the store is disabled.
+func TestLoraStoreRoutesOnIngress(t *testing.T) {
+	st, err := lorastore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := []Option{}
+	for p, h := range (&lorastore.Handlers{Store: st, Token: "up"}).Routes() {
+		opts = append(opts, WithRoute(p, h))
+	}
+	s, err := New(slog.New(slog.NewTextHandler(io.Discard, nil)), config.IngressConfig{APIKeys: []string{"secret"}},
+		AuthParams{Chain: testUserChain}, &fakeHandler{}, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("lora bytes")
+	sha := hashHex(body)
+	reg := strings.Repeat("a", 64)
+	req := httptest.NewRequest(http.MethodPut, "/v1/loras/"+sha, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer up")
+	req.Header.Set(lorastore.CheckedRegistrationsHeader, reg)
+	rr := httptest.NewRecorder()
+	s.handler().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("PUT: %d %s", rr.Code, rr.Body.String())
+	}
+	for _, path := range []string{"/v1/loras/" + sha, "/v1/loras/" + sha + "/meta"} {
+		rr = httptest.NewRecorder()
+		s.handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d", path, rr.Code)
+		}
+	}
+	if rr.Body.String() != `{"sha256":"`+sha+`","size":10,"checked":["`+reg+`"]}`+"\n" {
+		t.Fatalf("meta body %q", rr.Body.String())
+	}
+
+	off, err := New(slog.New(slog.NewTextHandler(io.Discard, nil)), config.IngressConfig{}, AuthParams{Chain: testUserChain}, &fakeHandler{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr = httptest.NewRecorder()
+	off.handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/loras/"+sha+"/meta", nil))
+	if rr.Code != http.StatusNotFound {
+		t.Fatalf("disabled store: %d", rr.Code)
+	}
+}

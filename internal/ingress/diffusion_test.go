@@ -82,19 +82,6 @@ func newTestDiffusionChecker(
 	timeoutEntries []chaincli.TimeoutBucketEntry,
 ) (*DiffusionChecker, []byte) {
 	t.Helper()
-	modelID, err := hex.DecodeString("5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	const manifestURI = "https://registry.example/diffusion/manifest.json"
-	const registryURI = "https://registry.example/diffusion/registry.json"
-
-	envClass := map[string]any{"cuda": "12.8", "gpu": "rtx-pro-6000"}
-	envClassIDBytes, err := diffusion.EnvClassID(envClass)
-	if err != nil {
-		t.Fatalf("EnvClassID: %v", err)
-	}
-	envClassID := hex.EncodeToString(envClassIDBytes[:])
 	entryDoc := map[string]any{
 		"kind":           kind,
 		"calls_per_step": 1,
@@ -110,6 +97,33 @@ func newTestDiffusionChecker(
 			},
 		}
 	}
+	checker, modelID, _ := newTestDiffusionCheckerEntry(t, entryDoc, taskTypes, panel, timeoutEntries)
+	return checker, modelID
+}
+
+// newTestDiffusionCheckerEntry builds a checker whose profile registers entryDoc; it also returns
+// the profile's registration hash.
+func newTestDiffusionCheckerEntry(
+	t *testing.T,
+	entryDoc map[string]any,
+	taskTypes []sharedv1.TaskType,
+	panel chaincli.AnchorPanelParams,
+	timeoutEntries []chaincli.TimeoutBucketEntry,
+) (*DiffusionChecker, []byte, string) {
+	t.Helper()
+	modelID, err := hex.DecodeString("5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const manifestURI = "https://registry.example/diffusion/manifest.json"
+	const registryURI = "https://registry.example/diffusion/registry.json"
+
+	envClass := map[string]any{"cuda": "12.8", "gpu": "rtx-pro-6000"}
+	envClassIDBytes, err := diffusion.EnvClassID(envClass)
+	if err != nil {
+		t.Fatalf("EnvClassID: %v", err)
+	}
+	envClassID := hex.EncodeToString(envClassIDBytes[:])
 	regModelIDBytes, err := diffusion.ModelID(envClassID, entryDoc)
 	if err != nil {
 		t.Fatalf("ModelID: %v", err)
@@ -164,7 +178,7 @@ func newTestDiffusionChecker(
 		fakeDiffusionPanelParams{params: panel},
 		fakeDiffusionTimeouts{bucket: chaincli.TimeoutBucketState{Entries: timeoutEntries}},
 		loader,
-	), modelID
+	), modelID, regHash
 }
 
 func makeDiffusionOrder(modelID []byte, taskType sharedv1.TaskType, w uint64) *taskv1.TaskOrderV3 {
