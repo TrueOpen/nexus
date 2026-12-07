@@ -464,3 +464,72 @@ func TestDiffusionCheckerTimeoutCoversTheWork(t *testing.T) {
 		t.Fatalf("Need saturates: %v", got)
 	}
 }
+
+// ingress.diffusion_timeout.work_factor scales the registered generation time W x 10 ms, so the
+// estimate grows with W and not only by a constant (regression 2026-12-08: a Wan 720p order,
+// W = 74000 or 12.3 min registered, took about 27 min on a shared devnet GPU).
+func TestDiffusionCheckerWorkFactorScalesWithW(t *testing.T) {
+	panel := chaincli.AnchorPanelParams{
+		PanelSize: 3, PanelThreshold: 2, VoteWindowBlocks: 30, OpenWindowBlocks: 1800, ProofWindowBlocks: 1800,
+		VerdictWindowBlocks: 7200, PublicationWindowBlocks: 100, LateWindowBlocks: 600, CandidateWindowDelayBlocks: 10,
+		HandraiseWindowBlocks: 20, AssignmentDelayBlocks: 15, TaskTerminalSummaryRetentionBlocks: 60480,
+		GenerationMaxOutputTokens: 100000,
+	}
+	specs := []any{
+		map[string]any{"width": 512, "height": 512, "steps": 20, "batch_cap": 1, "work_units": 28},
+		map[string]any{"width": 1280, "height": 704, "steps": 30, "batch_cap": 1, "work_units": 74000},
+	}
+	video := []sharedv1.TaskType{sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION}
+	check := func(timing DiffusionTiming, buckets []chaincli.TimeoutBucketEntry, w uint64) error {
+		checker, modelID := newTestDiffusionChecker(t, "image", specs, video, panel, buckets)
+		_, err := checker.WithTiming(timing).CheckHeader(context.Background(),
+			makeDiffusionOrder(modelID, sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION, w))
+		return err
+	}
+
+	// The estimate itself: W x 10 ms x factor + queue + allowance.
+	devnet := DiffusionTiming{BlockInterval: 800 * time.Millisecond, Allowance: 10 * time.Second, QueueWait: 30 * time.Minute, WorkFactor: 3}
+	if got, want := devnet.Need(74000), 3*740*time.Second+30*time.Minute+10*time.Second; got != want {
+		t.Fatalf("Need(74000) = %v, want %v", got, want)
+	}
+	if got, want := devnet.Need(28), 840*time.Millisecond+30*time.Minute+10*time.Second; got != want {
+		t.Fatalf("Need(28) = %v, want %v", got, want)
+	}
+	one := devnet
+	one.WorkFactor = 0
+	if got, want := one.Need(74000), 740*time.Second+30*time.Minute+10*time.Second; got != want {
+		t.Fatalf("factor 0 counts as 1: Need(74000) = %v, want %v", got, want)
+	}
+	if got := (DiffusionTiming{WorkFactor: 100}).Need(math.MaxUint64); got != math.MaxInt64 {
+		t.Fatalf("Need saturates with a factor: %v", got)
+	}
+
+	// Devnet: one bucket entry of 100000 blocks for every W, 0.8 s blocks (22.2 h): factor 3 and a
+	// 30 min queue pass for the smallest speech W and for Wan 720p.
+	devnetBucket := []chaincli.TimeoutBucketEntry{{MaxWorkUnits: math.MaxUint64, TimeoutBlocks: 100000}}
+	for _, w := range []uint64{28, 74000} {
+		if err := check(devnet, devnetBucket, w); err != nil {
+			t.Fatalf("devnet bucket, W=%d: %v", w, err)
+		}
+	}
+
+	// A bucket of 1500 blocks (20 min at 0.8 s): enough for 720p at the registered time (12.3 min +
+	// 10 s), not at three times it (37 min); a small W passes either way.
+	tight := []chaincli.TimeoutBucketEntry{{MaxWorkUnits: math.MaxUint64, TimeoutBlocks: 1500}}
+	registered := DiffusionTiming{BlockInterval: 800 * time.Millisecond, Allowance: 10 * time.Second, WorkFactor: 1}
+	if err := check(registered, tight, 74000); err != nil {
+		t.Fatalf("factor 1, 720p in 20 min: %v", err)
+	}
+	slow := registered
+	slow.WorkFactor = 3
+	err := check(slow, tight, 74000)
+	if err == nil || !strings.Contains(err.Error(), "work factor 3") {
+		t.Fatalf("factor 3, 720p in 20 min was accepted: %v", err)
+	}
+	if code := connect.CodeOf(mapDiffusionErr(err)); code != connect.CodeFailedPrecondition {
+		t.Fatalf("a too-short timeout maps to %v, want FailedPrecondition", code)
+	}
+	if err := check(slow, tight, 28); err != nil {
+		t.Fatalf("factor 3, W=28 in 20 min: %v", err)
+	}
+}
