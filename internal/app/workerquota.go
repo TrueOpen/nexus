@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/bits"
 	"sync"
 	"time"
 
@@ -40,6 +41,28 @@ func workerQuota(deps orderDispatchDeps, od *orderDispatch) (dispatcher.Quota, d
 	return od.Quota, &profilePricing{chain: chain, ratios: map[string]uint32{}}, floor
 }
 
+// workerBondMultiple builds the reader of the chain's worker_bond_order_value_multiple rule; nil
+// when the chain client cannot read it. Unlike the quota and the floor it is not switched by
+// dispatch.worker_quota_refresh_ms: a Worker's bond row is then read again every
+// bondFloorParamsRefresh.
+func workerBondMultiple(deps orderDispatchDeps, od *orderDispatch) dispatcher.BondMultiple {
+	chain := deps.HubChain
+	if chain == nil {
+		chain = deps.TaskChain
+	}
+	reader, ok := chain.(chaincli.WorkerBondMultipleReader)
+	if !ok {
+		return nil
+	}
+	refresh := time.Duration(deps.Config.WorkerQuotaRefreshMs) * time.Millisecond
+	if refresh == 0 {
+		refresh = bondFloorParamsRefresh
+	}
+	f := newWorkerBondFloor(chain, nil, refresh, time.Now, od.chainHead)
+	f.multiples = reader
+	return f
+}
+
 // bondFloorParamsRefresh is how long the Hub's Worker bond floors are used before they are read
 // again: a governed parameter.
 const bondFloorParamsRefresh = 30 * time.Second
@@ -70,16 +93,21 @@ func (od *orderDispatch) chainHead() uint64 {
 // height the order path has seen last divided by the epoch length. Whatever cannot be read answers
 // "not known" and the order is offered.
 type workerBondFloor struct {
-	chain   bondFloorChain
-	params  chaincli.WorkerBondFloorReader
-	refresh time.Duration
-	now     func() time.Time
+	chain  bondFloorChain
+	params chaincli.WorkerBondFloorReader
+	// multiples reads worker_bond_order_value_multiple; nil for a floor-only reader.
+	multiples chaincli.WorkerBondMultipleReader
+	refresh   time.Duration
+	now       func() time.Time
 	// head is the latest chain height seen, 0 before any; it is not a chain read.
 	head func() uint64
 
 	mu            sync.Mutex
 	floors        chaincli.WorkerBondFloors
 	floorsAt      time.Time
+	multiple      uint32
+	multipleKnown bool
+	multipleAt    time.Time
 	epochLength   uint64
 	epochLengthAt time.Time
 	tiers         map[string]uint32
@@ -113,22 +141,74 @@ func (f *workerBondFloor) BelowFloor(ctx context.Context, operator string, model
 	if floor == 0 {
 		return false, true, 0, 0
 	}
-	row, ok := f.readBond(ctx, operator)
+	bond, ok = f.bondInForce(ctx, operator)
 	if !ok {
 		return false, false, 0, floor
 	}
-	bond = row.active
-	// Only a top-up that may not be in force yet needs the current epoch.
+	return bond < floor, true, bond, floor
+}
+
+// BelowMultiple implements dispatcher.BondMultiple with the chain's rule: the dispatch record is
+// refused when the bond in force in the current epoch (as for the floor) is below
+// worker_bond_order_value_multiple * order_value, the product taken without overflow (one that
+// overflows u64 is above every bond). A multiple of 0, or anything that cannot be read, is "not
+// known" and the order is offered.
+func (f *workerBondFloor) BelowMultiple(ctx context.Context, operator string, orderValue uint64) (below, known bool, bond, required uint64) {
+	k, ok := f.readMultiple(ctx)
+	if !ok || k == 0 {
+		return false, false, 0, 0
+	}
+	hi, lo := bits.Mul64(orderValue, uint64(k))
+	required = lo
+	if hi != 0 {
+		required = ^uint64(0)
+	}
+	bond, ok = f.bondInForce(ctx, operator)
+	if !ok {
+		return false, false, 0, required
+	}
+	return hi != 0 || bond < required, true, bond, required
+}
+
+func (f *workerBondFloor) readMultiple(ctx context.Context) (uint32, bool) {
+	if f.multiples == nil {
+		return 0, false
+	}
+	now := f.now()
+	f.mu.Lock()
+	k, known, at := f.multiple, f.multipleKnown, f.multipleAt
+	f.mu.Unlock()
+	if known && now.Sub(at) < bondFloorParamsRefresh {
+		return k, true
+	}
+	fresh, err := f.multiples.QueryWorkerBondOrderValueMultiple(ctx)
+	if err != nil {
+		return k, known // keep an older answer rather than none
+	}
+	f.mu.Lock()
+	f.multiple, f.multipleKnown, f.multipleAt = fresh, true, now
+	f.mu.Unlock()
+	return fresh, true
+}
+
+// bondInForce is the Worker's bond in force in the current epoch: effective_active_bond before a
+// top-up's effective_bond_epoch, active_bond from it on.
+func (f *workerBondFloor) bondInForce(ctx context.Context, operator string) (uint64, bool) {
+	row, ok := f.readBond(ctx, operator)
+	if !ok {
+		return 0, false
+	}
+	bond := row.active
 	if row.effectiveEpoch != 0 && row.effective != row.active {
 		epoch, ok := f.readEpoch(ctx)
 		if !ok {
-			return false, false, 0, floor
+			return 0, false
 		}
 		if epoch < row.effectiveEpoch {
 			bond = row.effective
 		}
 	}
-	return bond < floor, true, bond, floor
+	return bond, true
 }
 
 // readEpoch returns the Hub epoch of the latest height seen; not known before any height was seen

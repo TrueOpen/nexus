@@ -141,6 +141,14 @@ type BondFloor interface {
 	BelowFloor(ctx context.Context, operator string, modelID []byte, profileVersion uint32) (below, known bool, bond, floor uint64)
 }
 
+// BondMultiple answers the chain's worker_bond_order_value_multiple rule: a Worker takes an order
+// only while its bond in force is at least the multiple times the order's value. known is false
+// when the rule is off or the chain could not be read: the order is then offered and the chain
+// decides at record time.
+type BondMultiple interface {
+	BelowMultiple(ctx context.Context, operator string, orderValue uint64) (below, known bool, bond, required uint64)
+}
+
 // LiabilityFilter checks pre-dispatch on-chain liability availability under stakeless admission:
 // bonded candidates must have available_bond >= max(min_task_liability, ceil(order_value *
 // task_liability_order_coverage_bps / 10000)); unbonded candidates must have
@@ -313,6 +321,11 @@ type Config struct {
 	// floor of the order's Profile resource tier gets a ticket that times out unsent, since the
 	// chain would refuse the dispatch record. Not enforced under stakeless admission. nil checks nothing.
 	BondFloor BondFloor
+	// BondMultiple reads the chain's worker_bond_order_value_multiple: a member whose bond in force
+	// is below the multiple times the order's value gets a ticket that times out unsent, since the
+	// chain would refuse the dispatch record. It applies under either admission mode and needs the
+	// order's exact value (Pricing). nil checks nothing.
+	BondMultiple BondMultiple
 	// Liability filters candidates before offering tickets under stakeless admission based on live
 	// ServiceBond available bond (bonded) or CortexNode in-flight duty count (unbonded). nil checks nothing.
 	Liability LiabilityFilter

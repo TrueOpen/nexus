@@ -39,7 +39,8 @@ func (d *Dispatcher) quotaExhausted(ctx context.Context, o *order, operator stri
 }
 
 // quotaSkip asks the chain's Worker bond rules whether the order may be offered to operator: the
-// bond floor of the order's Profile resource tier first, then the quota ledger. It returns the
+// bond floor of the order's Profile resource tier first, then the bond multiple of the order's
+// value (under either admission mode), then the quota ledger. It returns the
 // skip reason of a member that may not ("" otherwise) and, when the member may, holds the order's
 // value for it. The floor is checked first so a member below it holds no quota. Under stakeless
 // admission, bond floors are not checked, pass 2 (quota exhausted) and pass 3 (unbonded) do not
@@ -53,6 +54,15 @@ func (d *Dispatcher) quotaSkip(ctx context.Context, o *order, operator string, h
 			d.log.Info("dispatch member is below the Worker bond floor of the order's resource tier; ticket times out unsent",
 				"operator", operator, "effective_bond", bond, "bond_floor", floor)
 			return opsmetrics.SkipWorkerBondFloor
+		}
+	}
+	if d.cfg.BondMultiple != nil {
+		if value, ok := d.exactOrderValue(ctx, order); ok {
+			if below, known, bond, required := d.cfg.BondMultiple.BelowMultiple(ctx, operator, value); known && below {
+				d.log.Info("dispatch member's bond is below worker_bond_order_value_multiple times the order's value; ticket times out unsent",
+					"operator", operator, "bond", bond, "required", required, "order_value", value)
+				return opsmetrics.SkipWorkerBondMultiple
+			}
 		}
 	}
 	if d.cfg.Quota == nil {
