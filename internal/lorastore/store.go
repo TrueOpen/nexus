@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // MaxFileBytes is the largest LoRA file the store accepts (section 5.1).
@@ -41,14 +42,39 @@ type Meta struct {
 	SHA256  string   `json:"sha256"`
 	Size    int64    `json:"size"`
 	Checked []string `json:"checked"`
+	// Uploader is who first uploaded the file (the uploader the API names), "" when unnamed; the
+	// file counts against that uploader's quota until it is deleted.
+	Uploader string `json:"uploader,omitempty"`
+	// UploadedUnix is when the file was first stored.
+	UploadedUnix int64 `json:"uploaded_unix,omitempty"`
+	// Refs are the tasks dispatched with the file: it is kept until each of them is final.
+	Refs []Ref `json:"refs,omitempty"`
 }
+
+// Ref is one dispatched task that names the file.
+type Ref struct {
+	SessionID string `json:"session_id"`
+	TaskID    string `json:"task_id"`
+	AddedUnix int64  `json:"added_unix"`
+}
+
+// MaxRefsPerFile bounds the refs one meta keeps; past it the oldest are dropped. A popular file
+// is then kept at least until the newest MaxRefsPerFile tasks are final.
+const MaxRefsPerFile = 4096
+
+// staleTempAge is how old an upload or meta temporary file must be before Open removes it: a
+// Builder that crashed mid-upload leaves it behind, while another Builder sharing the directory
+// may still be writing a younger one.
+const staleTempAge = time.Hour
 
 // Store is a LoRA store rooted at one directory.
 type Store struct {
 	dir string
+	now func() time.Time
 }
 
-// Open opens (creating it if needed) the store at dir.
+// Open opens (creating it if needed) the store at dir, and removes the temporary files of uploads
+// that crashed (older than an hour).
 func Open(dir string) (*Store, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("lora store dir is empty")
@@ -56,7 +82,144 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("create lora store dir: %w", err)
 	}
-	return &Store{dir: dir}, nil
+	s := &Store{dir: dir, now: time.Now}
+	s.removeStaleTemps()
+	return s, nil
+}
+
+// removeStaleTemps deletes .upload-* and .meta-* files older than staleTempAge.
+func (s *Store) removeStaleTemps() {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !(strings.HasPrefix(name, ".upload-") || strings.HasPrefix(name, ".meta-")) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || s.now().Sub(info.ModTime()) < staleTempAge {
+			continue
+		}
+		_ = os.Remove(filepath.Join(s.dir, name))
+	}
+}
+
+// List returns the meta of every file the store holds, by hash. A meta that cannot be read is
+// skipped.
+func (s *Store) List() ([]Meta, error) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []Meta
+	for _, e := range entries {
+		sha, ok := strings.CutSuffix(e.Name(), ".json")
+		if e.IsDir() || !ok || !ValidName(sha) {
+			continue
+		}
+		m, err := s.readMeta(sha)
+		if err != nil {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// UploaderUsage is the bytes and files the store holds for an uploader.
+func (s *Store) UploaderUsage(uploader string) (bytes int64, files int, err error) {
+	metas, err := s.List()
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, m := range metas {
+		if m.Uploader == uploader {
+			bytes += m.Size
+			files++
+		}
+	}
+	return bytes, files, nil
+}
+
+// AddRef records that a dispatched task names the file. A file the store does not hold is
+// ErrNotFound.
+func (s *Store) AddRef(sha, sessionID, taskID string) error {
+	if !ValidName(sha) {
+		return ErrNotFound
+	}
+	unlock, err := lockFile(s.lockPath(sha))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	meta, err := s.readMeta(sha)
+	if err != nil {
+		return err
+	}
+	for _, r := range meta.Refs {
+		if r.TaskID == taskID && r.SessionID == sessionID {
+			return nil
+		}
+	}
+	meta.Refs = append(meta.Refs, Ref{SessionID: sessionID, TaskID: taskID, AddedUnix: s.now().Unix()})
+	if len(meta.Refs) > MaxRefsPerFile {
+		meta.Refs = slices.Clone(meta.Refs[len(meta.Refs)-MaxRefsPerFile:])
+	}
+	return s.writeMeta(meta)
+}
+
+// DropRefs removes the refs of tasks for which done reports true, and returns the meta as written.
+func (s *Store) DropRefs(sha string, done func(Ref) bool) (Meta, error) {
+	unlock, err := lockFile(s.lockPath(sha))
+	if err != nil {
+		return Meta{}, err
+	}
+	defer unlock()
+	meta, err := s.readMeta(sha)
+	if err != nil {
+		return Meta{}, err
+	}
+	kept := meta.Refs[:0]
+	for _, r := range meta.Refs {
+		if !done(r) {
+			kept = append(kept, r)
+		}
+	}
+	if len(kept) == len(meta.Refs) {
+		return meta, nil
+	}
+	meta.Refs = kept
+	return meta, s.writeMeta(meta)
+}
+
+// Delete removes the file and its meta when keep, read under the file's lock, reports false.
+func (s *Store) Delete(sha string, keep func(Meta) bool) (bool, error) {
+	if !ValidName(sha) {
+		return false, ErrNotFound
+	}
+	unlock, err := lockFile(s.lockPath(sha))
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	meta, err := s.readMeta(sha)
+	if err != nil {
+		return false, err
+	}
+	if keep != nil && keep(meta) {
+		return false, nil
+	}
+	// The meta goes first: a meta implies its file, never the other way round.
+	if err := os.Remove(s.metaPath(sha)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if err := os.Remove(s.filePath(sha)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	syncDir(s.dir)
+	return true, nil
 }
 
 // Dir is the store's directory.
@@ -140,6 +303,11 @@ func (s *Store) OpenFile(sha string) (*os.File, Meta, error) {
 // checked (registration hashes, normalized) to the file's meta. Uploading bytes already held only
 // merges the registrations.
 func (s *Store) Put(sha string, body io.Reader, checked []string) (Meta, error) {
+	return s.PutAs(sha, body, checked, "")
+}
+
+// PutAs is Put naming the uploader, which a new file is counted against.
+func (s *Store) PutAs(sha string, body io.Reader, checked []string, uploader string) (Meta, error) {
 	if !ValidName(sha) {
 		return Meta{}, ErrBadHash
 	}
@@ -196,9 +364,14 @@ func (s *Store) Put(sha string, body io.Reader, checked []string) (Meta, error) 
 	}
 	renamed = true
 	meta, err := s.readMeta(sha)
-	if err != nil {
-		// No meta yet, or an unreadable one: start a new one (the bytes were just verified).
-		meta = Meta{SHA256: sha, Checked: []string{}}
+	switch {
+	case errors.Is(err, ErrNotFound):
+		// No meta yet: a new file (the bytes were just verified).
+		meta = Meta{SHA256: sha, Checked: []string{}, Uploader: uploader, UploadedUnix: s.now().Unix()}
+	case err != nil:
+		// An unreadable meta (a transient read error, or a damaged file) is not replaced: that
+		// would drop every registration and ref recorded before this upload.
+		return Meta{}, fmt.Errorf("read lora meta %s: %w", sha, err)
 	}
 	meta.Size = n
 	for _, r := range regs {

@@ -401,3 +401,18 @@ diffusion:
   lora_store:
     dir: ""
     upload_token_file: ""
+    # Reads need the upload token or a request signed by a Cortex service key whose operator declared
+    # support (Worker or Auditor) for a profile the file was checked against. The values below are
+    # the defaults.
+    # max_concurrent_uploads: 2
+    # max_concurrent_downloads: 16
+    # max_downloads_per_requester: 2
+    # uploader_max_bytes: 8589934592      # per X-Lora-Uploader, files still held
+    # uploader_max_files: 64
+    # uploads_per_uploader_per_hour: 30
+    # min_transfer_bytes_per_second: 262144
+    # A file is deleted retain_after_finality_blocks after the last task naming it is final, or
+    # orphan_ttl after its upload when no task named it.
+    # retain_after_finality_blocks: 2000
+    # orphan_ttl: 168h
+    # gc_interval: 10m

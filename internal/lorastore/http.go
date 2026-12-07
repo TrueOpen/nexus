@@ -4,9 +4,12 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 )
 
 // The store's HTTP routes (http.ServeMux patterns), section 5.1.
@@ -19,16 +22,104 @@ const (
 // CheckedRegistrationsHeader names the registrations the uploader checked the file against.
 const CheckedRegistrationsHeader = "X-Lora-Checked-Registrations"
 
-// Handlers serves the store over HTTP. Reads are public; an upload needs the bearer token (an
-// empty token refuses every upload).
+// UploaderHeader names who the upload is for (the API's account); a new file counts against that
+// uploader's quota. Absent: the empty uploader, which has a quota of its own.
+const UploaderHeader = "X-Lora-Uploader"
+
+// DownloadAuthorizer decides a GET of a stored file or its meta: the caller must prove, with a
+// request signed by its Cortex service key (RequestAuthHeader), that it declared support as Worker
+// or Auditor for a profile whose registration the file was checked against. It returns the
+// requester's operator address.
+type DownloadAuthorizer interface {
+	AuthorizeDownload(r *http.Request, req DownloadRequest, meta Meta) (requester string, err error)
+}
+
+// Limits bounds what the store's routes take on. Zero fields take the defaults.
+type Limits struct {
+	// MaxConcurrentUploads and MaxConcurrentDownloads bound the transfers in flight on this
+	// Builder; MaxDownloadsPerRequester those of one Cortex.
+	MaxConcurrentUploads     int
+	MaxConcurrentDownloads   int
+	MaxDownloadsPerRequester int
+	// UploaderMaxBytes and UploaderMaxFiles bound what the store holds for one uploader; a file
+	// counts until it is deleted (after the last task naming it is final).
+	UploaderMaxBytes int64
+	UploaderMaxFiles int
+	// UploadsPerUploaderPerHour bounds the uploads of one uploader, new files or not.
+	UploadsPerUploaderPerHour int
+	// MinTransferRate is the slowest an upload or download may go (bytes per second) before it is
+	// cut; IdleTimeout is the longest a transfer may stall between two reads or writes.
+	MinTransferRate int64
+	IdleTimeout     time.Duration
+}
+
+// The default Limits.
+const (
+	DefaultMaxConcurrentUploads      = 2
+	DefaultMaxConcurrentDownloads    = 16
+	DefaultMaxDownloadsPerRequester  = 2
+	DefaultUploaderMaxBytes          = 8 << 30
+	DefaultUploaderMaxFiles          = 64
+	DefaultUploadsPerUploaderPerHour = 30
+	DefaultMinTransferRate           = 256 << 10
+	DefaultIdleTimeout               = 30 * time.Second
+)
+
+func (l Limits) withDefaults() Limits {
+	set := func(v *int, d int) {
+		if *v <= 0 {
+			*v = d
+		}
+	}
+	set(&l.MaxConcurrentUploads, DefaultMaxConcurrentUploads)
+	set(&l.MaxConcurrentDownloads, DefaultMaxConcurrentDownloads)
+	set(&l.MaxDownloadsPerRequester, DefaultMaxDownloadsPerRequester)
+	set(&l.UploaderMaxFiles, DefaultUploaderMaxFiles)
+	set(&l.UploadsPerUploaderPerHour, DefaultUploadsPerUploaderPerHour)
+	if l.UploaderMaxBytes <= 0 {
+		l.UploaderMaxBytes = DefaultUploaderMaxBytes
+	}
+	if l.MinTransferRate <= 0 {
+		l.MinTransferRate = DefaultMinTransferRate
+	}
+	if l.IdleTimeout <= 0 {
+		l.IdleTimeout = DefaultIdleTimeout
+	}
+	return l
+}
+
+// Handlers serves the store over HTTP. An upload needs the bearer token (an empty token refuses
+// every upload); a download or a meta read needs the bearer token or a request DownloadAuth
+// accepts (a nil DownloadAuth refuses every one without the token).
 type Handlers struct {
-	Store *Store
-	Token string
-	Log   *slog.Logger
+	Store        *Store
+	Token        string
+	DownloadAuth DownloadAuthorizer
+	Limits       Limits
+	Log          *slog.Logger
+
+	once      sync.Once
+	limits    Limits
+	uploads   chan struct{}
+	downloads chan struct{}
+	mu        sync.Mutex
+	perCaller map[string]int
+	uploadLog map[string][]time.Time
+}
+
+func (h *Handlers) init() {
+	h.once.Do(func() {
+		h.limits = h.Limits.withDefaults()
+		h.uploads = make(chan struct{}, h.limits.MaxConcurrentUploads)
+		h.downloads = make(chan struct{}, h.limits.MaxConcurrentDownloads)
+		h.perCaller = map[string]int{}
+		h.uploadLog = map[string][]time.Time{}
+	})
 }
 
 // Routes is every route of the store, pattern to handler.
 func (h *Handlers) Routes() map[string]http.Handler {
+	h.init()
 	return map[string]http.Handler{
 		RoutePut:  http.HandlerFunc(h.put),
 		RouteGet:  http.HandlerFunc(h.get),
@@ -36,7 +127,56 @@ func (h *Handlers) Routes() map[string]http.Handler {
 	}
 }
 
+// takeUploadSlot reserves an upload of uploader within the hourly rate; false when over it.
+func (h *Handlers) takeUploadSlot(uploader string, now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	recent := h.uploadLog[uploader][:0]
+	for _, t := range h.uploadLog[uploader] {
+		if now.Sub(t) < time.Hour {
+			recent = append(recent, t)
+		}
+	}
+	if len(recent) >= h.limits.UploadsPerUploaderPerHour {
+		h.uploadLog[uploader] = recent
+		return false
+	}
+	h.uploadLog[uploader] = append(recent, now)
+	if len(h.uploadLog) > 4096 {
+		for k, v := range h.uploadLog {
+			if len(v) == 0 {
+				delete(h.uploadLog, k)
+			}
+		}
+	}
+	return true
+}
+
+func (h *Handlers) takeCaller(requester string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.perCaller[requester] >= h.limits.MaxDownloadsPerRequester {
+		return false
+	}
+	h.perCaller[requester]++
+	return true
+}
+
+func (h *Handlers) releaseCaller(requester string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.perCaller[requester]--; h.perCaller[requester] <= 0 {
+		delete(h.perCaller, requester)
+	}
+}
+
+// transferDeadline is the whole-transfer bound for n bytes at the minimum rate, plus the idle time.
+func (h *Handlers) transferDeadline(n int64) time.Time {
+	return time.Now().Add(time.Duration(n/h.limits.MinTransferRate)*time.Second + h.limits.IdleTimeout)
+}
+
 func (h *Handlers) put(w http.ResponseWriter, r *http.Request) {
+	h.init()
 	if !h.authorized(r) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		httpError(w, http.StatusUnauthorized, "upload token required")
@@ -51,6 +191,42 @@ func (h *Handlers) put(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusRequestEntityTooLarge, "LoRA file above 402653184 bytes")
 		return
 	}
+	if r.ContentLength < 0 {
+		httpError(w, http.StatusLengthRequired, "an upload states its Content-Length")
+		return
+	}
+	uploader := strings.TrimSpace(r.Header.Get(UploaderHeader))
+	if len(uploader) > 128 || strings.ContainsFunc(uploader, func(c rune) bool { return c < 0x21 || c > 0x7e }) {
+		httpError(w, http.StatusBadRequest, UploaderHeader+" must be at most 128 printable ASCII characters")
+		return
+	}
+	if !h.takeUploadSlot(uploader, time.Now()) {
+		w.Header().Set("Retry-After", "600")
+		httpError(w, http.StatusTooManyRequests, "too many uploads for this uploader in the last hour")
+		return
+	}
+	select {
+	case h.uploads <- struct{}{}:
+		defer func() { <-h.uploads }()
+	default:
+		w.Header().Set("Retry-After", "30")
+		httpError(w, http.StatusServiceUnavailable, "the store takes no more uploads right now")
+		return
+	}
+	if _, err := h.Store.Meta(sha); errors.Is(err, ErrNotFound) {
+		used, files, err := h.Store.UploaderUsage(uploader)
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "store failed")
+			return
+		}
+		if files+1 > h.limits.UploaderMaxFiles || used+r.ContentLength > h.limits.UploaderMaxBytes {
+			httpError(w, http.StatusInsufficientStorage, fmt.Sprintf("the uploader's quota (%d files, %d bytes) is used: %d files, %d bytes",
+				h.limits.UploaderMaxFiles, h.limits.UploaderMaxBytes, files, used))
+			return
+		}
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(h.transferDeadline(r.ContentLength))
 	var checked []string
 	for _, v := range r.Header.Values(CheckedRegistrationsHeader) {
 		for _, part := range strings.Split(v, ",") {
@@ -69,7 +245,7 @@ func (h *Handlers) put(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	meta, err := h.Store.Put(sha, r.Body, checked)
+	meta, err := h.Store.PutAs(sha, r.Body, checked, uploader)
 	switch {
 	case errors.Is(err, ErrTooLarge):
 		httpError(w, http.StatusRequestEntityTooLarge, "LoRA file above 402653184 bytes")
@@ -90,40 +266,130 @@ func (h *Handlers) put(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
-	f, meta, err := h.Store.OpenFile(r.PathValue("sha256"))
+	h.init()
+	sha := r.PathValue("sha256")
+	meta, err := h.Store.Meta(sha)
 	if errors.Is(err, ErrNotFound) {
 		httpError(w, http.StatusNotFound, "no such LoRA")
 		return
 	}
 	if err != nil {
-		h.logger().Error("lora store read", "sha256", r.PathValue("sha256"), "err", err)
+		h.logger().Error("lora store meta", "sha256", sha, "err", err)
+		httpError(w, http.StatusInternalServerError, "read failed")
+		return
+	}
+	requester, ok := h.authorizeRead(w, r, sha, RPCMethodGetLoraFile, meta)
+	if !ok {
+		return
+	}
+	if requester != "" {
+		if !h.takeCaller(requester) {
+			w.Header().Set("Retry-After", "10")
+			httpError(w, http.StatusTooManyRequests, "too many downloads in flight for this Cortex")
+			return
+		}
+		defer h.releaseCaller(requester)
+	}
+	select {
+	case h.downloads <- struct{}{}:
+		defer func() { <-h.downloads }()
+	default:
+		w.Header().Set("Retry-After", "10")
+		httpError(w, http.StatusServiceUnavailable, "the store serves no more downloads right now")
+		return
+	}
+	f, meta, err := h.Store.OpenFile(sha)
+	if errors.Is(err, ErrNotFound) {
+		httpError(w, http.StatusNotFound, "no such LoRA")
+		return
+	}
+	if err != nil {
+		h.logger().Error("lora store read", "sha256", sha, "err", err)
 		httpError(w, http.StatusInternalServerError, "read failed")
 		return
 	}
 	defer f.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("ETag", `"`+meta.SHA256+`"`)
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Cache-Control", "private, no-store")
 	st, err := f.Stat()
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, "read failed")
 		return
 	}
-	http.ServeContent(w, r, "", st.ModTime(), f)
+	// The whole body must go at MinTransferRate or better, and no write may stall past
+	// IdleTimeout: a slow reader cannot hold a download slot for long.
+	rc := http.NewResponseController(w)
+	deadline := h.transferDeadline(st.Size())
+	_ = rc.SetWriteDeadline(deadline)
+	http.ServeContent(&idleWriter{ResponseWriter: w, rc: rc, idle: h.limits.IdleTimeout, until: deadline}, r, "", st.ModTime(), f)
+}
+
+// idleWriter moves the write deadline forward on every write, never past until.
+type idleWriter struct {
+	http.ResponseWriter
+	rc    *http.ResponseController
+	idle  time.Duration
+	until time.Time
+}
+
+func (w *idleWriter) Write(p []byte) (int, error) {
+	next := time.Now().Add(w.idle)
+	if next.After(w.until) {
+		next = w.until
+	}
+	_ = w.rc.SetWriteDeadline(next)
+	return w.ResponseWriter.Write(p)
+}
+
+// authorizeRead admits the bearer token or a signed request of a Cortex that serves a profile the
+// file was checked against, and writes the refusal otherwise. requester is "" for the token.
+func (h *Handlers) authorizeRead(w http.ResponseWriter, r *http.Request, sha, rpcMethod string, meta Meta) (string, bool) {
+	if h.authorized(r) {
+		return "", true
+	}
+	if h.DownloadAuth == nil {
+		httpError(w, http.StatusUnauthorized, "LoRA files are served only to the Workers and Auditors of a profile they were checked against")
+		return "", false
+	}
+	req, err := ParseDownloadRequest(sha, rpcMethod, r.Header.Get)
+	if err != nil {
+		httpError(w, http.StatusUnauthorized, err.Error())
+		return "", false
+	}
+	requester, err := h.DownloadAuth.AuthorizeDownload(r, req, meta)
+	if err != nil {
+		var unavailable interface{ Temporary() bool }
+		if errors.As(err, &unavailable) && unavailable.Temporary() {
+			w.Header().Set("Retry-After", "5")
+			httpError(w, http.StatusServiceUnavailable, err.Error())
+			return "", false
+		}
+		httpError(w, http.StatusForbidden, err.Error())
+		return "", false
+	}
+	return requester, true
 }
 
 func (h *Handlers) meta(w http.ResponseWriter, r *http.Request) {
-	meta, err := h.Store.Meta(r.PathValue("sha256"))
+	h.init()
+	sha := r.PathValue("sha256")
+	meta, err := h.Store.Meta(sha)
 	if errors.Is(err, ErrNotFound) {
 		httpError(w, http.StatusNotFound, "no such LoRA")
 		return
 	}
 	if err != nil {
-		h.logger().Error("lora store meta", "sha256", r.PathValue("sha256"), "err", err)
+		h.logger().Error("lora store meta", "sha256", sha, "err", err)
 		httpError(w, http.StatusInternalServerError, "read failed")
 		return
 	}
+	if _, ok := h.authorizeRead(w, r, sha, RPCMethodGetLoraMeta, meta); !ok {
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
+	// Who uploaded the file, when, and which tasks named it are this Builder's own records.
+	meta.Uploader, meta.UploadedUnix, meta.Refs = "", 0, nil
 	writeJSON(w, meta)
 }
 

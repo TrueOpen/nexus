@@ -320,7 +320,7 @@ func (s *service) openTask(
 	}
 	prepared = true
 	if isDiffusionOrder {
-		if err := s.diffusion.CheckOrderInput(ctx, signed.GetOrder(), diffusionInputBuf); err != nil {
+		if err := s.diffusion.CheckOrderInputFor(ctx, signed.GetOrder(), diffusionInputBuf, order.SessionID, order.TaskID); err != nil {
 			return nil, mapDiffusionErr(err)
 		}
 	}

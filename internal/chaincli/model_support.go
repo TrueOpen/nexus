@@ -1,8 +1,12 @@
 package chaincli
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"strings"
 
 	"connectrpc.com/connect"
 
@@ -116,4 +120,38 @@ func (c *stubClient) QueryDailySupport(context.Context, string, uint64) (*hubv1.
 
 func (c *stubClient) QueryServiceBond(context.Context, string) (*hubv1.ServiceBondState, error) {
 	return nil, ErrNotSupportedOnChain
+}
+
+// ModelSupportQuerier reads whether an operator declared support for a model.
+type ModelSupportQuerier interface {
+	QueryModelSupportDeclared(ctx context.Context, operator, modelIDHex string) (bool, error)
+}
+
+// QueryModelSupportDeclared reads hub.v1.Query/ModelSupport for (operator, model) and reports its
+// declared_support: the operator declared it serves the model, as Worker or Auditor. No row is
+// false, not an error.
+func (c *client) QueryModelSupportDeclared(ctx context.Context, operator, modelIDHex string) (bool, error) {
+	modelID, err := hex.DecodeString(strings.TrimPrefix(strings.ToLower(modelIDHex), "0x"))
+	if err != nil || len(modelID) != 32 {
+		return false, fmt.Errorf("query model support: model id %q is not 32 bytes of hex", modelIDHex)
+	}
+	resp, err := c.hubQuery.ModelSupport(ctx, connect.NewRequest(&hubv1.QueryModelSupportRequest{OperatorAddress: operator, ModelId: modelID}))
+	if err != nil {
+		if errors.Is(applicationQueryError("model support", err), ErrNotFound) {
+			return false, nil
+		}
+		return false, applicationQueryError("model support", err)
+	}
+	support := resp.Msg.GetSupport()
+	if support == nil || support.GetOperatorAddress() == "" {
+		return false, nil
+	}
+	if support.GetOperatorAddress() != operator || !bytes.Equal(support.GetModelId(), modelID) {
+		return false, fmt.Errorf("query model support: response key does not match request")
+	}
+	return support.GetDeclaredSupport(), nil
+}
+
+func (c *stubClient) QueryModelSupportDeclared(context.Context, string, string) (bool, error) {
+	return false, nil
 }
