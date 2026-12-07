@@ -68,15 +68,19 @@ func ExpectedMediaType(taskType sharedv1.TaskType) (string, error) {
 		return MediaTypeImagePNG, nil
 	case sharedv1.TaskType_TASK_TYPE_VIDEO_GENERATION:
 		return MediaTypeVideoMP4, nil
+	case sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION:
+		return MediaTypeAudioWAV, nil
 	default:
 		return "", fmt.Errorf("%w: unsupported diffusion task_type %s", ErrInvalidOrder, taskType)
 	}
 }
 
-// IsDiffusionTaskType reports whether taskType is IMAGE_GENERATION or VIDEO_GENERATION.
+// IsDiffusionTaskType reports whether taskType is one a DIFFUSION_STEP_SAMPLE_V1 profile serves:
+// IMAGE_GENERATION, VIDEO_GENERATION or SPEECH_GENERATION.
 func IsDiffusionTaskType(taskType sharedv1.TaskType) bool {
 	return taskType == sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION ||
-		taskType == sharedv1.TaskType_TASK_TYPE_VIDEO_GENERATION
+		taskType == sharedv1.TaskType_TASK_TYPE_VIDEO_GENERATION ||
+		taskType == sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION
 }
 
 // ValidateOrderGenerationParams checks the fixed diffusion TaskOrderV3 fields:
@@ -91,7 +95,7 @@ func ValidateOrderGenerationParams(order *taskv1.TaskOrderV3, allowedTaskTypes [
 	}
 	taskType := order.GetTaskType()
 	if !IsDiffusionTaskType(taskType) {
-		return 0, fmt.Errorf("%w: diffusion order task_type must be IMAGE_GENERATION or VIDEO_GENERATION, got %s", ErrInvalidOrder, taskType)
+		return 0, fmt.Errorf("%w: diffusion order task_type must be IMAGE_GENERATION, VIDEO_GENERATION or SPEECH_GENERATION, got %s", ErrInvalidOrder, taskType)
 	}
 	if len(allowedTaskTypes) > 0 {
 		declared := false
