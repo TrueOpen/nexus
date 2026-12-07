@@ -322,6 +322,9 @@ func (a *Authorizer) authorizeDiffusionUploadPrefix(
 		if err != nil {
 			return "", 0, nil, fmt.Errorf("%w: %v", ErrMalformed, err)
 		}
+		if err := entry.CheckSpeechSampleCount(spec, frames); err != nil {
+			return "", 0, nil, fmt.Errorf("%w: %v", ErrMalformed, err)
+		}
 		wavHeader, err := diffusion.CanonicalWAVHeader(entry.Speech.Channels, entry.Speech.SampleRate, header.SizeBytes-diffusion.WAVHeaderBytes)
 		if err != nil {
 			return "", 0, nil, fmt.Errorf("%w: %v", ErrMalformed, err)

@@ -40,6 +40,8 @@ type Spec struct {
 	MaxUnits uint64
 	// References is how many reference images an order for this spec takes (imgvid-ref-v1 entries).
 	References uint64
+	// MaxFrames is the frame cap of a text-form speech spec (zero when not registered).
+	MaxFrames uint64
 }
 
 // Entry is the verified subset of a step-checker registry model entry that Nexus needs

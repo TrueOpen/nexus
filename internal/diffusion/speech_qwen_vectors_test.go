@@ -42,12 +42,19 @@ type speechQwenFixture struct {
 	UnitCases []struct {
 		Text  string `json:"text"`
 		Units uint64 `json:"units"`
-	} `json:"unit_cases"`
+	} `json:"units_cases"`
+	FileCases []struct {
+		Name         string `json:"name"`
+		Entry        string `json:"entry"`
+		MaxUnits     uint64 `json:"max_units"`
+		SampleFrames uint64 `json:"sample_frames"`
+		Accepted     bool   `json:"accepted"`
+	} `json:"file_cases"`
 }
 
 func loadSpeechQwenFixture(t *testing.T) (speechQwenFixture, map[string]Entry) {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/anchor_speech_qwen_v1.json")
+	raw, err := os.ReadFile("testdata/anchor_speech_qwen3tts_v1.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +70,7 @@ func loadSpeechQwenFixture(t *testing.T) (speechQwenFixture, map[string]Entry) {
 		}
 		entries[m.ModelIDHex] = entry
 	}
-	if len(entries) != 3 || len(fx.InputCases) == 0 || len(fx.RequestCases) == 0 || len(fx.UnitCases) == 0 {
+	if len(entries) != 4 || len(fx.InputCases) == 0 || len(fx.RequestCases) == 0 || len(fx.UnitCases) == 0 {
 		t.Fatal("fixture is missing a section")
 	}
 	return fx, entries
@@ -101,7 +108,14 @@ func TestSpeechQwenRequestCases(t *testing.T) {
 	}
 	for _, tc := range fx.RequestCases {
 		t.Run(tc.Name, func(t *testing.T) {
-			entry := entries[tc.RegistrationHashHex]
+			entry, known := entries[tc.RegistrationHashHex]
+			if !known {
+				// A registration that names no entry has no request before its input is read.
+				if tc.Reason != RequestWorkUnitsNotRegistered {
+					t.Fatalf("unknown registration, want %q", tc.Reason)
+				}
+				return
+			}
 			input, err := ParseSpeechOrderInputForm(inputs[tc.InputCase], entry.Speech.Input)
 			var spec Spec
 			var units uint64
@@ -177,6 +191,31 @@ func TestSpeechQwenUnitCases(t *testing.T) {
 	for _, tc := range fx.UnitCases {
 		if got := SpeechTextUnits(tc.Text); got != tc.Units {
 			t.Errorf("units(%q) = %d, want %d", tc.Text, got, tc.Units)
+		}
+	}
+}
+
+// A delivered WAV of a text-form entry holds whole frames and at most the tier's frame cap.
+func TestSpeechQwenFileCases(t *testing.T) {
+	fx, entries := loadSpeechQwenFixture(t)
+	byName := map[string]Entry{}
+	for _, e := range entries {
+		byName[e.Name] = e
+	}
+	if len(fx.FileCases) == 0 {
+		t.Fatal("no file case")
+	}
+	for _, tc := range fx.FileCases {
+		entry := byName[tc.Entry]
+		var spec Spec
+		for _, s := range entry.Specs {
+			if s.MaxUnits == tc.MaxUnits {
+				spec = s
+			}
+		}
+		err := entry.CheckSpeechSampleCount(spec, tc.SampleFrames)
+		if (err == nil) != tc.Accepted {
+			t.Fatalf("%s: accepted = %v (%v), want %v", tc.Name, err == nil, err, tc.Accepted)
 		}
 	}
 }
