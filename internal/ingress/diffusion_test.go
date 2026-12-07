@@ -100,6 +100,16 @@ func newTestDiffusionChecker(
 		"calls_per_step": 1,
 		"specs":          specs,
 	}
+	if kind == diffusion.KindSpeech {
+		entryDoc = map[string]any{
+			"kind":  kind,
+			"specs": specs,
+			"speech": map[string]any{
+				"input": "phonemes", "sample_rate": 24000, "channels": 1, "chunk_samples": 24000,
+				"voices": []any{"af_heart", "bm_george"}, "alphabet": " ,.abdehklorstwəɛɔˈ",
+			},
+		}
+	}
 	regModelIDBytes, err := diffusion.ModelID(envClassID, entryDoc)
 	if err != nil {
 		t.Fatalf("ModelID: %v", err)

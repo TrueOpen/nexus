@@ -229,15 +229,27 @@ func (s *Service) FetchReceipts(ctx context.Context, sessionID, taskID string) (
 }
 
 func (s *Service) BeginUpload(ctx context.Context, request RequestAuth, header UploadHeader) (*Upload, error) {
-	acceptedHash, height, err := s.authorizer.AuthorizeUploadObject(ctx, request, header)
-	if err != nil {
-		return nil, err
-	}
+	var (
+		acceptedHash string
+		height       uint64
+		err          error
+	)
 	if isDiffusionUpload(header) {
+		var prefix []byte
+		acceptedHash, height, prefix, err = s.authorizer.authorizeDiffusionUploadPrefix(ctx, request, header)
+		if err != nil {
+			return nil, err
+		}
 		if err := s.checkDiffusionOutputConflict(header); err != nil {
 			return nil, err
 		}
 		header.OutputLeafCount = 1
+		header.RequiredPrefix = prefix
+	} else {
+		acceptedHash, height, err = s.authorizer.AuthorizeUploadObject(ctx, request, header)
+		if err != nil {
+			return nil, err
+		}
 	}
 	header.AcceptedReceiptHash = acceptedHash
 	header.Uploader = request.RequesterAddress

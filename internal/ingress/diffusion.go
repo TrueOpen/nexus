@@ -9,6 +9,7 @@ import (
 
 	"connectrpc.com/connect"
 
+	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/diffusion"
@@ -111,7 +112,8 @@ func (c *DiffusionChecker) CheckHeader(ctx context.Context, order *taskv1.TaskOr
 	profile, err := c.loadProfile(ctx, modelID, order.GetProfileVersion())
 	if err != nil {
 		// If profile query fails on a non-diffusion task type, let the normal chain precheck
-		// report it; for explicit IMAGE_GENERATION / VIDEO_GENERATION orders, fail closed here.
+		// report it; for explicit IMAGE_GENERATION / VIDEO_GENERATION / SPEECH_GENERATION orders,
+		// fail closed here.
 		if diffusion.IsDiffusionTaskType(order.GetTaskType()) {
 			return false, err
 		}
@@ -191,9 +193,41 @@ func (c *DiffusionChecker) CheckHeader(ctx context.Context, order *taskv1.TaskOr
 	return true, nil
 }
 
-// CheckInput strictly validates diffusion order input bytes before dispatch.
+// CheckInput strictly validates image or video order input bytes before dispatch.
 func (c *DiffusionChecker) CheckInput(raw []byte) error {
 	_, err := diffusion.ParseOrderInput(raw)
+	return err
+}
+
+// CheckOrderInput strictly validates the input bytes of an order CheckHeader reported as a
+// diffusion order. An image or video order takes the four-member input; a speech order takes the
+// three-member phoneme input and must also have a checker request: a registered voice, phonemes
+// inside the registered alphabet, and W naming the smallest open spec that fits the input
+// (wire docs/ANCHOR_SPEECH_GENERATION_V1.md sections 3 and 4).
+func (c *DiffusionChecker) CheckOrderInput(ctx context.Context, order *taskv1.TaskOrderV3, raw []byte) error {
+	if order.GetTaskType() != sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION {
+		return c.CheckInput(raw)
+	}
+	input, err := diffusion.ParseSpeechOrderInput(raw)
+	if err != nil {
+		return err
+	}
+	modelID := hex.EncodeToString(order.GetModelId())
+	profile, err := c.loadProfile(ctx, modelID, order.GetProfileVersion())
+	if err != nil {
+		return err
+	}
+	entry, err := c.loader.LoadEntry(ctx, diffusion.ProfileRef{
+		ModelID:          modelID,
+		ProfileVersion:   order.GetProfileVersion(),
+		ManifestURI:      profile.ManifestURI,
+		ManifestHash:     profile.ManifestHash,
+		RegistrationHash: profile.AnchorRegistrationHash,
+	})
+	if err != nil {
+		return err
+	}
+	_, _, err = entry.CheckSpeechRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input)
 	return err
 }
 
