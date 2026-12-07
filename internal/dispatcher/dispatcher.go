@@ -154,6 +154,9 @@ type Pricing interface {
 // Handraises is the standing handraise registry.
 type Handraises interface {
 	LatestRoot() (*handraise.IssuedRoot, bool)
+	// RootByDigest returns an issued root by its handraise_root_digest: the root a stored round
+	// bound, to send with that round's tickets after a restart.
+	RootByDigest(digest [32]byte) (*handraise.IssuedRoot, bool, error)
 	Current(operator string) (*taskv1.StandingHandraiseV1, bool)
 	RecordOutcome(operator string, height uint64, rejected bool) error
 }
@@ -354,9 +357,12 @@ type order struct {
 	st     *orderState
 	signed *taskv1.SignedOrderV2
 	// draw is the complete order once drawn; roster the round's roster in use and rosterRound its
-	// number (stored with the round once its first ticket is issued).
+	// number (stored with the round once its first ticket is issued). rosterRoot is the issued
+	// root the roster was built from, when this run holds it: every ticket of the round goes out
+	// with that root's notice ahead of it (rootNotice).
 	draw        *dispatchdraw.Order
 	roster      *dispatchdraw.Roster
+	rosterRoot  *handraise.IssuedRoot
 	rosterRound uint32
 	rosterPass  uint32
 	timer       Timer

@@ -502,11 +502,12 @@ func TestAcceptDeadlineIsStampedAfterTheCortexKeyRead(t *testing.T) {
 	s := e.session(0xaa, 0)
 	e.dispatch(e.order(s, 0, 1))
 	_, first, _ := e.lastOffer()
-	if want := uint64(e.clock.Now().UnixMilli()) - 20 + 300; first.GetAcceptDeadlineMs() != want {
+	// Two frames were queued after the stamp: the round root's notice and the offer.
+	if want := uint64(e.clock.Now().UnixMilli()) - 2*20 + 300; first.GetAcceptDeadlineMs() != want {
 		t.Fatalf("deadline = %d, want the read's end plus 300 ms, %d", first.GetAcceptDeadlineMs(), want)
 	}
 	e.keys.onCortexRotation, e.streams.onSend = nil, nil
-	e.clock.advance(279 * time.Millisecond)
+	e.clock.advance(259 * time.Millisecond)
 	if n := len(e.streams.offers()); n != 1 {
 		t.Fatal("timed out before the deadline")
 	}
