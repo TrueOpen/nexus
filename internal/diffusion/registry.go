@@ -38,6 +38,8 @@ type Spec struct {
 	WorkUnits *uint64
 	// MaxUnits is the input length tier of a speech spec; zero on image and video specs.
 	MaxUnits uint64
+	// References is how many reference images an order for this spec takes (imgvid-ref-v1 entries).
+	References uint64
 }
 
 // Entry is the verified subset of a step-checker registry model entry that Nexus needs
@@ -51,6 +53,8 @@ type Entry struct {
 	Specs        []Spec
 	// Speech is the entry's speech block; nil unless Kind is "speech".
 	Speech *SpeechParams
+	// OrderInput is the entry's order_input block; nil for the base four-member input.
+	OrderInput *OrderInputSpec
 }
 
 // SpecByWorkUnits finds the open spec whose work_units equals w and matches taskType.
@@ -224,6 +228,10 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 	if kind != "" && kind != "image" && kind != "video" {
 		return Entry{}, fmt.Errorf("registry entry %q unknown kind %q", name, kind)
 	}
+	orderInput, err := parseOrderInputSpec(entryMap["order_input"])
+	if err != nil {
+		return Entry{}, fmt.Errorf("registry entry %q: %w", name, err)
+	}
 	rawSpecs, ok := entryMap["specs"].([]any)
 	if !ok || len(rawSpecs) == 0 {
 		return Entry{}, fmt.Errorf("registry entry %q specs must be a non-empty array", name)
@@ -234,6 +242,10 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 		m, ok := item.(map[string]any)
 		if !ok {
 			return Entry{}, fmt.Errorf("registry entry %q specs[%d] must be an object", name, i)
+		}
+		references, err := parseSpecReferences(m["references"])
+		if err != nil || (references > 0 && orderInput == nil) {
+			return Entry{}, fmt.Errorf("registry entry %q specs[%d].references must be a non-negative integer, and needs an order_input block", name, i)
 		}
 		width, err := parsePositiveInt64(m["width"])
 		if err != nil {
@@ -272,12 +284,13 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 			wPtr = &w
 		}
 		specs = append(specs, Spec{
-			Width:     width,
-			Height:    height,
-			Frames:    framesPtr,
-			Steps:     steps,
-			BatchCap:  batchCap,
-			WorkUnits: wPtr,
+			Width:      width,
+			Height:     height,
+			Frames:     framesPtr,
+			Steps:      steps,
+			BatchCap:   batchCap,
+			WorkUnits:  wPtr,
+			References: references,
 		})
 	}
 	return Entry{
@@ -287,6 +300,7 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 		Kind:         kind,
 		CallsPerStep: cps,
 		Specs:        specs,
+		OrderInput:   orderInput,
 	}, nil
 }
 

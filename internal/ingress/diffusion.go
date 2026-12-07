@@ -204,9 +204,24 @@ func (c *DiffusionChecker) CheckInput(raw []byte) error {
 // three-member phoneme input and must also have a checker request: a registered voice, phonemes
 // inside the registered alphabet, and W naming the smallest open spec that fits the input
 // (wire docs/ANCHOR_SPEECH_GENERATION_V1.md sections 3 and 4).
+//
+// An image order for an entry with an order_input block (wire docs/ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1.md)
+// takes the five-member input with reference images, and the spec W names must take as many references.
 func (c *DiffusionChecker) CheckOrderInput(ctx context.Context, order *taskv1.TaskOrderV3, raw []byte) error {
 	if order.GetTaskType() != sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION {
-		return c.CheckInput(raw)
+		entry, err := c.orderEntry(ctx, order)
+		if err != nil {
+			return err
+		}
+		if entry.OrderInput == nil {
+			return c.CheckInput(raw)
+		}
+		input, err := diffusion.ParseRefOrderInput(raw, entry.OrderInput)
+		if err != nil {
+			return err
+		}
+		_, err = entry.CheckRefRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input)
+		return err
 	}
 	input, err := diffusion.ParseSpeechOrderInput(raw)
 	if err != nil {
@@ -229,6 +244,22 @@ func (c *DiffusionChecker) CheckOrderInput(ctx context.Context, order *taskv1.Ta
 	}
 	_, _, err = entry.CheckSpeechRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input)
 	return err
+}
+
+// orderEntry is the verified registry entry of the order's profile (cached by the loader).
+func (c *DiffusionChecker) orderEntry(ctx context.Context, order *taskv1.TaskOrderV3) (diffusion.Entry, error) {
+	modelID := hex.EncodeToString(order.GetModelId())
+	profile, err := c.loadProfile(ctx, modelID, order.GetProfileVersion())
+	if err != nil {
+		return diffusion.Entry{}, err
+	}
+	return c.loader.LoadEntry(ctx, diffusion.ProfileRef{
+		ModelID:          modelID,
+		ProfileVersion:   order.GetProfileVersion(),
+		ManifestURI:      profile.ManifestURI,
+		ManifestHash:     profile.ManifestHash,
+		RegistrationHash: profile.AnchorRegistrationHash,
+	})
 }
 
 const defaultTimeoutBucketKey = "default"
