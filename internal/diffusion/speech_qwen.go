@@ -69,15 +69,6 @@ func qwenMembers(form string) (required, optional []string) {
 	return nil, nil
 }
 
-func containsString(list []string, want string) bool {
-	for _, item := range list {
-		if item == want {
-			return true
-		}
-	}
-	return false
-}
-
 // ParseSpeechOrderInputForm validates a speech order input by its entry's input form. The
 // phonemes form is ParseSpeechOrderInput. A text form is refused for the first rule broken:
 // invalid_utf8, not_json, not_object, duplicate_key (at any depth), unknown_key, missing_key,
