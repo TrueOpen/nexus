@@ -1,0 +1,767 @@
+{
+ "description": "LoRA orders (wire docs/ANCHOR_DIFFUSION_LORA_V1.md). Input cases: input_utf8 is parsed with `entry` (form imgvid-ref-v1 with order_input.lora); expect.reason is the first rule broken (null: accepted, with the decoded seed, guidance, the SHA-256 of each decoded reference and the LoRA list in order). Request cases: the accepted input named by `case`, ordered with W = work_units as IMAGE_GENERATION for the entry's registration hash. File cases: file_hex checked against entry.order_input.lora.file; expect.reason null with the file's SHA-256, its layers and ranks, or the first rule broken (lora_file, lora_dtype, lora_key, lora_shape, lora_rank, lora_values, lora_size).",
+ "entry": {
+  "order_input": {
+   "form": "imgvid-ref-v1",
+   "guidance_milli_min": 1001,
+   "guidance_milli_max": 20000,
+   "negative_prompt": "any",
+   "reference": {
+    "format": "png-rgb8",
+    "width": 64,
+    "height": 64,
+    "max_bytes": 2000
+   },
+   "lora": {
+    "form": "imgvid-lora-v1",
+    "max_loras": 2,
+    "scale_milli_min": 1,
+    "scale_milli_max": 2000,
+    "apply": "fuse-fp32-gpu-v1",
+    "file": {
+     "format": "safetensors-lora-v1",
+     "max_bytes": 4096,
+     "max_rank": 4,
+     "dtypes": [
+      "BF16",
+      "F16",
+      "F32"
+     ],
+     "component": "unet",
+     "targets": {
+      "blocks.0.attn.to_q": [
+       4,
+       3
+      ],
+      "blocks.1.ff": [
+       2,
+       5
+      ]
+     }
+    }
+   }
+  },
+  "specs": [
+   {
+    "width": 64,
+    "height": 64,
+    "frames": null,
+    "steps": 4,
+    "references": 0,
+    "loras": 1,
+    "batch_cap": 1,
+    "work_units": 10
+   },
+   {
+    "width": 64,
+    "height": 64,
+    "frames": null,
+    "steps": 4,
+    "references": 0,
+    "loras": 2,
+    "batch_cap": 1,
+    "work_units": 20
+   },
+   {
+    "width": 64,
+    "height": 64,
+    "frames": null,
+    "steps": 4,
+    "references": 1,
+    "loras": 1,
+    "batch_cap": 1,
+    "work_units": 30
+   }
+  ]
+ },
+ "registration_hash": "11c374cad501e0ca1faa161da984b8f2514608ee823a5fff8547ad2eaa97558d",
+ "input_cases": [
+  {
+   "name": "one_lora",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":800}]}",
+   "expect": {
+    "reason": null,
+    "seed": "42",
+    "guidance_milli": 5000,
+    "reference_sha256": [],
+    "loras": [
+     {
+      "sha256": "6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9",
+      "scale_milli": 800
+     }
+    ]
+   }
+  },
+  {
+   "name": "two_loras",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":800},{\"sha256\":\"e6831cb69221fc63ef0ea2a7391f02b5dbe684967da0101ee68aec087440bcd0\",\"scale_milli\":1200}]}",
+   "expect": {
+    "reason": null,
+    "seed": "42",
+    "guidance_milli": 5000,
+    "reference_sha256": [],
+    "loras": [
+     {
+      "sha256": "6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9",
+      "scale_milli": 800
+     },
+     {
+      "sha256": "e6831cb69221fc63ef0ea2a7391f02b5dbe684967da0101ee68aec087440bcd0",
+      "scale_milli": 1200
+     }
+    ]
+   }
+  },
+  {
+   "name": "two_loras_other_order",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"e6831cb69221fc63ef0ea2a7391f02b5dbe684967da0101ee68aec087440bcd0\",\"scale_milli\":1200},{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":800}]}",
+   "expect": {
+    "reason": null,
+    "seed": "42",
+    "guidance_milli": 5000,
+    "reference_sha256": [],
+    "loras": [
+     {
+      "sha256": "e6831cb69221fc63ef0ea2a7391f02b5dbe684967da0101ee68aec087440bcd0",
+      "scale_milli": 1200
+     },
+     {
+      "sha256": "6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9",
+      "scale_milli": 800
+     }
+    ]
+   }
+  },
+  {
+   "name": "no_lora_parses",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[]}",
+   "expect": {
+    "reason": null,
+    "seed": "42",
+    "guidance_milli": 5000,
+    "reference_sha256": [],
+    "loras": []
+   }
+  },
+  {
+   "name": "one_reference_one_lora",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmCC\"],\"loras\":[{\"sha256\":\"20b78b465399afd4e7ca5e728e5ff828c3818cc2c4da588619653abd09f13d3b\",\"scale_milli\":1}]}",
+   "expect": {
+    "reason": null,
+    "seed": "42",
+    "guidance_milli": 5000,
+    "reference_sha256": [
+     "3790257f216d4d81bf6d37d470b9549bdb272eab01f4980141e63a3cef9c9ad5"
+    ],
+    "loras": [
+     {
+      "sha256": "20b78b465399afd4e7ca5e728e5ff828c3818cc2c4da588619653abd09f13d3b",
+      "scale_milli": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "element_member_order_and_whitespace_free",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\": [ { \"scale_milli\" : 2000 , \"sha256\" : \"e6831cb69221fc63ef0ea2a7391f02b5dbe684967da0101ee68aec087440bcd0\" } ] }",
+   "expect": {
+    "reason": null,
+    "seed": "42",
+    "guidance_milli": 5000,
+    "reference_sha256": [],
+    "loras": [
+     {
+      "sha256": "e6831cb69221fc63ef0ea2a7391f02b5dbe684967da0101ee68aec087440bcd0",
+      "scale_milli": 2000
+     }
+    ]
+   }
+  },
+  {
+   "name": "scale_bounds",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":1},{\"sha256\":\"e6831cb69221fc63ef0ea2a7391f02b5dbe684967da0101ee68aec087440bcd0\",\"scale_milli\":2000}]}",
+   "expect": {
+    "reason": null,
+    "seed": "42",
+    "guidance_milli": 5000,
+    "reference_sha256": [],
+    "loras": [
+     {
+      "sha256": "6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9",
+      "scale_milli": 1
+     },
+     {
+      "sha256": "e6831cb69221fc63ef0ea2a7391f02b5dbe684967da0101ee68aec087440bcd0",
+      "scale_milli": 2000
+     }
+    ]
+   }
+  },
+  {
+   "name": "missing_loras",
+   "input_utf8": "{\"prompt\": \"p\", \"negative_prompt\": \"\", \"seed\": \"1\", \"guidance_milli\": 5000, \"reference_images\": []}",
+   "expect": {
+    "reason": "missing_key"
+   }
+  },
+  {
+   "name": "unknown_key_next_to_loras",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":800}],\"lora_strength\":1}",
+   "expect": {
+    "reason": "unknown_key"
+   }
+  },
+  {
+   "name": "loras_null",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":null}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "loras_object",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":800}}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "loras_element_string",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\"]}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "loras_element_array",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[[\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",800]]}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "element_extra_member",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":800,\"name\":\"x\"}]}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "element_missing_scale",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\"}]}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "element_duplicate_member",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":800,\"scale_milli\":900}]}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "element_sha256_number",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":1,\"scale_milli\":800}]}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "element_scale_fraction",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":800.0}]}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "element_scale_exponent",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":8e2}]}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "element_scale_string",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":\"800\"}]}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "element_scale_bool",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":true}]}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "element_scale_null",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":null}]}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "hash_uppercase",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6FDD9ED756932221389DE1B6D8631FC94DFBC2B51EA427887A25D57C03236DE9\",\"scale_milli\":800}]}",
+   "expect": {
+    "reason": "lora_hash_format"
+   }
+  },
+  {
+   "name": "hash_0x_prefix",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"0x6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236d\",\"scale_milli\":800}]}",
+   "expect": {
+    "reason": "lora_hash_format"
+   }
+  },
+  {
+   "name": "hash_short",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de\",\"scale_milli\":800}]}",
+   "expect": {
+    "reason": "lora_hash_format"
+   }
+  },
+  {
+   "name": "hash_empty",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"\",\"scale_milli\":800}]}",
+   "expect": {
+    "reason": "lora_hash_format"
+   }
+  },
+  {
+   "name": "scale_zero",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":0}]}",
+   "expect": {
+    "reason": "lora_scale_range"
+   }
+  },
+  {
+   "name": "scale_negative",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":-5}]}",
+   "expect": {
+    "reason": "lora_scale_range"
+   }
+  },
+  {
+   "name": "scale_above",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":2001}]}",
+   "expect": {
+    "reason": "lora_scale_range"
+   }
+  },
+  {
+   "name": "scale_beyond_64_bits",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":100000000000000000000}]}",
+   "expect": {
+    "reason": "lora_scale_range"
+   }
+  },
+  {
+   "name": "duplicate_file",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":800},{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":900}]}",
+   "expect": {
+    "reason": "lora_duplicate"
+   }
+  },
+  {
+   "name": "three_loras",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":800},{\"sha256\":\"e6831cb69221fc63ef0ea2a7391f02b5dbe684967da0101ee68aec087440bcd0\",\"scale_milli\":800},{\"sha256\":\"20b78b465399afd4e7ca5e728e5ff828c3818cc2c4da588619653abd09f13d3b\",\"scale_milli\":800}]}",
+   "expect": {
+    "reason": "lora_count"
+   }
+  },
+  {
+   "name": "hash_before_scale",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":0},{\"sha256\":\"E6831CB69221FC63EF0EA2A7391F02B5DBE684967DA0101EE68AEC087440BCD0\",\"scale_milli\":800}]}",
+   "expect": {
+    "reason": "lora_hash_format"
+   }
+  },
+  {
+   "name": "scale_before_duplicate",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":800},{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":5000}]}",
+   "expect": {
+    "reason": "lora_scale_range"
+   }
+  },
+  {
+   "name": "duplicate_before_count",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":800},{\"sha256\":\"6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9\",\"scale_milli\":800},{\"sha256\":\"e6831cb69221fc63ef0ea2a7391f02b5dbe684967da0101ee68aec087440bcd0\",\"scale_milli\":800}]}",
+   "expect": {
+    "reason": "lora_duplicate"
+   }
+  },
+  {
+   "name": "lora_type_before_prompt_empty",
+   "input_utf8": "{\"prompt\":\"\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":null}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "lora_type_before_guidance",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":999,\"reference_images\":[],\"loras\":7}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "guidance_before_lora_hash",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":20001,\"reference_images\":[],\"loras\":[{\"sha256\":\"x\",\"scale_milli\":800}]}",
+   "expect": {
+    "reason": "guidance_range"
+   }
+  },
+  {
+   "name": "reference_before_lora_hash",
+   "input_utf8": "{\"prompt\":\"a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[\"@@\"],\"loras\":[{\"sha256\":\"x\",\"scale_milli\":800}]}",
+   "expect": {
+    "reason": "reference_encoding"
+   }
+  },
+  {
+   "name": "surrogate_in_prompt_before_lora_hash",
+   "input_utf8": "{\"prompt\":\"\\ud800 a fictional adult knight in a misty forest\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[],\"loras\":[{\"sha256\":\"x\",\"scale_milli\":800}]}",
+   "expect": {
+    "reason": "invalid_utf8"
+   }
+  }
+ ],
+ "request_cases": [
+  {
+   "name": "one_lora_w10",
+   "case": "one_lora",
+   "work_units": 10,
+   "reason": null,
+   "request": {
+    "width": 64,
+    "height": 64,
+    "steps": 4,
+    "guidance": 5.0,
+    "references": 0,
+    "loras": [
+     {
+      "sha256": "6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9",
+      "scale_milli": 800
+     }
+    ]
+   }
+  },
+  {
+   "name": "two_loras_w20",
+   "case": "two_loras",
+   "work_units": 20,
+   "reason": null,
+   "request": {
+    "width": 64,
+    "height": 64,
+    "steps": 4,
+    "guidance": 5.0,
+    "references": 0,
+    "loras": [
+     {
+      "sha256": "6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9",
+      "scale_milli": 800
+     },
+     {
+      "sha256": "e6831cb69221fc63ef0ea2a7391f02b5dbe684967da0101ee68aec087440bcd0",
+      "scale_milli": 1200
+     }
+    ]
+   }
+  },
+  {
+   "name": "two_loras_other_order_w20",
+   "case": "two_loras_other_order",
+   "work_units": 20,
+   "reason": null,
+   "request": {
+    "width": 64,
+    "height": 64,
+    "steps": 4,
+    "guidance": 5.0,
+    "references": 0,
+    "loras": [
+     {
+      "sha256": "e6831cb69221fc63ef0ea2a7391f02b5dbe684967da0101ee68aec087440bcd0",
+      "scale_milli": 1200
+     },
+     {
+      "sha256": "6fdd9ed756932221389de1b6d8631fc94dfbc2b51ea427887a25d57c03236de9",
+      "scale_milli": 800
+     }
+    ]
+   }
+  },
+  {
+   "name": "one_reference_one_lora_w30",
+   "case": "one_reference_one_lora",
+   "work_units": 30,
+   "reason": null,
+   "request": {
+    "width": 64,
+    "height": 64,
+    "steps": 4,
+    "guidance": 5.0,
+    "references": 1,
+    "loras": [
+     {
+      "sha256": "20b78b465399afd4e7ca5e728e5ff828c3818cc2c4da588619653abd09f13d3b",
+      "scale_milli": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "one_lora_on_two_lora_spec",
+   "case": "one_lora",
+   "work_units": 20,
+   "reason": "lora_count"
+  },
+  {
+   "name": "two_loras_on_one_lora_spec",
+   "case": "two_loras",
+   "work_units": 10,
+   "reason": "lora_count"
+  },
+  {
+   "name": "no_lora_on_one_lora_spec",
+   "case": "no_lora_parses",
+   "work_units": 10,
+   "reason": "lora_count"
+  },
+  {
+   "name": "one_reference_on_text_spec",
+   "case": "one_reference_one_lora",
+   "work_units": 10,
+   "reason": "reference_count"
+  },
+  {
+   "name": "no_reference_on_reference_spec",
+   "case": "one_lora",
+   "work_units": 30,
+   "reason": "reference_count"
+  },
+  {
+   "name": "unknown_w",
+   "case": "one_lora",
+   "work_units": 99,
+   "reason": "work_units_not_registered"
+  }
+ ],
+ "file_cases": [
+  {
+   "name": "canonical",
+   "file_hex": "b8010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37302c37345d7d7d200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00b8",
+   "expect": {
+    "reason": null,
+    "sha256": "efa8d39154f639871e31ee5e07078a6dbe6a5fc08e4dc032a7d4a3a40bab5886",
+    "layers": [
+     "blocks.0.attn.to_q",
+     "blocks.1.ff"
+    ],
+    "ranks": {
+     "blocks.0.attn.to_q": 2,
+     "blocks.1.ff": 1
+    }
+   }
+  },
+  {
+   "name": "canonical_no_alpha",
+   "file_hex": "68010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b302c32345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32342c35365d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b35362c36365d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b36362c37305d7d7d206f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00b8",
+   "expect": {
+    "reason": null,
+    "sha256": "43c135fcb2c58bf98ad2065b04668346dfacfafde10402a8646f7ed933bfe9f5",
+    "layers": [
+     "blocks.0.attn.to_q",
+     "blocks.1.ff"
+    ],
+    "ranks": {
+     "blocks.0.attn.to_q": 2,
+     "blocks.1.ff": 1
+    }
+   }
+  },
+  {
+   "name": "header_with_metadata",
+   "file_hex": "d8010000000000007b225f5f6d657461646174615f5f223a7b22666f726d6174223a227074227d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37302c37345d7d7d20200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00b8",
+   "expect": {
+    "reason": "lora_file"
+   }
+  },
+  {
+   "name": "header_not_sorted",
+   "file_hex": "b8010000000000007b22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37302c37345d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d7d200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00b8",
+   "expect": {
+    "reason": "lora_file"
+   }
+  },
+  {
+   "name": "header_spaces",
+   "file_hex": "b8010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c20227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37302c37345d7d7d0000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00b8",
+   "expect": {
+    "reason": "lora_file"
+   }
+  },
+  {
+   "name": "header_pad_not_spaces",
+   "file_hex": "b8010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37302c37345d7d7d000000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00b8",
+   "expect": {
+    "reason": "lora_file"
+   }
+  },
+  {
+   "name": "trailing_byte",
+   "file_hex": "b8010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37302c37345d7d7d200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00b800",
+   "expect": {
+    "reason": "lora_file"
+   }
+  },
+  {
+   "name": "truncated",
+   "file_hex": "b8010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37302c37345d7d7d200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00",
+   "expect": {
+    "reason": "lora_file"
+   }
+  },
+  {
+   "name": "key_outside_targets",
+   "file_hex": "68020000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37302c37345d7d2c22756e65742e626c6f636b732e322e66662e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b37342c39345d7d2c22756e65742e626c6f636b732e322e66662e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b39342c3130325d7d7d202020200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00b80000803f0000803f0000803f0000803f0000803f0000803f0000803f",
+   "expect": {
+    "reason": "lora_key"
+   }
+  },
+  {
+   "name": "other_component",
+   "file_hex": "e0010000000000007b227472616e73666f726d65722e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c227472616e73666f726d65722e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c227472616e73666f726d65722e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c227472616e73666f726d65722e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c227472616e73666f726d65722e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37302c37345d7d7d2020202020200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00b8",
+   "expect": {
+    "reason": "lora_key"
+   }
+  },
+  {
+   "name": "bias_tensor",
+   "file_hex": "10020000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e62696173223a7b226474797065223a22463332222c227368617065223a5b325d2c22646174615f6f666673657473223a5b37302c37385d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37382c38325d7d7d202020202020200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f0000000000000000003e00b8",
+   "expect": {
+    "reason": "lora_key"
+   }
+  },
+  {
+   "name": "diff_tensor",
+   "file_hex": "10020000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e64696666223a7b226474797065223a22463332222c227368617065223a5b322c355d2c22646174615f6f666673657473223a5b36302c3130305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b3130302c3131305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b3131302c3131345d7d7d202020202020200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf00000000000000000000000000000000000000000000000000000000000000000000000000000000003f80bf0040803e803f003e00b8",
+   "expect": {
+    "reason": "lora_key"
+   }
+  },
+  {
+   "name": "missing_lora_B",
+   "file_hex": "68010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d7d202020202020200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f",
+   "expect": {
+    "reason": "lora_key"
+   }
+  },
+  {
+   "name": "shape_mismatch",
+   "file_hex": "b8010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b332c315d2c22646174615f6f666673657473223a5b37302c38325d7d7d200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f0000803f0000803f0000803f",
+   "expect": {
+    "reason": "lora_shape"
+   }
+  },
+  {
+   "name": "rank_mismatch",
+   "file_hex": "b8010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c325d2c22646174615f6f666673657473223a5b37302c38365d7d7d200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f0000803f0000803f0000803f0000803f",
+   "expect": {
+    "reason": "lora_shape"
+   }
+  },
+  {
+   "name": "rank_above_max",
+   "file_hex": "c0010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b352c355d2c22646174615f6f666673657473223a5b36302c3136305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c355d2c22646174615f6f666673657473223a5b3136302c3230305d7d7d202020202020200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f0000803f",
+   "expect": {
+    "reason": "lora_rank"
+   }
+  },
+  {
+   "name": "alpha_not_f32",
+   "file_hex": "b8010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463136222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c325d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b322c32365d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32362c35385d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b35382c36385d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b36382c37325d7d7d20003c6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00b8",
+   "expect": {
+    "reason": "lora_shape"
+   }
+  },
+  {
+   "name": "alpha_not_scalar",
+   "file_hex": "b8010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b315d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37302c37345d7d7d0000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00b8",
+   "expect": {
+    "reason": "lora_shape"
+   }
+  },
+  {
+   "name": "nan_value",
+   "file_hex": "b8010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37302c37345d7d7d200000803f00000000000000000000c07f0000000000000000000000008fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00b8",
+   "expect": {
+    "reason": "lora_values"
+   }
+  },
+  {
+   "name": "infinite_bf16",
+   "file_hex": "b8010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37302c37345d7d7d200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf0000807f000000000000003e00b8",
+   "expect": {
+    "reason": "lora_values"
+   }
+  },
+  {
+   "name": "infinite_alpha",
+   "file_hex": "b8010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37302c37345d7d7d200000807f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00b8",
+   "expect": {
+    "reason": "lora_values"
+   }
+  },
+  {
+   "name": "rank_at_max",
+   "file_hex": "70010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c335d2c22646174615f6f666673657473223a5b302c34385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c345d2c22646174615f6f666673657473223a5b34382c3131325d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c355d2c22646174615f6f666673657473223a5b3131322c3139325d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c345d2c22646174615f6f666673657473223a5b3139322c3232345d7d7d2020202020cdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3d",
+   "expect": {
+    "reason": null,
+    "sha256": "8258ac80e858dfe69146e5478d88aa87b5cbeaa31ad0f564c13be5ce9c8b537b",
+    "layers": [
+     "blocks.0.attn.to_q",
+     "blocks.1.ff"
+    ],
+    "ranks": {
+     "blocks.0.attn.to_q": 4,
+     "blocks.1.ff": 4
+    }
+   }
+  },
+  {
+   "name": "rank_at_max_with_alpha",
+   "file_hex": "b8010000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c335d2c22646174615f6f666673657473223a5b302c34385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c345d2c22646174615f6f666673657473223a5b34382c3131325d7d2c22756e65742e626c6f636b732e312e66662e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b3131322c3131365d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c355d2c22646174615f6f666673657473223a5b3131362c3139365d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c345d2c22646174615f6f666673657473223a5b3139362c3232385d7d7dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3d00004040cdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3dcdcccc3d",
+   "expect": {
+    "reason": null,
+    "sha256": "497a634cd5099f1f345bbf16159d7e7bfe6f65eea1fccc57b7af05927b77bb78",
+    "layers": [
+     "blocks.0.attn.to_q",
+     "blocks.1.ff"
+    ],
+    "ranks": {
+     "blocks.0.attn.to_q": 4,
+     "blocks.1.ff": 4
+    }
+   }
+  },
+  {
+   "name": "above_max_bytes",
+   "file_hex": "10020000000000007b22756e65742e626c6f636b732e302e6174746e2e746f5f712e616c706861223a7b226474797065223a22463332222c227368617065223a5b5d2c22646174615f6f666673657473223a5b302c345d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b322c335d2c22646174615f6f666673657473223a5b342c32385d7d2c22756e65742e626c6f636b732e302e6174746e2e746f5f712e6c6f72615f422e776569676874223a7b226474797065223a22463332222c227368617065223a5b342c325d2c22646174615f6f666673657473223a5b32382c36305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a2242463136222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b36302c37305d7d2c22756e65742e626c6f636b732e312e66662e6c6f72615f422e776569676874223a7b226474797065223a22463136222c227368617065223a5b322c315d2c22646174615f6f666673657473223a5b37302c37345d7d2c22756e65742e626c6f636b732e392e6c6f72615f412e776569676874223a7b226474797065223a22463332222c227368617065223a5b313130305d2c22646174615f6f666673657473223a5b37342c343437345d7d7d2020200000803f6f12833a8716993eba498cbe931864bfc3f5e8beb6f37dbf8fc2753d1f85ab3f6de7fbbe52b81ebf48e1fa3eb4c8b63e3d0ad73d7b146ebf003f80bf0040803e803f003e00b80000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "expect": {
+    "reason": "lora_size"
+   }
+  },
+  {
+   "name": "dtype_int8",
+   "file_hex": "58000000000000007b22756e65742e626c6f636b732e312e66662e6c6f72615f412e776569676874223a7b226474797065223a224938222c227368617065223a5b312c355d2c22646174615f6f666673657473223a5b302c355d7d7d202020200000000000",
+   "expect": {
+    "reason": "lora_dtype"
+   }
+  }
+ ]
+}
