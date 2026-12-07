@@ -516,6 +516,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	streams.SetSinks(sinks)
 	ingressOpts = append(ingressOpts, ingress.WithDispatchStream(streams))
 	var taskAuthorizer *taskdata.Authorizer
+	var loraGC *loraCollector
 	// The output limits and fan-out, when streaming output is on; a group member writes its output
 	// replicas under the same limits and hands their frames to the same subscribers.
 	var outputConfig taskdata.OutputStreamConfig
@@ -548,7 +549,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	taskBudgets, _ := taskChain.(chaincli.TaskBudgetQuerier)
 	diffusionChecker := ingress.NewDiffusionChecker(registrationChain, anchorPanelParams, registrationChain, diffusionLoader).
 		WithTiming(diffusionTiming(cfg))
-	loraRoutes, loraStore, err := newLoraStore(log, cfg.Diffusion.LoraStore)
+	loraRoutes, loraStore, loraHandlers, err := newLoraStore(log, cfg.Diffusion.LoraStore)
 	if err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("lora store: %w", err)
@@ -595,6 +596,13 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		if err != nil {
 			_ = store.Close()
 			return nil, fmt.Errorf("task data authorizer: %w", err)
+		}
+		if loraHandlers != nil {
+			// LoRA downloads are signed by a Cortex service key and checked against the chain, as the
+			// task-data requests are.
+			support, _ := registrationChain.(chaincli.ModelSupportQuerier)
+			loraHandlers.DownloadAuth = loraDownloadAuth{verifier: taskAuthorizer, support: support}
+			loraGC = newLoraCollector(loraStore, taskAuthorizer, cfg.Diffusion.LoraStore, log)
 		}
 		taskService, serviceErr := taskdata.NewService(taskStore, taskAuthorizer)
 		if serviceErr != nil {
@@ -751,6 +759,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		complete:  coord.CompleteOutputRecovery,
 	}
 	modules = append(modules, runtimeModules(taskDataModule, rl, coord, outputModule, streams, ing)...)
+	if loraGC != nil {
+		modules = append(modules, loraGC.module())
+	}
 	if dispatchModule != nil {
 		// Roots are issued once the coordinator follows the chain, and before streams are served.
 		modules = insertBefore(modules, "dispatch-stream", *dispatchModule)

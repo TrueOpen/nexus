@@ -63,9 +63,13 @@ func put(t *testing.T, url, token, checked string, body []byte) (int, Meta) {
 	return resp.StatusCode, m
 }
 
-func get(t *testing.T, url string) (int, []byte) {
+func get(t *testing.T, url string, token ...string) (int, []byte) {
 	t.Helper()
-	resp, err := http.Get(url)
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	if len(token) > 0 && token[0] != "" {
+		req.Header.Set("Authorization", "Bearer "+token[0])
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,10 +85,10 @@ func TestStoreHTTP(t *testing.T) {
 	sha := hashOf(body)
 	url := srv.URL + "/v1/loras/" + sha
 
-	if code, _ := get(t, url); code != http.StatusNotFound {
+	if code, _ := get(t, url, "secret"); code != http.StatusNotFound {
 		t.Fatalf("get missing: %d", code)
 	}
-	if code, _ := get(t, url+"/meta"); code != http.StatusNotFound {
+	if code, _ := get(t, url+"/meta", "secret"); code != http.StatusNotFound {
 		t.Fatalf("meta missing: %d", code)
 	}
 	if code, _ := put(t, url, "", regA, body); code != http.StatusUnauthorized {
@@ -105,7 +109,7 @@ func TestStoreHTTP(t *testing.T) {
 	if code, _ := put(t, url, "secret", "abc", body); code != http.StatusBadRequest {
 		t.Fatalf("bad checked header: %d", code)
 	}
-	if code, _ := get(t, url+"/meta"); code != http.StatusNotFound {
+	if code, _ := get(t, url+"/meta", "secret"); code != http.StatusNotFound {
 		t.Fatalf("refused uploads must store nothing: %d", code)
 	}
 
@@ -118,11 +122,18 @@ func TestStoreHTTP(t *testing.T) {
 	if code != http.StatusOK || len(m.Checked) != 2 || m.Checked[0] != regA || m.Checked[1] != regB {
 		t.Fatalf("re-upload: %d %+v", code, m)
 	}
-	code, got := get(t, url)
+	// Nobody reads a file or its meta without the token or a signed request.
+	if code, _ := get(t, url); code != http.StatusUnauthorized {
+		t.Fatalf("anonymous get: %d", code)
+	}
+	if code, _ := get(t, url+"/meta"); code != http.StatusUnauthorized {
+		t.Fatalf("anonymous meta: %d", code)
+	}
+	code, got := get(t, url, "secret")
 	if code != http.StatusOK || !bytes.Equal(got, body) {
 		t.Fatalf("get: %d %q", code, got)
 	}
-	code, raw := get(t, url+"/meta")
+	code, raw := get(t, url+"/meta", "secret")
 	var gm Meta
 	if code != http.StatusOK || json.Unmarshal(raw, &gm) != nil || gm.SHA256 != sha || len(gm.Checked) != 2 {
 		t.Fatalf("meta: %d %s", code, raw)
@@ -142,8 +153,10 @@ func TestStoreHTTP(t *testing.T) {
 	}
 	// Another process on the same directory sees the file; with no token it accepts no upload.
 	other := newServer(t, dir, "")
-	if code, _ := get(t, other.URL+"/v1/loras/"+sha+"/meta"); code != http.StatusOK {
-		t.Fatalf("shared dir meta: %d", code)
+	if m, err := Open(dir); err != nil {
+		t.Fatal(err)
+	} else if _, err := m.Meta(sha); err != nil {
+		t.Fatalf("shared dir meta: %v", err)
 	}
 	if code, _ := put(t, other.URL+"/v1/loras/"+sha, "secret", regA, body); code != http.StatusUnauthorized {
 		t.Fatalf("no token configured: %d", code)

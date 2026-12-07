@@ -99,6 +99,23 @@ func TestDiffusionCheckerLoraFiles(t *testing.T) {
 	if err := check(20, loraInput(shaB, shaA)); err != nil {
 		t.Fatalf("two checked files: %v", err)
 	}
+	// An admitted order records its task against each file, so the store keeps them until it is final.
+	order := makeDiffusionOrder(modelID, sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION, 20)
+	if err := checker.CheckOrderInputFor(ctx, order, loraInput(shaB, shaA), "sess", "task-1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, sha := range []string{shaA, shaB} {
+		if m, err := store.Meta(sha); err != nil || len(m.Refs) != 1 || m.Refs[0].TaskID != "task-1" || m.Refs[0].SessionID != "sess" {
+			t.Fatalf("refs of %s: %+v %v", sha, m.Refs, err)
+		}
+	}
+	if err := checker.CheckOrderInputFor(ctx, makeDiffusionOrder(modelID, sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION, 20),
+		loraInput(shaA), "sess", "task-2"); err == nil {
+		t.Fatal("a refused order was admitted")
+	}
+	if m, _ := store.Meta(shaA); len(m.Refs) != 1 {
+		t.Fatalf("a refused order recorded a ref: %+v", m.Refs)
+	}
 
 	// The input and request rules come first, whatever the store holds.
 	wantRequestCode(t, "lora_count", check(20, loraInput(shaA)), diffusion.RequestLoraCount)
@@ -174,8 +191,18 @@ func TestLoraStoreRoutesOnIngress(t *testing.T) {
 		t.Fatalf("PUT: %d %s", rr.Code, rr.Body.String())
 	}
 	for _, path := range []string{"/v1/loras/" + sha, "/v1/loras/" + sha + "/meta"} {
+		// Reads need the token or a signed request; neither the API key nor nothing will do.
 		rr = httptest.NewRecorder()
-		s.handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, path, nil))
+		anonymous := httptest.NewRequest(http.MethodGet, path, nil)
+		anonymous.Header.Set("X-Api-Key", "secret")
+		s.handler().ServeHTTP(rr, anonymous)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("anonymous GET %s: %d", path, rr.Code)
+		}
+		rr = httptest.NewRecorder()
+		read := httptest.NewRequest(http.MethodGet, path, nil)
+		read.Header.Set("Authorization", "Bearer up")
+		s.handler().ServeHTTP(rr, read)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d", path, rr.Code)
 		}

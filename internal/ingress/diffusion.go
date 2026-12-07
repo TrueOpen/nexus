@@ -289,27 +289,57 @@ func (c *DiffusionChecker) CheckInput(raw []byte) error {
 // files, the spec must take as many, and the Builder's LoRA store must hold each file checked
 // against the profile's registration (section 5.2).
 func (c *DiffusionChecker) CheckOrderInput(ctx context.Context, order *taskv1.TaskOrderV3, raw []byte) error {
+	_, err := c.checkOrderInput(ctx, order, raw)
+	return err
+}
+
+// LoraRefRecorder records that a dispatched task names a stored LoRA file, so the store keeps the
+// file until the task is final (lorastore.Store implements it).
+type LoraRefRecorder interface {
+	AddRef(sha, sessionID, taskID string) error
+}
+
+// CheckOrderInputFor is CheckOrderInput for the order of (sessionID, taskID), which also records in
+// the LoRA store that the task names each of its LoRA files.
+func (c *DiffusionChecker) CheckOrderInputFor(ctx context.Context, order *taskv1.TaskOrderV3, raw []byte, sessionID, taskID string) error {
+	loras, err := c.checkOrderInput(ctx, order, raw)
+	if err != nil || len(loras) == 0 {
+		return err
+	}
+	recorder, ok := c.loras.(LoraRefRecorder)
+	if !ok {
+		return nil
+	}
+	for _, l := range loras {
+		if err := recorder.AddRef(l.SHA256, sessionID, taskID); err != nil {
+			return fmt.Errorf("%w: record that task %s names LoRA %s: %v", diffusion.ErrUnavailable, taskID, l.SHA256, err)
+		}
+	}
+	return nil
+}
+
+func (c *DiffusionChecker) checkOrderInput(ctx context.Context, order *taskv1.TaskOrderV3, raw []byte) ([]diffusion.LoRA, error) {
 	if order.GetTaskType() != sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION {
 		entry, registration, err := c.orderEntry(ctx, order)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if entry.OrderInput == nil {
-			return c.CheckInput(raw)
+			return nil, c.CheckInput(raw)
 		}
 		input, err := diffusion.ParseRefOrderInput(raw, entry.OrderInput)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if _, err = entry.CheckRefRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input); err != nil {
-			return err
+			return nil, err
 		}
-		return c.checkLoraFiles(input.Loras, registration)
+		return input.Loras, c.checkLoraFiles(input.Loras, registration)
 	}
 	modelID := hex.EncodeToString(order.GetModelId())
 	profile, err := c.loadProfile(ctx, modelID, order.GetProfileVersion())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	entry, err := c.loader.LoadEntry(ctx, diffusion.ProfileRef{
 		ModelID:          modelID,
@@ -319,7 +349,7 @@ func (c *DiffusionChecker) CheckOrderInput(ctx context.Context, order *taskv1.Ta
 		RegistrationHash: profile.AnchorRegistrationHash,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// The input is read by the input form of the entry the profile registers: phonemes, or one of
 	// the text forms (qwen-custom, qwen-design, qwen-clone). A non-speech entry reads it as phonemes
@@ -330,10 +360,10 @@ func (c *DiffusionChecker) CheckOrderInput(ctx context.Context, order *taskv1.Ta
 	}
 	input, err := diffusion.ParseSpeechOrderInputForm(raw, form)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	_, _, err = entry.CheckSpeechRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input)
-	return err
+	return nil, err
 }
 
 // checkLoraFiles is section 5.2: every LoRA the order names must be in the store (else

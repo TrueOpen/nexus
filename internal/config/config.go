@@ -44,12 +44,38 @@ type DiffusionConfig struct {
 type LoraStoreConfig struct {
 	Dir             string `yaml:"dir"`
 	UploadTokenFile string `yaml:"upload_token_file"`
+	// Limits on transfers and on what one uploader may hold; zero takes the lorastore defaults.
+	MaxConcurrentUploads      int   `yaml:"max_concurrent_uploads"`
+	MaxConcurrentDownloads    int   `yaml:"max_concurrent_downloads"`
+	MaxDownloadsPerRequester  int   `yaml:"max_downloads_per_requester"`
+	UploaderMaxBytes          int64 `yaml:"uploader_max_bytes"`
+	UploaderMaxFiles          int   `yaml:"uploader_max_files"`
+	UploadsPerUploaderPerHour int   `yaml:"uploads_per_uploader_per_hour"`
+	MinTransferBytesPerSecond int64 `yaml:"min_transfer_bytes_per_second"`
+	// RetainAfterFinalityBlocks is how long a file is kept after the last task naming it is final
+	// (0 = DefaultLoraRetainAfterFinalityBlocks); OrphanTTL is how long a file no task named is
+	// kept after its upload (0 = DefaultLoraOrphanTTL); GCInterval paces the sweep (0 = 10 min).
+	RetainAfterFinalityBlocks uint64        `yaml:"retain_after_finality_blocks"`
+	OrphanTTL                 time.Duration `yaml:"orphan_ttl"`
+	GCInterval                time.Duration `yaml:"gc_interval"`
 }
+
+// DefaultLoraRetainAfterFinalityBlocks and DefaultLoraOrphanTTL are the LoRA store's retention
+// defaults.
+const (
+	DefaultLoraRetainAfterFinalityBlocks = uint64(2000)
+	DefaultLoraOrphanTTL                 = 7 * 24 * time.Hour
+	DefaultLoraGCInterval                = 10 * time.Minute
+)
 
 // Validate checks the LoRA store settings.
 func (c LoraStoreConfig) Validate() error {
 	if c.Dir == "" && c.UploadTokenFile != "" {
 		return fmt.Errorf("diffusion.lora_store.upload_token_file needs diffusion.lora_store.dir")
+	}
+	if c.MaxConcurrentUploads < 0 || c.MaxConcurrentDownloads < 0 || c.MaxDownloadsPerRequester < 0 || c.UploaderMaxBytes < 0 ||
+		c.UploaderMaxFiles < 0 || c.UploadsPerUploaderPerHour < 0 || c.MinTransferBytesPerSecond < 0 || c.OrphanTTL < 0 || c.GCInterval < 0 {
+		return fmt.Errorf("diffusion.lora_store limits must not be negative")
 	}
 	return nil
 }
