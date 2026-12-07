@@ -40,13 +40,31 @@ type SpeechParams struct {
 	ChunkSamples uint64
 	Voices       []string
 	Alphabet     string
+
+	// The members of the text input forms (lengths in weighted units): languages, the longest
+	// instruction, and for qwen-clone the voice profile's shape and bounds.
+	Languages       []string
+	InstructMax     uint64
+	SpkEmbDim       uint64
+	SpkEmbAbsMax    uint64
+	CodebookSize    uint64
+	RefFramesMin    uint64
+	RefFramesMax    uint64
+	RefTextMaxUnits uint64
 }
 
-// SpeechInput is the validated 3-member speech order input.
+// SpeechInput is a validated speech order input: phonemes and voice for the phonemes form, or
+// text, language and the members of a text form (Form names it, empty for phonemes).
 type SpeechInput struct {
 	Phonemes string
 	Voice    string
 	Seed     int64
+
+	Form        string
+	Text        string
+	Language    string
+	Instruct    *string
+	VoicePrompt *VoicePrompt
 }
 
 // RequestError reports why a task has no checker request (wire contract section 4), with the
@@ -163,6 +181,13 @@ func (e Entry) CheckSpeechRequest(w uint64, taskType sharedv1.TaskType, input Sp
 	if !e.IsSpeech() || e.Speech == nil {
 		return Spec{}, 0, &RequestError{Code: RequestSpecTaskTypeMismatch, Detail: fmt.Sprintf("entry %q is not a speech entry", e.Name)}
 	}
+	if IsQwenSpeechForm(e.Speech.Input) || input.Form != "" {
+		units, err := e.checkQwenRequest(input)
+		if err != nil {
+			return Spec{}, 0, err
+		}
+		return e.speechSpecFits(spec, units, w)
+	}
 	known := false
 	for _, voice := range e.Speech.Voices {
 		if voice == input.Voice {
@@ -180,6 +205,11 @@ func (e Entry) CheckSpeechRequest(w uint64, taskType sharedv1.TaskType, input Sp
 		}
 		units++
 	}
+	return e.speechSpecFits(spec, units, w)
+}
+
+// speechSpecFits refuses an input longer than the spec, or one a smaller open spec also holds.
+func (e Entry) speechSpecFits(spec Spec, units, w uint64) (Spec, uint64, error) {
 	if units > spec.MaxUnits {
 		return Spec{}, 0, &RequestError{Code: RequestLengthNotInSpec, Detail: fmt.Sprintf("input of %d units exceeds max_units %d of W=%d", units, spec.MaxUnits, w)}
 	}
@@ -313,7 +343,7 @@ func parseSpeechParams(name string, raw any) (*SpeechParams, error) {
 		return nil, fmt.Errorf("registry entry %q speech must be an object", name)
 	}
 	input, _ := m["input"].(string)
-	if input != SpeechInputPhonemes {
+	if input != SpeechInputPhonemes && !IsQwenSpeechForm(input) {
 		return nil, fmt.Errorf("registry entry %q speech.input %q is not supported", name, input)
 	}
 	sampleRate, err := parsePositiveUint64(m["sample_rate"])
@@ -330,6 +360,13 @@ func parseSpeechParams(name string, raw any) (*SpeechParams, error) {
 	}
 	if _, err := CanonicalWAVHeader(channels, sampleRate, 0); err != nil {
 		return nil, fmt.Errorf("registry entry %q speech sample_rate or channels out of range", name)
+	}
+	if IsQwenSpeechForm(input) {
+		params := &SpeechParams{Input: input, SampleRate: sampleRate, Channels: channels, ChunkSamples: chunk}
+		if err := parseQwenSpeechParams(name, m, params); err != nil {
+			return nil, err
+		}
+		return params, nil
 	}
 	alphabet, _ := m["alphabet"].(string)
 	if alphabet == "" {

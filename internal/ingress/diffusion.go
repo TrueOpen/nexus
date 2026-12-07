@@ -201,7 +201,8 @@ func (c *DiffusionChecker) CheckInput(raw []byte) error {
 
 // CheckOrderInput strictly validates the input bytes of an order CheckHeader reported as a
 // diffusion order. An image or video order takes the four-member input; a speech order takes the
-// three-member phoneme input and must also have a checker request: a registered voice, phonemes
+// input of its entry's form (phonemes, or a Qwen3-TTS text form whose voice profile is checked on
+// the CPU here) and must also have a checker request: a registered voice and language, phonemes
 // inside the registered alphabet, and W naming the smallest open spec that fits the input
 // (wire docs/ANCHOR_SPEECH_GENERATION_V1.md sections 3 and 4).
 //
@@ -223,10 +224,6 @@ func (c *DiffusionChecker) CheckOrderInput(ctx context.Context, order *taskv1.Ta
 		_, err = entry.CheckRefRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input)
 		return err
 	}
-	input, err := diffusion.ParseSpeechOrderInput(raw)
-	if err != nil {
-		return err
-	}
 	modelID := hex.EncodeToString(order.GetModelId())
 	profile, err := c.loadProfile(ctx, modelID, order.GetProfileVersion())
 	if err != nil {
@@ -239,6 +236,17 @@ func (c *DiffusionChecker) CheckOrderInput(ctx context.Context, order *taskv1.Ta
 		ManifestHash:     profile.ManifestHash,
 		RegistrationHash: profile.AnchorRegistrationHash,
 	})
+	if err != nil {
+		return err
+	}
+	// The input is read by the input form of the entry the profile registers: phonemes, or one of
+	// the text forms (qwen-custom, qwen-design, qwen-clone). A non-speech entry reads it as phonemes
+	// and is refused for its kind below.
+	form := diffusion.SpeechInputPhonemes
+	if entry.IsSpeech() && entry.Speech != nil {
+		form = entry.Speech.Input
+	}
+	input, err := diffusion.ParseSpeechOrderInputForm(raw, form)
 	if err != nil {
 		return err
 	}
