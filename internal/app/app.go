@@ -1018,15 +1018,18 @@ func stopRuntimeModules(
 }
 
 // diffusionTiming is ingress.diffusion_timeout with its defaults: the block time of
-// chain.tx_confirm when none is set, and DefaultDiffusionTimeoutAllowance.
+// chain.tx_confirm when none is set, DefaultDiffusionTimeoutAllowance, and a work factor of 1.
 func diffusionTiming(cfg config.Config) ingress.DiffusionTiming {
 	t := cfg.Ingress.DiffusionTimeout
-	timing := ingress.DiffusionTiming{BlockInterval: t.BlockInterval, Allowance: t.Allowance, QueueWait: t.QueueWait}
+	timing := ingress.DiffusionTiming{BlockInterval: t.BlockInterval, Allowance: t.Allowance, QueueWait: t.QueueWait, WorkFactor: t.WorkFactor}
 	if timing.BlockInterval == 0 {
 		timing.BlockInterval, _ = cfg.Chain.TxConfirm.Effective()
 	}
 	if timing.Allowance == 0 {
 		timing.Allowance = config.DefaultDiffusionTimeoutAllowance
+	}
+	if timing.WorkFactor == 0 {
+		timing.WorkFactor = 1
 	}
 	return timing
 }
