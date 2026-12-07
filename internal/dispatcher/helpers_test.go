@@ -266,7 +266,9 @@ type outcomeCall struct {
 }
 
 type fakeHandraises struct {
-	mu       sync.Mutex
+	mu sync.Mutex
+	// builder is the Builder the handraises are addressed to.
+	builder  string
 	root     *handraise.IssuedRoot
 	current  map[string]*taskv1.StandingHandraiseV1
 	outcomes []outcomeCall
@@ -276,6 +278,15 @@ func (h *fakeHandraises) LatestRoot() (*handraise.IssuedRoot, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.root, h.root != nil
+}
+
+func (h *fakeHandraises) RootByDigest(digest [32]byte) (*handraise.IssuedRoot, bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.root == nil || h.root.Digest != digest {
+		return nil, false, nil
+	}
+	return h.root, true, nil
 }
 
 func (h *fakeHandraises) Current(operator string) (*taskv1.StandingHandraiseV1, bool) {
@@ -301,12 +312,13 @@ func (h *fakeHandraises) setRoot(digest byte, free uint32, operators ...string) 
 	for _, op := range operators {
 		m := member(op)
 		hr := &taskv1.StandingHandraiseV1{
-			SchemaVersion: 1, ChainId: testChainID,
+			SchemaVersion: 1, ChainId: testChainID, BuilderAddress: h.builder,
 			Member:        &taskv1.CandidateMemberRefV1{CandidatePoolSnapshotId: testSnapshot[:], Slot: m.Slot, SlotVersion: m.SlotVersion, OperatorAddress: op},
 			Profiles:      []*taskv1.DispatchProfileV1{{ModelId: testModel[:], ProfileVersion: 1}},
 			FreeSlotCount: free, IssuedHeight: 95, ExpiryHeight: 1000, HandraiseNonce: uint64(digest),
 		}
-		root.Leaves = append(root.Leaves, &taskv1.HandraiseRootLeafV1{Handraise: hr, Admitted: true})
+		root.Leaves = append(root.Leaves, &taskv1.HandraiseRootLeafV1{Handraise: hr, Admitted: true,
+			AdmitRejectReason: taskv1.AdmitRejectReasonV1_ADMIT_REJECT_REASON_V1_NONE})
 		h.current[op] = hr
 	}
 	h.root = root
@@ -616,6 +628,7 @@ func newEnv(t *testing.T) *env {
 		params: Params{MaxSkips: testMaxSkips, Sticky: dispatchdraw.StickyParams{MaxOrders: 3, WindowBlocks: 50}, MaxRosterBytes: testRosterCap, MaxDrawAttempts: 64},
 	}
 	e.builder = newTestSigner(t, 0x09).Address()
+	e.handraises.builder = e.builder
 	e.handraises.setRoot(0xd1, 2, op1, op3, op7)
 	e.open(e.store)
 	return e

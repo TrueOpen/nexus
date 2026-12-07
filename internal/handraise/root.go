@@ -54,9 +54,21 @@ func (r *IssuedRoot) Notice(operator string) (*nexusv1.HandraiseRootNoticeV1, bo
 	return &nexusv1.HandraiseRootNoticeV1{Root: r.Root, Proof: proof}, true
 }
 
-// Proof returns the inclusion proof of the leaf at index.
+// Proof returns the inclusion proof of the leaf at index. A root built outside IssueRoot and the
+// store (without its leaf digests) has them computed from its leaves.
 func (r *IssuedRoot) Proof(index uint32) (*taskv1.HandraiseInclusionProofV1, error) {
-	siblings, err := dispatch.HandraiseProof(r.leafDigests, index)
+	digests := r.leafDigests
+	if len(digests) != len(r.Leaves) {
+		digests = make([][32]byte, len(r.Leaves))
+		for i, leaf := range r.Leaves {
+			d, err := LeafDigest(leaf)
+			if err != nil {
+				return nil, err
+			}
+			digests[i] = d
+		}
+	}
+	siblings, err := dispatch.HandraiseProof(digests, index)
 	if err != nil {
 		return nil, err
 	}

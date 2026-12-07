@@ -297,7 +297,7 @@ func (d *Dispatcher) step(ctx context.Context, o *order) done {
 				st.Pass++
 				st.Cursor = 0
 				st.NewRound = true
-				o.roster = nil
+				o.roster, o.rosterRoot = nil, nil
 				continue
 			}
 			members := uint64(len(o.draw.Members))
@@ -350,6 +350,10 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 			return false, d.fail(o, err)
 		}
 		o.roster, o.rosterRound, o.rosterPass = roster, last.Number, last.Pass
+		o.rosterRoot = nil
+		if root, ok, err := d.cfg.Handraises.RootByDigest(roster.RootDigest); err == nil && ok {
+			o.rosterRoot = root
+		}
 		return true, done{}
 	}
 	signedOrder := o.signed.GetOrder()
@@ -464,7 +468,7 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 			st.Pass, st.Cursor, st.Skips, st.Rounds = 0, 0, 0, nil
 			o.draw = ord
 		}
-		o.roster, o.rosterRound, o.rosterPass = roster, nextRound(st), 0
+		o.roster, o.rosterRound, o.rosterPass, o.rosterRoot = roster, nextRound(st), 0, root
 		st.BoundChangeHeight, st.NewRound = bound, false
 		return true, done{}
 	}
@@ -558,7 +562,7 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 			continue
 		}
 		st.Pass, st.Cursor = pass, cursor
-		o.roster, o.rosterRound, o.rosterPass = roster, nextRound(st), pass
+		o.roster, o.rosterRound, o.rosterPass, o.rosterRoot = roster, nextRound(st), pass, root
 		st.BoundChangeHeight, st.NewRound = bound, false
 		return true, done{}
 	}
@@ -767,8 +771,11 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		d.log.Info(message, "session_id", st.SessionID, "order_sequence", st.Sequence, "rank", cand.Rank, "operator", operator, "reason", skip)
 		return false, nil
 	}
-	frame := &nexusv1.DispatchStreamFrameV1{Message: &nexusv1.DispatchStreamFrameV1_Offer{Offer: &nexusv1.DispatchOfferV1{Ticket: ticket, SignedOrder: o.signed}}}
-	if err := d.cfg.Streams.Send(ctx, operator, frame); err != nil {
+	frames := []*nexusv1.DispatchStreamFrameV1{{Message: &nexusv1.DispatchStreamFrameV1_Offer{Offer: &nexusv1.DispatchOfferV1{Ticket: ticket, SignedOrder: o.signed}}}}
+	if notice := rootNotice(o, operator); notice != nil {
+		frames = append([]*nexusv1.DispatchStreamFrameV1{notice}, frames...)
+	}
+	if err := d.cfg.Streams.SendBatch(ctx, operator, frames); err != nil {
 		d.log.Info("dispatch offer not sent; ticket timed out", "session_id", st.SessionID, "order_sequence", st.Sequence, "operator", operator, "err", err)
 		a := &round.Attempts[len(round.Attempts)-1]
 		a.Sent = false
@@ -780,6 +787,27 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	d.armTimer(o, hash, time.UnixMilli(int64(deadlineMs)).Sub(d.clock.Now()))
 	d.syncOrder(st)
 	return true, nil
+}
+
+// rootNotice is the handraise root notice of the root the round's roster was built from, with
+// operator's own inclusion proof, or nil when this run does not hold that root or operator has no
+// leaf in it.
+//
+// A Cortex drops a ticket whose handraise_root_digest names a root it does not hold. The root loop
+// publishes a new root as the latest one before it has pushed its notice to every stream, so a
+// round opened in between binds a root the target has not been sent yet, and the offer could
+// reach the target ahead of the root's notice. Sending the notice in the offer's own batch, ahead
+// of it, delivers the root first whatever the root loop's progress; a Cortex that already holds
+// the root takes the copy as a replay.
+func rootNotice(o *order, operator string) *nexusv1.DispatchStreamFrameV1 {
+	if o.rosterRoot == nil || o.roster == nil || o.rosterRoot.Digest != o.roster.RootDigest {
+		return nil
+	}
+	notice, ok := o.rosterRoot.Notice(operator)
+	if !ok {
+		return nil
+	}
+	return &nexusv1.DispatchStreamFrameV1{Message: &nexusv1.DispatchStreamFrameV1_HandraiseRoot{HandraiseRoot: notice}}
 }
 
 // ticket is the unsigned DispatchTicketV1 of cand. Every field but rank, target, deadline and the
