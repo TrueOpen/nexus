@@ -1,6 +1,7 @@
 package diffusion
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -44,11 +45,20 @@ type speechQwenFixture struct {
 		Units uint64 `json:"units"`
 	} `json:"units_cases"`
 	FileCases []struct {
-		Name         string `json:"name"`
-		Entry        string `json:"entry"`
-		MaxUnits     uint64 `json:"max_units"`
-		SampleFrames uint64 `json:"sample_frames"`
-		Accepted     bool   `json:"accepted"`
+		Name           string   `json:"name"`
+		Entry          string   `json:"entry"`
+		MaxUnits       uint64   `json:"max_units"`
+		SampleFrames   uint64   `json:"sample_frames"`
+		Accepted       bool     `json:"accepted"`
+		FileHex        string   `json:"file_hex"`
+		TaskIDHex      string   `json:"task_id_hex"`
+		Chunks         uint64   `json:"chunks"`
+		LeafCount      uint64   `json:"leaf_count"`
+		FileLeafIndex  uint64   `json:"file_leaf_index"`
+		FileSHA256Hex  string   `json:"file_sha256_hex"`
+		FileLeafHash   string   `json:"file_leaf_hash_hex"`
+		OutputFilePath []string `json:"output_file_path_hex"`
+		AnchorRootHex  string   `json:"anchor_root_hex"`
 	} `json:"file_cases"`
 }
 
@@ -213,9 +223,47 @@ func TestSpeechQwenFileCases(t *testing.T) {
 				spec = s
 			}
 		}
-		err := entry.CheckSpeechSampleCount(spec, tc.SampleFrames)
+		file, _ := hex.DecodeString(tc.FileHex)
+		frames, err := CheckCanonicalWAV(file, entry.Speech.Channels, entry.Speech.SampleRate)
+		if err != nil || frames != tc.SampleFrames {
+			t.Fatalf("%s: sample frames = %d (%v), want %d", tc.Name, frames, err, tc.SampleFrames)
+		}
+		err = entry.CheckSpeechSampleCount(spec, tc.SampleFrames)
 		if (err == nil) != tc.Accepted {
 			t.Fatalf("%s: accepted = %v (%v), want %v", tc.Name, err == nil, err, tc.Accepted)
+		}
+		if !tc.Accepted {
+			continue
+		}
+		// The leaf count, the file leaf, its audit path and the root, as the Builder checks a delivery.
+		n, err := SpeechLeafCount(frames, entry.Speech.ChunkSamples)
+		if err != nil || n != tc.LeafCount || n != tc.Chunks+2 || tc.FileLeafIndex != n-1 {
+			t.Fatalf("%s: leaves = %d (%v), want %d = chunks %d + 2 with the file leaf at %d", tc.Name, n, err, tc.LeafCount, tc.Chunks, tc.FileLeafIndex)
+		}
+		sum := sha256.Sum256(file)
+		if hex.EncodeToString(sum[:]) != tc.FileSHA256Hex {
+			t.Fatalf("%s: file sha256 %x, want %s", tc.Name, sum, tc.FileSHA256Hex)
+		}
+		leaf, err := SpeechFileLeafHash(tc.TaskIDHex, sum)
+		if err != nil || hex.EncodeToString(leaf[:]) != tc.FileLeafHash {
+			t.Fatalf("%s: file leaf %x (%v), want %s", tc.Name, leaf, err, tc.FileLeafHash)
+		}
+		path := make([][]byte, len(tc.OutputFilePath))
+		for i, sibling := range tc.OutputFilePath {
+			path[i], _ = hex.DecodeString(sibling)
+		}
+		var root [32]byte
+		rawRoot, _ := hex.DecodeString(tc.AnchorRootHex)
+		copy(root[:], rawRoot)
+		if err := VerifySpeechFileAuditPath(tc.TaskIDHex, frames, entry.Speech.ChunkSamples, sum, path, root); err != nil {
+			t.Fatalf("%s: the audit path does not rebuild the root: %v", tc.Name, err)
+		}
+		if other, err := RootFromAuditPath(leaf, tc.FileLeafIndex-1, n, path); err == nil && other == root {
+			t.Fatalf("%s: the audit path verifies from another index", tc.Name)
+		}
+		var wrong [32]byte
+		if err := VerifySpeechFileAuditPath(tc.TaskIDHex, frames, entry.Speech.ChunkSamples, sum, path, wrong); err == nil {
+			t.Fatalf("%s: the audit path verified against another root", tc.Name)
 		}
 	}
 }
