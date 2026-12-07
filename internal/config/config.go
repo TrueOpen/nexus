@@ -257,6 +257,35 @@ type IngressConfig struct {
 	OutputReplicaWait time.Duration `yaml:"output_replica_wait"`
 	// TLS lets ingress terminate TLS itself (HTTP/2 over TLS) instead of depending on a front proxy.
 	TLS IngressTLSConfig `yaml:"tls"`
+	// DiffusionTimeout sizes the time an image, video or speech order needs before its inference
+	// deadline. The Builder dispatches such an order only when the timeout the chain finds for its W
+	// covers it (wire ANCHOR_DIFFUSION_STEP_SAMPLING_V1 section 4.1).
+	DiffusionTimeout DiffusionTimeoutConfig `yaml:"diffusion_timeout"`
+}
+
+// DiffusionTimeoutConfig is the Builder's estimate of the wall-clock time an honest Worker needs
+// for a diffusion order of W work units: the registered generation time W x 10 ms, plus
+// QueueWait (the longest the Worker may wait for its GPU, e.g. a host lock shared with other
+// services), plus Allowance (upload, the Builder's file check and the receipt's inclusion). The
+// timeout the chain gives the order, timeout_blocks x BlockInterval, must be at least that.
+type DiffusionTimeoutConfig struct {
+	// BlockInterval is the expected block time; 0 = chain.tx_confirm.block_interval.
+	BlockInterval time.Duration `yaml:"block_interval"`
+	// Allowance covers upload, check and inclusion; 0 = DefaultDiffusionTimeoutAllowance.
+	Allowance time.Duration `yaml:"allowance"`
+	// QueueWait is the GPU wait an honest Worker may meet before generating (0 = none).
+	QueueWait time.Duration `yaml:"queue_wait"`
+}
+
+// DefaultDiffusionTimeoutAllowance is ingress.diffusion_timeout.allowance when unset.
+const DefaultDiffusionTimeoutAllowance = 10 * time.Second
+
+// Validate refuses negative durations.
+func (c DiffusionTimeoutConfig) Validate() error {
+	if c.BlockInterval < 0 || c.Allowance < 0 || c.QueueWait < 0 {
+		return fmt.Errorf("ingress.diffusion_timeout durations must not be negative")
+	}
+	return nil
 }
 
 // DefaultMaxSessionGrantBlocks is the session grant window when ingress.max_session_grant_blocks is
@@ -329,6 +358,9 @@ func (c IngressTLSConfig) Validate() error {
 // ValidateTransport checks that the listener mode and the public address agree: when ingress terminates
 // TLS itself, the on-chain descriptor must not point clients at plaintext http.
 func (c Config) ValidateTransport() error {
+	if err := c.Ingress.DiffusionTimeout.Validate(); err != nil {
+		return err
+	}
 	if err := c.Ingress.TLS.Validate(); err != nil {
 		return err
 	}
