@@ -314,7 +314,7 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 		Streams: deps.Direct.Streams, Handraises: deps.Direct.Registry, Drawer: deps.Direct.Drawer, Keys: od.Gate,
 		Inputs: storedInputs{deps.Inputs}, Recorder: od.Recorder, Observer: deps.Observer, Attempts: deps.Attempts, Evidence: od.Evidence,
 		Sync: od.Sync, Metrics: deps.Metrics, Draining: od.draining, Log: deps.Log,
-		Quota: dispatcherQuota, Pricing: pricing, BondFloor: bondFloor, Liability: liabilityFilter,
+		Quota: dispatcherQuota, Pricing: pricing, BondFloor: bondFloor, BondMultiple: workerBondMultiple(deps, od), Liability: liabilityFilter,
 	}, params.walk)
 	if err != nil {
 		return nil, err

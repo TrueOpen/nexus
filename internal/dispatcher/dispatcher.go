@@ -65,6 +65,10 @@ var (
 	ErrAnswerInvalid = errors.New("dispatch answer does not match its ticket")
 	// ErrInputRefused refuses an input request that does not name the accept this Builder holds.
 	ErrInputRefused = errors.New("dispatch input request refused")
+	// ErrInputRefusedByWorkers fails an order whose input dispatch.input_refusal_limit Workers
+	// read at the offer stage and refused INVALID_TICKET: their input rules and this Builder's
+	// disagree, so no Worker would serve it. Nothing reaches the chain and nothing is charged.
+	ErrInputRefusedByWorkers = errors.New("order input refused by the Workers that read it")
 	// ErrRecordDeadline fails an order that could not be dispatched before its record deadline.
 	ErrRecordDeadline = errors.New("record deadline passed before a Worker accepted")
 	// ErrBoundElsewhere fails the orders of a session the chain bound to another Builder.
@@ -135,6 +139,14 @@ type Quota interface {
 // offered and the chain decides at record time.
 type BondFloor interface {
 	BelowFloor(ctx context.Context, operator string, modelID []byte, profileVersion uint32) (below, known bool, bond, floor uint64)
+}
+
+// BondMultiple answers the chain's worker_bond_order_value_multiple rule: a Worker takes an order
+// only while its bond in force is at least the multiple times the order's value. known is false
+// when the rule is off or the chain could not be read: the order is then offered and the chain
+// decides at record time.
+type BondMultiple interface {
+	BelowMultiple(ctx context.Context, operator string, orderValue uint64) (below, known bool, bond, required uint64)
 }
 
 // LiabilityFilter checks pre-dispatch on-chain liability availability under stakeless admission:
@@ -306,6 +318,11 @@ type Config struct {
 	// floor of the order's Profile resource tier gets a ticket that times out unsent, since the
 	// chain would refuse the dispatch record. Not enforced under stakeless admission. nil checks nothing.
 	BondFloor BondFloor
+	// BondMultiple reads the chain's worker_bond_order_value_multiple: a member whose bond in force
+	// is below the multiple times the order's value gets a ticket that times out unsent, since the
+	// chain would refuse the dispatch record. It applies under either admission mode and needs the
+	// order's exact value (Pricing). nil checks nothing.
+	BondMultiple BondMultiple
 	// Liability filters candidates before offering tickets under stakeless admission based on live
 	// ServiceBond available bond (bonded) or CortexNode in-flight duty count (unbonded). nil checks nothing.
 	Liability LiabilityFilter

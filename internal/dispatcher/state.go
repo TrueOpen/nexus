@@ -53,6 +53,9 @@ type attemptState struct {
 	// Skip is why a ticket that was never offered was not: an opsmetrics skip reason. Empty for
 	// a ticket that was offered or whose send failed, and in states stored before it was kept.
 	Skip string `json:"skip,omitempty"`
+	// InputReads counts the offer-stage reads of the order's input served to the Worker while
+	// the ticket was out (at most maxOfferInputReads).
+	InputReads uint32 `json:"input_reads,omitempty"`
 	// Outcome is UNSPECIFIED while the ticket is out.
 	Outcome taskv1.DispatchAttemptOutcomeV1 `json:"outcome"`
 	// Reject is the signed DispatchRejectV1 of a REJECTED attempt as received, RejectDigest its
@@ -136,6 +139,9 @@ type orderState struct {
 	// Pass is the active dispatch pass under stakeless admission (1 = bonded with quota left,
 	// 2 = bonded with quota used up, 3 = unbonded), or 0 when stakeless admission is off.
 	Pass uint32 `json:"pass,omitempty"`
+	// InputRefusals counts the INVALID_TICKET rejects of Workers that had read the order's input
+	// at the offer stage; at dispatch.input_refusal_limit the order fails.
+	InputRefusals uint32 `json:"input_refusals,omitempty"`
 	// Cursor is the first rank not considered yet in the current pass; Skips counts REJECTED and TIMEOUT attempts.
 	Cursor uint32 `json:"cursor"`
 	Skips  uint32 `json:"skips"`
@@ -188,7 +194,7 @@ func (s *orderState) winner() *attemptState {
 // order quota left) is counted under that rule, and named only when there is one: waiting for the
 // member to come back does not help such an order.
 func (s *orderState) skipSummary() string {
-	var timedOut, unreachable, rejected, paused, bondFloor, quota int
+	var timedOut, unreachable, rejected, paused, bondFloor, bondMultiple, quota int
 	for i := range s.Rounds {
 		for j := range s.Rounds[i].Attempts {
 			switch a := &s.Rounds[i].Attempts[j]; {
@@ -201,6 +207,8 @@ func (s *orderState) skipSummary() string {
 				paused++
 			case a.Skip == opsmetrics.SkipWorkerBondFloor:
 				bondFloor++
+			case a.Skip == opsmetrics.SkipWorkerBondMultiple:
+				bondMultiple++
 			case a.Skip == opsmetrics.SkipWorkerQuota:
 				quota++
 			default:
@@ -212,7 +220,7 @@ func (s *orderState) skipSummary() string {
 	for _, rule := range []struct {
 		count int
 		name  string
-	}{{paused, "paused on chain"}, {bondFloor, "below the Worker bond floor"}, {quota, "without order quota"}} {
+	}{{paused, "paused on chain"}, {bondFloor, "below the Worker bond floor"}, {bondMultiple, "with a bond below the order's value multiple"}, {quota, "without order quota"}} {
 		if rule.count != 0 {
 			summary += fmt.Sprintf(", %d %s", rule.count, rule.name)
 		}
