@@ -546,9 +546,17 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	anchorPanelParams, _ := taskChain.(chaincli.AnchorPanelParamsQuerier)
 	anchorPanels, _ := taskChain.(chaincli.AnchorPanelQuerier)
 	taskBudgets, _ := taskChain.(chaincli.TaskBudgetQuerier)
-	ingressOpts = append(ingressOpts, ingress.WithDiffusionChecker(
-		ingress.NewDiffusionChecker(registrationChain, anchorPanelParams, registrationChain, diffusionLoader),
-	))
+	diffusionChecker := ingress.NewDiffusionChecker(registrationChain, anchorPanelParams, registrationChain, diffusionLoader)
+	loraRoutes, loraStore, err := newLoraStore(log, cfg.Diffusion.LoraStore)
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("lora store: %w", err)
+	}
+	if loraStore != nil {
+		diffusionChecker.SetLoraStore(loraStore)
+	}
+	ingressOpts = append(ingressOpts, ingress.WithDiffusionChecker(diffusionChecker))
+	ingressOpts = append(ingressOpts, loraRoutes...)
 	if serviceSG != nil {
 		// A Task data request may expire up to service.max_service_material_expiry_blocks above the
 		// current height; the value is read once at startup.

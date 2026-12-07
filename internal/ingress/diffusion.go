@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"connectrpc.com/connect"
@@ -13,6 +14,7 @@ import (
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/diffusion"
+	"github.com/TrueOpen/nexus/internal/lorastore"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/taskdata"
 	"github.com/TrueOpen/nexus/internal/types"
@@ -42,9 +44,24 @@ type DiffusionChecker struct {
 	panelParams chaincli.AnchorPanelParamsQuerier
 	timeouts    DiffusionTimeoutQuerier
 	loader      *diffusion.Loader
+	loras       LoraMetaReader
 
 	profileMu    sync.Mutex
 	profileCache map[profileCacheKey]chaincli.ProfileState
+}
+
+// LoraMetaReader reads the meta of a file in the Builder's LoRA store (wire
+// docs/ANCHOR_DIFFUSION_LORA_V1.md section 5.1); lorastore.ErrNotFound when it holds no such file.
+type LoraMetaReader interface {
+	Meta(sha256 string) (lorastore.Meta, error)
+}
+
+// SetLoraStore sets the LoRA store orders naming LoRA files are checked against before dispatch.
+// Without one, every order naming a LoRA is refused lora_unavailable.
+func (c *DiffusionChecker) SetLoraStore(store LoraMetaReader) {
+	if c != nil && store != nil {
+		c.loras = store
+	}
 }
 
 type profileCacheKey struct {
@@ -208,9 +225,12 @@ func (c *DiffusionChecker) CheckInput(raw []byte) error {
 //
 // An image order for an entry with an order_input block (wire docs/ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1.md)
 // takes the five-member input with reference images, and the spec W names must take as many references.
+// With an order_input.lora block (wire docs/ANCHOR_DIFFUSION_LORA_V1.md) the input also names LoRA
+// files, the spec must take as many, and the Builder's LoRA store must hold each file checked
+// against the profile's registration (section 5.2).
 func (c *DiffusionChecker) CheckOrderInput(ctx context.Context, order *taskv1.TaskOrderV3, raw []byte) error {
 	if order.GetTaskType() != sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION {
-		entry, err := c.orderEntry(ctx, order)
+		entry, registration, err := c.orderEntry(ctx, order)
 		if err != nil {
 			return err
 		}
@@ -221,8 +241,10 @@ func (c *DiffusionChecker) CheckOrderInput(ctx context.Context, order *taskv1.Ta
 		if err != nil {
 			return err
 		}
-		_, err = entry.CheckRefRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input)
-		return err
+		if _, err = entry.CheckRefRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input); err != nil {
+			return err
+		}
+		return c.checkLoraFiles(input.Loras, registration)
 	}
 	modelID := hex.EncodeToString(order.GetModelId())
 	profile, err := c.loadProfile(ctx, modelID, order.GetProfileVersion())
@@ -254,20 +276,48 @@ func (c *DiffusionChecker) CheckOrderInput(ctx context.Context, order *taskv1.Ta
 	return err
 }
 
-// orderEntry is the verified registry entry of the order's profile (cached by the loader).
-func (c *DiffusionChecker) orderEntry(ctx context.Context, order *taskv1.TaskOrderV3) (diffusion.Entry, error) {
+// checkLoraFiles is section 5.2: every LoRA the order names must be in the store (else
+// lora_unavailable) and checked against the profile's registration hash (else lora_file).
+func (c *DiffusionChecker) checkLoraFiles(loras []diffusion.LoRA, registration string) error {
+	if len(loras) == 0 {
+		return nil
+	}
+	registration, regErr := lorastore.NormalizeRegistration(registration)
+	for _, l := range loras {
+		if c.loras == nil {
+			return &diffusion.RequestError{Code: diffusion.RequestLoraUnavailable, Detail: "this Builder has no LoRA store"}
+		}
+		meta, err := c.loras.Meta(l.SHA256)
+		if errors.Is(err, lorastore.ErrNotFound) {
+			return &diffusion.RequestError{Code: diffusion.RequestLoraUnavailable, Detail: fmt.Sprintf("LoRA %s is not in the store", l.SHA256)}
+		}
+		if err != nil {
+			return fmt.Errorf("%w: read LoRA store meta %s: %v", diffusion.ErrUnavailable, l.SHA256, err)
+		}
+		if regErr != nil || !slices.Contains(meta.Checked, registration) {
+			return &diffusion.RequestError{Code: diffusion.RequestLoraFile,
+				Detail: fmt.Sprintf("LoRA %s was not checked against registration %s", l.SHA256, registration)}
+		}
+	}
+	return nil
+}
+
+// orderEntry is the verified registry entry of the order's profile (cached by the loader), with
+// the profile's registration hash.
+func (c *DiffusionChecker) orderEntry(ctx context.Context, order *taskv1.TaskOrderV3) (diffusion.Entry, string, error) {
 	modelID := hex.EncodeToString(order.GetModelId())
 	profile, err := c.loadProfile(ctx, modelID, order.GetProfileVersion())
 	if err != nil {
-		return diffusion.Entry{}, err
+		return diffusion.Entry{}, "", err
 	}
-	return c.loader.LoadEntry(ctx, diffusion.ProfileRef{
+	entry, err := c.loader.LoadEntry(ctx, diffusion.ProfileRef{
 		ModelID:          modelID,
 		ProfileVersion:   order.GetProfileVersion(),
 		ManifestURI:      profile.ManifestURI,
 		ManifestHash:     profile.ManifestHash,
 		RegistrationHash: profile.AnchorRegistrationHash,
 	})
+	return entry, profile.AnchorRegistrationHash, err
 }
 
 const defaultTimeoutBucketKey = "default"

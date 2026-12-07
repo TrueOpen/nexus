@@ -381,3 +381,15 @@ identity:
   # are still accepted so existing nexus.yaml files keep passing strict parsing.
   descriptor_validity_blocks: 100000
   descriptor_renew_before_blocks: 10000
+
+# Diffusion orders local to this Builder.
+diffusion:
+  # LoRA store (wire docs/ANCHOR_DIFFUSION_LORA_V1.md section 5.1) on the ingress port:
+  # PUT/GET /v1/loras/{sha256} and GET /v1/loras/{sha256}/meta. Empty dir disables it: the routes
+  # answer 404 and orders naming LoRA files are refused lora_unavailable. Several Builders on one
+  # host may share one dir. Uploads need "Authorization: Bearer <token>" with the token read from
+  # upload_token_file; without a token file this Builder serves reads only. Relative paths are
+  # resolved against this file's directory.
+  lora_store:
+    dir: ""
+    upload_token_file: ""

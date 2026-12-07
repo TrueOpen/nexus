@@ -29,6 +29,45 @@ type Config struct {
 	Dispatch       DispatchConfig       `yaml:"dispatch"`
 	SupportRelay   SupportRelayConfig   `yaml:"support_relay"`
 	NodeInventory  NodeInventoryConfig  `yaml:"node_inventory"`
+	Diffusion      DiffusionConfig      `yaml:"diffusion"`
+}
+
+// DiffusionConfig covers diffusion order handling that is local to this Builder.
+type DiffusionConfig struct {
+	LoraStore LoraStoreConfig `yaml:"lora_store"`
+}
+
+// LoraStoreConfig is the LoRA store of wire docs/ANCHOR_DIFFUSION_LORA_V1.md section 5.1, served
+// on the ingress port at /v1/loras/. Dir empty disables it: the routes answer 404 and every order
+// naming a LoRA is refused lora_unavailable. Several Builders on one host may share Dir. Uploads
+// need the bearer token read from UploadTokenFile; without one this Builder serves reads only.
+type LoraStoreConfig struct {
+	Dir             string `yaml:"dir"`
+	UploadTokenFile string `yaml:"upload_token_file"`
+}
+
+// Validate checks the LoRA store settings.
+func (c LoraStoreConfig) Validate() error {
+	if c.Dir == "" && c.UploadTokenFile != "" {
+		return fmt.Errorf("diffusion.lora_store.upload_token_file needs diffusion.lora_store.dir")
+	}
+	return nil
+}
+
+// UploadToken reads the upload token ("" when no token file is set).
+func (c LoraStoreConfig) UploadToken() (string, error) {
+	if c.UploadTokenFile == "" {
+		return "", nil
+	}
+	b, err := os.ReadFile(c.UploadTokenFile)
+	if err != nil {
+		return "", fmt.Errorf("read diffusion.lora_store.upload_token_file: %w", err)
+	}
+	token := strings.TrimSpace(string(b))
+	if token == "" {
+		return "", fmt.Errorf("diffusion.lora_store.upload_token_file %q is empty", c.UploadTokenFile)
+	}
+	return token, nil
 }
 
 type PayloadStorageConfig struct {
