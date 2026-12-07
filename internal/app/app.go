@@ -546,7 +546,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	anchorPanelParams, _ := taskChain.(chaincli.AnchorPanelParamsQuerier)
 	anchorPanels, _ := taskChain.(chaincli.AnchorPanelQuerier)
 	taskBudgets, _ := taskChain.(chaincli.TaskBudgetQuerier)
-	diffusionChecker := ingress.NewDiffusionChecker(registrationChain, anchorPanelParams, registrationChain, diffusionLoader)
+	diffusionChecker := ingress.NewDiffusionChecker(registrationChain, anchorPanelParams, registrationChain, diffusionLoader).
+		WithTiming(diffusionTiming(cfg))
 	loraRoutes, loraStore, err := newLoraStore(log, cfg.Diffusion.LoraStore)
 	if err != nil {
 		_ = store.Close()
@@ -1022,4 +1023,18 @@ func stopRuntimeModules(
 			onError(current.name, err)
 		}
 	}
+}
+
+// diffusionTiming is ingress.diffusion_timeout with its defaults: the block time of
+// chain.tx_confirm when none is set, and DefaultDiffusionTimeoutAllowance.
+func diffusionTiming(cfg config.Config) ingress.DiffusionTiming {
+	t := cfg.Ingress.DiffusionTimeout
+	timing := ingress.DiffusionTiming{BlockInterval: t.BlockInterval, Allowance: t.Allowance, QueueWait: t.QueueWait}
+	if timing.BlockInterval == 0 {
+		timing.BlockInterval, _ = cfg.Chain.TxConfirm.Effective()
+	}
+	if timing.Allowance == 0 {
+		timing.Allowance = config.DefaultDiffusionTimeoutAllowance
+	}
+	return timing
 }
