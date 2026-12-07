@@ -13,7 +13,7 @@ require (
 	connectrpc.com/grpcreflect v1.3.0
 	cosmossdk.io/api v0.9.2
 	github.com/TrueOpen/nexus/gen/trueopen v0.0.0-00010101000000-000000000000
-	github.com/TrueOpen/wire v0.6.4-0.20261205084220-46dbfdf48f34
+	github.com/TrueOpen/wire v0.6.4-0.20261207034304-12ca85c92afb
 	github.com/cockroachdb/pebble v1.1.5
 	github.com/cosmos/btcutil v1.0.5
 	github.com/cosmos/cosmos-sdk v0.53.6
@@ -113,5 +113,3 @@ require (
 	google.golang.org/grpc v1.79.3 // indirect
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
-
-replace github.com/TrueOpen/wire => github.com/yuqi19880516-ship-it/wire v0.6.1-anchor.3.0.20261207034304-12ca85c92afb
