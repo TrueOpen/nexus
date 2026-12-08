@@ -13,13 +13,13 @@ import (
 type fixedBondFloor struct {
 	floor   uint64
 	bonds   map[string]uint64
-	unknown bool
+	unknown map[string]bool
 	asked   []string
 }
 
 func (f *fixedBondFloor) BelowFloor(_ context.Context, operator string, _ []byte, _ uint32) (bool, bool, uint64, uint64) {
 	f.asked = append(f.asked, operator)
-	if f.unknown {
+	if f.unknown[operator] {
 		return false, false, 0, 0
 	}
 	return f.bonds[operator] < f.floor, true, f.bonds[operator], f.floor
@@ -59,19 +59,28 @@ func TestMemberBelowTheBondFloorIsSkippedUnsent(t *testing.T) {
 	}
 }
 
-// When the chain's floor cannot be read the member is offered the order: the chain decides at
-// record time, as before. Without a floor reader nothing is asked.
-func TestUnreadableBondFloorOffersTheOrder(t *testing.T) {
+// When the chain's floor or a member's bond cannot be read the member gets no ticket (the rule
+// fails closed: a record the chain refuses fails the user's order) and the walk goes on. The skip
+// is named, holds no quota and is not a reject of the Worker.
+func TestUnreadableBondFloorOffersNoTicket(t *testing.T) {
 	e, _ := quotaEnv(t)
-	floor := &fixedBondFloor{unknown: true}
+	floor := &fixedBondFloor{floor: 1000, bonds: map[string]uint64{op1: 5000, op3: 5000}, unknown: map[string]bool{op7: true}}
 	e.d.cfg.BondFloor = floor
 	s := e.session(0xaa, 0)
-	e.dispatch(e.order(s, 0, 1))
-	if operator, _, _ := e.lastOffer(); operator != op7 {
-		t.Fatalf("offered to %s, want the first drawn member op7", operator)
+	e.dispatch(e.order(s, 0, 1)) // drawn op7 (bond unknown), op1, op3
+	if operator, _, _ := e.lastOffer(); operator != op1 {
+		t.Fatalf("offered to %s, want op1 (op7's bond is not known)", operator)
 	}
-	if len(floor.asked) != 1 || len(skips(e)) != 0 {
-		t.Fatalf("asked %v, skips %v", floor.asked, skips(e))
+	if got := skips(e); !reflect.DeepEqual(got, map[string]uint64{opsmetrics.SkipWorkerBondUnknown: 1}) {
+		t.Fatalf("skips = %v, want one worker_bond_unknown", got)
+	}
+	if w := e.metrics.Snapshot().Workers[op7]; w.Unsent != 1 || w.Received != 0 || w.Rejected != 0 {
+		t.Fatalf("outcomes of the unknown member = %+v, want one unsent ticket only", w)
+	}
+	for _, view := range e.d.cfg.Quota.(*workerquota.Ledger).Snapshot() {
+		if view.Operator == op7 && view.LocalReserved != 0 {
+			t.Fatalf("the unknown member holds quota: %+v", view)
+		}
 	}
 }
 

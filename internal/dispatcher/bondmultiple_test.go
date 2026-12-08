@@ -13,13 +13,17 @@ import (
 type fixedBondMultiple struct {
 	multiple uint64
 	bonds    map[string]uint64
+	unknown  map[string]bool
 	values   []uint64
 }
 
 func (f *fixedBondMultiple) BelowMultiple(_ context.Context, operator string, value uint64) (bool, bool, uint64, uint64) {
 	f.values = append(f.values, value)
-	if f.multiple == 0 {
+	if f.unknown[operator] {
 		return false, false, 0, 0
+	}
+	if f.multiple == 0 {
+		return false, true, 0, 0
 	}
 	required := f.multiple * value
 	return f.bonds[operator] < required, true, f.bonds[operator], required
@@ -63,8 +67,8 @@ func TestMemberBelowTheBondMultipleIsSkippedUnsent(t *testing.T) {
 	}
 }
 
-// With the rule off, or without the order's exact value, nobody is skipped for it.
-func TestBondMultipleOffOrUnknownValueSkipsNobody(t *testing.T) {
+// With the rule off nobody is skipped for it.
+func TestBondMultipleOffSkipsNobody(t *testing.T) {
 	e, _ := quotaEnv(t)
 	e.d.cfg.Quota = nil
 	e.d.cfg.BondMultiple = &fixedBondMultiple{multiple: 0}
@@ -72,12 +76,27 @@ func TestBondMultipleOffOrUnknownValueSkipsNobody(t *testing.T) {
 	if operator, _, _ := e.lastOffer(); operator != op7 {
 		t.Fatalf("rule off: offered to %s", operator)
 	}
-	e, _ = quotaEnv(t)
+}
+
+// The rule fails closed. Without the Profile's verify ratio the order's value is not exact: the
+// multiple is checked against the largest value the chain can derive (a verify share equal to the
+// Worker share, at most max_fee): 2000 here, where the exact value is 1100. A member whose bond
+// or the rule cannot be read gets no ticket and the skip says so.
+func TestBondMultipleUnknownFailsClosed(t *testing.T) {
+	e, _ := quotaEnv(t)
 	e.d.cfg.Quota, e.d.cfg.Pricing = nil, nil
-	m := &fixedBondMultiple{multiple: 400, bonds: map[string]uint64{}}
+	// op7 covers 400 x 1100 but not 400 x 2000; op1 cannot be read; op3 covers 400 x 2000.
+	m := &fixedBondMultiple{multiple: 400, bonds: map[string]uint64{op7: 440_000, op3: 800_000}, unknown: map[string]bool{op1: true}}
 	e.d.cfg.BondMultiple = m
 	e.dispatch(e.order(e.session(0xaa, 0), 0, 1))
-	if operator, _, _ := e.lastOffer(); operator != op7 || len(m.values) != 0 {
-		t.Fatalf("value unknown: offered to %s, asked %v", operator, m.values)
+	if operator, _, _ := e.lastOffer(); operator != op3 {
+		t.Fatalf("value not exact: offered to %s, want op3", operator)
+	}
+	if len(m.values) == 0 || m.values[0] != 2000 {
+		t.Fatalf("order values asked = %v, want the bound 2000", m.values)
+	}
+	want := map[string]uint64{opsmetrics.SkipWorkerBondMultiple: 1, opsmetrics.SkipWorkerBondUnknown: 1}
+	if got := skips(e); !reflect.DeepEqual(got, want) {
+		t.Fatalf("skips = %v, want %v", got, want)
 	}
 }
