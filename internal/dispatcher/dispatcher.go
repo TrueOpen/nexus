@@ -135,16 +135,16 @@ type Quota interface {
 }
 
 // BondFloor answers whether a Worker's effective bond is below the chain's Worker bond floor of a
-// Profile's resource tier. known is false when the chain could not be read: the order is then
-// offered and the chain decides at record time.
+// Profile's resource tier. known is false when the chain could not be read: the member then gets
+// no ticket (the rules fail closed).
 type BondFloor interface {
 	BelowFloor(ctx context.Context, operator string, modelID []byte, profileVersion uint32) (below, known bool, bond, floor uint64)
 }
 
 // BondMultiple answers the chain's worker_bond_order_value_multiple rule: a Worker takes an order
-// only while its bond in force is at least the multiple times the order's value. known is false
-// when the rule is off or the chain could not be read: the order is then offered and the chain
-// decides at record time.
+// only while its bond in force is at least the multiple times the order's value. A multiple of 0
+// is no rule (known, not below). known is false when the chain could not be read: the member then
+// gets no ticket (the rules fail closed).
 type BondMultiple interface {
 	BelowMultiple(ctx context.Context, operator string, orderValue uint64) (below, known bool, bond, required uint64)
 }
@@ -323,8 +323,9 @@ type Config struct {
 	BondFloor BondFloor
 	// BondMultiple reads the chain's worker_bond_order_value_multiple: a member whose bond in force
 	// is below the multiple times the order's value gets a ticket that times out unsent, since the
-	// chain would refuse the dispatch record. It applies under either admission mode and needs the
-	// order's exact value (Pricing). nil checks nothing.
+	// chain would refuse the dispatch record. It applies under either admission mode and uses the
+	// order's exact value (Pricing), else the largest value the chain can derive. nil checks
+	// nothing.
 	BondMultiple BondMultiple
 	// Liability filters candidates before offering tickets under stakeless admission based on live
 	// ServiceBond available bond (bonded) or CortexNode in-flight duty count (unbonded). nil checks nothing.
