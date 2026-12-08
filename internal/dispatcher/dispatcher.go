@@ -65,9 +65,10 @@ var (
 	ErrAnswerInvalid = errors.New("dispatch answer does not match its ticket")
 	// ErrInputRefused refuses an input request that does not name the accept this Builder holds.
 	ErrInputRefused = errors.New("dispatch input request refused")
-	// ErrInputRefusedByWorkers fails an order whose input dispatch.input_refusal_limit Workers
-	// read at the offer stage and refused INVALID_TICKET: their input rules and this Builder's
-	// disagree, so no Worker would serve it. Nothing reaches the chain and nothing is charged.
+	// ErrInputRefusedByWorkers fails an order whose input the Workers of
+	// dispatch.input_refusal_limit distinct operators read at the offer stage and refused
+	// INVALID_TICKET: their input rules and this Builder's disagree, so no Worker would serve it.
+	// Nothing reaches the chain and nothing is charged.
 	ErrInputRefusedByWorkers = errors.New("order input refused by the Workers that read it")
 	// ErrRecordDeadline fails an order that could not be dispatched before its record deadline.
 	ErrRecordDeadline = errors.New("record deadline passed before a Worker accepted")
@@ -939,6 +940,7 @@ func (d *Dispatcher) recordDeadline(o *order, e inflight.Entry) uint64 {
 func cloneState(s *orderState) *orderState {
 	out := *s
 	out.Members = append(s.Members[:0:0], s.Members...)
+	out.InputRefusers = append(s.InputRefusers[:0:0], s.InputRefusers...)
 	out.Rounds = make([]roundState, len(s.Rounds))
 	for i, r := range s.Rounds {
 		out.Rounds[i] = r

@@ -146,6 +146,9 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 	prev := cloneState(st)
 	a.Outcome = outcomeAccepted
 	st.Phase, st.Accept, st.AcceptDigest = phaseAccepted, from.Raw, append([]byte(nil), from.Digest[:]...)
+	// A Worker serves the input others refused after reading it: each held refusal was not
+	// corroborated, and costs its operator one reject (stored released with the accept).
+	refusers := st.takeHeldRefusers()
 	record, err := buildRecord(d.cfg.ChainID, d.cfg.Builder, st, ticket, a.Hash)
 	if err == nil {
 		st.Record, _, err = signRecord(key, record)
@@ -168,6 +171,11 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 		d.cfg.Quota.Extend(stateKey(st.SessionID, st.Sequence), quotaRecordHold)
 	}
 	d.recordOutcome(o, a, opsmetrics.OutcomeAccepted)
+	for _, operator := range refusers {
+		d.log.Info("input refusal not corroborated: another Worker accepted the order; counted as a reject",
+			"session_id", st.SessionID, "order_sequence", st.Sequence, "operator", operator)
+		d.recordReject(o, operator)
+	}
 	if !o.ticketAt.IsZero() {
 		d.cfg.Metrics.ObserveStage(opsmetrics.StageTicketToAccept, d.clock.Now().Sub(o.ticketAt))
 	}
@@ -199,11 +207,23 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 
 // HandleDispatchReject takes a Worker's reject of the ticket out: the attempt is REJECTED with
 // the reject's digest (its bytes are kept for a skip challenge), it counts as a skip and in the
-// Worker's reject rate when it advertised a free slot, and the walk goes on. An INVALID_TICKET
-// reject is the dispatch Builder's fault and feeds no rate, as on chain; once
-// dispatch.input_refusal_limit Workers that read the input at the offer stage refused it so, the
-// order fails instead (ErrInputRefusedByWorkers). A reject of a ticket no longer out changes
-// nothing.
+// Worker's reject rate when it advertised a free slot, and the walk goes on.
+//
+// INVALID_TICKET is the one reason a Worker may give without it counting at once. The chain counts
+// it against nobody because it cannot tell a ticket the Builder got wrong from a Worker that picks
+// its orders; this Builder knows its tickets are well formed, so:
+//   - an INVALID_TICKET from a Worker that read nothing of the input at the offer stage
+//     (InputReads == 0) counts like any other reject;
+//   - one after an offer-stage read is an input refusal: the Worker says the input breaks its
+//     rules. It is held on the order. If another Worker then accepts the order the input was
+//     serviceable, and each held refuser's operator gets one reject. If
+//     dispatch.input_refusal_limit distinct operators refused it, the refusals corroborate each
+//     other: the order fails (ErrInputRefusedByWorkers) and none of them counts. An order that ends
+//     any other way counts none.
+//
+// Operators, not Workers or tickets, are counted, so one operator's identities refuse once.
+// Colluding operators, as many as the limit, can still fail an order; each of them is bonded and
+// identified. A reject of a ticket no longer out changes nothing.
 func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstream.Origin, m *taskv1.DispatchRejectV1) error {
 	o, a, _, err := d.answered(from, m.GetDispatchTicketHash(), m.GetChainId(), m.GetTaskId(), m.GetTaskHash(), m.GetMember(), m.GetSchemaVersion())
 	if err != nil {
@@ -223,14 +243,15 @@ func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstre
 	prev := cloneState(st)
 	a.Outcome, a.Reject, a.RejectDigest, a.RejectReason = outcomeRejected, from.Raw, append([]byte(nil), from.Digest[:]...), reason
 	st.Skips++
-	invalid := reason == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_INVALID_TICKET
+	// An input refusal: the Worker read the input before it answered, and its input rules refuse
+	// what this Builder's accepted (wire PHASE1_CONTRACT "Offer-stage input read").
+	inputRefusal := reason == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_INVALID_TICKET && a.InputReads > 0
 	refused := false
-	if invalid && a.InputReads > 0 {
-		// The Worker read the input before it answered: its input rules refuse what this
-		// Builder's accepted (wire PHASE1_CONTRACT "Offer-stage input read").
-		st.InputRefusals++
+	var refusals uint32
+	if inputRefusal {
+		refusals = st.addInputRefusal(a.Operator)
 		limit := d.cfg.Dispatch.InputRefusalLimit
-		refused = limit != 0 && st.InputRefusals >= limit
+		refused = limit != 0 && refusals >= limit
 	}
 	if err := d.save(st); err != nil {
 		o.st = prev
@@ -253,8 +274,8 @@ func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstre
 		outcome = opsmetrics.OutcomeRejected
 	}
 	d.cfg.Metrics.Inc(opsmetrics.CounterSkips, opsmetrics.SkipRejected)
-	if invalid {
-		// The dispatch Builder's fault, not the Worker's: like the chain, neither rate counts it.
+	if inputRefusal {
+		// Held until the order ends: see the function's comment.
 		d.cfg.Metrics.WorkerOutcome(a.Operator, a.Tier, opsmetrics.OutcomeRejectedInvalidTicket)
 	} else if reason == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_NO_CAPACITY && d.overExemptBudget(o.signed.GetOrder()) {
 		// Not a ticket the reject rate is measured on: the order asks for more than every Worker
@@ -267,7 +288,7 @@ func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstre
 		"reject_reason", reason.String(), "free_slot", outcome == opsmetrics.OutcomeRejected, "input_read", a.InputReads > 0}, timing...)...)
 	var out done
 	if refused {
-		out = d.fail(o, fmt.Errorf("%w: %d of them refused it INVALID_TICKET", ErrInputRefusedByWorkers, st.InputRefusals))
+		out = d.fail(o, fmt.Errorf("%w: %d distinct operators refused it INVALID_TICKET", ErrInputRefusedByWorkers, refusals))
 	} else {
 		out = d.step(ctx, o)
 	}
