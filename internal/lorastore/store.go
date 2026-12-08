@@ -7,10 +7,16 @@
 // the meta of one file is read, merged and replaced under an exclusive lock on <sha>.lock, so
 // concurrent uploads of the same bytes with different registrations keep every registration.
 // The file is renamed into place before its meta, so a meta implies its file.
+//
+// The tasks naming a file are kept in a per-file index, refs/<sha>/, one empty entry per task
+// (Ref): adding one is a create, dropping one a remove, and none is ever dropped before the
+// collector found its task done. The meta's refs list of earlier versions is moved into the
+// index by Open.
 package lorastore
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +26,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -47,7 +54,8 @@ type Meta struct {
 	Uploader string `json:"uploader,omitempty"`
 	// UploadedUnix is when the file was first stored.
 	UploadedUnix int64 `json:"uploaded_unix,omitempty"`
-	// Refs are the tasks dispatched with the file: it is kept until each of them is final.
+	// Refs is the tasks list of earlier versions, moved into the per-file index (Store.Refs) by
+	// Open; empty in a meta this version writes.
 	Refs []Ref `json:"refs,omitempty"`
 }
 
@@ -58,9 +66,12 @@ type Ref struct {
 	AddedUnix int64  `json:"added_unix"`
 }
 
-// MaxRefsPerFile bounds the refs one meta keeps; past it the oldest are dropped. A popular file
-// is then kept at least until the newest MaxRefsPerFile tasks are final.
-const MaxRefsPerFile = 4096
+// maxRefIDBytes bounds a ref's session and task id (a session id is 0x and 64 hex digits, a task
+// id 64 hex digits), so an index entry name stays below 255 bytes.
+const maxRefIDBytes = 90
+
+// ErrBadRef: a ref's session or task id is empty or longer than maxRefIDBytes.
+var ErrBadRef = errors.New("lora ref session and task ids must be 1 to 90 bytes")
 
 // staleTempAge is how old an upload or meta temporary file must be before Open removes it: a
 // Builder that crashed mid-upload leaves it behind, while another Builder sharing the directory
@@ -71,7 +82,22 @@ const staleTempAge = time.Hour
 type Store struct {
 	dir string
 	now func() time.Time
+
+	// usage caches what each uploader holds: one directory scan, kept up to date by this process's
+	// uploads and deletions, and scanned again after usageRescan for those of other processes
+	// sharing the directory.
+	usageMu sync.Mutex
+	usage   map[string]uploaderUsage
+	usageAt time.Time
 }
+
+type uploaderUsage struct {
+	bytes int64
+	files int
+}
+
+// usageRescan is how long the cached uploader usage is used before the directory is scanned again.
+const usageRescan = 30 * time.Second
 
 // Open opens (creating it if needed) the store at dir, and removes the temporary files of uploads
 // that crashed (older than an hour).
@@ -84,7 +110,49 @@ func Open(dir string) (*Store, error) {
 	}
 	s := &Store{dir: dir, now: time.Now}
 	s.removeStaleTemps()
+	if err := s.migrateRefs(); err != nil {
+		return nil, fmt.Errorf("move lora refs into the index: %w", err)
+	}
 	return s, nil
+}
+
+// migrateRefs moves the refs list of every meta written by an earlier version into the index,
+// each entry dated by its AddedUnix, and rewrites the meta without it.
+func (s *Store) migrateRefs() error {
+	metas, err := s.List()
+	if err != nil {
+		return err
+	}
+	for _, m := range metas {
+		if len(m.Refs) == 0 {
+			continue
+		}
+		if err := s.withLock(m.SHA256, func() error {
+			cur, err := s.readMeta(m.SHA256)
+			if err != nil || len(cur.Refs) == 0 {
+				return err
+			}
+			for _, r := range cur.Refs {
+				if err := s.addRefLocked(m.SHA256, r.SessionID, r.TaskID, time.Unix(r.AddedUnix, 0)); err != nil && !errors.Is(err, ErrBadRef) {
+					return err
+				}
+			}
+			cur.Refs = nil
+			return s.writeMeta(cur)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) withLock(sha string, f func() error) error {
+	unlock, err := lockFile(s.lockPath(sha))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return f()
 }
 
 // removeStaleTemps deletes .upload-* and .meta-* files older than staleTempAge.
@@ -128,74 +196,208 @@ func (s *Store) List() ([]Meta, error) {
 	return out, nil
 }
 
-// UploaderUsage is the bytes and files the store holds for an uploader.
+// UploaderUsage is the bytes and files the store holds for an uploader. It scans the directory
+// only when the cached usage is older than usageRescan.
 func (s *Store) UploaderUsage(uploader string) (bytes int64, files int, err error) {
-	metas, err := s.List()
-	if err != nil {
-		return 0, 0, err
-	}
-	for _, m := range metas {
-		if m.Uploader == uploader {
-			bytes += m.Size
-			files++
+	s.usageMu.Lock()
+	defer s.usageMu.Unlock()
+	if s.usage == nil || s.now().Sub(s.usageAt) >= usageRescan {
+		metas, err := s.List()
+		if err != nil {
+			return 0, 0, err
 		}
+		usage := map[string]uploaderUsage{}
+		for _, m := range metas {
+			u := usage[m.Uploader]
+			u.bytes += m.Size
+			u.files++
+			usage[m.Uploader] = u
+		}
+		s.usage, s.usageAt = usage, s.now()
 	}
-	return bytes, files, nil
+	u := s.usage[uploader]
+	return u.bytes, u.files, nil
 }
 
-// AddRef records that a dispatched task names the file. A file the store does not hold is
-// ErrNotFound.
+// noteUsage adds a file of size bytes (removes one, with a negative sign) to the cached usage of
+// uploader.
+func (s *Store) noteUsage(uploader string, size int64, sign int) {
+	s.usageMu.Lock()
+	defer s.usageMu.Unlock()
+	if s.usage == nil {
+		return
+	}
+	u := s.usage[uploader]
+	u.bytes += int64(sign) * size
+	u.files += sign
+	if u.files <= 0 {
+		delete(s.usage, uploader)
+		return
+	}
+	s.usage[uploader] = u
+}
+
+// AddRef records that a dispatched task names the file: an entry in the file's ref index, made
+// once per task. A file the store does not hold is ErrNotFound.
 func (s *Store) AddRef(sha, sessionID, taskID string) error {
 	if !ValidName(sha) {
 		return ErrNotFound
 	}
-	unlock, err := lockFile(s.lockPath(sha))
+	return s.withLock(sha, func() error {
+		if _, err := s.readMeta(sha); err != nil {
+			return err
+		}
+		return s.addRefLocked(sha, sessionID, taskID, s.now())
+	})
+}
+
+// addRefLocked creates the index entry of (sessionID, taskID) dated at, unless there is one.
+// Caller holds the file's lock.
+func (s *Store) addRefLocked(sha, sessionID, taskID string, at time.Time) error {
+	name, err := refName(sessionID, taskID)
 	if err != nil {
 		return err
 	}
-	defer unlock()
-	meta, err := s.readMeta(sha)
+	dir := s.refsPath(sha)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, name)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	for _, r := range meta.Refs {
-		if r.TaskID == taskID && r.SessionID == sessionID {
-			return nil
-		}
+	if err := f.Close(); err != nil {
+		return err
 	}
-	meta.Refs = append(meta.Refs, Ref{SessionID: sessionID, TaskID: taskID, AddedUnix: s.now().Unix()})
-	if len(meta.Refs) > MaxRefsPerFile {
-		meta.Refs = slices.Clone(meta.Refs[len(meta.Refs)-MaxRefsPerFile:])
-	}
-	return s.writeMeta(meta)
+	_ = os.Chtimes(path, at, at)
+	syncDir(dir)
+	return nil
 }
 
-// DropRefs removes the refs of tasks for which done reports true, and returns the meta as written.
-func (s *Store) DropRefs(sha string, done func(Ref) bool) (Meta, error) {
-	unlock, err := lockFile(s.lockPath(sha))
-	if err != nil {
-		return Meta{}, err
+// refName is the index entry name of a ref: base64url of the session id, a dot, base64url of the
+// task id.
+func refName(sessionID, taskID string) (string, error) {
+	if sessionID == "" || taskID == "" || len(sessionID) > maxRefIDBytes || len(taskID) > maxRefIDBytes {
+		return "", ErrBadRef
 	}
-	defer unlock()
-	meta, err := s.readMeta(sha)
-	if err != nil {
-		return Meta{}, err
-	}
-	kept := meta.Refs[:0]
-	for _, r := range meta.Refs {
-		if !done(r) {
-			kept = append(kept, r)
-		}
-	}
-	if len(kept) == len(meta.Refs) {
-		return meta, nil
-	}
-	meta.Refs = kept
-	return meta, s.writeMeta(meta)
+	return base64.RawURLEncoding.EncodeToString([]byte(sessionID)) + "." + base64.RawURLEncoding.EncodeToString([]byte(taskID)), nil
 }
 
-// Delete removes the file and its meta when keep, read under the file's lock, reports false.
-func (s *Store) Delete(sha string, keep func(Meta) bool) (bool, error) {
+func parseRefName(name string) (Ref, bool) {
+	sessionPart, taskPart, ok := strings.Cut(name, ".")
+	if !ok {
+		return Ref{}, false
+	}
+	session, err1 := base64.RawURLEncoding.DecodeString(sessionPart)
+	task, err2 := base64.RawURLEncoding.DecodeString(taskPart)
+	if err1 != nil || err2 != nil || len(session) == 0 || len(task) == 0 {
+		return Ref{}, false
+	}
+	return Ref{SessionID: string(session), TaskID: string(task)}, true
+}
+
+// Refs returns the tasks naming the file, oldest first (AddedUnix is when the ref was made). A file
+// no task named has none.
+func (s *Store) Refs(sha string) ([]Ref, error) {
+	if !ValidName(sha) {
+		return nil, ErrNotFound
+	}
+	entries, err := os.ReadDir(s.refsPath(sha))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]Ref, 0, len(entries))
+	for _, e := range entries {
+		r, ok := parseRefName(e.Name())
+		if !ok || e.IsDir() {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			r.AddedUnix = info.ModTime().Unix()
+		}
+		refs = append(refs, r)
+	}
+	slices.SortStableFunc(refs, func(a, b Ref) int {
+		switch {
+		case a.AddedUnix < b.AddedUnix:
+			return -1
+		case a.AddedUnix > b.AddedUnix:
+			return 1
+		}
+		return strings.Compare(a.SessionID+"/"+a.TaskID, b.SessionID+"/"+b.TaskID)
+	})
+	return refs, nil
+}
+
+// RefCount is the number of tasks naming the file.
+func (s *Store) RefCount(sha string) (int, error) {
+	if !ValidName(sha) {
+		return 0, ErrNotFound
+	}
+	f, err := os.Open(s.refsPath(sha))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	names, err := f.Readdirnames(-1)
+	n := 0
+	for _, name := range names {
+		if _, ok := parseRefName(name); ok {
+			n++
+		}
+	}
+	return n, err
+}
+
+// DropRefs removes the refs of tasks for which done reports true and returns how many remain.
+// done is asked without the file's lock (it may read the chain); a ref is only ever removed for
+// its own task, and AddRef of a task done reported on is the same entry.
+func (s *Store) DropRefs(sha string, done func(Ref) bool) (int, error) {
+	refs, err := s.Refs(sha)
+	if err != nil {
+		return 0, err
+	}
+	var drop []Ref
+	for _, r := range refs {
+		if done(r) {
+			drop = append(drop, r)
+		}
+	}
+	if len(drop) == 0 {
+		return len(refs), nil
+	}
+	err = s.withLock(sha, func() error {
+		for _, r := range drop {
+			name, err := refName(r.SessionID, r.TaskID)
+			if err != nil {
+				continue
+			}
+			if err := os.Remove(filepath.Join(s.refsPath(sha), name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		syncDir(s.refsPath(sha))
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return s.RefCount(sha)
+}
+
+// Delete removes the file and its meta when keep, given the meta and the number of tasks naming the
+// file as read under the file's lock, reports false.
+func (s *Store) Delete(sha string, keep func(m Meta, refs int) bool) (bool, error) {
 	if !ValidName(sha) {
 		return false, ErrNotFound
 	}
@@ -208,7 +410,11 @@ func (s *Store) Delete(sha string, keep func(Meta) bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if keep != nil && keep(meta) {
+	refs, err := s.RefCount(sha)
+	if err != nil {
+		return false, err
+	}
+	if keep != nil && keep(meta, refs+len(meta.Refs)) {
 		return false, nil
 	}
 	// The meta goes first: a meta implies its file, never the other way round.
@@ -218,7 +424,9 @@ func (s *Store) Delete(sha string, keep func(Meta) bool) (bool, error) {
 	if err := os.Remove(s.filePath(sha)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
+	_ = os.RemoveAll(s.refsPath(sha))
 	syncDir(s.dir)
+	s.noteUsage(meta.Uploader, meta.Size, -1)
 	return true, nil
 }
 
@@ -253,6 +461,7 @@ func NormalizeRegistration(h string) (string, error) {
 func (s *Store) filePath(sha string) string { return filepath.Join(s.dir, sha+".safetensors") }
 func (s *Store) metaPath(sha string) string { return filepath.Join(s.dir, sha+".json") }
 func (s *Store) lockPath(sha string) string { return filepath.Join(s.dir, sha+".lock") }
+func (s *Store) refsPath(sha string) string { return filepath.Join(s.dir, "refs", sha) }
 
 // Meta reads the meta record of sha, or ErrNotFound.
 func (s *Store) Meta(sha string) (Meta, error) {
@@ -364,10 +573,12 @@ func (s *Store) PutAs(sha string, body io.Reader, checked []string, uploader str
 	}
 	renamed = true
 	meta, err := s.readMeta(sha)
+	created := false
 	switch {
 	case errors.Is(err, ErrNotFound):
 		// No meta yet: a new file (the bytes were just verified).
 		meta = Meta{SHA256: sha, Checked: []string{}, Uploader: uploader, UploadedUnix: s.now().Unix()}
+		created = true
 	case err != nil:
 		// An unreadable meta (a transient read error, or a damaged file) is not replaced: that
 		// would drop every registration and ref recorded before this upload.
@@ -384,6 +595,9 @@ func (s *Store) PutAs(sha string, body io.Reader, checked []string, uploader str
 		return Meta{}, err
 	}
 	syncDir(s.dir)
+	if created {
+		s.noteUsage(meta.Uploader, meta.Size, 1)
+	}
 	return meta, nil
 }
 

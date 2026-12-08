@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -57,7 +58,8 @@ func loraInput(loras ...string) []byte {
 
 func TestDiffusionCheckerLoraFiles(t *testing.T) {
 	checker, modelID, regHash := newTestDiffusionCheckerEntry(t, loraTestEntry(),
-		[]sharedv1.TaskType{sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION}, chaincli.AnchorPanelParams{}, nil)
+		[]sharedv1.TaskType{sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION}, chaincli.AnchorPanelParams{},
+		[]chaincli.TimeoutBucketEntry{{MaxWorkUnits: 1000, TimeoutBlocks: 100}})
 	ctx := context.Background()
 	check := func(w uint64, input []byte) error {
 		return checker.CheckOrderInput(ctx, makeDiffusionOrder(modelID, sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION, w), input)
@@ -105,16 +107,16 @@ func TestDiffusionCheckerLoraFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sha := range []string{shaA, shaB} {
-		if m, err := store.Meta(sha); err != nil || len(m.Refs) != 1 || m.Refs[0].TaskID != "task-1" || m.Refs[0].SessionID != "sess" {
-			t.Fatalf("refs of %s: %+v %v", sha, m.Refs, err)
+		if refs, err := store.Refs(sha); err != nil || len(refs) != 1 || refs[0].TaskID != "task-1" || refs[0].SessionID != "sess" {
+			t.Fatalf("refs of %s: %+v %v", sha, refs, err)
 		}
 	}
 	if err := checker.CheckOrderInputFor(ctx, makeDiffusionOrder(modelID, sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION, 20),
 		loraInput(shaA), "sess", "task-2"); err == nil {
 		t.Fatal("a refused order was admitted")
 	}
-	if m, _ := store.Meta(shaA); len(m.Refs) != 1 {
-		t.Fatalf("a refused order recorded a ref: %+v", m.Refs)
+	if refs, _ := store.Refs(shaA); len(refs) != 1 {
+		t.Fatalf("a refused order recorded a ref: %+v", refs)
 	}
 
 	// The input and request rules come first, whatever the store holds.
@@ -219,5 +221,50 @@ func TestLoraStoreRoutesOnIngress(t *testing.T) {
 	off.handler().ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/loras/"+sha+"/meta", nil))
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("disabled store: %d", rr.Code)
+	}
+}
+
+// The timeout the chain gives an order naming LoRA files must also cover their download (audit3
+// #6): the files' total size at the store's slowest download rate, plus a slack per file. An order
+// whose timeout covers generation but not the download is refused before dispatch, and records no
+// ref.
+func TestDiffusionCheckerTimeoutCoversLoraDownload(t *testing.T) {
+	// 40 blocks of 1 s. W=10 needs 100 ms generation + 10 s allowance; at 1 byte/s an 11-byte file
+	// takes 11 s and its slack 15 s: 36.1 s in all, two such files 62.1 s.
+	checker, modelID, regHash := newTestDiffusionCheckerEntry(t, loraTestEntry(),
+		[]sharedv1.TaskType{sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION}, chaincli.AnchorPanelParams{},
+		[]chaincli.TimeoutBucketEntry{{MaxWorkUnits: 1000, TimeoutBlocks: 40}})
+	checker.WithTiming(DiffusionTiming{BlockInterval: time.Second, Allowance: 10 * time.Second, WorkFactor: 1,
+		LoraRate: 1, LoraFileSlack: DefaultLoraFileSlack})
+	store, err := lorastore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker.SetLoraStore(store)
+	fileA, fileB := []byte("lora file a"), []byte("lora file b")
+	shaA, shaB := hashHex(fileA), hashHex(fileB)
+	for sha, body := range map[string][]byte{shaA: fileA, shaB: fileB} {
+		if _, err := store.Put(sha, bytes.NewReader(body), []string{regHash}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	if err := checker.CheckOrderInputFor(ctx, makeDiffusionOrder(modelID, sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION, 10),
+		loraInput(shaA), "sess", "one"); err != nil {
+		t.Fatalf("one file in 40 s: %v", err)
+	}
+	err = checker.CheckOrderInputFor(ctx, makeDiffusionOrder(modelID, sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION, 20),
+		loraInput(shaA, shaB), "sess", "two")
+	if err == nil || !strings.Contains(err.Error(), "to download 2 LoRA files of 22 bytes") {
+		t.Fatalf("two files in 40 s: %v, want the download named", err)
+	}
+	if refs, _ := store.Refs(shaB); len(refs) != 0 {
+		t.Fatalf("a refused order recorded a ref: %+v", refs)
+	}
+	if got := (DiffusionTiming{LoraRate: 2 << 20, LoraFileSlack: DefaultLoraFileSlack}).LoraDownload(384<<20, 1); got != 192*time.Second+DefaultLoraFileSlack {
+		t.Fatalf("384 MiB at 2 MiB/s: %s", got)
+	}
+	if got := (DiffusionTiming{}).LoraDownload(384<<20, 1); got != 0 {
+		t.Fatalf("without a rate: %s", got)
 	}
 }

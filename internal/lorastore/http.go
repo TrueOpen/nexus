@@ -41,15 +41,24 @@ type Limits struct {
 	MaxConcurrentUploads     int
 	MaxConcurrentDownloads   int
 	MaxDownloadsPerRequester int
+	// ReservedDownloads of the MaxConcurrentDownloads slots serve only a participant
+	// (Handlers.Participant): the Worker or a drawn panel member of a task naming the file. Other
+	// Cortex nodes share the rest, so they cannot hold every slot with slow reads. Negative
+	// reserves none; at most MaxConcurrentDownloads.
+	ReservedDownloads int
 	// UploaderMaxBytes and UploaderMaxFiles bound what the store holds for one uploader; a file
 	// counts until it is deleted (after the last task naming it is final).
 	UploaderMaxBytes int64
 	UploaderMaxFiles int
 	// UploadsPerUploaderPerHour bounds the uploads of one uploader, new files or not.
 	UploadsPerUploaderPerHour int
-	// MinTransferRate is the slowest an upload or download may go (bytes per second) before it is
-	// cut; IdleTimeout is the longest a transfer may stall between two reads or writes.
+	// MinTransferRate is the slowest an upload may go (bytes per second) before it is cut;
+	// MinDownloadRate that of a download, which also bounds how long one download holds a slot
+	// (a 384 MiB file at 2 MiB/s: 192 s). The Builder's timeout check assumes a Worker downloads
+	// an order's LoRA files at MinDownloadRate. IdleTimeout is the longest a transfer may stall
+	// between two reads or writes.
 	MinTransferRate int64
+	MinDownloadRate int64
 	IdleTimeout     time.Duration
 }
 
@@ -58,10 +67,12 @@ const (
 	DefaultMaxConcurrentUploads      = 2
 	DefaultMaxConcurrentDownloads    = 16
 	DefaultMaxDownloadsPerRequester  = 2
+	DefaultReservedDownloads         = 8
 	DefaultUploaderMaxBytes          = 8 << 30
 	DefaultUploaderMaxFiles          = 64
 	DefaultUploadsPerUploaderPerHour = 30
 	DefaultMinTransferRate           = 256 << 10
+	DefaultMinDownloadRate           = 2 << 20
 	DefaultIdleTimeout               = 30 * time.Second
 )
 
@@ -82,6 +93,16 @@ func (l Limits) withDefaults() Limits {
 	if l.MinTransferRate <= 0 {
 		l.MinTransferRate = DefaultMinTransferRate
 	}
+	if l.MinDownloadRate <= 0 {
+		l.MinDownloadRate = DefaultMinDownloadRate
+	}
+	switch {
+	case l.ReservedDownloads == 0:
+		l.ReservedDownloads = min(DefaultReservedDownloads, l.MaxConcurrentDownloads/2)
+	case l.ReservedDownloads < 0:
+		l.ReservedDownloads = 0
+	}
+	l.ReservedDownloads = min(l.ReservedDownloads, l.MaxConcurrentDownloads)
 	if l.IdleTimeout <= 0 {
 		l.IdleTimeout = DefaultIdleTimeout
 	}
@@ -95,25 +116,38 @@ type Handlers struct {
 	Store        *Store
 	Token        string
 	DownloadAuth DownloadAuthorizer
-	Limits       Limits
-	Log          *slog.Logger
+	// Participant reports whether requester works on one of refs, the tasks naming the file (its
+	// Worker or a drawn panel member), as this Builder knows it; such a download may take a
+	// reserved slot. Nil: every requester may (one shared pool). It may be set after Routes.
+	Participant func(requester string, refs []Ref) bool
+	Limits      Limits
+	Log         *slog.Logger
 
 	once      sync.Once
 	limits    Limits
 	uploads   chan struct{}
 	downloads chan struct{}
+	reserved  chan struct{}
 	mu        sync.Mutex
 	perCaller map[string]int
 	uploadLog map[string][]time.Time
+	// logSwept is when every uploader's expired uploads were last pruned from uploadLog.
+	logSwept time.Time
+	// quotaMu makes an uploader's quota check and its reservation one step: pending holds the
+	// new files being uploaded, which count against the quota until they are stored.
+	quotaMu sync.Mutex
+	pending map[string]uploaderUsage
 }
 
 func (h *Handlers) init() {
 	h.once.Do(func() {
 		h.limits = h.Limits.withDefaults()
 		h.uploads = make(chan struct{}, h.limits.MaxConcurrentUploads)
-		h.downloads = make(chan struct{}, h.limits.MaxConcurrentDownloads)
+		h.downloads = make(chan struct{}, h.limits.MaxConcurrentDownloads-h.limits.ReservedDownloads)
+		h.reserved = make(chan struct{}, h.limits.ReservedDownloads)
 		h.perCaller = map[string]int{}
 		h.uploadLog = map[string][]time.Time{}
+		h.pending = map[string]uploaderUsage{}
 	})
 }
 
@@ -142,14 +176,55 @@ func (h *Handlers) takeUploadSlot(uploader string, now time.Time) bool {
 		return false
 	}
 	h.uploadLog[uploader] = append(recent, now)
-	if len(h.uploadLog) > 4096 {
+	if now.Sub(h.logSwept) >= time.Minute {
+		// Every uploader's uploads older than an hour go, and with them the uploaders without a
+		// recent one: the log holds the last hour's uploads only.
+		h.logSwept = now
 		for k, v := range h.uploadLog {
-			if len(v) == 0 {
+			kept := v[:0]
+			for _, t := range v {
+				if now.Sub(t) < time.Hour {
+					kept = append(kept, t)
+				}
+			}
+			if len(kept) == 0 {
 				delete(h.uploadLog, k)
+			} else {
+				h.uploadLog[k] = kept
 			}
 		}
 	}
 	return true
+}
+
+// reserveQuota checks that a new file of size bytes fits uploader's quota, counting the files of
+// the uploader being uploaded now, and reserves it; the returned release ends the reservation.
+// It reports the usage it checked when the file does not fit.
+func (h *Handlers) reserveQuota(uploader string, size int64) (release func(), used int64, files int, err error) {
+	h.quotaMu.Lock()
+	defer h.quotaMu.Unlock()
+	used, files, err = h.Store.UploaderUsage(uploader)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	p := h.pending[uploader]
+	used, files = used+p.bytes, files+p.files
+	if files+1 > h.limits.UploaderMaxFiles || used+size > h.limits.UploaderMaxBytes {
+		return nil, used, files, nil
+	}
+	p.bytes, p.files = p.bytes+size, p.files+1
+	h.pending[uploader] = p
+	return func() {
+		h.quotaMu.Lock()
+		defer h.quotaMu.Unlock()
+		p := h.pending[uploader]
+		p.bytes, p.files = p.bytes-size, p.files-1
+		if p.files <= 0 {
+			delete(h.pending, uploader)
+		} else {
+			h.pending[uploader] = p
+		}
+	}, used, files, nil
 }
 
 func (h *Handlers) takeCaller(requester string) bool {
@@ -170,9 +245,29 @@ func (h *Handlers) releaseCaller(requester string) {
 	}
 }
 
-// transferDeadline is the whole-transfer bound for n bytes at the minimum rate, plus the idle time.
-func (h *Handlers) transferDeadline(n int64) time.Time {
-	return time.Now().Add(time.Duration(n/h.limits.MinTransferRate)*time.Second + h.limits.IdleTimeout)
+// transferDeadline is the whole-transfer bound for n bytes at rate bytes per second, plus the idle
+// time.
+func (h *Handlers) transferDeadline(n, rate int64) time.Time {
+	return time.Now().Add(time.Duration(n/rate)*time.Second + h.limits.IdleTimeout)
+}
+
+// takeDownloadSlot takes a download slot: a participant one of the reserved slots first, then a
+// shared one; anyone else a shared one only. It returns the slot's release, or nil when none is
+// free.
+func (h *Handlers) takeDownloadSlot(participant bool) func() {
+	if participant {
+		select {
+		case h.reserved <- struct{}{}:
+			return func() { <-h.reserved }
+		default:
+		}
+	}
+	select {
+	case h.downloads <- struct{}{}:
+		return func() { <-h.downloads }
+	default:
+		return nil
+	}
 }
 
 func (h *Handlers) put(w http.ResponseWriter, r *http.Request) {
@@ -214,19 +309,21 @@ func (h *Handlers) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.Store.Meta(sha); errors.Is(err, ErrNotFound) {
-		used, files, err := h.Store.UploaderUsage(uploader)
+		release, used, files, err := h.reserveQuota(uploader, r.ContentLength)
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, "store failed")
 			return
 		}
-		if files+1 > h.limits.UploaderMaxFiles || used+r.ContentLength > h.limits.UploaderMaxBytes {
+		if release == nil {
 			httpError(w, http.StatusInsufficientStorage, fmt.Sprintf("the uploader's quota (%d files, %d bytes) is used: %d files, %d bytes",
 				h.limits.UploaderMaxFiles, h.limits.UploaderMaxBytes, files, used))
 			return
 		}
+		// Released once the file is stored (and counted by the store) or refused.
+		defer release()
 	}
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(h.transferDeadline(r.ContentLength))
+	_ = rc.SetReadDeadline(h.transferDeadline(r.ContentLength, h.limits.MinTransferRate))
 	var checked []string
 	for _, v := range r.Header.Values(CheckedRegistrationsHeader) {
 		for _, part := range strings.Split(v, ",") {
@@ -290,14 +387,21 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 		}
 		defer h.releaseCaller(requester)
 	}
-	select {
-	case h.downloads <- struct{}{}:
-		defer func() { <-h.downloads }()
-	default:
+	// The bearer token is this Builder's own operator (the API); a Cortex is a participant when it
+	// works on a task the file is named by.
+	participant := requester == "" || h.Participant == nil
+	if !participant {
+		if refs, err := h.Store.Refs(sha); err == nil {
+			participant = h.Participant(requester, refs)
+		}
+	}
+	release := h.takeDownloadSlot(participant)
+	if release == nil {
 		w.Header().Set("Retry-After", "10")
 		httpError(w, http.StatusServiceUnavailable, "the store serves no more downloads right now")
 		return
 	}
+	defer release()
 	f, meta, err := h.Store.OpenFile(sha)
 	if errors.Is(err, ErrNotFound) {
 		httpError(w, http.StatusNotFound, "no such LoRA")
@@ -317,10 +421,10 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "read failed")
 		return
 	}
-	// The whole body must go at MinTransferRate or better, and no write may stall past
+	// The whole body must go at MinDownloadRate or better, and no write may stall past
 	// IdleTimeout: a slow reader cannot hold a download slot for long.
 	rc := http.NewResponseController(w)
-	deadline := h.transferDeadline(st.Size())
+	deadline := h.transferDeadline(st.Size(), h.limits.MinDownloadRate)
 	_ = rc.SetWriteDeadline(deadline)
 	http.ServeContent(&idleWriter{ResponseWriter: w, rc: rc, idle: h.limits.IdleTimeout, until: deadline}, r, "", st.ModTime(), f)
 }

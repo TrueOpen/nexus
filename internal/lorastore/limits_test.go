@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -149,22 +150,26 @@ func TestRefsDeleteAndUnreadableMeta(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m, _ := st.Meta(sha)
-	if len(m.Refs) != 2 {
-		t.Fatalf("refs %+v", m.Refs)
+	refs, _ := st.Refs(sha)
+	if len(refs) != 2 {
+		t.Fatalf("refs %+v", refs)
 	}
-	m, err := st.DropRefs(sha, func(r Ref) bool { return r.TaskID == "t1" })
-	if err != nil || len(m.Refs) != 1 || m.Refs[0].TaskID != "t2" {
-		t.Fatalf("drop refs: %+v %v", m, err)
+	left, err := st.DropRefs(sha, func(r Ref) bool { return r.TaskID == "t1" })
+	if refs, _ := st.Refs(sha); err != nil || left != 1 || len(refs) != 1 || refs[0].TaskID != "t2" {
+		t.Fatalf("drop refs: %d %+v %v", left, refs, err)
 	}
-	if deleted, err := st.Delete(sha, func(m Meta) bool { return len(m.Refs) > 0 }); err != nil || deleted {
+	keepNamed := func(_ Meta, refs int) bool { return refs > 0 }
+	if deleted, err := st.Delete(sha, keepNamed); err != nil || deleted {
 		t.Fatalf("a referenced file was deleted: %v %v", deleted, err)
 	}
 	if _, err := st.DropRefs(sha, func(Ref) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	if deleted, err := st.Delete(sha, func(m Meta) bool { return len(m.Refs) > 0 }); err != nil || !deleted {
+	if deleted, err := st.Delete(sha, keepNamed); err != nil || !deleted {
 		t.Fatalf("delete: %v %v", deleted, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "refs", sha)); !os.IsNotExist(err) {
+		t.Fatalf("ref index left: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, sha+".safetensors")); !os.IsNotExist(err) {
 		t.Fatalf("file left: %v", err)
@@ -204,5 +209,212 @@ func TestOpenRemovesStaleTemps(t *testing.T) {
 	}
 	if _, err := os.Stat(young); err != nil {
 		t.Fatalf("young temp removed: %v", err)
+	}
+}
+
+// Slow readers cannot squat every download slot (audit3 #6): ReservedDownloads of the slots serve
+// only a participant, the Worker or a drawn panel member of a task the file is named by. With the
+// shared slots held, another Cortex is turned away and the participant is still served.
+func TestReservedDownloadSlotsServeParticipants(t *testing.T) {
+	st, _ := Open(t.TempDir())
+	body := []byte("lora bytes")
+	sha := hashOf(body)
+	if _, err := st.Put(sha, bytes.NewReader(body), []string{regA}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddRef(sha, "sess", "task"); err != nil {
+		t.Fatal(err)
+	}
+	auth := &fakeDownloadAuth{}
+	h := &Handlers{Store: st, DownloadAuth: auth, Limits: Limits{MaxConcurrentDownloads: 3, ReservedDownloads: 1}}
+	h.Participant = func(requester string, refs []Ref) bool {
+		return requester == "worker" && len(refs) == 1 && refs[0].TaskID == "task"
+	}
+	srv := serve(t, h)
+	url := srv.URL + "/v1/loras/" + sha
+	model := strings.Repeat("ab", 32)
+	get := func(requester string) int {
+		auth.requester = requester
+		return status(t, signedGet(t, url, sha, model, 1, RPCMethodGetLoraFile))
+	}
+	// Hold both shared slots, as two slow readers would.
+	h.downloads <- struct{}{}
+	h.downloads <- struct{}{}
+	if code := get("squatter"); code != http.StatusServiceUnavailable {
+		t.Fatalf("another Cortex with the shared slots held: %d", code)
+	}
+	if code := get("worker"); code != http.StatusOK {
+		t.Fatalf("the task's Worker with the shared slots held: %d", code)
+	}
+	<-h.downloads
+	if code := get("squatter"); code != http.StatusOK {
+		t.Fatalf("another Cortex with a shared slot free: %d", code)
+	}
+
+	// The slot order: a participant takes a reserved slot first, then a shared one.
+	g := &Handlers{Store: st, Limits: Limits{MaxConcurrentDownloads: 2, ReservedDownloads: 1}}
+	g.init()
+	first := g.takeDownloadSlot(true)
+	second := g.takeDownloadSlot(true)
+	if first == nil || second == nil || g.takeDownloadSlot(true) != nil || g.takeDownloadSlot(false) != nil {
+		t.Fatal("two slots, both taken by participants, must leave none")
+	}
+	first() // the reserved one
+	if g.takeDownloadSlot(false) != nil {
+		t.Fatal("a non-participant took the reserved slot")
+	}
+	second()
+	if g.takeDownloadSlot(false) == nil {
+		t.Fatal("the shared slot is free")
+	}
+}
+
+// Downloads are cut below MinDownloadRate (default 2 MiB/s); the reservation defaults to half the
+// slots, at most 8, and a negative value reserves none.
+func TestDownloadLimitDefaults(t *testing.T) {
+	l := Limits{}.withDefaults()
+	if l.MinDownloadRate != 2<<20 || l.MinTransferRate != 256<<10 || l.ReservedDownloads != 8 || l.MaxConcurrentDownloads != 16 {
+		t.Fatalf("defaults %+v", l)
+	}
+	if l := (Limits{MaxConcurrentDownloads: 4}).withDefaults(); l.ReservedDownloads != 2 {
+		t.Fatalf("reserved of 4 slots: %d", l.ReservedDownloads)
+	}
+	if l := (Limits{ReservedDownloads: -1}).withDefaults(); l.ReservedDownloads != 0 {
+		t.Fatalf("negative reserved: %d", l.ReservedDownloads)
+	}
+	if l := (Limits{MaxConcurrentDownloads: 2, ReservedDownloads: 5}).withDefaults(); l.ReservedDownloads != 2 {
+		t.Fatalf("reserved above the slots: %d", l.ReservedDownloads)
+	}
+}
+
+// The refs of a file are never truncated (audit3 #15): a file named by many tasks keeps every ref
+// until its own task is done. The refs list of an earlier meta is moved into the index by Open,
+// keeping when each ref was made.
+func TestRefsAreNeverTruncatedAndLegacyRefsMove(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := Open(dir)
+	body := []byte("popular lora")
+	sha := hashOf(body)
+	if _, err := st.Put(sha, bytes.NewReader(body), []string{regA}); err != nil {
+		t.Fatal(err)
+	}
+	const n = 4100 // above the 4096 refs an earlier version kept
+	for i := 0; i < n; i++ {
+		if err := st.AddRef(sha, "sess", fmt.Sprintf("task-%05d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := st.RefCount(sha); err != nil || got != n {
+		t.Fatalf("ref count %d %v, want %d", got, err, n)
+	}
+	// Every task but the oldest is final: the oldest still keeps the file.
+	left, err := st.DropRefs(sha, func(r Ref) bool { return r.TaskID != "task-00000" })
+	if err != nil || left != 1 {
+		t.Fatalf("left %d %v", left, err)
+	}
+	if deleted, _ := st.Delete(sha, func(_ Meta, refs int) bool { return refs > 0 }); deleted {
+		t.Fatal("the file of a task still open was deleted")
+	}
+	if err := st.AddRef(sha, "sess", strings.Repeat("x", 91)); !errors.Is(err, ErrBadRef) {
+		t.Fatalf("an oversized task id: %v", err)
+	}
+
+	// A meta written by an earlier version, with its refs inline.
+	legacy := []byte("legacy lora")
+	old := hashOf(legacy)
+	if _, err := st.Put(old, bytes.NewReader(legacy), []string{regA}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := st.Meta(old)
+	m.Refs = []Ref{{SessionID: "s", TaskID: "t-old", AddedUnix: 1_700_000_000}, {SessionID: "s", TaskID: "t-new", AddedUnix: 1_700_000_100}}
+	if err := st.writeMeta(m); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := st.Refs(old)
+	if err != nil || len(refs) != 2 || refs[0].TaskID != "t-old" || refs[0].AddedUnix != 1_700_000_000 || refs[1].TaskID != "t-new" {
+		t.Fatalf("moved refs %+v %v", refs, err)
+	}
+	if m, _ := st.Meta(old); len(m.Refs) != 0 {
+		t.Fatalf("the meta keeps its refs list: %+v", m.Refs)
+	}
+}
+
+// The hourly upload log keeps the last hour only (audit3 #16): a sweep at most once a minute prunes
+// every uploader's expired uploads and drops uploaders without a recent one.
+func TestUploadLogIsPrunedForEveryUploader(t *testing.T) {
+	h := &Handlers{Limits: Limits{UploadsPerUploaderPerHour: 2}}
+	h.init()
+	start := time.Unix(1_700_000_000, 0)
+	for i := 0; i < 1000; i++ {
+		if !h.takeUploadSlot(fmt.Sprintf("acct-%d", i), start) {
+			t.Fatal("first upload refused")
+		}
+	}
+	if !h.takeUploadSlot("acct-0", start.Add(30*time.Minute)) || h.takeUploadSlot("acct-0", start.Add(31*time.Minute)) {
+		t.Fatal("the hourly rate of one uploader")
+	}
+	if !h.takeUploadSlot("late", start.Add(61*time.Minute)) {
+		t.Fatal("upload refused")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.uploadLog) != 2 || len(h.uploadLog["acct-0"]) != 1 || len(h.uploadLog["late"]) != 1 {
+		t.Fatalf("log after an hour: %d uploaders, acct-0 %v", len(h.uploadLog), h.uploadLog["acct-0"])
+	}
+}
+
+// An uploader's quota check and its reservation are one step (audit3 #16): concurrent uploads of
+// new files cannot pass the quota together. The usage is kept without a directory scan per upload
+// and follows this process's uploads and deletions.
+func TestUploadQuotaReservationIsAtomic(t *testing.T) {
+	st, _ := Open(t.TempDir())
+	h := &Handlers{Store: st, Limits: Limits{UploaderMaxFiles: 2, UploaderMaxBytes: 100}}
+	h.init()
+	first, _, _, err := h.reserveQuota("acct", 40)
+	if err != nil || first == nil {
+		t.Fatalf("first reservation: %v", err)
+	}
+	if second, used, files, _ := h.reserveQuota("acct", 70); second != nil || used != 40 || files != 1 {
+		t.Fatalf("a second upload passed the byte quota with the first in flight (used %d, files %d)", used, files)
+	}
+	second, _, _, _ := h.reserveQuota("acct", 60)
+	if second == nil {
+		t.Fatal("a second upload within the quota was refused")
+	}
+	if third, _, _, _ := h.reserveQuota("acct", 1); third != nil {
+		t.Fatal("a third file passed the file quota")
+	}
+	if other, _, _, _ := h.reserveQuota("other", 100); other == nil {
+		t.Fatal("another uploader has its own quota")
+	}
+	first()
+	second()
+
+	// The store counts a stored file at once and forgets a deleted one, without a rescan.
+	body := []byte("0123456789")
+	sha := hashOf(body)
+	if _, err := st.PutAs(sha, bytes.NewReader(body), []string{regA}, "acct"); err != nil {
+		t.Fatal(err)
+	}
+	st.usageAt = time.Now().Add(time.Hour) // no rescan from here on
+	if used, files, _ := st.UploaderUsage("acct"); used != 10 || files != 1 {
+		t.Fatalf("usage after the upload: %d bytes, %d files", used, files)
+	}
+	other := []byte("other bytes")
+	if _, err := st.PutAs(hashOf(other), bytes.NewReader(other), []string{regA}, "acct"); err != nil {
+		t.Fatal(err)
+	}
+	if used, files, _ := st.UploaderUsage("acct"); used != 21 || files != 2 {
+		t.Fatalf("usage after a second upload: %d bytes, %d files", used, files)
+	}
+	if _, err := st.Delete(sha, nil); err != nil {
+		t.Fatal(err)
+	}
+	if used, files, _ := st.UploaderUsage("acct"); used != 11 || files != 1 {
+		t.Fatalf("usage after a deletion: %d bytes, %d files", used, files)
 	}
 }

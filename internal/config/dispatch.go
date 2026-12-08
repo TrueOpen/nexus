@@ -80,10 +80,13 @@ type DispatchConfig struct {
 	// of accepting it and timing out. It must cover the largest input of the registered entries (a
 	// reference PNG of 3,000,000 bytes is about 4 MB of JSON). 0 serves no offer-stage read.
 	OfferInputMaxBytes uint64 `yaml:"offer_input_max_bytes"`
-	// InputRefusalLimit ends an order without a winner once this many Workers that read its input
-	// at the offer stage refused it INVALID_TICKET: the input breaks the Workers' rules, so offering
-	// it further only spends their accept windows. The order fails at once, nothing reaches the
-	// chain and nothing is charged. 0 never ends an order for this.
+	// InputRefusalLimit ends an order without a winner once Workers of this many distinct operators
+	// read its input at the offer stage and refused it INVALID_TICKET: the input breaks the Workers'
+	// rules, so offering it further only spends their accept windows. The order fails at once,
+	// nothing reaches the chain and nothing is charged. Such a refusal is held on the order and
+	// counts as one reject of its operator if another Worker accepts the order instead; an
+	// INVALID_TICKET without an offer-stage read is an ordinary reject. 0 never ends an order for
+	// this.
 	InputRefusalLimit uint32 `yaml:"input_refusal_limit"`
 	// WorkerQuotaRefreshMs is how long this Builder uses a Worker's order quota and pause state
 	// read from the chain (hub.v1.Query/WorkerQuota) before reading it again. Before a ticket goes

@@ -58,6 +58,10 @@ const (
 	// CounterWinnerClass counts accepted orders by whether the winning Worker was bonded or
 	// unbonded in its candidate pool snapshot (WinnerBonded / WinnerUnstaked).
 	CounterWinnerClass = "winner_class"
+	// CounterInputRefusalsCharged counts the input refusals (INVALID_TICKET after an offer-stage
+	// read) charged to their operator's reject rate because another Worker accepted the order:
+	// "uncorroborated".
+	CounterInputRefusalsCharged = "input_refusals_charged"
 )
 
 // Winner class labels for CounterWinnerClass.
@@ -84,6 +88,9 @@ const (
 	// SkipWorkerBondMultiple counts members whose bond in force is below the chain's
 	// worker_bond_order_value_multiple times the order's value; their ticket times out unsent.
 	SkipWorkerBondMultiple = "worker_bond_order_multiple"
+	// SkipWorkerBondUnknown counts members whose bond, or a parameter of the chain's Worker bond
+	// rules, could not be read: the rules fail closed and their ticket times out unsent.
+	SkipWorkerBondUnknown = "worker_bond_unknown"
 	// SkipNotInRoster counts drawn pool members passed over because the round's roster does not
 	// hold them; they are not attempts.
 	SkipNotInRoster = "not_in_roster"

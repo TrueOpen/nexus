@@ -119,8 +119,8 @@ func TestLoraCollectorSweep(t *testing.T) {
 	if _, err := st.Meta(finalOld); !errors.Is(err, lorastore.ErrNotFound) {
 		t.Fatalf("final file kept: %v", err)
 	}
-	if m, err := st.Meta(open); err != nil || len(m.Refs) != 1 || m.Refs[0].TaskID != "t-open" {
-		t.Fatalf("file of an open task: %+v %v", m, err)
+	if refs, err := st.Refs(open); err != nil || len(refs) != 1 || refs[0].TaskID != "t-open" {
+		t.Fatalf("refs of the file of an open task: %+v %v", refs, err)
 	}
 	if _, err := st.Meta(orphan); err != nil {
 		t.Fatalf("a young orphan was deleted: %v", err)

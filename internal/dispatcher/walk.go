@@ -927,6 +927,18 @@ func (d *Dispatcher) recordOutcome(o *order, a *attemptState, outcome opsmetrics
 	}
 }
 
+// recordReject feeds one reject of operator into its reject rate, on the order's weight rule: an
+// input refusal another Worker's accept did not corroborate.
+func (d *Dispatcher) recordReject(o *order, operator string) {
+	d.cfg.Metrics.Inc(opsmetrics.CounterInputRefusalsCharged, "uncorroborated")
+	if o != nil && o.st.weightRule2() {
+		return
+	}
+	if err := d.cfg.Handraises.RecordOutcome(operator, d.cfg.Sessions.Head(), true); err != nil {
+		d.log.Warn("reject-rate outcome not recorded", "operator", operator, "err", err)
+	}
+}
+
 // orderLeft counts a dispatch attempt of an order that ended, accepted or failed, with the tickets
 // it took so far: a retry of a failed sequence (an SDK resend) is counted again, with its earlier
 // tickets.
@@ -965,6 +977,9 @@ func (d *Dispatcher) fail(o *order, reason error) done {
 	}
 	st.Phase, st.FailReason = phaseFailed, reason.Error()
 	o.parked = false
+	// Held input refusals count only against an order another Worker accepted; one that fails,
+	// at the refusal limit or otherwise, charges none of them.
+	st.takeHeldRefusers()
 	d.quotaRelease(st)
 	if err := d.saveWithEvidence(st); err != nil {
 		d.log.Error("failed dispatch not written", "session_id", st.SessionID, "order_sequence", st.Sequence, "err", err)
