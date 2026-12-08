@@ -36,6 +36,12 @@ type Spec struct {
 	Steps     uint64
 	BatchCap  uint64
 	WorkUnits *uint64
+	// MaxUnits is the input length tier of a speech spec; zero on image and video specs.
+	MaxUnits uint64
+	// MaxFrames is the frame cap of a text-form speech spec (zero when not registered).
+	MaxFrames uint64
+	// References is how many reference images an order for this spec takes (imgvid-ref-v1 entries).
+	References uint64
 }
 
 // Entry is the verified subset of a step-checker registry model entry that Nexus needs
@@ -44,15 +50,19 @@ type Entry struct {
 	Name         string
 	EnvClassID   string
 	ModelID      string // lowercase 64-hex (matches registration_hash)
-	Kind         string // "image" or "video"
-	CallsPerStep uint64
+	Kind         string // "image", "video" or "speech"
+	CallsPerStep uint64 // zero on a speech entry
 	Specs        []Spec
+	// Speech is the entry's speech block; nil unless Kind is "speech".
+	Speech *SpeechParams
+	// OrderInput is the entry's order_input block; nil for the base four-member input.
+	OrderInput *OrderInputSpec
 }
 
 // SpecByWorkUnits finds the open spec whose work_units equals w and matches taskType.
 func (e Entry) SpecByWorkUnits(w uint64, taskType sharedv1.TaskType) (Spec, error) {
 	if w == 0 {
-		return Spec{}, fmt.Errorf("%w: work units W must be positive", ErrInvalidOrder)
+		return Spec{}, &RequestError{Code: RequestWorkUnitsNotRegistered, Detail: "work units W must be positive"}
 	}
 	if !IsDiffusionTaskType(taskType) {
 		return Spec{}, fmt.Errorf("%w: task_type %s is not a diffusion task type", ErrInvalidOrder, taskType)
@@ -60,6 +70,16 @@ func (e Entry) SpecByWorkUnits(w uint64, taskType sharedv1.TaskType) (Spec, erro
 	for _, spec := range e.Specs {
 		if spec.WorkUnits == nil || *spec.WorkUnits != w {
 			continue
+		}
+		if e.IsSpeech() != (taskType == sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION) {
+			return Spec{}, &RequestError{Code: RequestSpecTaskTypeMismatch,
+				Detail: fmt.Sprintf("spec W=%d of a %q entry does not match task_type %s", w, e.Kind, taskType)}
+		}
+		if e.IsSpeech() {
+			if spec.MaxUnits == 0 || spec.BatchCap == 0 {
+				return Spec{}, fmt.Errorf("%w: registered spec for W=%d is malformed", ErrInvalidOrder, w)
+			}
+			return spec, nil
 		}
 		if spec.Steps < 2 || spec.Width <= 0 || spec.Height <= 0 || spec.BatchCap == 0 {
 			return Spec{}, fmt.Errorf("%w: registered spec for W=%d is malformed", ErrInvalidOrder, w)
@@ -76,7 +96,7 @@ func (e Entry) SpecByWorkUnits(w uint64, taskType sharedv1.TaskType) (Spec, erro
 		}
 		return spec, nil
 	}
-	return Spec{}, fmt.Errorf("%w: work units W=%d names no open spec in entry %q", ErrInvalidOrder, w, e.Name)
+	return Spec{}, &RequestError{Code: RequestWorkUnitsNotRegistered, Detail: fmt.Sprintf("work units W=%d names no open spec in entry %q", w, e.Name)}
 }
 
 // ParseManifest verifies raw DiffusionModelProfileManifestV1 bytes against expectedManifestHash
@@ -199,6 +219,9 @@ func ParseRegistry(raw []byte, expectedSHA256, entryName, expectedEnvClassID, ex
 }
 
 func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (Entry, error) {
+	if kind, _ := entryMap["kind"].(string); kind == KindSpeech {
+		return extractSpeechEntry(name, envClassID, modelID, entryMap)
+	}
 	cps, err := parsePositiveUint64(entryMap["calls_per_step"])
 	if err != nil {
 		return Entry{}, fmt.Errorf("registry entry %q calls_per_step: %w", name, err)
@@ -206,6 +229,10 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 	kind, _ := entryMap["kind"].(string)
 	if kind != "" && kind != "image" && kind != "video" {
 		return Entry{}, fmt.Errorf("registry entry %q unknown kind %q", name, kind)
+	}
+	orderInput, err := parseOrderInputSpec(entryMap["order_input"])
+	if err != nil {
+		return Entry{}, fmt.Errorf("registry entry %q: %w", name, err)
 	}
 	rawSpecs, ok := entryMap["specs"].([]any)
 	if !ok || len(rawSpecs) == 0 {
@@ -217,6 +244,10 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 		m, ok := item.(map[string]any)
 		if !ok {
 			return Entry{}, fmt.Errorf("registry entry %q specs[%d] must be an object", name, i)
+		}
+		references, err := parseSpecReferences(m["references"])
+		if err != nil || (references > 0 && orderInput == nil) {
+			return Entry{}, fmt.Errorf("registry entry %q specs[%d].references must be a non-negative integer, and needs an order_input block", name, i)
 		}
 		width, err := parsePositiveInt64(m["width"])
 		if err != nil {
@@ -255,12 +286,13 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 			wPtr = &w
 		}
 		specs = append(specs, Spec{
-			Width:     width,
-			Height:    height,
-			Frames:    framesPtr,
-			Steps:     steps,
-			BatchCap:  batchCap,
-			WorkUnits: wPtr,
+			Width:      width,
+			Height:     height,
+			Frames:     framesPtr,
+			Steps:      steps,
+			BatchCap:   batchCap,
+			WorkUnits:  wPtr,
+			References: references,
 		})
 	}
 	return Entry{
@@ -270,6 +302,7 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 		Kind:         kind,
 		CallsPerStep: cps,
 		Specs:        specs,
+		OrderInput:   orderInput,
 	}, nil
 }
 
