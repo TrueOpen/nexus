@@ -418,11 +418,42 @@ func (s *Service) CommitDiffusionUpload(ctx context.Context, upload *Upload) (Me
 
 // promoteDiffusionOutputIfAccepted transitions a StateStored version-3 diffusion OUTPUT to
 // StateReady once the chain has accepted the matching InferReceipt.
+//
+// QueryTask does not carry the accepted receipt (chaincli.mapTask leaves OnChainTask.InferReceipt
+// zero), so when the task only says RECEIPT_ACCEPTED the receipt's hashes are read with
+// QueryInferReceipt. Without that read a Builder that holds the OUTPUT but does not track the task
+// (every Builder but the dispatching one) could never serve it: when the Worker's upload to the
+// dispatching Builder failed, the user and the audit panel had no copy to read at all.
 func (s *Service) promoteDiffusionOutputIfAccepted(ctx context.Context, task chaincli.OnChainTask, metadata Metadata) (Metadata, error) {
-	if !task.ReceiptAccepted || (task.InferReceipt.InferReceiptHash == "" && task.InferReceipt.AcceptedItemHash == "") {
+	if !task.ReceiptAccepted {
 		return metadata, nil
 	}
-	if !receiptMatchesChain(*metadata.Receipt, task.InferReceipt) {
+	if task.InferReceipt.InferReceiptHash != "" || task.InferReceipt.AcceptedItemHash != "" {
+		if !receiptMatchesChain(*metadata.Receipt, task.InferReceipt) {
+			return Metadata{}, fmt.Errorf("%w: accepted infer receipt differs", ErrConflict)
+		}
+		return s.store.MarkReady(ctx, metadata.Key)
+	}
+	if s.authorizer == nil {
+		return metadata, nil
+	}
+	reader, ok := s.authorizer.authority.(AcceptedReceiptAuthority)
+	if !ok {
+		return metadata, nil
+	}
+	accepted, err := reader.QueryInferReceipt(ctx, metadata.Key.TaskID)
+	if err != nil {
+		// Not readable now: the OUTPUT stays STORED and the caller's NotReady is retriable.
+		return metadata, nil
+	}
+	digest, err := receiptDigest(*metadata.Receipt)
+	if err != nil {
+		return Metadata{}, err
+	}
+	outputHash := hex.EncodeToString(accepted.OutputHash)
+	if outputHash != metadata.Receipt.OutputHash || outputHash != metadata.Key.ContentHash ||
+		hex.EncodeToString(accepted.InferReceiptHash) != hex.EncodeToString(digest[:]) ||
+		(task.Winner != "" && task.Winner != metadata.Receipt.WorkerOperatorAddress) {
 		return Metadata{}, fmt.Errorf("%w: accepted infer receipt differs", ErrConflict)
 	}
 	return s.store.MarkReady(ctx, metadata.Key)
