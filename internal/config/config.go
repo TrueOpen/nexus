@@ -46,13 +46,19 @@ type LoraStoreConfig struct {
 	Dir             string `yaml:"dir"`
 	UploadTokenFile string `yaml:"upload_token_file"`
 	// Limits on transfers and on what one uploader may hold; zero takes the lorastore defaults.
-	MaxConcurrentUploads      int   `yaml:"max_concurrent_uploads"`
-	MaxConcurrentDownloads    int   `yaml:"max_concurrent_downloads"`
-	MaxDownloadsPerRequester  int   `yaml:"max_downloads_per_requester"`
+	MaxConcurrentUploads     int `yaml:"max_concurrent_uploads"`
+	MaxConcurrentDownloads   int `yaml:"max_concurrent_downloads"`
+	MaxDownloadsPerRequester int `yaml:"max_downloads_per_requester"`
+	// ReservedDownloads of the download slots serve only the Worker or a drawn panel member of a
+	// task naming the file; 0 = the lorastore default, negative = none.
+	ReservedDownloads         int   `yaml:"reserved_downloads"`
 	UploaderMaxBytes          int64 `yaml:"uploader_max_bytes"`
 	UploaderMaxFiles          int   `yaml:"uploader_max_files"`
 	UploadsPerUploaderPerHour int   `yaml:"uploads_per_uploader_per_hour"`
 	MinTransferBytesPerSecond int64 `yaml:"min_transfer_bytes_per_second"`
+	// MinDownloadBytesPerSecond is the slowest download served (0 = the lorastore default); the
+	// timeout check of an order naming LoRA files assumes the Worker downloads at this rate.
+	MinDownloadBytesPerSecond int64 `yaml:"min_download_bytes_per_second"`
 	// RetainAfterFinalityBlocks is how long a file is kept after the last task naming it is final
 	// (0 = DefaultLoraRetainAfterFinalityBlocks); OrphanTTL is how long a file no task named is
 	// kept after its upload (0 = DefaultLoraOrphanTTL); GCInterval paces the sweep (0 = 10 min).
@@ -75,8 +81,12 @@ func (c LoraStoreConfig) Validate() error {
 		return fmt.Errorf("diffusion.lora_store.upload_token_file needs diffusion.lora_store.dir")
 	}
 	if c.MaxConcurrentUploads < 0 || c.MaxConcurrentDownloads < 0 || c.MaxDownloadsPerRequester < 0 || c.UploaderMaxBytes < 0 ||
-		c.UploaderMaxFiles < 0 || c.UploadsPerUploaderPerHour < 0 || c.MinTransferBytesPerSecond < 0 || c.OrphanTTL < 0 || c.GCInterval < 0 {
+		c.UploaderMaxFiles < 0 || c.UploadsPerUploaderPerHour < 0 || c.MinTransferBytesPerSecond < 0 || c.MinDownloadBytesPerSecond < 0 ||
+		c.OrphanTTL < 0 || c.GCInterval < 0 {
 		return fmt.Errorf("diffusion.lora_store limits must not be negative")
+	}
+	if c.MaxConcurrentDownloads > 0 && c.ReservedDownloads > c.MaxConcurrentDownloads {
+		return fmt.Errorf("diffusion.lora_store.reserved_downloads %d is above max_concurrent_downloads %d", c.ReservedDownloads, c.MaxConcurrentDownloads)
 	}
 	return nil
 }

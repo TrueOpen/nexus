@@ -206,3 +206,78 @@ func TestOpenRemovesStaleTemps(t *testing.T) {
 		t.Fatalf("young temp removed: %v", err)
 	}
 }
+
+// Slow readers cannot squat every download slot (audit3 #6): ReservedDownloads of the slots serve
+// only a participant, the Worker or a drawn panel member of a task the file is named by. With the
+// shared slots held, another Cortex is turned away and the participant is still served.
+func TestReservedDownloadSlotsServeParticipants(t *testing.T) {
+	st, _ := Open(t.TempDir())
+	body := []byte("lora bytes")
+	sha := hashOf(body)
+	if _, err := st.Put(sha, bytes.NewReader(body), []string{regA}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddRef(sha, "sess", "task"); err != nil {
+		t.Fatal(err)
+	}
+	auth := &fakeDownloadAuth{}
+	h := &Handlers{Store: st, DownloadAuth: auth, Limits: Limits{MaxConcurrentDownloads: 3, ReservedDownloads: 1}}
+	h.Participant = func(requester string, meta Meta) bool {
+		return requester == "worker" && len(meta.Refs) == 1 && meta.Refs[0].TaskID == "task"
+	}
+	srv := serve(t, h)
+	url := srv.URL + "/v1/loras/" + sha
+	model := strings.Repeat("ab", 32)
+	get := func(requester string) int {
+		auth.requester = requester
+		return status(t, signedGet(t, url, sha, model, 1, RPCMethodGetLoraFile))
+	}
+	// Hold both shared slots, as two slow readers would.
+	h.downloads <- struct{}{}
+	h.downloads <- struct{}{}
+	if code := get("squatter"); code != http.StatusServiceUnavailable {
+		t.Fatalf("another Cortex with the shared slots held: %d", code)
+	}
+	if code := get("worker"); code != http.StatusOK {
+		t.Fatalf("the task's Worker with the shared slots held: %d", code)
+	}
+	<-h.downloads
+	if code := get("squatter"); code != http.StatusOK {
+		t.Fatalf("another Cortex with a shared slot free: %d", code)
+	}
+
+	// The slot order: a participant takes a reserved slot first, then a shared one.
+	g := &Handlers{Store: st, Limits: Limits{MaxConcurrentDownloads: 2, ReservedDownloads: 1}}
+	g.init()
+	first := g.takeDownloadSlot(true)
+	second := g.takeDownloadSlot(true)
+	if first == nil || second == nil || g.takeDownloadSlot(true) != nil || g.takeDownloadSlot(false) != nil {
+		t.Fatal("two slots, both taken by participants, must leave none")
+	}
+	first() // the reserved one
+	if g.takeDownloadSlot(false) != nil {
+		t.Fatal("a non-participant took the reserved slot")
+	}
+	second()
+	if g.takeDownloadSlot(false) == nil {
+		t.Fatal("the shared slot is free")
+	}
+}
+
+// Downloads are cut below MinDownloadRate (default 2 MiB/s); the reservation defaults to half the
+// slots, at most 8, and a negative value reserves none.
+func TestDownloadLimitDefaults(t *testing.T) {
+	l := Limits{}.withDefaults()
+	if l.MinDownloadRate != 2<<20 || l.MinTransferRate != 256<<10 || l.ReservedDownloads != 8 || l.MaxConcurrentDownloads != 16 {
+		t.Fatalf("defaults %+v", l)
+	}
+	if l := (Limits{MaxConcurrentDownloads: 4}).withDefaults(); l.ReservedDownloads != 2 {
+		t.Fatalf("reserved of 4 slots: %d", l.ReservedDownloads)
+	}
+	if l := (Limits{ReservedDownloads: -1}).withDefaults(); l.ReservedDownloads != 0 {
+		t.Fatalf("negative reserved: %d", l.ReservedDownloads)
+	}
+	if l := (Limits{MaxConcurrentDownloads: 2, ReservedDownloads: 5}).withDefaults(); l.ReservedDownloads != 2 {
+		t.Fatalf("reserved above the slots: %d", l.ReservedDownloads)
+	}
+}

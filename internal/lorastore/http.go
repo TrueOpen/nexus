@@ -41,15 +41,24 @@ type Limits struct {
 	MaxConcurrentUploads     int
 	MaxConcurrentDownloads   int
 	MaxDownloadsPerRequester int
+	// ReservedDownloads of the MaxConcurrentDownloads slots serve only a participant
+	// (Handlers.Participant): the Worker or a drawn panel member of a task naming the file. Other
+	// Cortex nodes share the rest, so they cannot hold every slot with slow reads. Negative
+	// reserves none; at most MaxConcurrentDownloads.
+	ReservedDownloads int
 	// UploaderMaxBytes and UploaderMaxFiles bound what the store holds for one uploader; a file
 	// counts until it is deleted (after the last task naming it is final).
 	UploaderMaxBytes int64
 	UploaderMaxFiles int
 	// UploadsPerUploaderPerHour bounds the uploads of one uploader, new files or not.
 	UploadsPerUploaderPerHour int
-	// MinTransferRate is the slowest an upload or download may go (bytes per second) before it is
-	// cut; IdleTimeout is the longest a transfer may stall between two reads or writes.
+	// MinTransferRate is the slowest an upload may go (bytes per second) before it is cut;
+	// MinDownloadRate that of a download, which also bounds how long one download holds a slot
+	// (a 384 MiB file at 2 MiB/s: 192 s). The Builder's timeout check assumes a Worker downloads
+	// an order's LoRA files at MinDownloadRate. IdleTimeout is the longest a transfer may stall
+	// between two reads or writes.
 	MinTransferRate int64
+	MinDownloadRate int64
 	IdleTimeout     time.Duration
 }
 
@@ -58,10 +67,12 @@ const (
 	DefaultMaxConcurrentUploads      = 2
 	DefaultMaxConcurrentDownloads    = 16
 	DefaultMaxDownloadsPerRequester  = 2
+	DefaultReservedDownloads         = 8
 	DefaultUploaderMaxBytes          = 8 << 30
 	DefaultUploaderMaxFiles          = 64
 	DefaultUploadsPerUploaderPerHour = 30
 	DefaultMinTransferRate           = 256 << 10
+	DefaultMinDownloadRate           = 2 << 20
 	DefaultIdleTimeout               = 30 * time.Second
 )
 
@@ -82,6 +93,16 @@ func (l Limits) withDefaults() Limits {
 	if l.MinTransferRate <= 0 {
 		l.MinTransferRate = DefaultMinTransferRate
 	}
+	if l.MinDownloadRate <= 0 {
+		l.MinDownloadRate = DefaultMinDownloadRate
+	}
+	switch {
+	case l.ReservedDownloads == 0:
+		l.ReservedDownloads = min(DefaultReservedDownloads, l.MaxConcurrentDownloads/2)
+	case l.ReservedDownloads < 0:
+		l.ReservedDownloads = 0
+	}
+	l.ReservedDownloads = min(l.ReservedDownloads, l.MaxConcurrentDownloads)
 	if l.IdleTimeout <= 0 {
 		l.IdleTimeout = DefaultIdleTimeout
 	}
@@ -95,13 +116,18 @@ type Handlers struct {
 	Store        *Store
 	Token        string
 	DownloadAuth DownloadAuthorizer
-	Limits       Limits
-	Log          *slog.Logger
+	// Participant reports whether requester works on a task the file's meta names (its Worker or
+	// a drawn panel member) as this Builder knows it; such a download may take a reserved slot.
+	// Nil: every requester may (one shared pool). It may be set after Routes.
+	Participant func(requester string, meta Meta) bool
+	Limits      Limits
+	Log         *slog.Logger
 
 	once      sync.Once
 	limits    Limits
 	uploads   chan struct{}
 	downloads chan struct{}
+	reserved  chan struct{}
 	mu        sync.Mutex
 	perCaller map[string]int
 	uploadLog map[string][]time.Time
@@ -111,7 +137,8 @@ func (h *Handlers) init() {
 	h.once.Do(func() {
 		h.limits = h.Limits.withDefaults()
 		h.uploads = make(chan struct{}, h.limits.MaxConcurrentUploads)
-		h.downloads = make(chan struct{}, h.limits.MaxConcurrentDownloads)
+		h.downloads = make(chan struct{}, h.limits.MaxConcurrentDownloads-h.limits.ReservedDownloads)
+		h.reserved = make(chan struct{}, h.limits.ReservedDownloads)
 		h.perCaller = map[string]int{}
 		h.uploadLog = map[string][]time.Time{}
 	})
@@ -170,9 +197,29 @@ func (h *Handlers) releaseCaller(requester string) {
 	}
 }
 
-// transferDeadline is the whole-transfer bound for n bytes at the minimum rate, plus the idle time.
-func (h *Handlers) transferDeadline(n int64) time.Time {
-	return time.Now().Add(time.Duration(n/h.limits.MinTransferRate)*time.Second + h.limits.IdleTimeout)
+// transferDeadline is the whole-transfer bound for n bytes at rate bytes per second, plus the idle
+// time.
+func (h *Handlers) transferDeadline(n, rate int64) time.Time {
+	return time.Now().Add(time.Duration(n/rate)*time.Second + h.limits.IdleTimeout)
+}
+
+// takeDownloadSlot takes a download slot: a participant one of the reserved slots first, then a
+// shared one; anyone else a shared one only. It returns the slot's release, or nil when none is
+// free.
+func (h *Handlers) takeDownloadSlot(participant bool) func() {
+	if participant {
+		select {
+		case h.reserved <- struct{}{}:
+			return func() { <-h.reserved }
+		default:
+		}
+	}
+	select {
+	case h.downloads <- struct{}{}:
+		return func() { <-h.downloads }
+	default:
+		return nil
+	}
 }
 
 func (h *Handlers) put(w http.ResponseWriter, r *http.Request) {
@@ -226,7 +273,7 @@ func (h *Handlers) put(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(h.transferDeadline(r.ContentLength))
+	_ = rc.SetReadDeadline(h.transferDeadline(r.ContentLength, h.limits.MinTransferRate))
 	var checked []string
 	for _, v := range r.Header.Values(CheckedRegistrationsHeader) {
 		for _, part := range strings.Split(v, ",") {
@@ -290,14 +337,16 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 		}
 		defer h.releaseCaller(requester)
 	}
-	select {
-	case h.downloads <- struct{}{}:
-		defer func() { <-h.downloads }()
-	default:
+	// The bearer token is this Builder's own operator (the API); a Cortex is a participant when it
+	// works on a task the file is named by.
+	participant := requester == "" || h.Participant == nil || h.Participant(requester, meta)
+	release := h.takeDownloadSlot(participant)
+	if release == nil {
 		w.Header().Set("Retry-After", "10")
 		httpError(w, http.StatusServiceUnavailable, "the store serves no more downloads right now")
 		return
 	}
+	defer release()
 	f, meta, err := h.Store.OpenFile(sha)
 	if errors.Is(err, ErrNotFound) {
 		httpError(w, http.StatusNotFound, "no such LoRA")
@@ -317,10 +366,10 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "read failed")
 		return
 	}
-	// The whole body must go at MinTransferRate or better, and no write may stall past
+	// The whole body must go at MinDownloadRate or better, and no write may stall past
 	// IdleTimeout: a slow reader cannot hold a download slot for long.
 	rc := http.NewResponseController(w)
-	deadline := h.transferDeadline(st.Size())
+	deadline := h.transferDeadline(st.Size(), h.limits.MinDownloadRate)
 	_ = rc.SetWriteDeadline(deadline)
 	http.ServeContent(&idleWriter{ResponseWriter: w, rc: rc, idle: h.limits.IdleTimeout, until: deadline}, r, "", st.ModTime(), f)
 }

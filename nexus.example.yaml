@@ -421,10 +421,17 @@ diffusion:
     # max_concurrent_uploads: 2
     # max_concurrent_downloads: 16
     # max_downloads_per_requester: 2
+    # Of the download slots, reserved_downloads serve only the Worker or a drawn panel member of a
+    # task naming the file (as this Builder follows it); other Cortex nodes share the rest
+    # (default min(8, max_concurrent_downloads / 2); negative reserves none).
+    # reserved_downloads: 8
     # uploader_max_bytes: 8589934592      # per X-Lora-Uploader, files still held
     # uploader_max_files: 64
     # uploads_per_uploader_per_hour: 30
-    # min_transfer_bytes_per_second: 262144
+    # min_transfer_bytes_per_second: 262144   # uploads
+    # A download slower than this is cut, so one holds a slot at most size / rate + 30 s. The timeout
+    # check of an order naming LoRA files adds their size at this rate plus 15 s a file.
+    # min_download_bytes_per_second: 2097152
     # A file is deleted retain_after_finality_blocks after the last task naming it is final, or
     # orphan_ttl after its upload when no task named it.
     # retain_after_finality_blocks: 2000
