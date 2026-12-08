@@ -67,6 +67,9 @@ func (s *service) serveReplica(ctx context.Context, ids taskIDs, requester strin
 	if _, own := rt.attempts.Current(ids.task); own {
 		return false, nil
 	}
+	if _, ownGrace := s.replayableRecordedAttempt(ctx, ids.session, ids.task); ownGrace {
+		return false, nil
+	}
 	replica, handled, err := s.memberReplica(ctx, ids, requester, func(a attempt.Attempt) bool { return a.Status == attempt.Recorded })
 	if !handled || err != nil {
 		return handled, err

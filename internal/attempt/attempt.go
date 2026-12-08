@@ -20,6 +20,7 @@ package attempt
 
 import (
 	"bytes"
+	"container/list"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"log/slog"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -43,7 +45,19 @@ const (
 	Pending  = taskv1.DispatchRecordStatusV1_DISPATCH_RECORD_STATUS_V1_PENDING
 	Recorded = taskv1.DispatchRecordStatusV1_DISPATCH_RECORD_STATUS_V1_RECORDED
 	Rejected = taskv1.DispatchRecordStatusV1_DISPATCH_RECORD_STATUS_V1_REJECTED
+
+	// DefaultReplayGraceTTL bounds how long a forgotten RECORDED attempt remains replayable via
+	// Replayable for late or reconnecting output subscribers while finalized frames still exist.
+	DefaultReplayGraceTTL = 60 * time.Second
+	// DefaultReplayGraceMaxEntries caps the in-memory post-terminal replay grace cache capacity.
+	DefaultReplayGraceMaxEntries = 4096
 )
+
+type graceEntry struct {
+	attempt   Attempt
+	expiresAt time.Time
+	elem      *list.Element
+}
 
 // ErrRecordedWithAnotherTicket refuses an accept for a task the chain recorded with another
 // ticket: it never becomes the task's attempt, and trying again does not change that.
@@ -122,9 +136,14 @@ type Book struct {
 	byTask map[string]*Attempt
 	voided map[[32]byte]bool
 	// aside holds the PENDING attempts a binding change voided, by task and ticket.
-	aside    map[string]map[[32]byte]*Attempt
-	watchers map[string]map[uint64]chan struct{}
-	nextID   uint64
+	aside          map[string]map[[32]byte]*Attempt
+	replayGraceTTL time.Duration
+	replayGraceCap int
+	nowFn          func() time.Time
+	graceByTask    map[string]*graceEntry
+	graceOrder     *list.List
+	watchers       map[string]map[uint64]chan struct{}
+	nextID         uint64
 }
 
 // New loads the stored attempts. s is the Builder service key that signs the result headers.
@@ -138,6 +157,8 @@ func New(store kv.Store, s servicekey.Signer, log *slog.Logger) (*Book, error) {
 	b := &Book{
 		store: store, signer: s, log: log,
 		byTask: map[string]*Attempt{}, voided: map[[32]byte]bool{}, aside: map[string]map[[32]byte]*Attempt{},
+		replayGraceTTL: DefaultReplayGraceTTL, replayGraceCap: DefaultReplayGraceMaxEntries,
+		nowFn: time.Now, graceByTask: map[string]*graceEntry{}, graceOrder: list.New(),
 		watchers: map[string]map[uint64]chan struct{}{},
 	}
 	var loadErr error
@@ -199,6 +220,97 @@ func (b *Book) SetMaxPrerecordTokens(n uint64) { b.maxPrerecord.Store(n) }
 
 // MaxPrerecordTokens returns max_prerecord_output_tokens.
 func (b *Book) MaxPrerecordTokens() uint64 { return b.maxPrerecord.Load() }
+
+// SetReplayGraceTTL sets how long a forgotten RECORDED attempt remains available via Replayable
+// for post-terminal output stream replay. Setting d <= 0 disables and clears the grace cache.
+func (b *Book) SetReplayGraceTTL(d time.Duration) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.replayGraceTTL = d
+	if d <= 0 {
+		clear(b.graceByTask)
+		b.graceOrder.Init()
+		return
+	}
+	now := b.now()
+	maxExp := now.Add(d)
+	for e := b.graceOrder.Front(); e != nil; {
+		next := e.Next()
+		ent := e.Value.(*graceEntry)
+		if ent.expiresAt.After(maxExp) {
+			ent.expiresAt = maxExp
+		}
+		if !now.Before(ent.expiresAt) {
+			b.graceOrder.Remove(e)
+			delete(b.graceByTask, ent.attempt.TaskID)
+		}
+		e = next
+	}
+}
+
+// SetReplayGraceMaxEntries sets the maximum number of forgotten RECORDED attempts retained in the
+// post-terminal replay grace cache.
+func (b *Book) SetReplayGraceMaxEntries(maxEntries int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if maxEntries <= 0 {
+		b.replayGraceCap = 0
+		clear(b.graceByTask)
+		b.graceOrder.Init()
+		return
+	}
+	b.replayGraceCap = maxEntries
+	for b.graceOrder.Len() > b.replayGraceCap {
+		front := b.graceOrder.Front()
+		ent := front.Value.(*graceEntry)
+		b.graceOrder.Remove(front)
+		delete(b.graceByTask, ent.attempt.TaskID)
+	}
+}
+
+func (b *Book) now() time.Time {
+	if b.nowFn != nil {
+		return b.nowFn()
+	}
+	return time.Now()
+}
+
+func (b *Book) deleteGraceLocked(taskID string) {
+	if ent, ok := b.graceByTask[taskID]; ok {
+		b.graceOrder.Remove(ent.elem)
+		delete(b.graceByTask, taskID)
+	}
+}
+
+func (b *Book) putGraceLocked(a Attempt) {
+	if a.Status != Recorded || b.replayGraceTTL <= 0 || b.replayGraceCap <= 0 {
+		return
+	}
+	now := b.now()
+	for b.graceOrder.Len() > 0 {
+		front := b.graceOrder.Front()
+		ent := front.Value.(*graceEntry)
+		if now.Before(ent.expiresAt) {
+			break
+		}
+		b.graceOrder.Remove(front)
+		delete(b.graceByTask, ent.attempt.TaskID)
+	}
+	b.deleteGraceLocked(a.TaskID)
+	for b.graceOrder.Len() >= b.replayGraceCap {
+		front := b.graceOrder.Front()
+		ent := front.Value.(*graceEntry)
+		b.graceOrder.Remove(front)
+		delete(b.graceByTask, ent.attempt.TaskID)
+	}
+	a.UploadsClosed = true
+	ent := &graceEntry{
+		attempt:   a,
+		expiresAt: now.Add(b.replayGraceTTL),
+	}
+	ent.elem = b.graceOrder.PushBack(ent)
+	b.graceByTask[a.TaskID] = ent
+}
 
 // Accepted makes an accepted ticket its task's PENDING attempt. The same ticket again changes
 // nothing; a ticket voided before its accept arrived is dropped; a RECORDED attempt is never
@@ -412,13 +524,18 @@ func (b *Book) update(taskID string, change func(*Attempt) bool) {
 }
 
 // Forget drops everything held for the task: its attempt and its voided ones. It is called once
-// the task is terminal, and the task's watchers hear of it.
+// the task is terminal, and the task's watchers hear of it. If the forgotten attempt was RECORDED,
+// a bounded in-memory grace copy is kept briefly for post-terminal output replay (Replayable).
 func (b *Book) Forget(taskID string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.dropAsideLocked(taskID)
-	if _, ok := b.byTask[taskID]; !ok {
+	cur, ok := b.byTask[taskID]
+	if !ok {
 		return
+	}
+	if cur.Status == Recorded {
+		b.putGraceLocked(*cur)
 	}
 	if err := b.store.Delete(kv.NSDispatchAttempt, taskID); err != nil {
 		b.log.Error("dispatch attempt not deleted", "task_id", taskID, "err", err)
@@ -458,6 +575,7 @@ func (b *Book) setWithLocked(a *Attempt, status Status, write func(kv.WriteOp) e
 		return fmt.Errorf("write dispatch attempt: %w", err)
 	}
 	b.byTask[a.TaskID] = a
+	b.deleteGraceLocked(a.TaskID)
 	if status == Recorded {
 		// The record is final: no voided attempt of the task can be admitted any more.
 		b.dropAsideLocked(a.TaskID)
@@ -475,6 +593,29 @@ func (b *Book) Current(taskID string) (Attempt, bool) {
 		return Attempt{}, false
 	}
 	return *a, true
+}
+
+// Replayable returns the task's current attempt if held, or its post-terminal RECORDED attempt if
+// it was forgotten within the replay grace TTL. Pending, Voided, and Rejected attempts are never
+// resurrected from the grace cache.
+func (b *Book) Replayable(taskID string) (Attempt, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if a := b.byTask[taskID]; a != nil {
+		return *a, true
+	}
+	ent, ok := b.graceByTask[taskID]
+	if !ok {
+		return Attempt{}, false
+	}
+	now := b.now()
+	if b.replayGraceTTL <= 0 || !now.Before(ent.expiresAt) {
+		b.graceOrder.Remove(ent.elem)
+		delete(b.graceByTask, taskID)
+		return Attempt{}, false
+	}
+	b.graceOrder.MoveToBack(ent.elem)
+	return ent.attempt, true
 }
 
 // Watch returns a channel that receives a value whenever the task's attempt changes, and the

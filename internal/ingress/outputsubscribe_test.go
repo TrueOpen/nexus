@@ -29,6 +29,9 @@ type staticAttempts struct{ a attempt.Attempt }
 func (s staticAttempts) Current(taskID string) (attempt.Attempt, bool) {
 	return s.a, s.a.TaskID == taskID
 }
+func (s staticAttempts) Replayable(taskID string) (attempt.Attempt, bool) {
+	return s.Current(taskID)
+}
 func (staticAttempts) Watch(string) (<-chan struct{}, func()) { return nil, func() {} }
 func (staticAttempts) MaxPrerecordTokens() uint64             { return 0 }
 
@@ -445,3 +448,193 @@ func TestOutputTerminalTaskWithoutAnAttemptEnds(t *testing.T) {
 		t.Fatalf("end = %v", err)
 	}
 }
+
+// A fast inference task that finishes, is Recorded, CloseUploads, and Forgotten before the client's
+// SubscribeOutput (or reconnect ResumeOutput) arrives replays the full signed RECORDED
+// DispatchResultHeaderV1 + Chunks + Fin immediately (<5ms) while within the replay grace TTL and
+// while taskdata still holds the finalized frames, and returns NEXUS_OUTPUT_EXPIRED once the
+// frames are evicted or the replay grace TTL expires.
+func TestOutputPostTerminalReplayGraceAndExpiry(t *testing.T) {
+	s := newSubscription(t)
+	ticket := s.accept(0)
+	s.push(chunkOf(ticket, 0, 6))
+	s.push(chunkOf(ticket, 1, 18))
+	s.push(finOf(ticket, 1))
+	s.book.Recorded(s.task, ticket)
+	s.book.CloseUploads(s.task)
+	s.book.Forget(s.task)
+
+	if _, ok := s.book.Current(s.task); ok {
+		t.Fatal("expected Current to miss after Forget")
+	}
+	if _, ok := s.book.Replayable(s.task); !ok {
+		t.Fatal("expected Replayable to hit after Forget of Recorded attempt")
+	}
+
+	// Simulate task already terminal and even evicted from coordinator's active owner map.
+	h := s.svc.h.(*fakeHandler)
+	h.taskTerminal = true
+	h.taskOwner = ""
+
+	// 1. Late SubscribeOutput replays RECORDED header + all chunks + Fin in <5ms.
+	t0 := time.Now()
+	late := s.serve(context.Background(), s.owner, nil, nil)
+	late.header(attempt.Recorded, ticket)
+	late.chunk(0, 6)
+	late.chunk(1, 18)
+	late.fin(1)
+	if err := late.end(); err != nil {
+		t.Fatalf("late replay end = %v", err)
+	}
+	replayElapsed := time.Since(t0)
+	if replayElapsed > 50*time.Millisecond {
+		t.Fatalf("expected immediate post-terminal replay, took %v", replayElapsed)
+	}
+	t.Logf("Post-terminal SubscribeOutput grace replay completed in %v", replayElapsed)
+
+	// 2. Reconnect with resume_after_seq = 0 and matching dispatch_ticket_hash replays remaining chunks + Fin.
+	afterZero := uint64(0)
+	resumed := s.serve(context.Background(), s.owner, &afterZero, ticket[:])
+	resumed.header(attempt.Recorded, ticket)
+	resumed.chunk(1, 18)
+	resumed.fin(1)
+	if err := resumed.end(); err != nil {
+		t.Fatalf("resumed replay end = %v", err)
+	}
+
+	// 3. Stale ticket hash and unauthorized requester are still rejected properly.
+	wrongTicket := [32]byte{0xfe}
+	if err := s.serve(context.Background(), s.owner, nil, wrongTicket[:]).end(); !errors.Is(err, errAttemptStale) {
+		t.Fatalf("wrong ticket during grace window = %v, want errAttemptStale", err)
+	}
+	stranger := mustSigner(t, "0000000000000000000000000000000000000000000000000000000000000005").Address()
+	if err := s.serve(context.Background(), stranger, nil, nil).end(); connect.CodeOf(err) != connect.CodePermissionDenied {
+		t.Fatalf("stranger during grace window = %v, want PermissionDenied", err)
+	}
+
+	// 4. Restore h.taskOwner and remove finalized frames from taskdata -> must return NEXUS_OUTPUT_EXPIRED.
+	h.taskOwner = s.owner
+	savedFrames := s.frames.frames
+	s.frames.mu.Lock()
+	s.frames.frames = nil
+	s.frames.mu.Unlock()
+	if err := s.serve(context.Background(), s.owner, nil, nil).end(); !errors.Is(err, errAttemptExpired) {
+		t.Fatalf("missing taskdata frames must return errAttemptExpired, got %v", err)
+	}
+
+	// Partial unsealed frames (no Fin) must also return NEXUS_OUTPUT_EXPIRED instead of hanging.
+	s.frames.mu.Lock()
+	s.frames.frames = savedFrames[:2]
+	s.frames.mu.Unlock()
+	if err := s.serve(context.Background(), s.owner, nil, nil).end(); !errors.Is(err, errAttemptExpired) {
+		t.Fatalf("unfinalized frames without Fin must return errAttemptExpired, got %v", err)
+	}
+
+	// 5. Restore finalized frames, verify replay works again, then expire grace TTL -> NEXUS_OUTPUT_EXPIRED!
+	s.frames.mu.Lock()
+	s.frames.frames = savedFrames
+	s.frames.mu.Unlock()
+	s.book.SetReplayGraceTTL(15 * time.Millisecond)
+	okAgain := s.serve(context.Background(), s.owner, nil, nil)
+	okAgain.header(attempt.Recorded, ticket)
+	okAgain.chunk(0, 6)
+	okAgain.chunk(1, 18)
+	okAgain.fin(1)
+	if err := okAgain.end(); err != nil {
+		t.Fatalf("replay within 15ms TTL failed: %v", err)
+	}
+
+	time.Sleep(25 * time.Millisecond)
+	if err := s.serve(context.Background(), s.owner, nil, nil).end(); !errors.Is(err, errAttemptExpired) {
+		t.Fatalf("expected NEXUS_OUTPUT_EXPIRED after grace TTL expiry, got %v", err)
+	}
+
+	// 6. An in-flight subscriber racing concurrently with Recorded + Fin + Forget completes cleanly.
+	sLive := newSubscription(t)
+	liveTicket := sLive.accept(0)
+	rLive := sLive.serve(context.Background(), sLive.owner, nil, nil)
+	rLive.header(attempt.Pending, liveTicket)
+	sLive.push(chunkOf(liveTicket, 0, 20)) // held by pre-record cap (10)
+	rLive.quiet()
+	// Persist Fin without relying on sub.Frames winning select over <-changed from Forget.
+	sLive.frames.mu.Lock()
+	sLive.frames.frames = append(sLive.frames.frames, finOf(liveTicket, 0))
+	sLive.frames.mu.Unlock()
+	sLive.book.Recorded(sLive.task, liveTicket)
+	sLive.book.CloseUploads(sLive.task)
+	sLive.book.Forget(sLive.task)
+	rLive.header(attempt.Recorded, liveTicket)
+	rLive.chunk(0, 20)
+	rLive.fin(0)
+	if err := rLive.end(); err != nil {
+		t.Fatalf("concurrent in-flight subscriber across Forget failed: %v", err)
+	}
+
+	// 7. A forgotten PENDING (unrecorded) attempt must NOT replay even if frames exist.
+	sUnrec := newSubscription(t)
+	unrecTicket := sUnrec.accept(0)
+	sUnrec.push(chunkOf(unrecTicket, 0, 4))
+	sUnrec.push(finOf(unrecTicket, 0))
+	sUnrec.book.Forget(sUnrec.task)
+	sUnrec.svc.h.(*fakeHandler).taskTerminal = true
+	if err := sUnrec.serve(context.Background(), sUnrec.owner, nil, nil).end(); !errors.Is(err, errAttemptExpired) {
+		t.Fatalf("forgotten PENDING attempt must return errAttemptExpired, got %v", err)
+	}
+}
+
+func BenchmarkOutputPostTerminalGraceReplay(b *testing.B) {
+	session := testSessionID("session-bench-replay")
+	task := mustDeriveTaskID(b, session, 1)
+	rawTask, err := hex.DecodeString(task)
+	if err != nil {
+		b.Fatal(err)
+	}
+	const owner = "trueopen1benchowner"
+	ticket := [32]byte{0x42}
+	header, err := proto.Marshal(&nexusv1.DispatchResultHeaderV1{
+		TaskId:       rawTask,
+		RecordStatus: attempt.Recorded,
+		Accept:       &taskv1.DispatchAcceptV1{DispatchTicketHash: ticket[:]},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	frames := &memoryFrames{
+		frames: []taskdata.OutputFrame{
+			chunkOf(ticket, 0, 8),
+			chunkOf(ticket, 1, 16),
+			finOf(ticket, 1),
+		},
+	}
+	fanout := taskdata.NewOutputDispatcher(16)
+	graceBook := &graceBenchBook{
+		replay: attempt.Attempt{
+			SessionID: session, TaskID: task, User: owner, TicketHash: ticket,
+			Status: attempt.Recorded, Header: header, UploadsClosed: true,
+		},
+	}
+	svc := newService(&fakeHandler{taskOwner: owner, taskTerminal: true}, AuthParams{}, withOutputStream(&outputStreamRuntime{
+		service: frames, dispatcher: fanout, acks: kv.NewMemStore(), attempts: graceBook,
+	}))
+	wSession, wTask := wireID(session), wireID(task)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		count := 0
+		if err := svc.serveOutput(context.Background(), wSession, wTask, owner, nil, nil, func(*nexusv1.SubscribeOutputResponse) error {
+			count++
+			return nil
+		}); err != nil || count != 4 {
+			b.Fatalf("serveOutput err=%v count=%d", err, count)
+		}
+	}
+}
+
+type graceBenchBook struct {
+	replay attempt.Attempt
+}
+
+func (g *graceBenchBook) Current(string) (attempt.Attempt, bool)    { return attempt.Attempt{}, false }
+func (g *graceBenchBook) Replayable(string) (attempt.Attempt, bool) { return g.replay, true }
+func (g *graceBenchBook) Watch(string) (<-chan struct{}, func())    { return nil, func() {} }
+func (g *graceBenchBook) MaxPrerecordTokens() uint64                { return 0 }

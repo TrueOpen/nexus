@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/TrueOpen/wire/dispatch"
 	"google.golang.org/protobuf/proto"
@@ -453,4 +454,125 @@ func mustTicketHash(t *testing.T, w Winner) [32]byte {
 		t.Fatal(err)
 	}
 	return hash
+}
+
+func TestReplayGraceOnlyRecordedTTLAndCapacity(t *testing.T) {
+	store := kv.NewMemStore()
+	b := newBook(t, store)
+	now := time.Now()
+	b.nowFn = func() time.Time { return now }
+
+	// 1. Pending, Voided, and Rejected attempts must NEVER be resurrected by Replayable after Forget.
+	wPending, _ := winnerOf(t, 0)
+	taskID := hex.EncodeToString(wPending.Ticket.GetTaskId())
+	if err := b.Accepted(wPending); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := b.Replayable(taskID); !ok {
+		t.Fatal("expected active pending attempt to be returned by Replayable")
+	}
+	b.Forget(taskID)
+	if _, ok := b.Replayable(taskID); ok {
+		t.Fatal("forgotten PENDING attempt must not enter replay grace cache")
+	}
+
+	wRejected, rejHash := winnerOf(t, 1)
+	if err := b.Accepted(wRejected); err != nil {
+		t.Fatal(err)
+	}
+	b.Rejected(taskID, rejHash)
+	b.Forget(taskID)
+	if _, ok := b.Replayable(taskID); ok {
+		t.Fatal("forgotten REJECTED attempt must not enter replay grace cache")
+	}
+
+	wVoided, voidHash := winnerOf(t, 2)
+	if err := b.Accepted(wVoided); err != nil {
+		t.Fatal(err)
+	}
+	b.Voided(taskID, voidHash)
+	b.Forget(taskID)
+	if _, ok := b.Replayable(taskID); ok {
+		t.Fatal("forgotten VOIDED attempt must not enter replay grace cache")
+	}
+
+	// 2. A RECORDED attempt enters the replay grace cache on Forget while Current remains clean.
+	wRec, recHash := winnerOf(t, 3)
+	wRec.User = "trueopen1fastuser"
+	if err := b.Accepted(wRec); err != nil {
+		t.Fatal(err)
+	}
+	b.Recorded(taskID, recHash)
+	b.CloseUploads(taskID)
+	b.Forget(taskID)
+
+	if _, ok := b.Current(taskID); ok {
+		t.Fatal("Current must return false after Forget")
+	}
+	if _, ok := newBook(t, store).Current(taskID); ok {
+		t.Fatal("forgotten attempt must not remain in persistent store")
+	}
+	replayed, ok := b.Replayable(taskID)
+	if !ok {
+		t.Fatal("expected forgotten RECORDED attempt to remain Replayable within grace TTL")
+	}
+	if replayed.Status != Recorded || replayed.TicketHash != recHash || replayed.User != "trueopen1fastuser" || replayed.AcceptsUploads(100) {
+		t.Fatalf("unexpected replayed attempt: %+v", replayed)
+	}
+	checkHeader(t, b, replayed, Recorded)
+
+	// 3. Advancing past DefaultReplayGraceTTL expires the grace entry cleanly.
+	now = now.Add(DefaultReplayGraceTTL - time.Millisecond)
+	if _, ok := b.Replayable(taskID); !ok {
+		t.Fatal("expected grace entry still valid 1ms before TTL expiry")
+	}
+	now = now.Add(time.Millisecond)
+	if _, ok := b.Replayable(taskID); ok {
+		t.Fatal("expected grace entry to expire at DefaultReplayGraceTTL")
+	}
+
+	// 4. SetReplayGraceTTL dynamically clamps/expires and bounded LRU evicts oldest entries.
+	b.SetReplayGraceMaxEntries(2)
+	b.SetReplayGraceTTL(10 * time.Second)
+
+	makeRecordedForgotten := func(taskByte byte) string {
+		w, _ := winnerOf(t, uint32(taskByte))
+		tidBytes := bytes.Repeat([]byte{taskByte}, 32)
+		w.Ticket.TaskId = tidBytes
+		th, err := digestOf(ticketName, w.Ticket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Accept.TaskId = tidBytes
+		w.Accept.DispatchTicketHash = th[:]
+		tid := hex.EncodeToString(tidBytes)
+		if err := b.Accepted(w); err != nil {
+			t.Fatal(err)
+		}
+		b.Recorded(tid, th)
+		b.Forget(tid)
+		return tid
+	}
+
+	t1 := makeRecordedForgotten(0xa1)
+	t2 := makeRecordedForgotten(0xa2)
+	// Touch t1 via Replayable so t2 becomes the least-recently-used entry.
+	if _, ok := b.Replayable(t1); !ok {
+		t.Fatal("t1 should be replayable")
+	}
+	t3 := makeRecordedForgotten(0xa3)
+	if _, ok := b.Replayable(t2); ok {
+		t.Fatal("expected LRU entry t2 to be evicted when max entries = 2")
+	}
+	if _, ok := b.Replayable(t1); !ok {
+		t.Fatal("expected recently touched entry t1 to remain cached")
+	}
+	if _, ok := b.Replayable(t3); !ok {
+		t.Fatal("expected newest entry t3 to remain cached")
+	}
+
+	b.SetReplayGraceTTL(0)
+	if _, ok := b.Replayable(t1); ok {
+		t.Fatal("SetReplayGraceTTL(0) must disable and purge replay grace cache")
+	}
 }

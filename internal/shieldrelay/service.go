@@ -64,7 +64,11 @@ type Config struct {
 	WaitConfirm              bool
 	TxWait                   chaincli.TxWait
 	BatchWindow              time.Duration
+	IdleBatchWindow          time.Duration
 	MaxBatchSize             int
+	// FixedBatchWindow disables leading-edge zero-delay idle dispatch, forcing even idle
+	// single-request arrivals to wait the full BatchWindow before flushing.
+	FixedBatchWindow         bool
 	AdditionalSubmitters     []TxSubmitter
 	AdditionalWorkers        []RelayerWorker
 }
@@ -209,9 +213,12 @@ func New(log *slog.Logger, cfg Config, backend ChainBackend) *Service {
 	workerByAddr := make(map[string]*addressWorkerGroup, 1+len(cfg.AdditionalWorkers))
 	workerGroups := make([]*addressWorkerGroup, 0, 1+len(cfg.AdditionalWorkers))
 
+	leadingEdge := cfg.BatchWindow > 0 && !cfg.FixedBatchWindow
 	primaryCoalescer := NewBatchCoalescer(BatchCoalescerConfig{
 		Log:                  log,
 		BatchWindow:          cfg.BatchWindow,
+		IdleBatchWindow:      cfg.IdleBatchWindow,
+		LeadingEdge:          leadingEdge,
 		MaxBatchSize:         cfg.MaxBatchSize,
 		PerMsgGasLimit:       cfg.GasLimit,
 		WaitConfirm:          cfg.WaitConfirm,
@@ -241,6 +248,8 @@ func New(log *slog.Logger, cfg Config, backend ChainBackend) *Service {
 			coalescer: NewBatchCoalescer(BatchCoalescerConfig{
 				Log:              log,
 				BatchWindow:      cfg.BatchWindow,
+				IdleBatchWindow:  cfg.IdleBatchWindow,
+				LeadingEdge:      leadingEdge,
 				MaxBatchSize:     cfg.MaxBatchSize,
 				PerMsgGasLimit:   cfg.GasLimit,
 				WaitConfirm:      cfg.WaitConfirm,

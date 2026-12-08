@@ -874,6 +874,7 @@ func TestBatchCoalescerShuffleNullifierCollisionAndWorkerPool(t *testing.T) {
 		WaitConfirm:              true,
 		BatchWindow:              80 * time.Millisecond,
 		MaxBatchSize:             16,
+		FixedBatchWindow:         true,
 		TxWait:                   chaincli.TxWait{Interval: 5 * time.Millisecond, Timeout: 2 * time.Second},
 	}, backend)
 	defer svc.Close()
@@ -1148,6 +1149,7 @@ func TestBatchCoalescerThroughputAndBisection(t *testing.T) {
 			WaitConfirm:              true,
 			BatchWindow:              batchWindow,
 			MaxBatchSize:             maxBatchSize,
+			FixedBatchWindow:         true,
 			TxWait:                   chaincli.TxWait{Interval: 10 * time.Millisecond, Timeout: 15 * time.Second},
 		}, backend)
 		defer svc.Close()
@@ -1353,10 +1355,11 @@ func BenchmarkShieldRelayBatchVsSerial(b *testing.B) {
 				MaxRelayFee:    50_000,
 				GasLimit:       600_000,
 				MaxConcurrent:  64,
-				WaitConfirm:    true,
-				BatchWindow:    10 * time.Millisecond,
-				MaxBatchSize:   32,
-				TxWait:         chaincli.TxWait{Interval: 2 * time.Millisecond, Timeout: 5 * time.Second},
+				WaitConfirm:      true,
+				BatchWindow:      10 * time.Millisecond,
+				MaxBatchSize:     32,
+				FixedBatchWindow: true,
+				TxWait:           chaincli.TxWait{Interval: 2 * time.Millisecond, Timeout: 5 * time.Second},
 			}, backend)
 			var wg sync.WaitGroup
 			wg.Add(concurrency)
@@ -1382,5 +1385,365 @@ func BenchmarkShieldRelayBatchVsSerial(b *testing.B) {
 			wg.Wait()
 			svc.Close()
 		}
+	})
+}
+
+type timestampedBatchBackend struct {
+	*simulatedBlockChainBackend
+	mu          sync.Mutex
+	submitStart []time.Time
+	submitDone  []time.Time
+}
+
+func (t *timestampedBatchBackend) SubmitShieldBatch(ctx context.Context, msgs []chaincli.ShieldBatchMsg, gasLimit uint64) (chaincli.TxResult, error) {
+	t0 := time.Now()
+	res, err := t.simulatedBlockChainBackend.SubmitShieldBatch(ctx, msgs, gasLimit)
+	t1 := time.Now()
+	t.mu.Lock()
+	t.submitStart = append(t.submitStart, t0)
+	t.submitDone = append(t.submitDone, t1)
+	t.mu.Unlock()
+	return res, err
+}
+
+// TestLeadingEdgeZeroDelayIdleAnd200msBlockBurstDrain verifies:
+//  1. Single-user idle relay latency with production DefaultBatchWindow (50ms) drops from ~50ms
+//     to <2ms (~0ms queueing delay);
+//  2. While an initial request is in-flight over a realistic 200ms block time, a 32-user concurrent
+//     burst (plus a duplicate-nullifier attacker) coalesces all 32 honest messages into 1 shuffled
+//     sdk.Tx with 0 failures and drains immediately (~0ms gap) the instant the in-flight tx finishes;
+//  3. CheckTx bisection fault isolation remains 100% intact in leading-edge mode.
+func TestLeadingEdgeZeroDelayIdleAnd200msBlockBurstDrain(t *testing.T) {
+	const relayer = "trueopen1relayer"
+	root := bytes.Repeat([]byte{0x11}, 32)
+	proof := bytes.Repeat([]byte{0x80}, 128)
+
+	makeWithdrawReq := func(ns byte, tag uint64) *connect.Request[nexusv1.RelayWithdrawShieldRequest] {
+		return connect.NewRequest(&nexusv1.RelayWithdrawShieldRequest{
+			Msg: &shieldv1.MsgWithdrawShield{
+				SignerAddress:    relayer,
+				RecipientAddress: "trueopen1recipient",
+				CircuitVersion:   5,
+				Proof:            proof,
+				MerkleRoot:       root,
+				Nullifiers:       [][]byte{frFromU64Byte(ns, tag), frFromU64Byte(ns+1, tag)},
+				ChangeCommitment: frFromU64Byte(0x70, tag),
+				WithdrawAmount:   &sharedv1.Amount{AtomicUnits: "1000000"},
+				RelayFee:         &sharedv1.Amount{AtomicUnits: "10000"},
+			},
+		})
+	}
+
+	// 1. Measure Single-User Idle Batching Overhead: Before (FixedBatchWindow=50ms) vs After (Leading-Edge DefaultBatchWindow=50ms).
+	legacyBackend := newSimulatedBlockChainBackend(0, true)
+	legacySvc := New(nil, Config{
+		Enabled:                  true,
+		RelayerAddress:           relayer,
+		MinRelayFee:              10_000,
+		MaxRelayFee:              50_000,
+		SupportedCircuitVersions: []uint32{5},
+		GasLimit:                 600_000,
+		MaxConcurrent:            64,
+		RequestsPerSecond:        10_000,
+		Burst:                    128,
+		WaitConfirm:              true,
+		BatchWindow:              DefaultBatchWindow,
+		MaxBatchSize:             DefaultMaxBatchSize,
+		FixedBatchWindow:         true,
+		TxWait:                   chaincli.TxWait{Interval: 100 * time.Microsecond, Timeout: time.Second},
+	}, legacyBackend)
+	defer legacySvc.Close()
+
+	prodBackend := newSimulatedBlockChainBackend(0, true)
+	prodSvc := New(nil, Config{
+		Enabled:                  true,
+		RelayerAddress:           relayer,
+		MinRelayFee:              10_000,
+		MaxRelayFee:              50_000,
+		SupportedCircuitVersions: []uint32{5},
+		GasLimit:                 600_000,
+		MaxConcurrent:            64,
+		RequestsPerSecond:        10_000,
+		Burst:                    128,
+		WaitConfirm:              true,
+		BatchWindow:              DefaultBatchWindow, // 50ms production default!
+		MaxBatchSize:             DefaultMaxBatchSize,
+		TxWait:                   chaincli.TxWait{Interval: 100 * time.Microsecond, Timeout: time.Second},
+	}, prodBackend)
+	defer prodSvc.Close()
+
+	// Warm metadata caches once so we measure pure relay + batching overhead.
+	_, _ = legacySvc.RelayWithdrawShield(context.Background(), makeWithdrawReq(0xa0, 999))
+	_, _ = prodSvc.RelayWithdrawShield(context.Background(), makeWithdrawReq(0xa2, 999))
+
+	const samples = 5
+	legacyLats := make([]time.Duration, samples)
+	prodLats := make([]time.Duration, samples)
+	for i := 0; i < samples; i++ {
+		t0 := time.Now()
+		rLegacy, err := legacySvc.RelayWithdrawShield(context.Background(), makeWithdrawReq(0xa0, uint64(i+1)))
+		legacyLats[i] = time.Since(t0)
+		if err != nil || rLegacy.Msg.GetRelayStatus() != nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED {
+			t.Fatalf("legacy idle sample %d failed: %v %+v", i, err, rLegacy.Msg)
+		}
+
+		t1 := time.Now()
+		rProd, err := prodSvc.RelayWithdrawShield(context.Background(), makeWithdrawReq(0xa2, uint64(i+1)))
+		prodLats[i] = time.Since(t1)
+		if err != nil || rProd.Msg.GetRelayStatus() != nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED {
+			t.Fatalf("prod idle sample %d failed: %v %+v", i, err, rProd.Msg)
+		}
+	}
+	slices.Sort(legacyLats)
+	slices.Sort(prodLats)
+	legacyP50 := percentileDuration(legacyLats, 0.50)
+	prodP50 := percentileDuration(prodLats, 0.50)
+	prodMax := prodLats[len(prodLats)-1]
+	t.Logf("Single-User Idle Overhead (BatchWindow=50ms): BEFORE p50=%v | AFTER p50=%v (max=%v)",
+		legacyP50, prodP50, prodMax)
+	if legacyP50 < 40*time.Millisecond {
+		t.Fatalf("expected legacy fixed 50ms window p50 >= 40ms, got %v", legacyP50)
+	}
+	if prodP50 >= 2*time.Millisecond {
+		t.Fatalf("expected leading-edge single-user idle p50 < 2ms, got %v (all=%v)", prodP50, prodLats)
+	}
+
+	// 2. Leading-Edge + 32-User Concurrent Burst against Realistic 200ms Block Time:
+	//    - User #0 hits idle relayer -> immediately submits Tx #1 (~0ms wait, confirms in ~200ms);
+	//    - During Tx #1's 200ms block window (at t ~ 15ms), 32 honest users + 1 duplicate-nullifier
+	//      attacker burst concurrently;
+	//    - Even though 50ms (DefaultBatchWindow) elapses at t ~ 65ms while Tx #1 is STILL in-flight,
+	//      all 32 honest requests stay coalesced together and drain immediately (~0ms gap) when Tx #1
+	//      finishes at t ~ 200ms!
+	const blockTime = 200 * time.Millisecond
+	tracked := &timestampedBatchBackend{
+		simulatedBlockChainBackend: newSimulatedBlockChainBackend(blockTime, true),
+	}
+	burstSvc := New(nil, Config{
+		Enabled:                  true,
+		RelayerAddress:           relayer,
+		MinRelayFee:              10_000,
+		MaxRelayFee:              50_000,
+		SupportedCircuitVersions: []uint32{5},
+		GasLimit:                 600_000,
+		MaxConcurrent:            64,
+		RequestsPerSecond:        10_000,
+		Burst:                    128,
+		WaitConfirm:              true,
+		BatchWindow:              DefaultBatchWindow, // 50ms
+		MaxBatchSize:             DefaultMaxBatchSize, // 32
+		TxWait:                   chaincli.TxWait{Interval: 1 * time.Millisecond, Timeout: 5 * time.Second},
+	}, tracked)
+	defer burstSvc.Close()
+
+	// Warm metadata caches via direct getter so User #0 measures pure leading-edge path.
+	_, _ = burstSvc.getShieldParams(context.Background())
+	_, _, _ = burstSvc.getShieldCircuit(context.Background(), 5)
+
+	tWaveStart := time.Now()
+	leadDone := make(chan time.Duration, 1)
+	go func() {
+		t0 := time.Now()
+		resp, err := burstSvc.RelayWithdrawShield(context.Background(), makeWithdrawReq(0xb0, 100))
+		leadDone <- time.Since(t0)
+		if err != nil || resp.Msg.GetRelayStatus() != nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED {
+			t.Errorf("leading request failed: err=%v status=%v reason=%q", err, resp.Msg.GetRelayStatus(), resp.Msg.GetReason())
+		}
+	}()
+
+	// Wait until Tx #1 is actively in-flight on chain (~15ms into the 200ms block).
+	time.Sleep(15 * time.Millisecond)
+
+	const burstN = 32
+	var (
+		burstWg        sync.WaitGroup
+		burstCommitted atomic.Int32
+		dupRejected    atomic.Int32
+	)
+	burstErrs := make(chan error, burstN+1)
+	runBurstCaller := func(idx int, tag uint64, mayCollide bool) {
+		defer burstWg.Done()
+		resp, err := burstSvc.RelayWithdrawShield(context.Background(), makeWithdrawReq(0xb2, tag))
+		if err != nil {
+			burstErrs <- err
+			return
+		}
+		if mayCollide &&
+			resp.Msg.GetRelayStatus() == nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK &&
+			strings.Contains(resp.Msg.GetReason(), "in flight") {
+			dupRejected.Add(1)
+			return
+		}
+		if resp.Msg.GetRelayStatus() != nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED {
+			burstErrs <- fmt.Errorf("burst caller %d (tag=%d) status=%v reason=%q", idx, tag, resp.Msg.GetRelayStatus(), resp.Msg.GetReason())
+			return
+		}
+		wantLeaf := 5000 + tag
+		wantRoot := frFromU64Byte(0xee, tag)
+		if resp.Msg.GetChangeLeafIndex() != wantLeaf || !bytes.Equal(resp.Msg.GetNewRoot(), wantRoot) {
+			burstErrs <- fmt.Errorf("burst caller %d wrong demuxed response: got leaf=%d want=%d", idx, resp.Msg.GetChangeLeafIndex(), wantLeaf)
+			return
+		}
+		burstCommitted.Add(1)
+	}
+	for i := 0; i < burstN; i++ {
+		burstWg.Add(1)
+		tag := uint64(i + 1)
+		go runBurstCaller(i, tag, tag == 1)
+	}
+	// Inject 1 duplicate-nullifier request colliding with tag=1: whichever of the two arrives
+	// second MUST be rejected at precheck while the winner commits inside the 32-msg batch.
+	burstWg.Add(1)
+	go runBurstCaller(burstN, 1, true)
+
+	leadLat := <-leadDone
+	burstWg.Wait()
+	totalWaveElapsed := time.Since(tWaveStart)
+	close(burstErrs)
+	for e := range burstErrs {
+		t.Fatal(e)
+	}
+
+	if burstCommitted.Load() != burstN || dupRejected.Load() != 1 {
+		t.Fatalf("expected %d COMMITTED and 1 in-flight duplicate rejection, got committed=%d dupRejected=%d",
+			burstN, burstCommitted.Load(), dupRejected.Load())
+	}
+
+	tracked.txMu.Lock()
+	sizes := slices.Clone(tracked.batchSizes)
+	var packedOrder []byte
+	if len(tracked.packedFirstNf) > 0 {
+		packedOrder = slices.Clone(tracked.packedFirstNf[0])
+	}
+	tracked.txMu.Unlock()
+
+	if len(sizes) != 2 || sizes[0] != 1 || sizes[1] != burstN {
+		t.Fatalf("expected leading-edge batchSizes=[1 %d], got %v", burstN, sizes)
+	}
+	if slices.IsSorted(packedOrder) {
+		t.Fatalf("expected 32-msg coalesced batch to be cryptographically shuffled, got sorted %v", packedOrder)
+	}
+
+	tracked.mu.Lock()
+	leadDispatchDelay := tracked.submitStart[0].Sub(tWaveStart)
+	drainGap := tracked.submitStart[1].Sub(tracked.submitDone[0])
+	tracked.mu.Unlock()
+
+	t.Logf("200ms-Block Leading-Edge + 32-Burst: leadDispatchDelay=%v | leadCommitLat=%v | drainOnCompletionGap=%v | totalElapsed=%v | batchSizes=%v",
+		leadDispatchDelay, leadLat, drainGap, totalWaveElapsed, sizes)
+	if leadDispatchDelay >= 10*time.Millisecond {
+		t.Fatalf("expected leading request to dispatch in ~0ms (<10ms), got %v", leadDispatchDelay)
+	}
+	if drainGap >= 15*time.Millisecond {
+		t.Fatalf("expected 32-msg next batch to drain immediately on tx #1 completion (<15ms, without 50ms timer wait), got %v", drainGap)
+	}
+
+	// 3. Verify anti-griefing CheckTx bisection in leading-edge mode when 1 of 16 burst items is poisoned.
+	poisonBackend := newSimulatedBlockChainBackend(30*time.Millisecond, false)
+	poisonBackend.poisonCheckTxNf[string(frFromU64Byte(0xc2, 9))] = "expired root in leading-edge burst"
+	poisonCoalescer := NewBatchCoalescer(BatchCoalescerConfig{
+		BatchWindow:      DefaultBatchWindow,
+		LeadingEdge:      true,
+		MaxBatchSize:     32,
+		PerMsgGasLimit:   600_000,
+		WaitConfirm:      true,
+		TxWait:           chaincli.TxWait{Interval: 2 * time.Millisecond, Timeout: 2 * time.Second},
+		PrimarySubmitter: poisonBackend,
+	})
+	defer poisonCoalescer.Close()
+
+	// Occupy worker with 1 leading tx for 30ms while 16 burst items (including poisoned tag=9) queue up.
+	var pWg sync.WaitGroup
+	pWg.Add(1)
+	go func() {
+		defer pWg.Done()
+		nfs := [][]byte{frFromU64Byte(0xc0, 1), frFromU64Byte(0xc1, 1)}
+		out := poisonCoalescer.Submit(context.Background(), BatchRequest{
+			Kind:       "MsgWithdrawShield",
+			TypeURL:    chaincli.TypeURLMsgWithdrawShield,
+			Msg:        &shieldv1.MsgWithdrawShield{SignerAddress: relayer, Nullifiers: nfs},
+			Nullifiers: nfs,
+		})
+		if out.Status != nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED {
+			t.Errorf("leading tx before poison burst failed: %+v", out)
+		}
+	}()
+	time.Sleep(5 * time.Millisecond)
+
+	for i := 1; i <= 16; i++ {
+		pWg.Add(1)
+		go func(tag uint64) {
+			defer pWg.Done()
+			nfs := [][]byte{frFromU64Byte(0xc2, tag), frFromU64Byte(0xc3, tag)}
+			out := poisonCoalescer.Submit(context.Background(), BatchRequest{
+				Kind:       "MsgWithdrawShield",
+				TypeURL:    chaincli.TypeURLMsgWithdrawShield,
+				Msg:        &shieldv1.MsgWithdrawShield{SignerAddress: relayer, Nullifiers: nfs},
+				Nullifiers: nfs,
+			})
+			if tag == 9 {
+				if out.Status != nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_CHAIN {
+					t.Errorf("expected poisoned tag=9 REJECTED_CHAIN, got %+v", out)
+				}
+			} else if out.Status != nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED {
+				t.Errorf("honest tag=%d griefed in leading-edge bisection: %+v", tag, out)
+			}
+		}(uint64(i))
+	}
+	pWg.Wait()
+}
+
+func BenchmarkShieldRelaySingleUserIdleBeforeVsAfter(b *testing.B) {
+	const relayer = "trueopen1relayer"
+	root := bytes.Repeat([]byte{0x11}, 32)
+	proof := bytes.Repeat([]byte{0x80}, 128)
+
+	runBench := func(b *testing.B, fixedWindow bool) {
+		backend := newSimulatedBlockChainBackend(0, true)
+		svc := New(nil, Config{
+			Enabled:                  true,
+			RelayerAddress:           relayer,
+			MinRelayFee:              10_000,
+			MaxRelayFee:              50_000,
+			SupportedCircuitVersions: []uint32{5},
+			GasLimit:                 600_000,
+			MaxConcurrent:            32,
+			WaitConfirm:              true,
+			BatchWindow:              DefaultBatchWindow,
+			MaxBatchSize:             DefaultMaxBatchSize,
+			FixedBatchWindow:         fixedWindow,
+			TxWait:                   chaincli.TxWait{Interval: 50 * time.Microsecond, Timeout: time.Second},
+		}, backend)
+		defer svc.Close()
+		_, _ = svc.getShieldParams(context.Background())
+		_, _, _ = svc.getShieldCircuit(context.Background(), 5)
+
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			tag := uint64(i + 1)
+			resp, err := svc.RelayWithdrawShield(context.Background(), connect.NewRequest(&nexusv1.RelayWithdrawShieldRequest{
+				Msg: &shieldv1.MsgWithdrawShield{
+					SignerAddress:    relayer,
+					RecipientAddress: "trueopen1recipient",
+					CircuitVersion:   5,
+					Proof:            proof,
+					MerkleRoot:       root,
+					Nullifiers:       [][]byte{frFromU64Byte(0xd4, tag), frFromU64Byte(0xd5, tag)},
+					ChangeCommitment: make([]byte, 32),
+					WithdrawAmount:   &sharedv1.Amount{AtomicUnits: "1000000"},
+					RelayFee:         &sharedv1.Amount{AtomicUnits: "10000"},
+				},
+			}))
+			if err != nil || resp.Msg.GetRelayStatus() != nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED {
+				b.Fatalf("RelayWithdrawShield err=%v resp=%+v", err, resp.Msg)
+			}
+		}
+	}
+
+	b.Run("Before_FixedWindow50ms", func(b *testing.B) {
+		runBench(b, true)
+	})
+	b.Run("After_LeadingEdgeZeroDelay", func(b *testing.B) {
+		runBench(b, false)
 	})
 }

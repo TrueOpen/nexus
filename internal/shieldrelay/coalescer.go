@@ -20,6 +20,8 @@ import (
 const (
 	// DefaultBatchWindow is the default micro-batch coalescing window when batching is enabled.
 	DefaultBatchWindow = 50 * time.Millisecond
+	// DefaultIdleBatchWindow is the default leading-edge delay when an idle submitter worker is available (0 = immediate dispatch).
+	DefaultIdleBatchWindow = time.Duration(0)
 	// DefaultMaxBatchSize is the default maximum messages packed into a single Cosmos Tx.
 	DefaultMaxBatchSize = 32
 )
@@ -75,6 +77,8 @@ type BatchOutcome struct {
 type BatchCoalescerConfig struct {
 	Log                  *slog.Logger
 	BatchWindow          time.Duration
+	IdleBatchWindow      time.Duration
+	LeadingEdge          bool
 	MaxBatchSize         int
 	PerMsgGasLimit       uint64
 	WaitConfirm          bool
@@ -100,18 +104,21 @@ type batchItem struct {
 // shuffled multi-message Cosmos transactions with in-batch nullifier collision prevention,
 // multi-submitter worker sharding, and anti-griefing binary bisection fault isolation.
 type BatchCoalescer struct {
-	log            *slog.Logger
-	batchWindow    time.Duration
-	maxBatchSize   int
-	perMsgGasLimit uint64
-	waitConfirm    bool
-	txWait         chaincli.TxWait
-	workers        []*submitterWorker
-	rrCursor       atomic.Uint64
-	shuffleFn      func([]*batchItem)
+	log             *slog.Logger
+	batchWindow     time.Duration
+	idleBatchWindow time.Duration
+	leadingEdge     bool
+	maxBatchSize    int
+	perMsgGasLimit  uint64
+	waitConfirm     bool
+	txWait          chaincli.TxWait
+	workers         []*submitterWorker
+	rrCursor        atomic.Uint64
+	shuffleFn       func([]*batchItem)
 
 	mu               sync.Mutex
 	closed           bool
+	activeFlushes    int
 	pending          []*batchItem
 	activeNullifiers map[string]struct{}
 	timer            *time.Timer
@@ -128,6 +135,13 @@ func NewBatchCoalescer(cfg BatchCoalescerConfig) *BatchCoalescer {
 	if maxBatch == 0 && cfg.BatchWindow > 0 {
 		maxBatch = DefaultMaxBatchSize
 	}
+	idleWindow := cfg.IdleBatchWindow
+	if idleWindow < 0 {
+		idleWindow = 0
+	}
+	if cfg.BatchWindow > 0 && idleWindow > cfg.BatchWindow {
+		idleWindow = cfg.BatchWindow
+	}
 	workers := make([]*submitterWorker, 0, 1+len(cfg.AdditionalSubmitters))
 	if cfg.PrimarySubmitter != nil {
 		workers = append(workers, &submitterWorker{sub: cfg.PrimarySubmitter})
@@ -140,6 +154,8 @@ func NewBatchCoalescer(cfg BatchCoalescerConfig) *BatchCoalescer {
 	return &BatchCoalescer{
 		log:              log,
 		batchWindow:      cfg.BatchWindow,
+		idleBatchWindow:  idleWindow,
+		leadingEdge:      cfg.LeadingEdge,
 		maxBatchSize:     maxBatch,
 		perMsgGasLimit:   cfg.PerMsgGasLimit,
 		waitConfirm:      cfg.WaitConfirm,
@@ -158,18 +174,66 @@ func (c *BatchCoalescer) Close() {
 		return
 	}
 	c.closed = true
-	if c.timer != nil {
-		c.timer.Stop()
-		c.timer = nil
-	}
-	c.timerGen++
+	c.stopTimerLocked()
 	batch := c.pending
 	c.pending = nil
 	c.mu.Unlock()
 
 	if len(batch) > 0 {
-		go c.flushBatch(batch)
+		go c.flushAllChunks(batch)
 	}
+}
+
+func (c *BatchCoalescer) flushAllChunks(items []*batchItem) {
+	if c.maxBatchSize <= 0 || len(items) <= c.maxBatchSize {
+		c.flushBatch(items)
+		return
+	}
+	for len(items) > 0 {
+		n := c.maxBatchSize
+		if n > len(items) {
+			n = len(items)
+		}
+		chunk := items[:n:n]
+		items = items[n:]
+		c.flushBatch(chunk)
+	}
+}
+
+func (c *BatchCoalescer) stopTimerLocked() {
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+	c.timerGen++
+}
+
+func (c *BatchCoalescer) armTimerLocked(d time.Duration) {
+	c.stopTimerLocked()
+	gen := c.timerGen
+	c.timer = time.AfterFunc(d, func() {
+		c.onTimerFlush(gen)
+	})
+}
+
+func (c *BatchCoalescer) popPendingLocked(maxItems int) []*batchItem {
+	n := len(c.pending)
+	if n == 0 {
+		return nil
+	}
+	if maxItems > 0 && n > maxItems {
+		n = maxItems
+	}
+	batch := c.pending[:n:n]
+	if n == len(c.pending) {
+		c.pending = nil
+		c.stopTimerLocked()
+	} else {
+		rem := make([]*batchItem, len(c.pending)-n)
+		copy(rem, c.pending[n:])
+		c.pending = rem
+	}
+	return batch
 }
 
 // InFlightLoad returns the total number of in-flight batch executions across all workers.
@@ -276,27 +340,39 @@ func (c *BatchCoalescer) Submit(ctx context.Context, req BatchRequest) BatchOutc
 		return <-item.respCh
 	}
 
-	c.pending = append(c.pending, item)
 	var immediateBatch []*batchItem
-	if len(c.pending) >= c.maxBatchSize {
-		if c.timer != nil {
-			c.timer.Stop()
-			c.timer = nil
+	if c.leadingEdge {
+		if c.activeFlushes < len(c.workers) && c.idleBatchWindow <= 0 && len(c.pending) == 0 {
+			// Leading-edge zero-delay dispatch: an idle submitter worker is immediately available,
+			// so reserve the flush slot atomically under c.mu and dispatch with ~0ms queueing delay.
+			// Concurrent requests arriving while this tx is in-flight see activeFlushes >= len(workers),
+			// coalesce in c.pending, and drain immediately upon tx completion.
+			c.activeFlushes++
+			immediateBatch = []*batchItem{item}
+		} else {
+			c.pending = append(c.pending, item)
+			if c.activeFlushes < len(c.workers) {
+				if len(c.pending) >= c.maxBatchSize {
+					immediateBatch = c.popPendingLocked(c.maxBatchSize)
+					c.activeFlushes++
+				} else if c.idleBatchWindow > 0 && c.timer == nil {
+					c.armTimerLocked(c.idleBatchWindow)
+				}
+			}
 		}
-		c.timerGen++
-		immediateBatch = c.pending
-		c.pending = nil
-	} else if len(c.pending) == 1 {
-		c.timerGen++
-		gen := c.timerGen
-		c.timer = time.AfterFunc(c.batchWindow, func() {
-			c.onTimerFlush(gen)
-		})
+	} else {
+		c.pending = append(c.pending, item)
+		if len(c.pending) >= c.maxBatchSize {
+			immediateBatch = c.popPendingLocked(len(c.pending))
+			c.activeFlushes++
+		} else if len(c.pending) == 1 {
+			c.armTimerLocked(c.batchWindow)
+		}
 	}
 	c.mu.Unlock()
 
 	if len(immediateBatch) > 0 {
-		go c.flushBatch(immediateBatch)
+		go c.runManagedFlush(immediateBatch)
 	}
 
 	select {
@@ -322,10 +398,8 @@ func (c *BatchCoalescer) tryAbortPending(target *batchItem) bool {
 			for _, k := range target.nfKeys {
 				delete(c.activeNullifiers, k)
 			}
-			if len(c.pending) == 0 && c.timer != nil {
-				c.timer.Stop()
-				c.timer = nil
-				c.timerGen++
+			if len(c.pending) == 0 {
+				c.stopTimerLocked()
 			}
 			return true
 		}
@@ -341,11 +415,50 @@ func (c *BatchCoalescer) onTimerFlush(gen uint64) {
 	}
 	c.timer = nil
 	c.timerGen++
-	batch := c.pending
-	c.pending = nil
+	if c.leadingEdge && c.activeFlushes >= len(c.workers) {
+		c.mu.Unlock()
+		return
+	}
+	maxPop := len(c.pending)
+	if c.leadingEdge && c.maxBatchSize > 0 && maxPop > c.maxBatchSize {
+		maxPop = c.maxBatchSize
+	}
+	batch := c.popPendingLocked(maxPop)
+	c.activeFlushes++
+	if c.leadingEdge && len(c.pending) > 0 && c.activeFlushes < len(c.workers) && c.idleBatchWindow > 0 {
+		c.armTimerLocked(c.idleBatchWindow)
+	}
 	c.mu.Unlock()
 
-	c.flushBatch(batch)
+	c.runManagedFlush(batch)
+}
+
+func (c *BatchCoalescer) runManagedFlush(batch []*batchItem) {
+	holdingSlot := true
+	defer func() {
+		if holdingSlot {
+			c.mu.Lock()
+			c.activeFlushes--
+			c.mu.Unlock()
+		}
+	}()
+
+	for len(batch) > 0 {
+		c.flushBatch(batch)
+
+		c.mu.Lock()
+		if !c.leadingEdge || len(c.pending) == 0 {
+			c.activeFlushes--
+			holdingSlot = false
+			c.mu.Unlock()
+			return
+		}
+		batch = c.popPendingLocked(c.maxBatchSize)
+		if len(c.pending) > 0 && c.activeFlushes < len(c.workers) && c.idleBatchWindow > 0 && c.timer == nil {
+			c.armTimerLocked(c.idleBatchWindow)
+		}
+		c.mu.Unlock()
+	}
 }
 
 func (c *BatchCoalescer) deliverItem(item *batchItem, out BatchOutcome) {

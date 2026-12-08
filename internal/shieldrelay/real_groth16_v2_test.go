@@ -574,6 +574,7 @@ func TestShieldRelayUniversalJoinSplitV2RealGroth16(t *testing.T) {
 		WaitConfirm:              true,
 		BatchWindow:              120 * time.Millisecond,
 		MaxBatchSize:             6,
+		FixedBatchWindow:         true,
 		TxWait:                   chaincli.TxWait{Interval: 5 * time.Millisecond, Timeout: 2 * time.Second},
 	}, backend)
 	defer svc.Close()

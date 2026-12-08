@@ -17,6 +17,7 @@ import (
 // AttemptBook is the book of winning dispatch attempts (attempt.Book).
 type AttemptBook interface {
 	Current(taskID string) (attempt.Attempt, bool)
+	Replayable(taskID string) (attempt.Attempt, bool)
 	Watch(taskID string) (<-chan struct{}, func())
 	MaxPrerecordTokens() uint64
 }
@@ -92,11 +93,24 @@ func (s *service) serveOutput(ctx context.Context, wireSession, wireTask, reques
 	}
 	changed, stopWatch := rt.attempts.Watch(ids.task)
 	defer stopWatch()
-	current, err := s.awaitAttempt(ctx, ids.session, ids.task, ticket, changed)
+	current, fromGrace, err := s.awaitAttempt(ctx, ids.session, ids.task, ticket, changed)
 	if err != nil || current == nil {
 		return err
 	}
 	key := taskdata.ObjectKey{SessionID: ids.session, TaskID: ids.task, Kind: taskdata.ObjectKindOutput}
+	if fromGrace {
+		d := &outputDelivery{service: s, key: key, attempt: *current, lastSent: resumeAfter, send: send}
+		if err := d.sendHeader(); err != nil {
+			return err
+		}
+		if err := d.pump(ctx); err != nil {
+			return err
+		}
+		if !d.finSent {
+			return errAttemptExpired
+		}
+		return nil
+	}
 	sub := rt.dispatcher.Subscribe(key)
 	defer sub.Close()
 
@@ -133,23 +147,35 @@ func (s *service) serveOutput(ctx context.Context, wireSession, wireTask, reques
 			}
 		case <-changed:
 			next, ok := rt.attempts.Current(ids.task)
+			fromReplay := false
+			if !ok {
+				next, ok = s.replayableRecordedAttempt(ctx, ids.session, ids.task)
+				fromReplay = ok
+			}
 			if !ok || next.TicketHash != d.attempt.TicketHash {
 				return errAttemptStale
 			}
-			if next.Status == d.attempt.Status {
-				continue
-			}
-			d.attempt = next
-			if err := d.sendHeader(); err != nil {
-				return err
-			}
-			if next.Status == attempt.Rejected {
-				return errRecordRejected
-			}
-			if next.Status == attempt.Recorded {
+			if next.Status != d.attempt.Status {
+				d.attempt = next
+				if err := d.sendHeader(); err != nil {
+					return err
+				}
+				if next.Status == attempt.Rejected {
+					return errRecordRejected
+				}
+				if next.Status == attempt.Recorded {
+					d.held = false
+					if err := d.pump(ctx); err != nil {
+						return err
+					}
+				}
+			} else if fromReplay {
 				d.held = false
 				if err := d.pump(ctx); err != nil {
 					return err
+				}
+				if !d.finSent {
+					return errAttemptExpired
 				}
 			}
 		case <-ctx.Done():
@@ -167,6 +193,9 @@ func (s *service) requireOutputOwner(ctx context.Context, sessionID, taskID, req
 		return err
 	}
 	a, ok := s.outputStream.attempts.Current(taskID)
+	if !ok {
+		a, ok = s.replayableRecordedAttempt(ctx, sessionID, taskID)
+	}
 	if !ok || a.SessionID != sessionID || a.User == "" {
 		return err
 	}
@@ -176,32 +205,88 @@ func (s *service) requireOutputOwner(ctx context.Context, sessionID, taskID, req
 	return nil
 }
 
+// replayableRecordedAttempt resolves a forgotten RECORDED attempt within the post-terminal replay
+// grace window iff taskdata still holds the task's finalized output chunks and terminal Fin.
+func (s *service) replayableRecordedAttempt(ctx context.Context, sessionID, taskID string) (attempt.Attempt, bool) {
+	rt := s.outputStream
+	if rt == nil || rt.attempts == nil || rt.service == nil {
+		return attempt.Attempt{}, false
+	}
+	a, ok := rt.attempts.Replayable(taskID)
+	if !ok || a.SessionID != sessionID || a.Status != attempt.Recorded {
+		return attempt.Attempt{}, false
+	}
+	key := taskdata.ObjectKey{SessionID: sessionID, TaskID: taskID, Kind: taskdata.ObjectKindOutput}
+	frames, err := rt.service.OutputFrames(ctx, key, nil)
+	if err != nil || !hasFinalizedReplayFrames(frames, a.TicketHash) {
+		return attempt.Attempt{}, false
+	}
+	return a, true
+}
+
+func hasFinalizedReplayFrames(frames []taskdata.OutputFrame, ticketHash [32]byte) bool {
+	var (
+		haveChunk bool
+		lastSeq   uint64
+	)
+	for _, f := range frames {
+		switch {
+		case f.Chunk != nil:
+			if !bytes.Equal(f.Chunk.DispatchTicketHash, ticketHash[:]) {
+				continue
+			}
+			if !haveChunk {
+				if f.Chunk.Seq != 0 {
+					return false
+				}
+				haveChunk = true
+				lastSeq = 0
+			} else if f.Chunk.Seq == lastSeq+1 {
+				lastSeq = f.Chunk.Seq
+			}
+		case f.Fin != nil:
+			if !bytes.Equal(f.Fin.DispatchTicketHash, ticketHash[:]) {
+				continue
+			}
+			return haveChunk && f.Fin.FinalSeq == lastSeq
+		}
+	}
+	return false
+}
+
 // errAttemptExpired ends a subscription to a terminal task whose attempt is no longer held.
 var errAttemptExpired = connect.NewError(connect.CodeNotFound,
 	errors.New("NEXUS_OUTPUT_EXPIRED: the task is terminal and its dispatch attempt is no longer held; fetch the output with FetchTaskData"))
 
 // awaitAttempt waits until the task has an attempt of its session and checks the ticket the
-// request names against it; a terminal task without one ends the call. A nil attempt with a nil
-// error means the caller went away.
-func (s *service) awaitAttempt(ctx context.Context, sessionID, taskID string, ticket []byte, changed <-chan struct{}) (*attempt.Attempt, error) {
+// request names against it; a terminal task without one ends the call unless a finalized RECORDED
+// attempt is still within its post-terminal replay grace window. A nil attempt with a nil error
+// means the caller went away.
+func (s *service) awaitAttempt(ctx context.Context, sessionID, taskID string, ticket []byte, changed <-chan struct{}) (*attempt.Attempt, bool, error) {
 	for {
 		a, ok := s.outputStream.attempts.Current(taskID)
 		if ok && a.SessionID == sessionID {
 			if ticket != nil && !bytes.Equal(ticket, a.TicketHash[:]) {
-				return nil, errAttemptStale
+				return nil, false, errAttemptStale
 			}
-			return &a, nil
+			return &a, false, nil
+		}
+		if replay, replayOK := s.replayableRecordedAttempt(ctx, sessionID, taskID); replayOK {
+			if ticket != nil && !bytes.Equal(ticket, replay.TicketHash[:]) {
+				return nil, false, errAttemptStale
+			}
+			return &replay, true, nil
 		}
 		if ticket != nil {
-			return nil, errAttemptStale
+			return nil, false, errAttemptStale
 		}
 		if s.h.IsTaskTerminal(sessionID, taskID) {
-			return nil, errAttemptExpired
+			return nil, false, errAttemptExpired
 		}
 		select {
 		case <-changed:
 		case <-ctx.Done():
-			return nil, nil
+			return nil, false, nil
 		}
 	}
 }
