@@ -110,6 +110,16 @@ func (a taskDataAuthority) QueryTask(ctx context.Context, key chaincli.TaskKey) 
 	return a.tasks.QueryTask(ctx, key)
 }
 
+// QueryInferReceipt forwards to the Task Chain when it can read accepted receipts (taskdata's
+// AcceptedReceiptAuthority).
+func (a taskDataAuthority) QueryInferReceipt(ctx context.Context, taskID string) (chaincli.AcceptedInferReceipt, error) {
+	reader, ok := a.tasks.(taskdata.AcceptedReceiptAuthority)
+	if !ok {
+		return chaincli.AcceptedInferReceipt{}, chaincli.ErrNotFound
+	}
+	return reader.QueryInferReceipt(ctx, taskID)
+}
+
 func (a taskDataAuthority) QueryCurrentServiceKey(ctx context.Context, participantType, operator string) (chaincli.ServiceKeyState, error) {
 	return a.keys.QueryCurrentServiceKey(ctx, participantType, operator)
 }

@@ -56,6 +56,18 @@ type fakeAuthority struct {
 	err     error
 	// taskErr fails only QueryTask: the chain does not know the task yet.
 	taskErr error
+	// acceptedReceipt answers QueryInferReceipt; nil means the chain has none (ErrNotFound).
+	acceptedReceipt *chaincli.AcceptedInferReceipt
+}
+
+func (f *fakeAuthority) QueryInferReceipt(context.Context, string) (chaincli.AcceptedInferReceipt, error) {
+	if f.err != nil {
+		return chaincli.AcceptedInferReceipt{}, f.err
+	}
+	if f.acceptedReceipt == nil {
+		return chaincli.AcceptedInferReceipt{}, chaincli.ErrNotFound
+	}
+	return *f.acceptedReceipt, nil
 }
 
 func (f *fakeAuthority) LatestHeight(context.Context) (uint64, error) {
