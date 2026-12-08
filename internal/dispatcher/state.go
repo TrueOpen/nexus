@@ -3,6 +3,7 @@ package dispatcher
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/TrueOpen/wire/dispatch"
@@ -139,14 +140,16 @@ type orderState struct {
 	// Pass is the active dispatch pass under stakeless admission (1 = bonded with quota left,
 	// 2 = bonded with quota used up, 3 = unbonded), or 0 when stakeless admission is off.
 	Pass uint32 `json:"pass,omitempty"`
-	// InputRefusals counts INVALID_TICKET rejects after an offer-stage read stored before
-	// InputRefusers was kept; they still count toward dispatch.input_refusal_limit.
-	InputRefusals uint32 `json:"input_refusals,omitempty"`
-	// InputRefusers are the operators whose Worker read the order's input at the offer stage and
-	// then rejected the ticket INVALID_TICKET (an input refusal), one entry per operator. At
-	// dispatch.input_refusal_limit distinct operators the order fails. A Held refusal is charged
-	// as one reject in the operator's reject rate if the order is then accepted.
-	InputRefusers []inputRefuser `json:"input_refusers,omitempty"`
+	// InputRefusals counts the distinct operators (InputRefusers) whose Worker read the order's
+	// input at the offer stage and rejected it INVALID_TICKET (an input refusal); at
+	// dispatch.input_refusal_limit the order fails. Both belong to one signed order: a failed
+	// sequence sent again with another task_hash (another input) starts from zero.
+	InputRefusals uint32   `json:"input_refusals,omitempty"`
+	InputRefusers []string `json:"input_refusers,omitempty"`
+	// HeldRefusers are the operators of InputRefusers whose refusal is held until the order ends:
+	// each is charged one reject in its reject rate if the order is then accepted, and dropped if
+	// it fails.
+	HeldRefusers []string `json:"held_input_refusers,omitempty"`
 	// Cursor is the first rank not considered yet in the current pass; Skips counts REJECTED and TIMEOUT attempts.
 	Cursor uint32 `json:"cursor"`
 	Skips  uint32 `json:"skips"`
@@ -168,39 +171,24 @@ type orderState struct {
 	Record       []byte `json:"record,omitempty"`
 }
 
-// inputRefuser is an operator that refused the order's input after reading it (see
-// orderState.InputRefusers).
-type inputRefuser struct {
-	Operator string `json:"operator"`
-	// Held is set while the refusal awaits the order's end: charged if the order is accepted,
-	// dropped if it fails.
-	Held bool `json:"held,omitempty"`
-}
-
 // addInputRefusal notes an input refusal of operator and returns the order's refusal tally: the
-// distinct operators that refused it, plus refusals stored before operators were kept.
+// distinct operators that refused it. A Worker refusing the same order again (a later epoch's
+// walk, another identity of its operator) is not another operator.
 func (s *orderState) addInputRefusal(operator string) uint32 {
-	found := false
-	for i := range s.InputRefusers {
-		if s.InputRefusers[i].Operator == operator {
-			s.InputRefusers[i].Held, found = true, true
-		}
+	if !slices.Contains(s.InputRefusers, operator) {
+		s.InputRefusers = append(s.InputRefusers, operator)
 	}
-	if !found {
-		s.InputRefusers = append(s.InputRefusers, inputRefuser{Operator: operator, Held: true})
+	if !slices.Contains(s.HeldRefusers, operator) {
+		s.HeldRefusers = append(s.HeldRefusers, operator)
 	}
-	return s.InputRefusals + uint32(len(s.InputRefusers))
+	s.InputRefusals = uint32(len(s.InputRefusers))
+	return s.InputRefusals
 }
 
 // takeHeldRefusers returns the operators whose input refusal is held and releases them.
 func (s *orderState) takeHeldRefusers() []string {
-	var held []string
-	for i := range s.InputRefusers {
-		if s.InputRefusers[i].Held {
-			held = append(held, s.InputRefusers[i].Operator)
-			s.InputRefusers[i].Held = false
-		}
-	}
+	held := s.HeldRefusers
+	s.HeldRefusers = nil
 	return held
 }
 
