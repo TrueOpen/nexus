@@ -16,10 +16,11 @@ enum TaskType {
   TASK_TYPE_CHAT = 2;
   // A text profile (runtime class CAUSAL_LM_PREFILL_LOGPROBS_V1) accepts only
   // TEXT_GENERATION and CHAT. A diffusion profile (runtime class
-  // DIFFUSION_STEP_SAMPLE_V1) accepts only IMAGE_GENERATION and
-  // VIDEO_GENERATION; see docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md. Values 3,
-  // 4 and 6 are reserved: enabling one requires a new Wire release and a
-  // matching execution and verification contract.
+  // DIFFUSION_STEP_SAMPLE_V1) accepts only IMAGE_GENERATION, VIDEO_GENERATION
+  // and SPEECH_GENERATION; see docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md and
+  // docs/ANCHOR_SPEECH_GENERATION_V1.md. Values 3, 4, 6 and 9 are reserved:
+  // enabling one requires a new Wire release and a matching execution and
+  // verification contract.
   // TASK_TYPE_EMBEDDING accepts embedding tasks.
   TASK_TYPE_EMBEDDING = 3;
   // TASK_TYPE_CLASSIFICATION accepts classification tasks.
@@ -30,6 +31,11 @@ enum TaskType {
   TASK_TYPE_MULTIMODAL = 6;
   // TASK_TYPE_VIDEO_GENERATION accepts video generation tasks.
   TASK_TYPE_VIDEO_GENERATION = 7;
+  // TASK_TYPE_SPEECH_GENERATION accepts text-to-speech tasks: the Worker
+  // delivers one WAV file (docs/ANCHOR_SPEECH_GENERATION_V1.md).
+  TASK_TYPE_SPEECH_GENERATION = 8;
+  // TASK_TYPE_AUDIO_GENERATION is reserved for music and sound generation.
+  TASK_TYPE_AUDIO_GENERATION = 9;
 }
 
 // GenerationType defines whether output generation uses deterministic or sampled decoding.
@@ -177,8 +183,8 @@ message ModelProfileProjection {
   uint32 profile_version = 2;
   bytes manifest_hash = 3;
   bytes tokenizer_hash = 4;
-  // CAUSAL_LM_PREFILL_LOGPROBS_V1 (text) or DIFFUSION_STEP_SAMPLE_V1 (image and
-  // video). The runtime class selects the registration rules: a diffusion
+  // CAUSAL_LM_PREFILL_LOGPROBS_V1 (text) or DIFFUSION_STEP_SAMPLE_V1 (image,
+  // video and speech). The runtime class selects the registration rules: a diffusion
   // profile takes the fixed field values of
   // docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 2, and its manifest is
   // hashed under TRUEOPEN_DIFFUSION_MODEL_MANIFEST_V1. A new profile version

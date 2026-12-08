@@ -1,0 +1,294 @@
+package app
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/TrueOpen/nexus/internal/attempt"
+	"github.com/TrueOpen/nexus/internal/chaincli"
+	"github.com/TrueOpen/nexus/internal/config"
+	"github.com/TrueOpen/nexus/internal/ingress"
+	"github.com/TrueOpen/nexus/internal/lorastore"
+	"github.com/TrueOpen/nexus/internal/taskdata"
+)
+
+// newLoraStore opens the LoRA store (wire docs/ANCHOR_DIFFUSION_LORA_V1.md section 5.1) and its
+// ingress routes; nothing when diffusion.lora_store.dir is empty. Downloads are refused until the
+// caller sets the handlers' DownloadAuth (only the bearer token reads before that).
+func newLoraStore(log *slog.Logger, cfg config.LoraStoreConfig) ([]ingress.Option, *lorastore.Store, *lorastore.Handlers, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, nil, nil, err
+	}
+	if cfg.Dir == "" {
+		return nil, nil, nil, nil
+	}
+	token, err := cfg.UploadToken()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	st, err := lorastore.Open(cfg.Dir)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	h := &lorastore.Handlers{Store: st, Token: token, Log: log, Limits: lorastore.Limits{
+		MaxConcurrentUploads: cfg.MaxConcurrentUploads, MaxConcurrentDownloads: cfg.MaxConcurrentDownloads,
+		MaxDownloadsPerRequester: cfg.MaxDownloadsPerRequester, ReservedDownloads: cfg.ReservedDownloads,
+		UploaderMaxBytes: cfg.UploaderMaxBytes, UploaderMaxFiles: cfg.UploaderMaxFiles,
+		UploadsPerUploaderPerHour: cfg.UploadsPerUploaderPerHour,
+		MinTransferRate:           cfg.MinTransferBytesPerSecond, MinDownloadRate: cfg.MinDownloadBytesPerSecond,
+	}}
+	var opts []ingress.Option
+	for pattern, handler := range h.Routes() {
+		opts = append(opts, ingress.WithRoute(pattern, handler))
+	}
+	log.Info("lora store enabled", "dir", cfg.Dir, "uploads", token != "")
+	return opts, st, h, nil
+}
+
+// loraParticipantSource is what tells a participant of a task: the coordinator's recorded Worker
+// and drawn panel members, and the dispatcher's winning attempt before its record.
+type loraParticipantSource struct {
+	tasks interface {
+		TaskParticipant(sessionID, taskID, operator string) bool
+	}
+	attempts interface {
+		Current(taskID string) (attempt.Attempt, bool)
+	}
+}
+
+// participant implements lorastore Handlers.Participant: requester works on one of the tasks
+// naming the file (newest first), as this Builder knows from memory; no chain read.
+func (p loraParticipantSource) participant(requester string, refs []lorastore.Ref) bool {
+	for i := len(refs) - 1; i >= 0; i-- {
+		ref := refs[i]
+		if p.tasks != nil && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
+			return true
+		}
+		if p.attempts == nil {
+			continue
+		}
+		if a, ok := p.attempts.Current(ref.TaskID); ok && a.SessionID == ref.SessionID && a.Worker == requester && a.Status != attempt.Rejected {
+			return true
+		}
+	}
+	return false
+}
+
+// loraCortexVerifier is the part of the task-data authorizer a LoRA download is checked with.
+type loraCortexVerifier interface {
+	VerifyCortexServiceRequest(ctx context.Context, request taskdata.RequestAuthV1, rpcMethod string) (string, uint64, error)
+	Profile(ctx context.Context, modelID string, profileVersion uint32) (chaincli.ProfileState, error)
+}
+
+// loraDownloadAuth admits a download (or meta read) of a stored LoRA file by a Cortex that signed
+// the request with its current service key, declared support (as Worker or Auditor) for the
+// profile's model, and asks for a profile whose registration the file was checked against.
+type loraDownloadAuth struct {
+	verifier loraCortexVerifier
+	support  chaincli.ModelSupportQuerier
+}
+
+type temporaryError struct{ error }
+
+func (temporaryError) Temporary() bool { return true }
+
+func (a loraDownloadAuth) AuthorizeDownload(r *http.Request, req lorastore.DownloadRequest, meta lorastore.Meta) (string, error) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	nonce, err := hex.DecodeString(req.Auth.RequestNonce)
+	if err != nil {
+		return "", errors.New("request_nonce is not hex")
+	}
+	signature, err := hex.DecodeString(req.Auth.Signature)
+	if err != nil {
+		return "", errors.New("signature is not hex")
+	}
+	requester, _, err := a.verifier.VerifyCortexServiceRequest(ctx, taskdata.RequestAuthV1{
+		SchemaVersion: req.Auth.SchemaVersion, ChainID: req.Auth.ChainID, BuilderOperatorAddress: req.Auth.BuilderOperatorAddress,
+		RPCMethod: req.Auth.RPCMethod, BodyDigest: strings.ToLower(req.Auth.BodyDigest), RequesterKind: taskdata.RequesterKindCortexService,
+		RequesterAddress: req.Auth.RequesterAddress, ServiceAuthorizationNonce: req.Auth.ServiceAuthorizationNonce,
+		RequestNonce: nonce, ExpiryHeight: req.Auth.ExpiryHeight, Signature: signature,
+	}, req.RPCMethod)
+	if err != nil {
+		if errors.Is(err, taskdata.ErrAuthorityUnavailable) {
+			return "", temporaryError{err}
+		}
+		return "", err
+	}
+	profile, err := a.verifier.Profile(ctx, req.ModelID, req.ProfileVersion)
+	if err != nil {
+		if errors.Is(err, chaincli.ErrNotFound) {
+			return "", fmt.Errorf("no profile %s@%d", req.ModelID, req.ProfileVersion)
+		}
+		return "", temporaryError{fmt.Errorf("read profile: %w", err)}
+	}
+	registration, err := lorastore.NormalizeRegistration(profile.AnchorRegistrationHash)
+	if err != nil || !slices.Contains(meta.Checked, registration) {
+		return "", fmt.Errorf("the file was not checked against the registration of %s@%d", req.ModelID, req.ProfileVersion)
+	}
+	if a.support == nil {
+		return "", errors.New("this Builder's chain client reads no model support")
+	}
+	declared, err := a.support.QueryModelSupportDeclared(ctx, requester, req.ModelID)
+	if err != nil {
+		return "", temporaryError{fmt.Errorf("read model support: %w", err)}
+	}
+	if !declared {
+		return "", fmt.Errorf("%s declared no support for model %s (neither Worker nor Auditor)", requester, req.ModelID)
+	}
+	return requester, nil
+}
+
+// loraTaskReader reads what the LoRA store sweep needs from the chain.
+type loraTaskReader interface {
+	Task(ctx context.Context, key chaincli.TaskKey) (chaincli.OnChainTask, error)
+	LatestHeight(ctx context.Context) (uint64, error)
+}
+
+// loraCollector deletes stored LoRA files nothing needs any more: a file whose every naming task is
+// final for RetainAfterFinalityBlocks, or a file no task named OrphanTTL after its upload. A task the
+// chain cannot answer for keeps its file.
+type loraCollector struct {
+	store    *lorastore.Store
+	tasks    loraTaskReader
+	retain   uint64
+	orphan   time.Duration
+	interval time.Duration
+	log      *slog.Logger
+	now      func() time.Time
+
+	stopOnce sync.Once
+	stop     chan struct{}
+	done     chan struct{}
+}
+
+func newLoraCollector(store *lorastore.Store, tasks loraTaskReader, cfg config.LoraStoreConfig, log *slog.Logger) *loraCollector {
+	c := &loraCollector{store: store, tasks: tasks, retain: cfg.RetainAfterFinalityBlocks, orphan: cfg.OrphanTTL,
+		interval: cfg.GCInterval, log: log, now: time.Now, stop: make(chan struct{}), done: make(chan struct{})}
+	if c.retain == 0 {
+		c.retain = config.DefaultLoraRetainAfterFinalityBlocks
+	}
+	if c.orphan == 0 {
+		c.orphan = config.DefaultLoraOrphanTTL
+	}
+	if c.interval == 0 {
+		c.interval = config.DefaultLoraGCInterval
+	}
+	return c
+}
+
+func (c *loraCollector) module() module {
+	return module{name: "lora-store-gc", start: func(context.Context) error {
+		go c.run()
+		return nil
+	}, stop: func(ctx context.Context) error {
+		c.stopOnce.Do(func() { close(c.stop) })
+		select {
+		case <-c.done:
+		case <-ctx.Done():
+		}
+		return nil
+	}}
+}
+
+func (c *loraCollector) run() {
+	defer close(c.done)
+	ticker := time.NewTicker(c.interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.stop:
+			return
+		case <-ticker.C:
+			ctx, cancel := context.WithTimeout(context.Background(), c.interval)
+			c.sweep(ctx)
+			cancel()
+		}
+	}
+}
+
+// sweep runs one pass: drop the refs of final tasks, then delete what nothing keeps.
+func (c *loraCollector) sweep(ctx context.Context) (deleted int) {
+	metas, err := c.store.List()
+	if err != nil {
+		c.log.Warn("lora store sweep: list", "err", err)
+		return 0
+	}
+	height, err := c.tasks.LatestHeight(ctx)
+	if err != nil || height == 0 {
+		return 0
+	}
+	final := map[string]bool{}
+	isFinal := func(r lorastore.Ref) bool {
+		key := r.SessionID + "/" + r.TaskID
+		if done, seen := final[key]; seen {
+			return done
+		}
+		done := c.taskDone(ctx, r, height)
+		final[key] = done
+		return done
+	}
+	for _, m := range metas {
+		if ctx.Err() != nil {
+			return deleted
+		}
+		named, err := c.store.RefCount(m.SHA256)
+		if err != nil {
+			c.log.Warn("lora store sweep: count refs", "sha256", m.SHA256, "err", err)
+			continue
+		}
+		left := named
+		if named > 0 {
+			// Every ref is checked: none is dropped before its own task is done.
+			if left, err = c.store.DropRefs(m.SHA256, isFinal); err != nil {
+				c.log.Warn("lora store sweep: drop refs", "sha256", m.SHA256, "err", err)
+				continue
+			}
+		}
+		// A file that was named by a task is deleted once every such task is final; one no task named
+		// only after OrphanTTL, which leaves the uploader time to place the order it was uploaded for.
+		if left > 0 || (named == 0 && c.now().Sub(time.Unix(m.UploadedUnix, 0)) < c.orphan) {
+			continue
+		}
+		ok, err := c.store.Delete(m.SHA256, func(cur lorastore.Meta, refs int) bool {
+			// Re-read under the lock: a task may have named the file since.
+			return refs > 0 || (named == 0 && c.now().Sub(time.Unix(cur.UploadedUnix, 0)) < c.orphan)
+		})
+		if err != nil {
+			c.log.Warn("lora store sweep: delete", "sha256", m.SHA256, "err", err)
+			continue
+		}
+		if ok {
+			deleted++
+			c.log.Info("lora file deleted", "sha256", m.SHA256, "size", m.Size, "named_by_tasks", named > 0)
+		}
+	}
+	return deleted
+}
+
+// taskDone reports whether a task naming a file no longer needs it: the chain no longer holds it,
+// or it is final (settled after every verification round closed) for at least retain blocks.
+func (c *loraCollector) taskDone(ctx context.Context, r lorastore.Ref, height uint64) bool {
+	task, err := c.tasks.Task(ctx, chaincli.TaskKey{SessionID: r.SessionID, TaskID: r.TaskID})
+	if errors.Is(err, chaincli.ErrNotFound) {
+		// Not on chain: never admitted (the dispatch failed), or cleaned up long after it was final.
+		// A task only just opened is not on chain yet either, so the ref is kept for a day first.
+		return c.now().Sub(time.Unix(r.AddedUnix, 0)) > 24*time.Hour
+	}
+	if err != nil {
+		return false
+	}
+	finality := task.Settlement.TaskFinalityHeight
+	if !task.Compacted && !strings.EqualFold(task.Settlement.FinalityStatus, "FINAL") {
+		return false
+	}
+	return finality != 0 && height >= finality+c.retain
+}

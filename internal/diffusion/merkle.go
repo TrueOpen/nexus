@@ -2,7 +2,6 @@ package diffusion
 
 import (
 	"crypto/sha256"
-	"encoding/binary"
 	"fmt"
 	"math"
 )
@@ -13,18 +12,7 @@ import (
 //
 // where request_id is the 64 lowercase hex characters of task_id without "0x".
 func FileLeafHash(taskIDHex string, fileSHA256 [32]byte) ([32]byte, error) {
-	if !isLowerHex64(taskIDHex) {
-		return [32]byte{}, fmt.Errorf("%w: task_id must be 64 lowercase hex characters", ErrInvalidProof)
-	}
-	var preimage [1 + 4 + 1 + 4 + 64 + 4 + 32]byte
-	preimage[0] = 0x00
-	copy(preimage[1:5], "IVC1")
-	preimage[5] = 0x04
-	binary.BigEndian.PutUint32(preimage[6:10], uint32(len(taskIDHex)))
-	copy(preimage[10:74], taskIDHex)
-	binary.BigEndian.PutUint32(preimage[74:78], 0)
-	copy(preimage[78:110], fileSHA256[:])
-	return sha256.Sum256(preimage[:]), nil
+	return fileLeafHash("IVC1", taskIDHex, fileSHA256)
 }
 
 // RootFromAuditPath recomputes the RFC 6962 Merkle tree root from leaf m of an n-leaf tree

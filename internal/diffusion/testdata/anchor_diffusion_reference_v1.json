@@ -1,0 +1,466 @@
+{
+ "description": "Order input form imgvid-ref-v1 (wire docs/ANCHOR_DIFFUSION_REFERENCE_IMAGES_V1.md). Input cases: input_utf8 is parsed with `entry`; a reference PNG holds IHDR, IDAT and IEND only, so any other chunk, well-formed or not, is reference_png; expect.reason is the first rule broken (null: accepted, with the decoded seed, guidance and the SHA-256 of each decoded reference). Request cases: the accepted input named by `case`, ordered with W = work_units as IMAGE_GENERATION.",
+ "entry": {
+  "order_input": {
+   "form": "imgvid-ref-v1",
+   "guidance_milli_min": 1000,
+   "guidance_milli_max": 1000,
+   "negative_prompt": "empty",
+   "reference": {
+    "format": "png-rgb8",
+    "width": 64,
+    "height": 64,
+    "max_bytes": 2000
+   }
+  },
+  "specs": [
+   {
+    "width": 64,
+    "height": 64,
+    "frames": null,
+    "steps": 4,
+    "references": 0,
+    "batch_cap": 1,
+    "work_units": 10
+   },
+   {
+    "width": 64,
+    "height": 64,
+    "frames": null,
+    "steps": 4,
+    "references": 1,
+    "batch_cap": 1,
+    "work_units": 20
+   },
+   {
+    "width": 64,
+    "height": 64,
+    "frames": null,
+    "steps": 4,
+    "references": 2,
+    "batch_cap": 1,
+    "work_units": 30
+   }
+  ]
+ },
+ "input_cases": [
+  {
+   "name": "text_to_image",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[]}",
+   "expect": {
+    "reason": null,
+    "seed": "42",
+    "guidance_milli": 1000,
+    "reference_sha256": []
+   }
+  },
+  {
+   "name": "one_reference",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmCC\"]}",
+   "expect": {
+    "reason": null,
+    "seed": "42",
+    "guidance_milli": 1000,
+    "reference_sha256": [
+     "3790257f216d4d81bf6d37d470b9549bdb272eab01f4980141e63a3cef9c9ad5"
+    ]
+   }
+  },
+  {
+   "name": "two_references_split_idat",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmCC\",\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAABR0lEQVR42tWZ1VMVcBSE18QCO1Hs7gYD7O5u7E7CVrA7wO7uDrAVuwW7OwhFBLs9D/5mOI93hpl79y84M9+e2Yf94FqzQfN2XXoPGjpm4gz/Jas37Qw4evrS9XtP30R++hk/aaqMTnmLlK5QtU7jVh279/MY4Ttl9oLl67buOXji3NVbD1+Ef/j6J1GKtFlyFihernKN+s3adu410Hv0hOl+i1dt3LH/yKmLIXefvH738Ue8JCkzZMtTuJRLldqNWnbo1nfIcJ/Js+YvW7tl94HjZ6/cfPA8LOrL74TJ02TOkb9Y2UrV6zVt495zgNeo8dPmLlq5Yfu+wycvBN95/OptzHfYOaTPmrtQSWe3Wg1btO/aZ/AwWOXq2Ekz5y1ds3lX4LEzl2/cfxb6/vOvBMlSZ8qer2iZitXqNmndqUd/z5Hjps5ZuGL9tr1oVQDLAAABSElEQVSHgs5fu/3oZUT0t7+J7dM55ipYonws6rDK1TjMGla5GodZwxb/2pKsYYt/bUnWsMW/tiRrEDanyhqEzamyBmFzqqxB2Jw6a8LmVFmDsDlV1iBsTpU1CJtTZQ3C5lRZg7A5VdZgbM7YWYOwOVXWIGxOlTUIm1NlDcLmVFmDsDlV1iBsTpU1WPcgQx2se5ChDtY9yFAH6x5kqIN1DzLUwboHGepg3YMMdbDuQYY6WPcgQx2se5ChDto96D91sO5BhjpY9yBDHax7kKEO1j3IUAfrHmSog3UPMtRBbbmFOqgtt1AHteUW6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7fltnMAteUW6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nIL9X87kedapjKOFgAAAABJRU5ErkJggg==\"]}",
+   "expect": {
+    "reason": null,
+    "seed": "42",
+    "guidance_milli": 1000,
+    "reference_sha256": [
+     "3790257f216d4d81bf6d37d470b9549bdb272eab01f4980141e63a3cef9c9ad5",
+     "7afb37c90cdf5336aafd7d805eb6e7009485efc88019335ae25014a721c2db18"
+    ]
+   }
+  },
+  {
+   "name": "member_order_and_whitespace_free",
+   "input_utf8": " { \"reference_images\" : [ ], \"guidance_milli\": 1000, \"seed\": \"7\", \"negative_prompt\": \"\", \"prompt\": \"p\" } ",
+   "expect": {
+    "reason": null,
+    "seed": "7",
+    "guidance_milli": 1000,
+    "reference_sha256": []
+   }
+  },
+  {
+   "name": "unknown_key",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[],\"strength\":1}",
+   "expect": {
+    "reason": "unknown_key"
+   }
+  },
+  {
+   "name": "missing_reference_images",
+   "input_utf8": "{\"prompt\": \"p\", \"negative_prompt\": \"\", \"seed\": \"1\", \"guidance_milli\": 1000}",
+   "expect": {
+    "reason": "missing_key"
+   }
+  },
+  {
+   "name": "reference_images_not_array",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmCC\"}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "reference_image_not_string",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[1]}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "reference_images_null",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":null}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "guidance_above",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1001,\"reference_images\":[]}",
+   "expect": {
+    "reason": "guidance_range"
+   }
+  },
+  {
+   "name": "guidance_below",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":999,\"reference_images\":[]}",
+   "expect": {
+    "reason": "guidance_range"
+   }
+  },
+  {
+   "name": "guidance_fraction",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000.0,\"reference_images\":[]}",
+   "expect": {
+    "reason": "wrong_type"
+   }
+  },
+  {
+   "name": "negative_prompt_not_empty",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"blurry\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[]}",
+   "expect": {
+    "reason": "negative_prompt_not_empty"
+   }
+  },
+  {
+   "name": "prompt_empty_before_guidance",
+   "input_utf8": "{\"prompt\":\"\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[]}",
+   "expect": {
+    "reason": "prompt_empty"
+   }
+  },
+  {
+   "name": "guidance_before_negative_prompt",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"x\",\"seed\":\"42\",\"guidance_milli\":5000,\"reference_images\":[]}",
+   "expect": {
+    "reason": "guidance_range"
+   }
+  },
+  {
+   "name": "negative_prompt_before_reference",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"x\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"@@\"]}",
+   "expect": {
+    "reason": "negative_prompt_not_empty"
+   }
+  },
+  {
+   "name": "base64_whitespace",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAl\\nC+aJAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmCC\"]}",
+   "expect": {
+    "reason": "reference_encoding"
+   }
+  },
+  {
+   "name": "base64_urlsafe",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC-aJAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am-3hnMnPv-QU7852d83A-pMmcq2DxslVqN2zRvmuv_kNGT5q5IGjtlt2HTgZfu_vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt-46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16-g8eNXHG_GVrNu86eOL81TuPX374-ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi_be-R0xdv3A958-lHhOhxk6TKmCN_0dKVatZv1razb7_AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw_d7T1x-_I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx_9jZy7cePn_3-VekmPGT_UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu-NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D_B8QI4Vr6LtzFAAAAAElFTkSuQmCC-_\"]}",
+   "expect": {
+    "reason": "reference_encoding"
+   }
+  },
+  {
+   "name": "base64_no_padding",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmA\"]}",
+   "expect": {
+    "reason": "reference_encoding"
+   }
+  },
+  {
+   "name": "base64_non_canonical_pad_bits",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmB=\"]}",
+   "expect": {
+    "reason": "reference_encoding"
+   }
+  },
+  {
+   "name": "base64_empty",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"\"]}",
+   "expect": {
+    "reason": "reference_encoding"
+   }
+  },
+  {
+   "name": "png_wrong_size",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAAAgCAIAAAAt/+nTAAAB7ElEQVR42mOQV9M1sXbyDAiPS80prmrs6J82d8nqTTsPHD939c7jVx9//GfjFZFW0jQwt3P1CY5KzMgvq23pnjRzwfJ1W/ccPnXxxv1nb7/8ZuIUEJdT1TG2cvTwD4tNyS6qbGjvmzpn8aqNO/YfO3vl9qOXH77/Y+URllLU0DezdfEOikxIzyutae6aOGP+srVbdh86eeH6vadvPv9i5OAXk1XRNrJ0cPcLjUnOKqyob+udMnvRyg3b9x09c/nWwxfvv/1l4RaSVFDXM7Vx9gqMYBgQW+PTckuqmzonTJ+3dM3mXQdPnL9298nrTz8Z2PlEZZS1DC3s3XxDopMyC8rrWnsmz1q4Yv22vUdOX7r54Pm7r3+YuQQlkEKdYUBspWJcMwyIrVSMa4bBmK5JiWuGwZiuSYlrhsGYrkmJa4YhWHKixDXDECw5UeKaYQiWnChxzTAES06UuGYYgiUnSlwzDMGSEyWuGYZgyYkS1wxDsOREiWuGIVhyosQ1wxAsOVHimmEIlpwocc0wBEtOlLhmGIIlJ0pcMwzBkhMlrhmGYMmJEtcMQ7DkRIlrhiFYcqLENcNQHQ+ChTrDUB0PgoU6w1AdD4KFOsNQHQ+ChTrDUB0PgoU6w1AdD4KFOsNQHQ+ChTrDUB0PgoU6AIvy96ZXkU5tAAAAAElFTkSuQmCC\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_rgba",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAACj0lEQVR42uXaVVMVcBQE8FVUsDGwO1Gwu7sDxEKxMFCxA1uxu7sV7BZMVLAwQWzsbsXu9rz8nTmPd+a+3Lvf4Mz85sw+7CJ7vkIlK1Sv59myXZeeA4aNmTxr4Yq1W0LDjpyKuXr70cv33/4mSp42c64CRctUrtWwaWvfbn0GjRw/be6S1Ru27zl0/OzF6/eevv70M35i5/TZ8rqXKF+trkeLtp179B86etLMBcvXbA7Zf/jkuSu3Hr549/VPwmRpMuV0LVK6Us0GXq06dO0dMGLc1DmLV63ftvvgsTMXrt19EvfxRzynlOmy5nErXq5qncbN23Ty7zckcOKM+cuCN+3cF3Ei+vLNB8/ffvmdIGnqjDnyFy5VsUb9Jt7t/XoNHD52yuxFK9dt3XXg6OnzsXcev/rwHY4pXLLkLlisbJXajZr5dOzed/CoCdPnLQ3auGNveGTUpRv3n735/MshSaoMsMmrragGm7zaimqwyautqAZ7/GtL1GCPf22JGuzxry1RA2HyKTUQJp9SA2HyKTUQJp9SA2HyKTUQJp9SA2HyKTUQJp9SA2HyKTUQJp9SA2HyKTUQJp9SA2HyKTUQJp9SA2HyKTUQJp9SA2HyKTWw9gFGDax9gFEDax9g1MDaBxg1sPYBRg2sfYBRA2sfYNTA2gcYNbD2AUYNrH2AUQNrH2DUwNoHGDWw9gFGDax9wH811j7AqIG1DzBqYO0DjBqoV5KiBuqVpKiBeiUpaqBeSYoaqFeSogbqlaSogXolKWqgXkmKGqhXkqIG6pWkqIF6JSlqoF5JihqoV5KiBuqVpKiBeiUpaqBeSYoaqFeSogbqlaSogXolKWqgXkmKGqhXkqIG6pWkqIF6JSlq/wDDeeHS4JCjeQAAAABJRU5ErkJggg==\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_16bit",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABAEAIAAAB1mzrKAAACHElEQVR42u3QwwEgAAAEsTnbtm3btm3btm3btm3btm0bZexnS0iIlzRN5lwFS5SvVrdJ6049BwwfN3XO4lUbd+w/dvbK7UcvP3z/FzRM5FgJU6TPlrdI6Uo1GzRv17XP4FETZ8xftnbL7kMnL1y/9/TN518BQ4SPFjdJ6kw5CxQvV7VO41Yde/QfNnbK7EUrN2zfd/TM5VsPX7z/9jdI6EgxEyRPlzVP4VIVa9Rv1rZL70EjJ0yft3TN5l0HT5y/dvfJ608/AwQPFzVO4lQZc+QvVrZK7UYtO3TvN3TM5FkLV6zftvfI6Us3Hzx/9/VP4FARY8RPljZL7kIlK1Sv17RN514DR4yfNnfJ6k07Dxw/d/XO41cffxAsbJTYiVJmyJ6vaJnKtRq2aN+t75DRk2YuWL5u657Dpy7euP/s7ZffgUJGiK724zWtH69p/XhN68drWj9e0/rxmtaP17R+vKb14zWtH69p/XhN68drWj9e0/rxmtaP17R+vKb14zWtH69p/XhN68drWj9e0/rxmtaP17R+vKb14zWtH69p/XhN68drWj9e0/rxmtaP17R+vKb14zWtH69p/XhN68drWj9e0/rxmtaP17R+vKb14zWtH69p/XhN68drWj9e0/rxmtaP17R+vKb14zWtH69p/XhN68drWj9e0/rxmtaP17R+vKb14zWtH69p/XhN68drWj9e0/rxmtaP17T+/0itzsKFv34jAAAAAElFTkSuQmCC\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_gray",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAAAAACPAi4CAAACTElEQVR42qXWU3MdYBSF4ZXabmozRWrbtm3btm3bSJPaSG3btm3tm33xzZyZM7P2T3hmXawXSVJnzJ6vaJnKtRq2aN+t75DRk2YuWB6waef+Y2ev3H708sP3f2Eix0qQ3C9zroIlyler26R1p54Dho+bOmfxqqCtew6dvHAdGbLlLVK6Us0Gzdt17TN41MQZ85et3bgj+OiZy7cevnj/7W/oSDHjJ0ubKWeB4uWq1mncqmOP/sPGTpm9aGXglt0HT5y/dvcJ8hQuVbFG/WZtu/QeNHLC9HlL12zYvu/I6Us3Hzx/9/VPqIgx4iVN458jf7GyVWo3atmhe7+hYybPWrhi3eZdB46fu3rn8auPKFmher2mbTr3Gjhi/LS5S1av37b38KmLN+4/e/vld8gI0eN6FcKT697TN59/hQgfLU7iVF6F8OR6/emnT7iovolSps/qVQhPrh8IGyV2whTpsuQu5FUIYjlHCGI5RwhiOUcIYjlHCGI5RwhiOUcIYjlHCGI5RwhiOUcIYjlHCGI5RwhiOUcIYjlHCGI5RwhiOUcIYjlHCGI5Rwj2D1QI9g9UCPYPVAj2D1QI9g9UCPYPVAj2D1QI9g9UCPYPVAj2D1QI9g9UCPYPVAj2D1QI9g9UCPYPVAj2D1QI9g9UCFNlihCmyhQhTJUpQpgqU4QwVaYIYapMEcJUmSKEqTJFCFNlihCmyhQhTJUpQpgqU4QwVaYIYapMEcJUmSKEqTJFCFNlihCmyhQhTJUpQpgqU4QwVaYIYapMEcJUmSL8D0L+Anm//SQjAAAAAElFTkSuQmCC\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_interlaced",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAFSDNYfAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmCC\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_trailing_bytes",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmCCAA==\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_bad_crc",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmCD\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_bad_filter_byte",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAACiklEQVR42tWZVVMVABCFrWN3B3Z3K2B3d3cnqIjYgd3d3d3d3a1ggo2C3d3uy864j3eGmXvPL9iZ7+ych/MhbZbchYqVrVK7UcsO3r0GDBs7ZfailRu27zt65vKNu49fvP/2N2qcxKkyZM9XtGSF6vWatunco8/gkROmz1u6ZvOugyfOB9x+EPb6089IMeInS5M5V0HPMpVrNWzR3su3/9Axk2ctXLF+294jpy9dvxPy/N3XP4idKGX6bHmLlChfrW6T1p269x40Yvy0uUtWb9p54Pi5q7fuh776+CNi9HhJU2fKWcCjdKWaDZq369qzn//oSTMXLF+3dc/hUxevBT969vbL7yixEqZIlzVP4eLlqtZpDKdcbdWxm9/A4eOmzlm8auOO/cfOXrl578nLD98jRIubxC1jjvzupSrWqN+sbRefvkNGTZwxf9naLbsPnbwQGPTw6ZvPvyLHTJD8P+pwytVwzBpOuRqOWcMV/9qRrOGKf+1I1nDFv3YkaxA2p8kahM1psgZhc5qsQdicJmsQNqfJGoTNabIGYXOarEHYnCZrEDanyRqEzWmyBmFzmqxB2JwmaxA2p8kahM1psgZhc5qsQdicJmsQNqfJGqx7kFIH6x6k1MG6Byl1sO5BSh2se5BSB+sepNTBugcpdbDuQUodrHuQUgfrHqTUwboHKXWw7kFKHax7kFIH6x6k1MG6Byl1sO5BSh2se5BSB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1AHteUW6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hfo/Znnimm3givAAAAAASUVORK5CYII=\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_short_data",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAIklEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAcG4wPwABrfzzIgAAAABJRU5ErkJggg==\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_long_data",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAIklEQVR42u3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAcG8wQQABzvOfyAAAAABJRU5ErkJggg==\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_animation_chunk",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAACGFjVEwAAAABAAAAALQt6aAAAAKLSURBVHja1ZlTcx0AEIVPrdRObRspU5up7aZukypNkdS2zdS2baW2kVppU3Nfdqb7eGcyc+/5BTvznZ3zcD6kyZyrYPGyVWo3bNG+a6/+Q0ZPmrkgaO2W3YdOBl+7++RV6Le/UWMnSpE+W14PzwrV6zZp3bFH30HDx02ds3jlhu37jp65dPPBs7dhPyPGiJc0daacBYqVqVyrQfN2XXr6Dx41ccb8ZWs27zp44vzVO49ffvj6J4pbQvd0WfMULlm+Wp3GrTp07zNw2NgpsxetWL9t75HTF2/cD3nz6UeE6HGTpMqYI3/R0pVq1m/WtrNvv8CRE6bPW7p6084Dx89duf3oxfsvvyPHSpA8bZbchUqUq+rVCE652tK7W+8BQ8dMnrVw+bqtew6funD93tPXH78jWpzEKTNkz1ekVMUa9Zq26eTjFzBi/LS5S1Zt3LH/2NnLtx4+f/f5V6SY8ZP9Rx1OuRqOWcMpV8Mxa7jiXzuSNVzxrx3JGq74145kDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1AHteUW6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UP8HxAjhWvou3MUAAAAASUVORK5CYII=\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_unknown_critical_chunk",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAAFpaWlovNZaIAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmCC\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_ancillary_gama",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAABGdBTUEAALGPC/xhBQAAAotJREFUeNrVmVNzHQAQhU+t1E5tGylTm6ntpm6TKk2R1LbN1LZtpbaRWmlTc192pvt4ZzJz7/kFO/OdnfNwPqTJnKtg8bJVajds0b5rr/5DRk+auSBo7Zbdh04GX7v75FXot79RYydKkT5bXg/PCtXrNmndsUffQcPHTZ2zeOWG7fuOnrl088Gzt2E/I8aIlzR1ppwFipWpXKtB83ZdevoPHjVxxvxlazbvOnji/NU7j19++PoniltC93RZ8xQuWb5ancatOnTvM3DY2CmzF61Yv23vkdMXb9wPefPpR4TocZOkypgjf9HSlWrWb9a2s2+/wJETps9bunrTzgPHz125/ejF+y+/I8dKkDxtltyFSpSr6tUITrna0rtb7wFDx0yetXD5uq17Dp+6cP3e09cfvyNanMQpM2TPV6RUxRr1mrbp5OMXMGL8tLlLVm3csf/Y2cu3Hj5/9/lXpJjxk/1HHU65Go5ZwylXwzFruOJfO5I1XPGvHckarvjXjmQNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1AHteUW6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQ/wfECOFa+i7cxQAAAABJRU5ErkJggg==\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_ancillary_text_after_idat",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAGHRFWHRDb21tZW50AG1hZGUgYnkgYSBjbGllbnTF0uwbAAAAAElFTkSuQmCC\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_ancillary_srgb",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAAXNSR0IArs4c6QAAAotJREFUeNrVmVNzHQAQhU+t1E5tGylTm6ntpm6TKk2R1LbN1LZtpbaRWmlTc192pvt4ZzJz7/kFO/OdnfNwPqTJnKtg8bJVajds0b5rr/5DRk+auSBo7Zbdh04GX7v75FXot79RYydKkT5bXg/PCtXrNmndsUffQcPHTZ2zeOWG7fuOnrl088Gzt2E/I8aIlzR1ppwFipWpXKtB83ZdevoPHjVxxvxlazbvOnji/NU7j19++PoniltC93RZ8xQuWb5ancatOnTvM3DY2CmzF61Yv23vkdMXb9wPefPpR4TocZOkypgjf9HSlWrWb9a2s2+/wJETps9bunrTzgPHz125/ejF+y+/I8dKkDxtltyFSpSr6tUITrna0rtb7wFDx0yetXD5uq17Dp+6cP3e09cfvyNanMQpM2TPV6RUxRr1mrbp5OMXMGL8tLlLVm3csf/Y2cu3Hj5/9/lXpJjxk/1HHU65Go5ZwylXwzFruOJfO5I1XPGvHckarvjXjmQNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1AHteUW6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQ/wfECOFa+i7cxQAAAABJRU5ErkJggg==\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_ancillary_gama_empty",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAAGdBTUGy4bcfAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmCC\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_ancillary_chrm_short",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAACGNIUk0AAAAAAAAAANquMhgAAAKLSURBVHja1ZlTcx0AEIVPrdRObRspU5up7aZukypNkdS2zdS2baW2kVppU3Nfdqb7eGcyc+/5BTvznZ3zcD6kyZyrYPGyVWo3bNG+a6/+Q0ZPmrkgaO2W3YdOBl+7++RV6Le/UWMnSpE+W14PzwrV6zZp3bFH30HDx02ds3jlhu37jp65dPPBs7dhPyPGiJc0daacBYqVqVyrQfN2XXr6Dx41ccb8ZWs27zp44vzVO49ffvj6J4pbQvd0WfMULlm+Wp3GrTp07zNw2NgpsxetWL9t75HTF2/cD3nz6UeE6HGTpMqYI3/R0pVq1m/WtrNvv8CRE6bPW7p6084Dx89duf3oxfsvvyPHSpA8bZbchUqUq+rVCE652tK7W+8BQ8dMnrVw+bqtew6funD93tPXH78jWpzEKTNkz1ekVMUa9Zq26eTjFzBi/LS5S1Zt3LH/2NnLtx4+f/f5V6SY8ZP9Rx1OuRqOWcMpV8Mxa7jiXzuSNVzxrx3JGq74145kDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1AHteUW6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UP8HxAjhWvou3MUAAAAASUVORK5CYII=\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_ancillary_srgb_empty",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAAHNSR0IQHNPOAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmCC\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_ancillary_phys_short_after_idat",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAABHBIWXMAAAsTTC8u0gAAAABJRU5ErkJggg==\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_ancillary_trns_rgb_wrong_length",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAAnRSTlMAAQGU/a4AAAKLSURBVHja1ZlTcx0AEIVPrdRObRspU5up7aZukypNkdS2zdS2baW2kVppU3Nfdqb7eGcyc+/5BTvznZ3zcD6kyZyrYPGyVWo3bNG+a6/+Q0ZPmrkgaO2W3YdOBl+7++RV6Le/UWMnSpE+W14PzwrV6zZp3bFH30HDx02ds3jlhu37jp65dPPBs7dhPyPGiJc0daacBYqVqVyrQfN2XXr6Dx41ccb8ZWs27zp44vzVO49ffvj6J4pbQvd0WfMULlm+Wp3GrTp07zNw2NgpsxetWL9t75HTF2/cD3nz6UeE6HGTpMqYI3/R0pVq1m/WtrNvv8CRE6bPW7p6084Dx89duf3oxfsvvyPHSpA8bZbchUqUq+rVCE652tK7W+8BQ8dMnrVw+bqtew6funD93tPXH78jWpzEKTNkz1ekVMUa9Zq26eTjFzBi/LS5S1Zt3LH/2NnLtx4+f/f5V6SY8ZP9Rx1OuRqOWcMpV8Mxa7jiXzuSNVzxrx3JGq74145kDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1AHteUW6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UP8HxAjhWvou3MUAAAAASUVORK5CYII=\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_ancillary_ztxt_bad_method",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAEnpUWHRDb21tZW50AAF4nKsAAAB5AHn7EIWBAAAAAElFTkSuQmCC\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_ancillary_iccp_over_1mib",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAEFGlDQ1BpY2MAAHja7cExAQAAAMKg9U9tCF+gAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABOAwDxAAHwCqoIAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmCC\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_ancillary_private_chunk",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAB3ByVnRwcml2YXRlASEPgwAAAotJREFUeNrVmVNzHQAQhU+t1E5tGylTm6ntpm6TKk2R1LbN1LZtpbaRWmlTc192pvt4ZzJz7/kFO/OdnfNwPqTJnKtg8bJVajds0b5rr/5DRk+auSBo7Zbdh04GX7v75FXot79RYydKkT5bXg/PCtXrNmndsUffQcPHTZ2zeOWG7fuOnrl088Gzt2E/I8aIlzR1ppwFipWpXKtB83ZdevoPHjVxxvxlazbvOnji/NU7j19++PoniltC93RZ8xQuWb5ancatOnTvM3DY2CmzF61Yv23vkdMXb9wPefPpR4TocZOkypgjf9HSlWrWb9a2s2+/wJETps9bunrTzgPHz125/ejF+y+/I8dKkDxtltyFSpSr6tUITrna0rtb7wFDx0yetXD5uq17Dp+6cP3e09cfvyNanMQpM2TPV6RUxRr1mrbp5OMXMGL8tLlLVm3csf/Y2cu3Hj5/9/lXpJjxk/1HHU65Go5ZwylXwzFruOJfO5I1XPGvHckarvjXjmQNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1AHteUW6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQ/wfECOFa+i7cxQAAAABJRU5ErkJggg==\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_plte_chunk",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAABlBMVEUAAAD///+l2Z/dAAACi0lEQVR42tWZU3MdABCFT63UTm0bKVObqe2mbpMqTZHUts3Utm2ltpFaaVNzX3am+3hnMnPv+QU7852d83A+pMmcq2DxslVqN2zRvmuv/kNGT5q5IGjtlt2HTgZfu/vkVei3v1FjJ0qRPlteD88K1es2ad2xR99Bw8dNnbN45Ybt+46euXTzwbO3YT8jxoiXNHWmnAWKlalcq0Hzdl16+g8eNXHG/GVrNu86eOL81TuPX374+ieKW0L3dFnzFC5Zvlqdxq06dO8zcNjYKbMXrVi/be+R0xdv3A958+lHhOhxk6TKmCN/0dKVatZv1razb7/AkROmz1u6etPOA8fPXbn96MX7L78jx0qQPG2W3IVKlKvq1QhOudrSu1vvAUPHTJ61cPm6rXsOn7pw/d7T1x+/I1qcxCkzZM9XpFTFGvWatunk4xcwYvy0uUtWbdyx/9jZy7cePn/3+VekmPGT/UcdTrkajlnDKVfDMWu44l87kjVc8a8dyRqu+NeOZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYOwOU3WIGxOkzUIm9NkDcLmNFmDsDlN1iBsTpM1CJvTZA3C5jRZg7A5TdYgbE6TNQib02QNwuY0WYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6mDdg5Q6WPcgpQ7WPUipg3UPUupg3YOUOlj3IKUO1j1IqYN1D1LqYN2DlDpY9yClDtY9SKmDdQ9S6qC23EId1JZbqIPacgt1UFtuoQ5qyy3UQW25hTqoLbdQB7XlFuqgttxCHdSWW6iD2nILdVBbbqEOasst1EFtuYU6qC23UAe15RbqoLbcQh3Ulluog9pyC3VQW26hDmrLLdRBbbmFOqgtt1D/B8QI4Vr6LtzFAAAAAElFTkSuQmCC\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "png_too_large",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAwS0lEQVR4AQFAML/PAB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZGtyeYCHjpWco6qxuL/GzdTb4unw9/4FDBMaISgvNj1ES1JZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0pRWAAsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy+QAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtCSVBXXmUAOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZGtyAEZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanF4fwBTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+hYwAYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0pRWF9mbXR7gomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZAG10e4KJkJeepayzusHIz9bd5Ovy+QAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtCSVBXXmVsc3qBiI+WnaSrsrnAx87V3OPq8fj/Bg0UGyIpMDc+RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpgB6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZGtyeYCHjpWco6qxuL/GzdTb4unw9/4FDBMaISgvNj1ES1JZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0pRWF9mbXR7gomQl56lrLMAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy+QAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtCSVBXXmVsc3qBiI+WnaSrsrnAAJSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZGtyeYCHjpWco6qxuL/GzQChqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09oArrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDnALvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0pRWF9mbXR7gomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9ADIz9bd5Ovy+QAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtCSVBXXmVsc3qBiI+WnaSrsrnAx87V3OPq8fj/Bg0UGyIpMDc+RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEA1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZGtyeYCHjpWco6qxuL/GzdTb4unw9/4FDBMaISgvNj1ES1JZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0pRWF9mbXR7gomQl56lrLO6wcjP1t3k6/L5AAcOAOLp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy+QAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtCSVBXXmVsc3qBiI+WnaSrsrnAx87V3OPq8fj/Bg0UGwDv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZGtyeYCHjpWco6qxuL/GzdTb4unw9/4FDBMaISgA/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy41AAkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QgAWHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0pRWF9mbXR7gomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE8AIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtCSVBXXmVsc3qBiI+WnaSrsrnAx87V3OPq8fj/Bg0UGyIpMDc+RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcADA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZGtyeYCHjpWco6qxuL/GzdTb4unw9/4FDBMaISgvNj1ES1JZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0pRWF9mbXR7gomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFtiaQA9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy+QAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtCSVBXXmVsc3qBiI+WnaSrsrnAx87V3OPq8fj/Bg0UGyIpMDc+RUxTWmFob3YASlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZGtyeYCHjpWco6qxuL/GzdTb4unw9/4FDBMaISgvNj1ES1JZYGdudXyDAFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy41PENKUVhfZm10e4KJkABka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp0AcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0pRWF9mbXR7gomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqAH6FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtCSVBXXmVsc3qBiI+WnaSrsrnAx87V3OPq8fj/Bg0UGyIpMDc+RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwtwCLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZGtyeYCHjpWco6qxuL/GzdTb4unw9/4FDBMaISgvNj1ES1JZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0pRWF9mbXR7gomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcQAmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy+QAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtCSVBXXmVsc3qBiI+WnaSrsrnAx87V3OPq8fj/Bg0UGyIpMDc+RUxTWmFob3Z9hIuSmaCnrrW8w8rRAKWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZGtyeYCHjpWco6qxuL/GzdTb4unw9/4FDBMaISgvNj1ES1JZYGdudXyDipGYn6attLvCydDX3gCyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5OsAv8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4AMzT2uHo7/b9BAsSGSAnLjU8Q0pRWF9mbXR7gomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQDZ4Ofu9fwDChEYHyYtNDtCSVBXXmVsc3qBiI+WnaSrsrnAx87V3OPq8fj/Bg0UGyIpMDc+RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIA5u30+wIJEBceJSwzOkFIT1ZdZGtyeYCHjpWco6qxuL/GzdTb4unw9/4FDBMaISgvNj1ES1JZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0pRWF9mbXR7gomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfAPP6AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy+QAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtCSVBXXmVsc3qBiI+WnaSrsrnAx87V3OPq8fj/Bg0UGyIpMDc+RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLAAABw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZGtyeYCHjpWco6qxuL/GzdTb4unw9/4FDBMaISgvNj1ES1JZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjkADRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy+QAHDhUcIyoxOD9GABohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMUwAnLjU8Q0pRWF9mbXR7gomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWAANDtCSVBXXmVsc3qBiI+WnaSrsrnAx87V3OPq8fj/Bg0UGyIpMDc+RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtAEFIT1ZdZGtyeYCHjpWco6qxuL/GzdTb4unw9/4FDBMaISgvNj1ES1JZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0pRWF9mbXR7gomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzegBOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy+QAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtCSVBXXmVsc3qBiI+WnaSrsrnAx87V3OPq8fj/Bg0UGyIpMDc+RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIcAW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZGtyeYCHjpWco6qxuL/GzdTb4unw9/4FDBMaISgvNj1ES1JZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2UAGhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy+QAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoQB1fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp64AgomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7AI+WnaSrsrnAx87V3OPq8fj/Bg0UGyIpMDc+RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByACco6qxuL/GzdTb4unw9/4FDBMaISgvNj1ES1JZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0pRWF9mbXR7gomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztUAqbC3vsXM09rh6O/2/QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy+QAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtCSVBXXmVsc3qBiI+WnaSrsrnAx87V3OPq8fj/Bg0UGyIpMDc+RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1NviALa9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZGtyeYCHjpWco6qxuL/GzdTb4unw9/4FDBMaISgvNj1ES1JZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7wDDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy+QAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwA0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJAN3k6/L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFgDq8fj/Bg0UGyIpMDc+RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMA9/4FDBMaISgvNj1ES1JZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0pRWF9mbXR7gomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwAAQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy+QAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtCSVBXXmVsc3qBiI+WnaSrsrnAx87V3OPq8fj/Bg0UGyIpMDc+RUxTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PQARGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZGtyeYCHjpWco6qxuL/GzdTb4unw9/4FDBMaISgvNj1ES1JZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0oAHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanF4f4aNlJuiqbC3vsXM09rh6O/2/QQLEhkgJy41PENKUVhfZm10e4KJkJeepayzusHIz9bd5Ovy+QAHDhUcIyoxOD9GTVRbYmlwd36FjJOaoaivtr3Ey9LZ4Ofu9fwDChEYHyYtNDtCSVBXACsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+hYyTmqGor7a9xMvS2eDn7vX8AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dzj6vH4/wYNFBsiKTA3PkVMU1phaG92fYSLkpmgp661vMPK0djf5u30+wIJEBceJSwzOkFIT1ZdZAA4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei5KZoKeutbzDytHY3+bt9PsCCRAXHiUsMzpBSE9WXWRrcnmAh46VnKOqsbi/xs3U2+Lp8Pf+BQwTGiEoLzY9REtSWWBnbnV8g4qRmJ+mrbS7wsnQ197l7PP6AQgPFh0kKzI5QEdOVVxjanEARUxTWmFob3Z9hIuSmaCnrrW8w8rR2N/m7fT7AgkQFx4lLDM6QUhPVl1ka3J5gIeOlZyjqrG4v8bN1Nvi6fD3/gUMExohKC82PURLUllgZ251fIOKkZifpq20u8LJ0Nfe5ezz+gEIDxYdJCsyOUBHTlVcY2pxeH+GjZSboqmwt77FzNPa4ejv9v0ECxIZICcuNTxDSlFYX2ZtdHuCiZCXnqWss7rByM/W3eTr8vkABw4VHCMqMTg/Rk1UW2JpcHd+AFJZYGdudXyDipGYn6attLvCydDX3uXs8/oBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2uHo7/b9BAsSGSAnLjU8Q0pRWF9mbXR7gomQl56lrLO6wcjP1t3k6/L5AAcOFRwjKjE4P0ZNVFtiaXB3foWMk5qhqK+2vcTL0tng5+71/AMKERgfJi00O0JJUFdeZWxzeoGIj5adpKuyucDHztXc4+rx+P8GDRQbIikwNz5FTFNaYWhvdn2Ei8QI4VoFwRiJAAAAAElFTkSuQmCC\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "not_png",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"/9j/4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  },
+  {
+   "name": "first_bad_reference_decides",
+   "input_utf8": "{\"prompt\":\"the same person in a cafe\",\"negative_prompt\":\"\",\"seed\":\"42\",\"guidance_milli\":1000,\"reference_images\":[\"iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAACj0lEQVR42uXaVVMVcBQE8FVUsDGwO1Gwu7sDxEKxMFCxA1uxu7sV7BZMVLAwQWzsbsXu9rz8nTmPd+a+3Lvf4Mz85sw+7CJ7vkIlK1Sv59myXZeeA4aNmTxr4Yq1W0LDjpyKuXr70cv33/4mSp42c64CRctUrtWwaWvfbn0GjRw/be6S1Ru27zl0/OzF6/eevv70M35i5/TZ8rqXKF+trkeLtp179B86etLMBcvXbA7Zf/jkuSu3Hr549/VPwmRpMuV0LVK6Us0GXq06dO0dMGLc1DmLV63ftvvgsTMXrt19EvfxRzynlOmy5nErXq5qncbN23Ty7zckcOKM+cuCN+3cF3Ei+vLNB8/ffvmdIGnqjDnyFy5VsUb9Jt7t/XoNHD52yuxFK9dt3XXg6OnzsXcev/rwHY4pXLLkLlisbJXajZr5dOzed/CoCdPnLQ3auGNveGTUpRv3n735/MshSaoMsMmrragGm7zaimqwyautqAZ7/GtL1GCPf22JGuzxry1RA2HyKTUQJp9SA2HyKTUQJp9SA2HyKTUQJp9SA2HyKTUQJp9SA2HyKTUQJp9SA2HyKTUQJp9SA2HyKTUQJp9SA2HyKTUQJp9SA2HyKTWw9gFGDax9gFEDax9g1MDaBxg1sPYBRg2sfYBRA2sfYNTA2gcYNbD2AUYNrH2AUQNrH2DUwNoHGDWw9gFGDax9wH811j7AqIG1DzBqYO0DjBqoV5KiBuqVpKiBeiUpaqBeSYoaqFeSogbqlaSogXolKWqgXkmKGqhXkqIG6pWkqIF6JSlqoF5JihqoV5KiBuqVpKiBeiUpaqBeSYoaqFeSogbqlaSogXolKWqgXkmKGqhXkqIG6pWkqIF6JSlq/wDDeeHS4JCjeQAAAABJRU5ErkJggg==\",\"@@\"]}",
+   "expect": {
+    "reason": "reference_png"
+   }
+  }
+ ],
+ "request_cases": [
+  {
+   "name": "t2i_w10",
+   "case": "text_to_image",
+   "work_units": 10,
+   "reason": null,
+   "request": {
+    "width": 64,
+    "height": 64,
+    "steps": 4,
+    "guidance": 1.0,
+    "references": 0
+   }
+  },
+  {
+   "name": "one_ref_w20",
+   "case": "one_reference",
+   "work_units": 20,
+   "reason": null,
+   "request": {
+    "width": 64,
+    "height": 64,
+    "steps": 4,
+    "guidance": 1.0,
+    "references": 1
+   }
+  },
+  {
+   "name": "two_refs_w30",
+   "case": "two_references_split_idat",
+   "work_units": 30,
+   "reason": null,
+   "request": {
+    "width": 64,
+    "height": 64,
+    "steps": 4,
+    "guidance": 1.0,
+    "references": 2
+   }
+  },
+  {
+   "name": "t2i_input_on_edit_spec",
+   "case": "text_to_image",
+   "work_units": 20,
+   "reason": "reference_count"
+  },
+  {
+   "name": "one_ref_on_t2i_spec",
+   "case": "one_reference",
+   "work_units": 10,
+   "reason": "reference_count"
+  },
+  {
+   "name": "one_ref_on_two_ref_spec",
+   "case": "one_reference",
+   "work_units": 30,
+   "reason": "reference_count"
+  },
+  {
+   "name": "unknown_w",
+   "case": "one_reference",
+   "work_units": 99,
+   "reason": "work_units_not_registered"
+  }
+ ]
+}
