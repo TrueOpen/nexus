@@ -1293,3 +1293,65 @@ func TestRegisteredTakeoverBoundsTheRecordDeadline(t *testing.T) {
 		}
 	}
 }
+
+// An input request that reaches this Builder after the chain recorded the order (a slow link: the
+// record can follow the accept within a second) is still served to the winner, from the retained
+// evidence, and still only for the accept this Builder holds.
+func TestInputRequestAfterTheRecord(t *testing.T) {
+	e := newEnv(t)
+	s := e.session(0xaa, 0)
+	o := e.order(s, 0, 1)
+	e.dispatch(o)
+	_, ticket, hash := e.lastOffer()
+	accept, from := e.acceptMsg(ticket, hash)
+	if err := e.d.HandleDispatchAccept(context.Background(), from, accept); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.d.Recorded(s, 0, 117); err != nil {
+		t.Fatal(err)
+	}
+	request := &nexusv1InputRequest{ticket: ticket, hash: hash}
+	if err := e.d.HandleDispatchInputRequest(context.Background(), from, request.msg(bytes.Repeat([]byte{7}, 32))); !errors.Is(err, ErrInputRefused) {
+		t.Fatalf("recorded order, input with another accept digest = %v", err)
+	}
+	other := from
+	other.Operator = op1
+	if err := e.d.HandleDispatchInputRequest(context.Background(), other, request.msg(from.Digest[:])); !errors.Is(err, ErrInputRefused) {
+		t.Fatalf("recorded order, input for another Worker = %v", err)
+	}
+	if n := len(e.streams.inputResponses()); n != 0 {
+		t.Fatalf("%d input chunks sent to refused requests", n)
+	}
+	if err := e.d.HandleDispatchInputRequest(context.Background(), from, request.msg(from.Digest[:])); err != nil {
+		t.Fatalf("recorded order, the winner's input request = %v", err)
+	}
+	var got []byte
+	for i, c := range e.streams.inputResponses() {
+		digest := digestOf(t, inputResponseName, c)
+		if err := dispatch.VerifyDigestSignature(e.signer.PubKeyCompressed(), digest[:], c.GetBuilderServiceSignature()); err != nil {
+			t.Fatalf("chunk %d signature: %v", i, err)
+		}
+		if !bytes.Equal(c.GetDispatchTicketHash(), hash[:]) || !bytes.Equal(c.GetInputHash(), ticket.GetInputHash()) {
+			t.Fatalf("chunk %d = %v", i, c)
+		}
+		got = append(got, c.GetInput()...)
+	}
+	if string(got) != "hello world" {
+		t.Fatalf("input = %q", got)
+	}
+}
+
+// A ticket the evidence does not hold as a recorded winner is still refused.
+func TestInputRequestForAnUnrecordedForgottenTicketIsRefused(t *testing.T) {
+	e := newEnv(t)
+	s := e.session(0xaa, 0)
+	o := e.order(s, 0, 1)
+	e.dispatch(o)
+	_, ticket, hash := e.lastOffer()
+	_, from := e.acceptMsg(ticket, hash)
+	e.reject() // the ticket's order failed: no accept, nothing recorded
+	request := &nexusv1InputRequest{ticket: ticket, hash: hash}
+	if err := e.d.HandleDispatchInputRequest(context.Background(), from, request.msg(from.Digest[:])); !errors.Is(err, ErrInputRefused) {
+		t.Fatalf("input for a rejected ticket = %v", err)
+	}
+}
