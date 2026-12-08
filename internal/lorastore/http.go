@@ -131,6 +131,12 @@ type Handlers struct {
 	mu        sync.Mutex
 	perCaller map[string]int
 	uploadLog map[string][]time.Time
+	// logSwept is when every uploader's expired uploads were last pruned from uploadLog.
+	logSwept time.Time
+	// quotaMu makes an uploader's quota check and its reservation one step: pending holds the
+	// new files being uploaded, which count against the quota until they are stored.
+	quotaMu sync.Mutex
+	pending map[string]uploaderUsage
 }
 
 func (h *Handlers) init() {
@@ -141,6 +147,7 @@ func (h *Handlers) init() {
 		h.reserved = make(chan struct{}, h.limits.ReservedDownloads)
 		h.perCaller = map[string]int{}
 		h.uploadLog = map[string][]time.Time{}
+		h.pending = map[string]uploaderUsage{}
 	})
 }
 
@@ -169,14 +176,55 @@ func (h *Handlers) takeUploadSlot(uploader string, now time.Time) bool {
 		return false
 	}
 	h.uploadLog[uploader] = append(recent, now)
-	if len(h.uploadLog) > 4096 {
+	if now.Sub(h.logSwept) >= time.Minute {
+		// Every uploader's uploads older than an hour go, and with them the uploaders without a
+		// recent one: the log holds the last hour's uploads only.
+		h.logSwept = now
 		for k, v := range h.uploadLog {
-			if len(v) == 0 {
+			kept := v[:0]
+			for _, t := range v {
+				if now.Sub(t) < time.Hour {
+					kept = append(kept, t)
+				}
+			}
+			if len(kept) == 0 {
 				delete(h.uploadLog, k)
+			} else {
+				h.uploadLog[k] = kept
 			}
 		}
 	}
 	return true
+}
+
+// reserveQuota checks that a new file of size bytes fits uploader's quota, counting the files of
+// the uploader being uploaded now, and reserves it; the returned release ends the reservation.
+// It reports the usage it checked when the file does not fit.
+func (h *Handlers) reserveQuota(uploader string, size int64) (release func(), used int64, files int, err error) {
+	h.quotaMu.Lock()
+	defer h.quotaMu.Unlock()
+	used, files, err = h.Store.UploaderUsage(uploader)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	p := h.pending[uploader]
+	used, files = used+p.bytes, files+p.files
+	if files+1 > h.limits.UploaderMaxFiles || used+size > h.limits.UploaderMaxBytes {
+		return nil, used, files, nil
+	}
+	p.bytes, p.files = p.bytes+size, p.files+1
+	h.pending[uploader] = p
+	return func() {
+		h.quotaMu.Lock()
+		defer h.quotaMu.Unlock()
+		p := h.pending[uploader]
+		p.bytes, p.files = p.bytes-size, p.files-1
+		if p.files <= 0 {
+			delete(h.pending, uploader)
+		} else {
+			h.pending[uploader] = p
+		}
+	}, used, files, nil
 }
 
 func (h *Handlers) takeCaller(requester string) bool {
@@ -261,16 +309,18 @@ func (h *Handlers) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.Store.Meta(sha); errors.Is(err, ErrNotFound) {
-		used, files, err := h.Store.UploaderUsage(uploader)
+		release, used, files, err := h.reserveQuota(uploader, r.ContentLength)
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, "store failed")
 			return
 		}
-		if files+1 > h.limits.UploaderMaxFiles || used+r.ContentLength > h.limits.UploaderMaxBytes {
+		if release == nil {
 			httpError(w, http.StatusInsufficientStorage, fmt.Sprintf("the uploader's quota (%d files, %d bytes) is used: %d files, %d bytes",
 				h.limits.UploaderMaxFiles, h.limits.UploaderMaxBytes, files, used))
 			return
 		}
+		// Released once the file is stored (and counted by the store) or refused.
+		defer release()
 	}
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(h.transferDeadline(r.ContentLength, h.limits.MinTransferRate))

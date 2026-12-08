@@ -342,3 +342,79 @@ func TestRefsAreNeverTruncatedAndLegacyRefsMove(t *testing.T) {
 		t.Fatalf("the meta keeps its refs list: %+v", m.Refs)
 	}
 }
+
+// The hourly upload log keeps the last hour only (audit3 #16): a sweep at most once a minute prunes
+// every uploader's expired uploads and drops uploaders without a recent one.
+func TestUploadLogIsPrunedForEveryUploader(t *testing.T) {
+	h := &Handlers{Limits: Limits{UploadsPerUploaderPerHour: 2}}
+	h.init()
+	start := time.Unix(1_700_000_000, 0)
+	for i := 0; i < 1000; i++ {
+		if !h.takeUploadSlot(fmt.Sprintf("acct-%d", i), start) {
+			t.Fatal("first upload refused")
+		}
+	}
+	if !h.takeUploadSlot("acct-0", start.Add(30*time.Minute)) || h.takeUploadSlot("acct-0", start.Add(31*time.Minute)) {
+		t.Fatal("the hourly rate of one uploader")
+	}
+	if !h.takeUploadSlot("late", start.Add(61*time.Minute)) {
+		t.Fatal("upload refused")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.uploadLog) != 2 || len(h.uploadLog["acct-0"]) != 1 || len(h.uploadLog["late"]) != 1 {
+		t.Fatalf("log after an hour: %d uploaders, acct-0 %v", len(h.uploadLog), h.uploadLog["acct-0"])
+	}
+}
+
+// An uploader's quota check and its reservation are one step (audit3 #16): concurrent uploads of
+// new files cannot pass the quota together. The usage is kept without a directory scan per upload
+// and follows this process's uploads and deletions.
+func TestUploadQuotaReservationIsAtomic(t *testing.T) {
+	st, _ := Open(t.TempDir())
+	h := &Handlers{Store: st, Limits: Limits{UploaderMaxFiles: 2, UploaderMaxBytes: 100}}
+	h.init()
+	first, _, _, err := h.reserveQuota("acct", 40)
+	if err != nil || first == nil {
+		t.Fatalf("first reservation: %v", err)
+	}
+	if second, used, files, _ := h.reserveQuota("acct", 70); second != nil || used != 40 || files != 1 {
+		t.Fatalf("a second upload passed the byte quota with the first in flight (used %d, files %d)", used, files)
+	}
+	second, _, _, _ := h.reserveQuota("acct", 60)
+	if second == nil {
+		t.Fatal("a second upload within the quota was refused")
+	}
+	if third, _, _, _ := h.reserveQuota("acct", 1); third != nil {
+		t.Fatal("a third file passed the file quota")
+	}
+	if other, _, _, _ := h.reserveQuota("other", 100); other == nil {
+		t.Fatal("another uploader has its own quota")
+	}
+	first()
+	second()
+
+	// The store counts a stored file at once and forgets a deleted one, without a rescan.
+	body := []byte("0123456789")
+	sha := hashOf(body)
+	if _, err := st.PutAs(sha, bytes.NewReader(body), []string{regA}, "acct"); err != nil {
+		t.Fatal(err)
+	}
+	st.usageAt = time.Now().Add(time.Hour) // no rescan from here on
+	if used, files, _ := st.UploaderUsage("acct"); used != 10 || files != 1 {
+		t.Fatalf("usage after the upload: %d bytes, %d files", used, files)
+	}
+	other := []byte("other bytes")
+	if _, err := st.PutAs(hashOf(other), bytes.NewReader(other), []string{regA}, "acct"); err != nil {
+		t.Fatal(err)
+	}
+	if used, files, _ := st.UploaderUsage("acct"); used != 21 || files != 2 {
+		t.Fatalf("usage after a second upload: %d bytes, %d files", used, files)
+	}
+	if _, err := st.Delete(sha, nil); err != nil {
+		t.Fatal(err)
+	}
+	if used, files, _ := st.UploaderUsage("acct"); used != 11 || files != 1 {
+		t.Fatalf("usage after a deletion: %d bytes, %d files", used, files)
+	}
+}

@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -81,7 +82,22 @@ const staleTempAge = time.Hour
 type Store struct {
 	dir string
 	now func() time.Time
+
+	// usage caches what each uploader holds: one directory scan, kept up to date by this process's
+	// uploads and deletions, and scanned again after usageRescan for those of other processes
+	// sharing the directory.
+	usageMu sync.Mutex
+	usage   map[string]uploaderUsage
+	usageAt time.Time
 }
+
+type uploaderUsage struct {
+	bytes int64
+	files int
+}
+
+// usageRescan is how long the cached uploader usage is used before the directory is scanned again.
+const usageRescan = 30 * time.Second
 
 // Open opens (creating it if needed) the store at dir, and removes the temporary files of uploads
 // that crashed (older than an hour).
@@ -180,19 +196,45 @@ func (s *Store) List() ([]Meta, error) {
 	return out, nil
 }
 
-// UploaderUsage is the bytes and files the store holds for an uploader.
+// UploaderUsage is the bytes and files the store holds for an uploader. It scans the directory
+// only when the cached usage is older than usageRescan.
 func (s *Store) UploaderUsage(uploader string) (bytes int64, files int, err error) {
-	metas, err := s.List()
-	if err != nil {
-		return 0, 0, err
-	}
-	for _, m := range metas {
-		if m.Uploader == uploader {
-			bytes += m.Size
-			files++
+	s.usageMu.Lock()
+	defer s.usageMu.Unlock()
+	if s.usage == nil || s.now().Sub(s.usageAt) >= usageRescan {
+		metas, err := s.List()
+		if err != nil {
+			return 0, 0, err
 		}
+		usage := map[string]uploaderUsage{}
+		for _, m := range metas {
+			u := usage[m.Uploader]
+			u.bytes += m.Size
+			u.files++
+			usage[m.Uploader] = u
+		}
+		s.usage, s.usageAt = usage, s.now()
 	}
-	return bytes, files, nil
+	u := s.usage[uploader]
+	return u.bytes, u.files, nil
+}
+
+// noteUsage adds a file of size bytes (removes one, with a negative sign) to the cached usage of
+// uploader.
+func (s *Store) noteUsage(uploader string, size int64, sign int) {
+	s.usageMu.Lock()
+	defer s.usageMu.Unlock()
+	if s.usage == nil {
+		return
+	}
+	u := s.usage[uploader]
+	u.bytes += int64(sign) * size
+	u.files += sign
+	if u.files <= 0 {
+		delete(s.usage, uploader)
+		return
+	}
+	s.usage[uploader] = u
 }
 
 // AddRef records that a dispatched task names the file: an entry in the file's ref index, made
@@ -384,6 +426,7 @@ func (s *Store) Delete(sha string, keep func(m Meta, refs int) bool) (bool, erro
 	}
 	_ = os.RemoveAll(s.refsPath(sha))
 	syncDir(s.dir)
+	s.noteUsage(meta.Uploader, meta.Size, -1)
 	return true, nil
 }
 
@@ -530,10 +573,12 @@ func (s *Store) PutAs(sha string, body io.Reader, checked []string, uploader str
 	}
 	renamed = true
 	meta, err := s.readMeta(sha)
+	created := false
 	switch {
 	case errors.Is(err, ErrNotFound):
 		// No meta yet: a new file (the bytes were just verified).
 		meta = Meta{SHA256: sha, Checked: []string{}, Uploader: uploader, UploadedUnix: s.now().Unix()}
+		created = true
 	case err != nil:
 		// An unreadable meta (a transient read error, or a damaged file) is not replaced: that
 		// would drop every registration and ref recorded before this upload.
@@ -550,6 +595,9 @@ func (s *Store) PutAs(sha string, body io.Reader, checked []string, uploader str
 		return Meta{}, err
 	}
 	syncDir(s.dir)
+	if created {
+		s.noteUsage(meta.Uploader, meta.Size, 1)
+	}
 	return meta, nil
 }
 
