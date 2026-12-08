@@ -19,7 +19,7 @@ type ShieldRelayConfig struct {
 	MaxRelayFee uint64 `yaml:"max_relay_fee"`
 	// SupportedCircuitVersions lists the circuit versions this Builder agrees to relay.
 	SupportedCircuitVersions []uint32 `yaml:"supported_circuit_versions"`
-	// GasLimit is the Cosmos tx gas limit for relayed shielded transactions.
+	// GasLimit is the per-message Cosmos tx gas limit for relayed shielded transactions.
 	GasLimit uint64 `yaml:"gas_limit"`
 	// MaxConcurrent bounds in-flight relay requests to isolate shield relay DoS from normal orders.
 	MaxConcurrent int `yaml:"max_concurrent"`
@@ -29,24 +29,32 @@ type ShieldRelayConfig struct {
 	Burst int `yaml:"burst"`
 	// WaitConfirm waits for block inclusion before answering the relay RPC.
 	WaitConfirm bool `yaml:"wait_confirm"`
+	// BatchWindowMs is the micro-batch coalescing window in milliseconds (0 disables coalescing delay).
+	BatchWindowMs int `yaml:"batch_window_ms"`
+	// MaxBatchSize caps how many shielded relay messages are packed into a single Cosmos Tx (<= 1 disables batching).
+	MaxBatchSize int `yaml:"max_batch_size"`
 
 	badCircuitVersions bool
 	badRPS             bool
 }
 
 const (
-	maxShieldRelayGas        = 10_000_000
-	maxShieldRelayConcurrent = 64
+	maxShieldRelayGas         = 10_000_000
+	maxShieldRelayConcurrent  = 64
+	maxShieldRelayBatchWindow = 5_000
+	maxShieldRelayBatchSize   = 128
 )
 
 func defaultShieldRelay() ShieldRelayConfig {
 	return ShieldRelayConfig{
 		Enabled:           false,
 		GasLimit:          1_200_000,
-		MaxConcurrent:     16,
-		RequestsPerSecond: 10,
-		Burst:             20,
+		MaxConcurrent:     32,
+		RequestsPerSecond: 50,
+		Burst:             64,
 		WaitConfirm:       true,
+		BatchWindowMs:     50,
+		MaxBatchSize:      32,
 	}
 }
 
@@ -82,6 +90,10 @@ func (c ShieldRelayConfig) Validate() error {
 		return fmt.Errorf("shield_relay.requests_per_second must be a finite positive number")
 	case c.Burst <= 0:
 		return fmt.Errorf("shield_relay.burst must be > 0 when enabled")
+	case c.BatchWindowMs < 0 || c.BatchWindowMs > maxShieldRelayBatchWindow:
+		return fmt.Errorf("shield_relay.batch_window_ms must be between 0 and %d", maxShieldRelayBatchWindow)
+	case c.MaxBatchSize < 0 || c.MaxBatchSize > maxShieldRelayBatchSize:
+		return fmt.Errorf("shield_relay.max_batch_size must be between 0 and %d", maxShieldRelayBatchSize)
 	}
 	seen := make(map[uint32]struct{}, len(c.SupportedCircuitVersions))
 	for _, v := range c.SupportedCircuitVersions {
@@ -120,6 +132,8 @@ func applyShieldRelayEnv(c *ShieldRelayConfig) {
 	}
 	c.Burst = envInt("NEXUS_SHIELD_RELAY_BURST", c.Burst)
 	c.WaitConfirm = envBool("NEXUS_SHIELD_RELAY_WAIT_CONFIRM", c.WaitConfirm)
+	c.BatchWindowMs = envInt("NEXUS_SHIELD_RELAY_BATCH_WINDOW_MS", c.BatchWindowMs)
+	c.MaxBatchSize = envInt("NEXUS_SHIELD_RELAY_MAX_BATCH_SIZE", c.MaxBatchSize)
 }
 
 func parseUint32sStrict(s string) ([]uint32, bool) {

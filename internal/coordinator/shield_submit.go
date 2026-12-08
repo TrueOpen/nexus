@@ -26,6 +26,15 @@ type ShieldSubmitter interface {
 	SubmitShieldMsg(ctx context.Context, kind, typeURL string, msg proto.Message, gasLimit uint64) (chaincli.TxResult, error)
 }
 
+// BatchShieldSubmitter extends ShieldSubmitter with multi-message single-Tx
+// simulation and broadcast, packing k shielded pool messages into 1 Cosmos
+// SIGN_MODE_DIRECT Tx consuming 1 account sequence.
+type BatchShieldSubmitter interface {
+	ShieldSubmitter
+	SimulateShieldBatch(ctx context.Context, msgs []chaincli.ShieldBatchMsg, gasLimit uint64) (chaincli.SimResult, error)
+	SubmitShieldBatch(ctx context.Context, msgs []chaincli.ShieldBatchMsg, gasLimit uint64) (chaincli.TxResult, error)
+}
+
 // NewShieldSubmitter reuses shared's sequence lock whenever the Builder account
 // and chain client match, preventing sequence races with Assign/Settle txs.
 func NewShieldSubmitter(
@@ -34,7 +43,7 @@ func NewShieldSubmitter(
 	accountSigner chaincli.TxSigner,
 	chainCfg config.ChainConfig,
 	shared Submitter,
-) ShieldSubmitter {
+) BatchShieldSubmitter {
 	if s, ok := shared.(*defaultSubmitter); ok && s.signer != nil && s.chain == chain && s.signer.Address() == accountSigner.Address() {
 		return s
 	}
@@ -69,6 +78,16 @@ func parseExpectedSequence(errText string) (uint64, bool) {
 // committed state, so retrying sequence mismatches strictly in local params
 // prevents anonymous relay traffic from rewinding or blocking Assign/Settle.
 func (s *defaultSubmitter) SimulateShieldMsg(ctx context.Context, kind, typeURL string, msg proto.Message, gasLimit uint64) (chaincli.SimResult, error) {
+	return s.SimulateShieldBatch(ctx, []chaincli.ShieldBatchMsg{{Kind: kind, TypeURL: typeURL, Msg: msg}}, gasLimit)
+}
+
+// SimulateShieldBatch dry-runs a multi-message shielded pool relay transaction via
+// Cosmos Simulate without holding seqMu or mutating shared sequence state.
+func (s *defaultSubmitter) SimulateShieldBatch(ctx context.Context, msgs []chaincli.ShieldBatchMsg, gasLimit uint64) (chaincli.SimResult, error) {
+	kind := shieldBatchKindLabel(msgs)
+	if len(msgs) == 0 {
+		return chaincli.SimResult{}, fmt.Errorf("simulate %s: empty batch", kind)
+	}
 	if s.signer == nil {
 		return chaincli.SimResult{}, fmt.Errorf("simulate %s: account signer is required", kind)
 	}
@@ -87,7 +106,7 @@ func (s *defaultSubmitter) SimulateShieldMsg(ctx context.Context, kind, typeURL 
 			FeeAmount:     s.chainCfg.TxFee(s.chainCfg.GasLimit),
 		}
 	}
-	raw, err := chaincli.BuildShieldMsgTx(s.signer, s.withGas(params, gasLimit), typeURL, msg)
+	raw, err := chaincli.BuildShieldBatchTx(s.signer, s.withGas(params, gasLimit), msgs)
 	if err != nil {
 		return chaincli.SimResult{}, fmt.Errorf("simulate %s: build tx: %w", kind, err)
 	}
@@ -106,7 +125,7 @@ func (s *defaultSubmitter) SimulateShieldMsg(ctx context.Context, kind, typeURL 
 		return sim, nil
 	}
 	params.Sequence = retrySeq
-	raw, err = chaincli.BuildShieldMsgTx(s.signer, s.withGas(params, gasLimit), typeURL, msg)
+	raw, err = chaincli.BuildShieldBatchTx(s.signer, s.withGas(params, gasLimit), msgs)
 	if err != nil {
 		return chaincli.SimResult{}, fmt.Errorf("simulate %s: rebuild tx: %w", kind, err)
 	}
@@ -118,11 +137,22 @@ func (s *defaultSubmitter) SimulateShieldMsg(ctx context.Context, kind, typeURL 
 // already cancelled while queued, and then detaches caller cancellation with a
 // bounded timeout so mid-broadcast disconnects cannot poison shared sequence state.
 func (s *defaultSubmitter) SubmitShieldMsg(ctx context.Context, kind, typeURL string, msg proto.Message, gasLimit uint64) (chaincli.TxResult, error) {
+	return s.SubmitShieldBatch(ctx, []chaincli.ShieldBatchMsg{{Kind: kind, TypeURL: typeURL, Msg: msg}}, gasLimit)
+}
+
+// SubmitShieldBatch packs one or more shielded pool relay Msgs into a single
+// Cosmos SIGN_MODE_DIRECT transaction consuming a single account sequence.
+func (s *defaultSubmitter) SubmitShieldBatch(ctx context.Context, msgs []chaincli.ShieldBatchMsg, gasLimit uint64) (chaincli.TxResult, error) {
+	kind := shieldBatchKindLabel(msgs)
+	if len(msgs) == 0 {
+		return chaincli.TxResult{}, prepareSubmissionError("%s: empty batch", kind)
+	}
 	if s.signer == nil {
 		return chaincli.TxResult{}, prepareSubmissionError("%s: account signer is required", kind)
 	}
+	typeURL := shieldBatchTypeURLLabel(msgs)
 	build := func(p chaincli.TxParams) ([]byte, error) {
-		return chaincli.BuildShieldMsgTx(s.signer, s.withGas(p, gasLimit), typeURL, msg)
+		return chaincli.BuildShieldBatchTx(s.signer, s.withGas(p, gasLimit), msgs)
 	}
 
 	s.seqMu.Lock()
@@ -148,7 +178,7 @@ func (s *defaultSubmitter) SubmitShieldMsg(ctx context.Context, kind, typeURL st
 	if res.Code == 0 {
 		s.sequence++
 		if s.log != nil {
-			s.log.Debug("shield relay tx accepted by CheckTx", "kind", kind, "code", res.Code)
+			s.log.Debug("shield relay tx accepted by CheckTx", "kind", kind, "msg_count", len(msgs), "code", res.Code)
 		}
 		return res, nil
 	}
@@ -170,7 +200,21 @@ func (s *defaultSubmitter) SubmitShieldMsg(ctx context.Context, kind, typeURL st
 	}
 	s.sequence++
 	if s.log != nil {
-		s.log.Debug("shield relay tx accepted by CheckTx", "kind", kind, "code", res.Code)
+		s.log.Debug("shield relay tx accepted by CheckTx", "kind", kind, "msg_count", len(msgs), "code", res.Code)
 	}
 	return res, nil
+}
+
+func shieldBatchKindLabel(msgs []chaincli.ShieldBatchMsg) string {
+	if len(msgs) == 1 && msgs[0].Kind != "" {
+		return msgs[0].Kind
+	}
+	return fmt.Sprintf("ShieldRelayBatch[%d]", len(msgs))
+}
+
+func shieldBatchTypeURLLabel(msgs []chaincli.ShieldBatchMsg) string {
+	if len(msgs) == 1 {
+		return msgs[0].TypeURL
+	}
+	return "/shield.v1.Batch"
 }

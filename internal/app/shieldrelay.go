@@ -14,7 +14,7 @@ import (
 
 type shieldRelayBackend struct {
 	*chaincli.ShieldQueryClient
-	coordinator.ShieldSubmitter
+	coordinator.BatchShieldSubmitter
 	chaincli.TxQuerier
 }
 
@@ -48,12 +48,13 @@ func newShieldRelay(
 	interval, blocks := chainCfg.TxConfirm.Effective()
 	queryClient := chaincli.NewShieldQueryClient(chainCfg.GRPCAddr)
 	backend := shieldRelayBackend{
-		ShieldQueryClient: queryClient,
-		ShieldSubmitter:   coordinator.NewShieldSubmitter(log, chain, accountSigner, chainCfg, shared),
-		TxQuerier:         txs,
+		ShieldQueryClient:    queryClient,
+		BatchShieldSubmitter: coordinator.NewShieldSubmitter(log, chain, accountSigner, chainCfg, shared),
+		TxQuerier:            txs,
 	}
 	svc := shieldrelay.New(log, shieldrelay.Config{
 		Enabled:                  cfg.Enabled,
+		ChainID:                  chainCfg.ChainID,
 		RelayerAddress:           accountSigner.Address(),
 		MinRelayFee:              cfg.MinRelayFee,
 		MaxRelayFee:              cfg.EffectiveMaxRelayFee(),
@@ -63,11 +64,17 @@ func newShieldRelay(
 		RequestsPerSecond:        cfg.RequestsPerSecond,
 		Burst:                    cfg.Burst,
 		WaitConfirm:              cfg.WaitConfirm,
+		BatchWindow:              time.Duration(cfg.BatchWindowMs) * time.Millisecond,
+		MaxBatchSize:             cfg.MaxBatchSize,
 		TxWait: chaincli.TxWait{
 			Kind:     "ShieldRelay",
 			Interval: interval,
 			Timeout:  interval * time.Duration(blocks),
 		},
 	}, backend)
-	return svc, queryClient.Close, nil
+	closeFn := func() {
+		svc.Close()
+		queryClient.Close()
+	}
+	return svc, closeFn, nil
 }

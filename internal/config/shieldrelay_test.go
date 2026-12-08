@@ -50,6 +50,10 @@ func TestShieldRelayConfigValidation(t *testing.T) {
 		{"nan rps", func(c *ShieldRelayConfig) { c.RequestsPerSecond = math.NaN() }},
 		{"inf rps", func(c *ShieldRelayConfig) { c.RequestsPerSecond = math.Inf(1) }},
 		{"zero burst", func(c *ShieldRelayConfig) { c.Burst = 0 }},
+		{"negative batch_window_ms", func(c *ShieldRelayConfig) { c.BatchWindowMs = -1 }},
+		{"excessive batch_window_ms", func(c *ShieldRelayConfig) { c.BatchWindowMs = 5001 }},
+		{"negative max_batch_size", func(c *ShieldRelayConfig) { c.MaxBatchSize = -1 }},
+		{"excessive max_batch_size", func(c *ShieldRelayConfig) { c.MaxBatchSize = 129 }},
 	}
 	for _, tc := range cases {
 		c := cfg

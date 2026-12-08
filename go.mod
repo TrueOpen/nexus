@@ -15,6 +15,7 @@ require (
 	github.com/TrueOpen/nexus/gen/trueopen v0.0.0-00010101000000-000000000000
 	github.com/TrueOpen/wire v0.6.4-0.20261205084220-46dbfdf48f34
 	github.com/cockroachdb/pebble v1.1.5
+	github.com/consensys/gnark-crypto v0.18.0
 	github.com/cosmos/btcutil v1.0.5
 	github.com/cosmos/cosmos-sdk v0.53.6
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1
@@ -40,6 +41,7 @@ require (
 	cosmossdk.io/x/tx v0.14.0 // indirect
 	github.com/DataDog/zstd v1.5.7 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
+	github.com/bits-and-blooms/bitset v1.24.3 // indirect
 	github.com/bytedance/gopkg v0.1.3 // indirect
 	github.com/bytedance/sonic v1.14.2 // indirect
 	github.com/bytedance/sonic/loader v0.5.0 // indirect

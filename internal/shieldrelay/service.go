@@ -7,21 +7,26 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/big"
+	"math/bits"
 	"mime"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/consensys/gnark-crypto/ecc/bn254/fr"
 	"google.golang.org/protobuf/proto"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	"github.com/TrueOpen/nexus/gen/trueopen/nexus/v1/nexusv1connect"
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	shieldv1 "github.com/TrueOpen/nexus/gen/trueopen/shield/v1"
+	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 )
 
@@ -44,9 +49,10 @@ var bn254FrModulus, _ = new(big.Int).SetString(
 	10,
 )
 
-// Config controls Builder shielded relay policy and DoS bounds.
+// Config controls Builder shielded relay policy, micro-batching, worker sharding, and DoS bounds.
 type Config struct {
 	Enabled                  bool
+	ChainID                  string
 	RelayerAddress           string
 	MinRelayFee              uint64
 	MaxRelayFee              uint64
@@ -57,6 +63,10 @@ type Config struct {
 	Burst                    int
 	WaitConfirm              bool
 	TxWait                   chaincli.TxWait
+	BatchWindow              time.Duration
+	MaxBatchSize             int
+	AdditionalSubmitters     []TxSubmitter
+	AdditionalWorkers        []RelayerWorker
 }
 
 // ChainBackend abstracts chain queries, dry-run simulation, and Builder transaction broadcast for ShieldRelayService.
@@ -68,6 +78,18 @@ type ChainBackend interface {
 	SimulateShieldMsg(ctx context.Context, kind, typeURL string, msg proto.Message, gasLimit uint64) (chaincli.SimResult, error)
 	SubmitShieldMsg(ctx context.Context, kind, typeURL string, msg proto.Message, gasLimit uint64) (chaincli.TxResult, error)
 	QueryTx(ctx context.Context, txHash []byte) (chaincli.TxResult, error)
+}
+
+// TaskIsolatedSessionParamsQuerier is an optional ChainBackend extension for caching
+// x/task IsolatedSessionParamsV1 to enforce exact canonical admin_reserve equality locally.
+type TaskIsolatedSessionParamsQuerier interface {
+	QueryIsolatedSessionParams(ctx context.Context) (*taskv1.IsolatedSessionParamsV1, error)
+}
+
+// ShieldSessionRefundQuerier is an optional ChainBackend extension for reading an isolated
+// session's immutable refund_owner_binding during local RelayDepositShieldedSession Groth16 pre-verification.
+type ShieldSessionRefundQuerier interface {
+	QueryShieldedSessionRefundBinding(ctx context.Context, sessionID []byte) ([]byte, error)
 }
 
 type tokenBucket struct {
@@ -118,12 +140,24 @@ type cachedParams struct {
 
 type cachedCircuit struct {
 	circuit *shieldv1.ShieldCircuitRecordV1
+	vk      *VerifyingKey
 	expires time.Time
+}
+
+type cachedIsolatedParams struct {
+	params  *taskv1.IsolatedSessionParamsV1
+	expires time.Time
+}
+
+type addressWorkerGroup struct {
+	address   string
+	coalescer *BatchCoalescer
 }
 
 // Service implements nexusv1connect.ShieldRelayServiceHandler with independent
 // ingress rate limiting, concurrency bounds, in-flight nullifier deduplication,
-// and dry-run simulation before broadcasting with the Builder's gas.
+// optional local BN254 Groth16 V1/V2 pre-verification, dry-run simulation, and
+// multi-message micro-batch coalescing with bisection fault isolation.
 type Service struct {
 	log       *slog.Logger
 	cfg       Config
@@ -133,13 +167,18 @@ type Service struct {
 	limiter   *tokenBucket
 	nowFn     func() time.Time
 
+	workerGroups []*addressWorkerGroup
+	workerByAddr map[string]*addressWorkerGroup
+	policyRR     atomic.Uint64
+
 	inFlightMu       sync.Mutex
 	inFlight         map[string]struct{}
 	recentNullifiers map[string]time.Time
 
-	cacheMu       sync.Mutex
-	paramsCache   cachedParams
-	circuitCaches map[uint32]cachedCircuit
+	cacheMu        sync.Mutex
+	paramsCache    cachedParams
+	isoParamsCache cachedIsolatedParams
+	circuitCaches  map[uint32]cachedCircuit
 }
 
 var _ nexusv1connect.ShieldRelayServiceHandler = (*Service)(nil)
@@ -152,6 +191,9 @@ func New(log *slog.Logger, cfg Config, backend ChainBackend) *Service {
 	if cfg.MaxRelayFee == 0 && cfg.MinRelayFee > 0 {
 		cfg.MaxRelayFee = cfg.MinRelayFee
 	}
+	if cfg.MaxBatchSize == 0 && cfg.BatchWindow > 0 {
+		cfg.MaxBatchSize = DefaultMaxBatchSize
+	}
 	supported := make(map[uint32]struct{}, len(cfg.SupportedCircuitVersions))
 	for _, v := range cfg.SupportedCircuitVersions {
 		supported[v] = struct{}{}
@@ -159,7 +201,57 @@ func New(log *slog.Logger, cfg Config, backend ChainBackend) *Service {
 	maxConc := cfg.MaxConcurrent
 	if maxConc <= 0 {
 		maxConc = 16
+		if cfg.MaxBatchSize > maxConc {
+			maxConc = cfg.MaxBatchSize
+		}
 	}
+
+	workerByAddr := make(map[string]*addressWorkerGroup, 1+len(cfg.AdditionalWorkers))
+	workerGroups := make([]*addressWorkerGroup, 0, 1+len(cfg.AdditionalWorkers))
+
+	primaryCoalescer := NewBatchCoalescer(BatchCoalescerConfig{
+		Log:                  log,
+		BatchWindow:          cfg.BatchWindow,
+		MaxBatchSize:         cfg.MaxBatchSize,
+		PerMsgGasLimit:       cfg.GasLimit,
+		WaitConfirm:          cfg.WaitConfirm,
+		TxWait:               cfg.TxWait,
+		PrimarySubmitter:     backend,
+		AdditionalSubmitters: cfg.AdditionalSubmitters,
+	})
+	primaryGroup := &addressWorkerGroup{
+		address:   cfg.RelayerAddress,
+		coalescer: primaryCoalescer,
+	}
+	workerGroups = append(workerGroups, primaryGroup)
+	if cfg.RelayerAddress != "" {
+		workerByAddr[cfg.RelayerAddress] = primaryGroup
+	}
+
+	for _, w := range cfg.AdditionalWorkers {
+		if w.Address == "" || w.Submitter == nil {
+			continue
+		}
+		if existing, exists := workerByAddr[w.Address]; exists {
+			existing.coalescer.workers = append(existing.coalescer.workers, &submitterWorker{sub: w.Submitter})
+			continue
+		}
+		grp := &addressWorkerGroup{
+			address: w.Address,
+			coalescer: NewBatchCoalescer(BatchCoalescerConfig{
+				Log:              log,
+				BatchWindow:      cfg.BatchWindow,
+				MaxBatchSize:     cfg.MaxBatchSize,
+				PerMsgGasLimit:   cfg.GasLimit,
+				WaitConfirm:      cfg.WaitConfirm,
+				TxWait:           cfg.TxWait,
+				PrimarySubmitter: w.Submitter,
+			}),
+		}
+		workerGroups = append(workerGroups, grp)
+		workerByAddr[w.Address] = grp
+	}
+
 	return &Service{
 		log:              log,
 		cfg:              cfg,
@@ -168,9 +260,18 @@ func New(log *slog.Logger, cfg Config, backend ChainBackend) *Service {
 		sem:              make(chan struct{}, maxConc),
 		limiter:          newTokenBucket(cfg.RequestsPerSecond, cfg.Burst),
 		nowFn:            time.Now,
+		workerGroups:     workerGroups,
+		workerByAddr:     workerByAddr,
 		inFlight:         make(map[string]struct{}),
 		recentNullifiers: make(map[string]time.Time),
 		circuitCaches:    make(map[uint32]cachedCircuit),
+	}
+}
+
+// Close flushes and stops any active batch coalescer timers.
+func (s *Service) Close() {
+	for _, g := range s.workerGroups {
+		g.coalescer.Close()
 	}
 }
 
@@ -196,6 +297,24 @@ func GRPCOnlyMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Service) selectPolicyRelayerAddress() string {
+	if len(s.workerGroups) <= 1 {
+		return s.cfg.RelayerAddress
+	}
+	n := len(s.workerGroups)
+	start := int((s.policyRR.Add(1) - 1) % uint64(n))
+	best := s.workerGroups[start]
+	bestLoad := best.coalescer.InFlightLoad()
+	for offset := 1; offset < n; offset++ {
+		cand := s.workerGroups[(start+offset)%n]
+		if load := cand.coalescer.InFlightLoad(); load < bestLoad {
+			best = cand
+			bestLoad = load
+		}
+	}
+	return best.address
+}
+
 func (s *Service) GetShieldRelayPolicy(
 	_ context.Context,
 	_ *connect.Request[nexusv1.GetShieldRelayPolicyRequest],
@@ -204,7 +323,7 @@ func (s *Service) GetShieldRelayPolicy(
 	copy(versions, s.cfg.SupportedCircuitVersions)
 	return connect.NewResponse(&nexusv1.GetShieldRelayPolicyResponse{
 		RelayEnabled:             s.cfg.Enabled,
-		RelayerAddress:           s.cfg.RelayerAddress,
+		RelayerAddress:           s.selectPolicyRelayerAddress(),
 		MinRelayFee:              &sharedv1.Amount{AtomicUnits: strconv.FormatUint(s.cfg.MinRelayFee, 10)},
 		MaxRelayFee:              &sharedv1.Amount{AtomicUnits: strconv.FormatUint(s.cfg.MaxRelayFee, 10)},
 		SupportedCircuitVersions: versions,
@@ -299,28 +418,60 @@ func (s *Service) getShieldParams(ctx context.Context) (*shieldv1.ShieldParamsV1
 	return params, nil
 }
 
-func (s *Service) getShieldCircuit(ctx context.Context, version uint32) (*shieldv1.ShieldCircuitRecordV1, error) {
+func (s *Service) getIsolatedSessionParams(ctx context.Context) (*taskv1.IsolatedSessionParamsV1, bool, error) {
+	q, ok := s.backend.(TaskIsolatedSessionParamsQuerier)
+	if !ok {
+		return nil, false, nil
+	}
+	now := s.nowFn()
+	s.cacheMu.Lock()
+	if s.isoParamsCache.params != nil && now.Before(s.isoParamsCache.expires) {
+		p := s.isoParamsCache.params
+		s.cacheMu.Unlock()
+		return p, true, nil
+	}
+	s.cacheMu.Unlock()
+
+	iso, err := q.QueryIsolatedSessionParams(ctx)
+	if err != nil {
+		s.log.Debug("shield relay isolated_session params query failed", "err", err)
+		return nil, false, nil
+	}
+	if iso == nil {
+		return nil, false, nil
+	}
+	s.cacheMu.Lock()
+	s.isoParamsCache = cachedIsolatedParams{params: iso, expires: now.Add(metadataCacheTTL)}
+	s.cacheMu.Unlock()
+	return iso, true, nil
+}
+
+func (s *Service) getShieldCircuit(ctx context.Context, version uint32) (*shieldv1.ShieldCircuitRecordV1, *VerifyingKey, error) {
 	now := s.nowFn()
 	s.cacheMu.Lock()
 	if c, ok := s.circuitCaches[version]; ok && c.circuit != nil && now.Before(c.expires) {
 		s.cacheMu.Unlock()
-		return c.circuit, nil
+		return c.circuit, c.vk, nil
 	}
 	s.cacheMu.Unlock()
 
 	resp, err := s.backend.QueryShieldCircuit(ctx, version)
 	if err != nil {
 		s.log.Debug("shield relay circuit query failed", "circuit_version", version, "err", err)
-		return nil, fmt.Errorf("circuit_version %d unavailable", version)
+		return nil, nil, fmt.Errorf("circuit_version %d unavailable", version)
 	}
 	circuit := resp.GetCircuit()
 	if circuit == nil {
-		return nil, fmt.Errorf("circuit_version %d not found", version)
+		return nil, nil, fmt.Errorf("circuit_version %d not found", version)
+	}
+	vk, vkErr := ValidateCircuitArityAndVK(circuit)
+	if vkErr != nil {
+		return nil, nil, fmt.Errorf("circuit_version %d invalid: %w", version, vkErr)
 	}
 	s.cacheMu.Lock()
-	s.circuitCaches[version] = cachedCircuit{circuit: circuit, expires: now.Add(metadataCacheTTL)}
+	s.circuitCaches[version] = cachedCircuit{circuit: circuit, vk: vk, expires: now.Add(metadataCacheTTL)}
 	s.cacheMu.Unlock()
-	return circuit, nil
+	return circuit, vk, nil
 }
 
 func validateCanonicalFr(field string, b []byte) error {
@@ -370,6 +521,57 @@ func hasDenomination(params *shieldv1.ShieldParamsV1, amount uint64) bool {
 	return false
 }
 
+// minDenomination returns the smallest positive configured denomination in ShieldParamsV1.
+func minDenomination(params *shieldv1.ShieldParamsV1) (uint64, bool) {
+	denoms := params.GetShieldDenominations()
+	var (
+		minVal uint64
+		found  bool
+	)
+	for _, d := range denoms {
+		v, err := parseAmountU64("shield_denomination", d)
+		if err != nil || v == 0 {
+			continue
+		}
+		if !found || v < minVal {
+			minVal = v
+			found = true
+		}
+	}
+	return minVal, found
+}
+
+// dustSweepRelayFeeCap computes shield_relay_fee_max + (min_denomination - 1) using overflow-safe uint64 addition.
+func dustSweepRelayFeeCap(chainFeeMax uint64, params *shieldv1.ShieldParamsV1) uint64 {
+	minDenom, ok := minDenomination(params)
+	if !ok || minDenom <= 1 {
+		return chainFeeMax
+	}
+	sum, carry := bits.Add64(chainFeeMax, minDenom-1, 0)
+	if carry != 0 {
+		return math.MaxUint64
+	}
+	return sum
+}
+
+func (s *Service) resolveWorkerGroup(signerAddr string) (*addressWorkerGroup, bool) {
+	if grp, ok := s.workerByAddr[signerAddr]; ok {
+		return grp, true
+	}
+	if signerAddr == s.cfg.RelayerAddress && len(s.workerGroups) > 0 {
+		return s.workerGroups[0], true
+	}
+	return nil, false
+}
+
+type precheckContext struct {
+	params   *shieldv1.ShieldParamsV1
+	circuit  *shieldv1.ShieldCircuitRecordV1
+	vk       *VerifyingKey
+	relayFee uint64
+	group    *addressWorkerGroup
+}
+
 func (s *Service) precheckCommon(
 	ctx context.Context,
 	expectedKind shieldv1.ShieldCircuitKindV1,
@@ -379,101 +581,140 @@ func (s *Service) precheckCommon(
 	merkleRoot []byte,
 	nullifiers [][]byte,
 	relayFeeAmt *sharedv1.Amount,
-) (*shieldv1.ShieldParamsV1, *shieldv1.ShieldCircuitRecordV1, uint64, error) {
-	if signerAddr != s.cfg.RelayerAddress {
-		return nil, nil, 0, fmt.Errorf("relayer address does not match this Builder")
+	allowDustSweepFee bool,
+) (precheckContext, error) {
+	var out precheckContext
+	grp, ok := s.resolveWorkerGroup(signerAddr)
+	if !ok {
+		return out, fmt.Errorf("relayer address does not match this Builder")
 	}
+	out.group = grp
+
 	if len(s.supported) > 0 {
 		if _, ok := s.supported[circuitVersion]; !ok {
-			return nil, nil, 0, fmt.Errorf("circuit_version %d is not supported by this relayer", circuitVersion)
+			return out, fmt.Errorf("circuit_version %d is not supported by this relayer", circuitVersion)
 		}
 	}
 	if len(proof) != ShieldProofSize {
-		return nil, nil, 0, fmt.Errorf("proof must be %d bytes, got %d", ShieldProofSize, len(proof))
+		return out, fmt.Errorf("proof must be %d bytes, got %d", ShieldProofSize, len(proof))
 	}
 	if err := validateCanonicalFr("merkle_root", merkleRoot); err != nil {
-		return nil, nil, 0, err
+		return out, err
 	}
 	if len(nullifiers) == 0 || len(nullifiers) > maxNullifiersPerTx {
-		return nil, nil, 0, fmt.Errorf("nullifiers count must be in [1, %d]", maxNullifiersPerTx)
+		return out, fmt.Errorf("nullifiers count must be in [1, %d]", maxNullifiersPerTx)
 	}
 	seen := make(map[string]struct{}, len(nullifiers))
 	for i, nf := range nullifiers {
 		if err := validateCanonicalFr(fmt.Sprintf("nullifiers[%d]", i), nf); err != nil {
-			return nil, nil, 0, err
+			return out, err
 		}
 		k := string(nf)
 		if _, dup := seen[k]; dup {
-			return nil, nil, 0, fmt.Errorf("duplicate nullifier at index %d", i)
+			return out, fmt.Errorf("duplicate nullifier at index %d", i)
 		}
 		seen[k] = struct{}{}
 	}
 	relayFee, err := parseAmountU64("relay_fee", relayFeeAmt)
 	if err != nil {
-		return nil, nil, 0, err
+		return out, err
 	}
-	if relayFee < s.cfg.MinRelayFee || (s.cfg.MaxRelayFee > 0 && relayFee > s.cfg.MaxRelayFee) {
-		return nil, nil, 0, fmt.Errorf("relay_fee %d outside policy range [%d, %d]", relayFee, s.cfg.MinRelayFee, s.cfg.MaxRelayFee)
+	if relayFee < s.cfg.MinRelayFee {
+		return out, fmt.Errorf("relay_fee %d outside policy range [%d, %d]", relayFee, s.cfg.MinRelayFee, s.cfg.MaxRelayFee)
+	}
+	if !allowDustSweepFee && s.cfg.MaxRelayFee > 0 && relayFee > s.cfg.MaxRelayFee {
+		return out, fmt.Errorf("relay_fee %d outside policy range [%d, %d]", relayFee, s.cfg.MinRelayFee, s.cfg.MaxRelayFee)
 	}
 
 	if s.backend == nil {
-		return nil, nil, 0, errors.New("chain backend is not configured")
+		return out, errors.New("chain backend is not configured")
 	}
 	params, err := s.getShieldParams(ctx)
 	if err != nil {
-		return nil, nil, 0, err
+		return out, err
 	}
 	if params.GetShieldPaused() {
-		return nil, nil, 0, errors.New("shielded pool is paused")
+		return out, errors.New("shielded pool is paused")
 	}
 	chainFeeMax, err := parseAmountU64("shield_relay_fee_max", params.GetShieldRelayFeeMax())
 	if err != nil {
-		return nil, nil, 0, errors.New("invalid chain shield_relay_fee_max")
+		return out, errors.New("invalid chain shield_relay_fee_max")
 	}
-	if relayFee > chainFeeMax {
-		return nil, nil, 0, fmt.Errorf("relay_fee %d exceeds chain shield_relay_fee_max %d", relayFee, chainFeeMax)
+	if allowDustSweepFee {
+		effectiveMax := dustSweepRelayFeeCap(chainFeeMax, params)
+		if relayFee > effectiveMax {
+			return out, fmt.Errorf("relay_fee %d exceeds dust-sweep maximum %d", relayFee, effectiveMax)
+		}
+	} else if relayFee > chainFeeMax {
+		return out, fmt.Errorf("relay_fee %d exceeds chain shield_relay_fee_max %d", relayFee, chainFeeMax)
 	}
 
-	circuit, err := s.getShieldCircuit(ctx, circuitVersion)
+	circuit, vk, err := s.getShieldCircuit(ctx, circuitVersion)
 	if err != nil {
-		return nil, nil, 0, err
+		return out, err
 	}
-	if circuit.GetKind() != expectedKind {
-		return nil, nil, 0, fmt.Errorf("circuit_version %d kind %s does not match %s", circuitVersion, circuit.GetKind(), expectedKind)
+	if circuit.GetKind() != expectedKind && circuit.GetKind() != CircuitKindUniversalJoinSplit {
+		return out, fmt.Errorf("circuit_version %d kind %s does not match %s", circuitVersion, circuit.GetKind(), expectedKind)
 	}
 	switch circuit.GetStatus() {
 	case shieldv1.ShieldCircuitStatusV1_SHIELD_CIRCUIT_STATUS_V1_ACTIVE:
 	case shieldv1.ShieldCircuitStatusV1_SHIELD_CIRCUIT_STATUS_V1_WITHDRAW_ONLY:
 		if expectedKind != shieldv1.ShieldCircuitKindV1_SHIELD_CIRCUIT_KIND_V1_WITHDRAW {
-			return nil, nil, 0, errors.New("WITHDRAW_ONLY circuit is only allowed for withdraw")
+			return out, errors.New("WITHDRAW_ONLY circuit is only allowed for withdraw")
 		}
 	default:
-		return nil, nil, 0, fmt.Errorf("circuit_version %d status %s is not executable", circuitVersion, circuit.GetStatus())
+		return out, fmt.Errorf("circuit_version %d status %s is not executable", circuitVersion, circuit.GetStatus())
 	}
 	if uint32(len(nullifiers)) != circuit.GetInputCount() {
-		return nil, nil, 0, fmt.Errorf("nullifiers count %d does not match circuit input_count %d", len(nullifiers), circuit.GetInputCount())
+		return out, fmt.Errorf("nullifiers count %d does not match circuit input_count %d", len(nullifiers), circuit.GetInputCount())
 	}
 
 	rootResp, err := s.backend.QueryShieldRootHistory(ctx, merkleRoot)
 	if err != nil {
 		s.log.Debug("shield relay root query failed", "err", err)
-		return nil, nil, 0, errors.New("merkle root lookup unavailable")
+		return out, errors.New("merkle root lookup unavailable")
 	}
 	if !rootResp.GetKnown() || !rootResp.GetSpendable() {
-		return nil, nil, 0, errors.New("merkle_root is not known or not spendable")
+		return out, errors.New("merkle_root is not known or not spendable")
 	}
 
 	for i, nf := range nullifiers {
 		nfResp, err := s.backend.QueryShieldNullifier(ctx, nf)
 		if err != nil {
 			s.log.Debug("shield relay nullifier query failed", "index", i, "err", err)
-			return nil, nil, 0, errors.New("nullifier lookup unavailable")
+			return out, errors.New("nullifier lookup unavailable")
 		}
 		if nfResp.GetSpent() {
-			return nil, nil, 0, fmt.Errorf("nullifier[%d] is already spent", i)
+			return out, fmt.Errorf("nullifier[%d] is already spent", i)
 		}
 	}
-	return params, circuit, relayFee, nil
+
+	out.params = params
+	out.circuit = circuit
+	out.vk = vk
+	out.relayFee = relayFee
+	return out, nil
+}
+
+func (s *Service) verifyLocalGroth16IfAvailable(vk *VerifyingKey, proofBytes []byte, buildInputs func() ([]fr.Element, error)) error {
+	if vk == nil {
+		return nil
+	}
+	proof, err := DecodeProof(proofBytes)
+	if err != nil {
+		return fmt.Errorf("invalid Groth16 proof encoding: %w", err)
+	}
+	if s.cfg.ChainID == "" || buildInputs == nil {
+		return nil
+	}
+	publicInputs, err := buildInputs()
+	if err != nil {
+		return err
+	}
+	if err := VerifyGroth16(vk, proof, publicInputs); err != nil {
+		return fmt.Errorf("local Groth16 verification failed: %w", err)
+	}
+	return nil
 }
 
 func validateChangeAndMemo(commitment, memo []byte, maxMemoBytes uint32) error {
@@ -492,105 +733,96 @@ func validateChangeAndMemo(commitment, memo []byte, maxMemoBytes uint32) error {
 	return nil
 }
 
-type broadcastOutcome struct {
-	status nexusv1.ShieldRelayStatusV1
-	txHash []byte
-	code   uint32
-	reason string
-	result chaincli.TxResult
-}
-
-func (s *Service) simulateAndSubmit(ctx context.Context, kind, typeURL string, msg proto.Message, nullifiers [][]byte) broadcastOutcome {
+func (s *Service) simulateAndSubmit(
+	ctx context.Context,
+	grp *addressWorkerGroup,
+	kind, typeURL string,
+	msg proto.Message,
+	nullifiers [][]byte,
+) BatchOutcome {
 	releaseInFlight, ok := s.reserveInFlightNullifiers(nullifiers)
 	if !ok {
-		return broadcastOutcome{
-			status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK,
-			reason: "nullifier is already in flight",
+		return BatchOutcome{
+			Status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK,
+			Reason: "duplicate nullifier in flight",
 		}
 	}
 	retainSubmitted := false
 	defer func() { releaseInFlight(retainSubmitted) }()
 
-	// Authoritative dry-run simulation (verifies Groth16 proof, binding_hash_fr,
-	// owner_proof_signature, denominations, ActivatedHeight, and gas) BEFORE
-	// spending any Builder gas on BroadcastTx.
-	sim, err := s.backend.SimulateShieldMsg(ctx, kind, typeURL, msg, s.cfg.GasLimit)
-	if err != nil {
-		s.log.Debug("shield relay simulation failed", "kind", kind, "err", err)
-		return broadcastOutcome{
-			status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK,
-			reason: "relay simulation unavailable",
-		}
-	}
-	if !sim.OK {
-		return broadcastOutcome{
-			status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK,
-			reason: "simulation rejected: " + chaincli.TruncateRawLog(sim.Error),
-		}
-	}
-	if s.cfg.GasLimit > 0 && sim.GasEstimate > s.cfg.GasLimit {
-		return broadcastOutcome{
-			status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK,
-			reason: fmt.Sprintf("simulated gas %d exceeds relayer gas_limit %d", sim.GasEstimate, s.cfg.GasLimit),
+	simWorker := grp.coalescer.pickWorker()
+	if simWorker == nil {
+		return BatchOutcome{
+			Status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK,
+			Reason: "chain backend is not configured",
 		}
 	}
 
-	res, err := s.backend.SubmitShieldMsg(ctx, kind, typeURL, msg, s.cfg.GasLimit)
+	// Authoritative dry-run simulation (verifies Groth16 proof, binding_hash_fr,
+	// owner_proof_signature, denominations, ActivatedHeight, and gas) BEFORE
+	// spending any Builder gas on BroadcastTx or entering a shared batch.
+	sim, err := simWorker.sub.SimulateShieldMsg(ctx, kind, typeURL, msg, s.cfg.GasLimit)
 	if err != nil {
-		reason := "chain broadcast failed"
-		if res.RawLog != "" {
-			reason = chaincli.TruncateRawLog(res.RawLog)
-		}
-		s.log.Debug("shield relay broadcast failed", "kind", kind, "code", res.Code, "err", err)
-		return broadcastOutcome{
-			status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_CHAIN,
-			code:   res.Code,
-			reason: reason,
-			txHash: res.TxHash,
+		s.log.Debug("shield relay simulation failed", "kind", kind, "err", err)
+		return BatchOutcome{
+			Status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK,
+			Reason: "relay simulation unavailable",
 		}
 	}
-	if res.Code != 0 {
-		return broadcastOutcome{
-			status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_CHAIN,
-			txHash: res.TxHash,
-			code:   res.Code,
-			reason: chaincli.TruncateRawLog(res.RawLog),
+	if !sim.OK {
+		return BatchOutcome{
+			Status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK,
+			Reason: "simulation rejected: " + chaincli.TruncateRawLog(sim.Error),
 		}
 	}
-	if !s.cfg.WaitConfirm {
-		retainSubmitted = true
-		return broadcastOutcome{
-			status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_SUBMITTED,
-			txHash: res.TxHash,
-			result: res,
+	if s.cfg.GasLimit > 0 && sim.GasEstimate > s.cfg.GasLimit {
+		return BatchOutcome{
+			Status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK,
+			Reason: fmt.Sprintf("simulated gas %d exceeds relayer gas_limit %d", sim.GasEstimate, s.cfg.GasLimit),
 		}
 	}
-	waitCfg := s.cfg.TxWait
-	waitCfg.Kind = kind
-	waitCfg.TaskID = ""
-	// Pass nil logger so WaitTx / LogTxFailure never emits WARN logs containing tx_hash.
-	committed, waitErr := chaincli.WaitTx(ctx, nil, s.backend, res.TxHash, waitCfg)
-	if waitErr != nil {
-		retainSubmitted = true
-		return broadcastOutcome{
-			status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_SUBMITTED,
-			txHash: res.TxHash,
-			reason: "transaction broadcast; confirmation pending",
+
+	out := grp.coalescer.Submit(ctx, BatchRequest{
+		Kind:       kind,
+		TypeURL:    typeURL,
+		Msg:        msg,
+		Nullifiers: nullifiers,
+	})
+	retainSubmitted = out.RetainSubmitted
+	return out
+}
+
+func (s *Service) validateCanonicalAdminReserve(ctx context.Context, adminReserve uint64) error {
+	iso, ok, err := s.getIsolatedSessionParams(ctx)
+	if err != nil || !ok || iso == nil {
+		return nil
+	}
+	if !iso.GetIsolatedSessionEnabled() {
+		return errors.New("isolated sessions are disabled")
+	}
+	funderTypes := iso.GetIsolatedSessionFunderTypes()
+	if len(funderTypes) > 0 {
+		shieldAllowed := false
+		for _, ft := range funderTypes {
+			if ft == taskv1.SessionFunderKindV1_SESSION_FUNDER_KIND_V1_SHIELD_POOL {
+				shieldAllowed = true
+				break
+			}
+		}
+		if !shieldAllowed {
+			return errors.New("shielded pool isolated session funding is disabled")
 		}
 	}
-	if committed.Code != 0 {
-		return broadcastOutcome{
-			status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_CHAIN,
-			txHash: committed.TxHash,
-			code:   committed.Code,
-			reason: chaincli.TruncateRawLog(committed.RawLog),
+	if iso.GetIsolatedSessionAdminReserve() != nil {
+		expected, parseErr := parseAmountU64("isolated_session_admin_reserve", iso.GetIsolatedSessionAdminReserve())
+		if parseErr != nil {
+			return errors.New("invalid chain isolated_session_admin_reserve")
+		}
+		if adminReserve != expected {
+			return fmt.Errorf("admin_reserve %d must equal canonical isolated_session_admin_reserve %d", adminReserve, expected)
 		}
 	}
-	return broadcastOutcome{
-		status: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED,
-		txHash: committed.TxHash,
-		result: committed,
-	}
+	return nil
 }
 
 func (s *Service) RelayCreateShieldedSession(
@@ -613,7 +845,7 @@ func (s *Service) RelayCreateShieldedSession(
 			Reason:      "msg is required",
 		}), nil
 	}
-	params, _, _, err := s.precheckCommon(
+	pre, err := s.precheckCommon(
 		ctx,
 		shieldv1.ShieldCircuitKindV1_SHIELD_CIRCUIT_KIND_V1_CREATE_SESSION,
 		msg.GetRelayerAddress(),
@@ -622,21 +854,28 @@ func (s *Service) RelayCreateShieldedSession(
 		msg.GetMerkleRoot(),
 		msg.GetNullifiers(),
 		msg.GetRelayFee(),
+		false,
 	)
 	if err == nil {
 		if initDep, pErr := parseAmountU64("initial_deposit", msg.GetInitialDeposit()); pErr != nil || initDep == 0 {
 			err = errors.New("initial_deposit must be positive")
-		} else if !hasDenomination(params, initDep) {
+		} else if !hasDenomination(pre.params, initDep) {
 			err = fmt.Errorf("initial_deposit %d is not an allowed shield denomination", initDep)
 		} else if adminRes, pErr := parseAmountU64("admin_reserve", msg.GetAdminReserve()); pErr != nil || adminRes == 0 {
 			err = errors.New("admin_reserve must be positive")
-		} else if err = validateChangeAndMemo(msg.GetChangeCommitment(), msg.GetChangeEncryptedMemo(), params.GetMaxEncryptedMemoBytes()); err == nil {
-			if err = validateCanonicalFr("refund_owner_binding", msg.GetRefundOwnerBinding()); err == nil && isZero32(msg.GetRefundOwnerBinding()) {
-				err = errors.New("refund_owner_binding must be nonzero")
+		} else if sum, carry := bits.Add64(initDep, adminRes, 0); carry != 0 {
+			err = errors.New("initial_deposit + admin_reserve overflows uint64")
+		} else if _, carry2 := bits.Add64(sum, pre.relayFee, 0); carry2 != 0 {
+			err = errors.New("session funding outflow overflows uint64")
+		} else if err = s.validateCanonicalAdminReserve(ctx, adminRes); err == nil {
+			if err = validateChangeAndMemo(msg.GetChangeCommitment(), msg.GetChangeEncryptedMemo(), pre.params.GetMaxEncryptedMemoBytes()); err == nil {
+				if err = validateCanonicalFr("refund_owner_binding", msg.GetRefundOwnerBinding()); err == nil && isZero32(msg.GetRefundOwnerBinding()) {
+					err = errors.New("refund_owner_binding must be nonzero")
+				}
 			}
 		}
 	}
-	if err == nil && uint32(len(msg.GetRefundEncryptedMemo())) > params.GetMaxEncryptedMemoBytes() {
+	if err == nil && uint32(len(msg.GetRefundEncryptedMemo())) > pre.params.GetMaxEncryptedMemoBytes() {
 		err = errors.New("refund_encrypted_memo exceeds max_encrypted_memo_bytes")
 	}
 	if err == nil {
@@ -645,6 +884,11 @@ func (s *Service) RelayCreateShieldedSession(
 			err = errors.New("owner_pubkey must be a 33-byte compressed secp256k1 key and owner_proof_signature must be 64 bytes")
 		}
 	}
+	if err == nil {
+		err = s.verifyLocalGroth16IfAvailable(pre.vk, msg.GetProof(), func() ([]fr.Element, error) {
+			return BuildCreateSessionPublicInputs(s.cfg.ChainID, pre.circuit.GetKind(), msg)
+		})
+	}
 	if err != nil {
 		return connect.NewResponse(&nexusv1.RelayCreateShieldedSessionResponse{
 			RelayStatus: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK,
@@ -652,18 +896,18 @@ func (s *Service) RelayCreateShieldedSession(
 		}), nil
 	}
 
-	out := s.simulateAndSubmit(ctx, "MsgCreateShieldedSession", chaincli.TypeURLMsgCreateShieldedSession, msg, msg.GetNullifiers())
+	out := s.simulateAndSubmit(ctx, pre.group, "MsgCreateShieldedSession", chaincli.TypeURLMsgCreateShieldedSession, msg, msg.GetNullifiers())
 	resp := &nexusv1.RelayCreateShieldedSessionResponse{
-		RelayStatus: out.status,
-		Code:        out.code,
-		Reason:      out.reason,
+		RelayStatus: out.Status,
+		Code:        out.Code,
+		Reason:      out.Reason,
 	}
-	if len(out.txHash) > 0 {
-		resp.TxHash = out.txHash
+	if len(out.TxHash) > 0 {
+		resp.TxHash = out.TxHash
 	}
-	if out.status == nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED && len(out.result.Data) > 0 {
+	if out.Status == nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED && len(out.Result.Data) > 0 {
 		var msgResp shieldv1.MsgCreateShieldedSessionResponse
-		if decErr := chaincli.DecodeMsgResponse(out.result, 0, &msgResp); decErr == nil {
+		if decErr := chaincli.DecodeMsgResponse(out.Result, out.MsgIndex, &msgResp); decErr == nil {
 			if len(msgResp.SessionId) > 0 {
 				resp.SessionId = msgResp.SessionId
 			}
@@ -703,7 +947,7 @@ func (s *Service) RelayDepositShieldedSession(
 			Reason:      "msg is required",
 		}), nil
 	}
-	params, _, _, err := s.precheckCommon(
+	pre, err := s.precheckCommon(
 		ctx,
 		shieldv1.ShieldCircuitKindV1_SHIELD_CIRCUIT_KIND_V1_DEPOSIT_SESSION,
 		msg.GetRelayerAddress(),
@@ -712,16 +956,35 @@ func (s *Service) RelayDepositShieldedSession(
 		msg.GetMerkleRoot(),
 		msg.GetNullifiers(),
 		msg.GetRelayFee(),
+		false,
 	)
 	if err == nil {
 		if len(msg.GetSessionId()) != ShieldFieldSize {
 			err = errors.New("session_id must be 32 bytes")
 		} else if depAmt, pErr := parseAmountU64("deposit_amount", msg.GetDepositAmount()); pErr != nil || depAmt == 0 {
 			err = errors.New("deposit_amount must be positive")
-		} else if !hasDenomination(params, depAmt) {
+		} else if !hasDenomination(pre.params, depAmt) {
 			err = fmt.Errorf("deposit_amount %d is not an allowed shield denomination", depAmt)
+		} else if _, carry := bits.Add64(depAmt, pre.relayFee, 0); carry != 0 {
+			err = errors.New("session deposit outflow overflows uint64")
 		} else {
-			err = validateChangeAndMemo(msg.GetChangeCommitment(), msg.GetChangeEncryptedMemo(), params.GetMaxEncryptedMemoBytes())
+			err = validateChangeAndMemo(msg.GetChangeCommitment(), msg.GetChangeEncryptedMemo(), pre.params.GetMaxEncryptedMemoBytes())
+		}
+	}
+	if err == nil && pre.vk != nil {
+		var buildFn func() ([]fr.Element, error)
+		if rq, ok := s.backend.(ShieldSessionRefundQuerier); ok && s.cfg.ChainID != "" {
+			refundBinding, rErr := rq.QueryShieldedSessionRefundBinding(ctx, msg.GetSessionId())
+			if rErr != nil {
+				err = errors.New("target shielded session unavailable or not eligible for deposit")
+			} else {
+				buildFn = func() ([]fr.Element, error) {
+					return BuildDepositSessionPublicInputs(s.cfg.ChainID, pre.circuit.GetKind(), msg, refundBinding)
+				}
+			}
+		}
+		if err == nil {
+			err = s.verifyLocalGroth16IfAvailable(pre.vk, msg.GetProof(), buildFn)
 		}
 	}
 	if err != nil {
@@ -731,18 +994,18 @@ func (s *Service) RelayDepositShieldedSession(
 		}), nil
 	}
 
-	out := s.simulateAndSubmit(ctx, "MsgDepositShieldedSession", chaincli.TypeURLMsgDepositShieldedSession, msg, msg.GetNullifiers())
+	out := s.simulateAndSubmit(ctx, pre.group, "MsgDepositShieldedSession", chaincli.TypeURLMsgDepositShieldedSession, msg, msg.GetNullifiers())
 	resp := &nexusv1.RelayDepositShieldedSessionResponse{
-		RelayStatus: out.status,
-		Code:        out.code,
-		Reason:      out.reason,
+		RelayStatus: out.Status,
+		Code:        out.Code,
+		Reason:      out.Reason,
 	}
-	if len(out.txHash) > 0 {
-		resp.TxHash = out.txHash
+	if len(out.TxHash) > 0 {
+		resp.TxHash = out.TxHash
 	}
-	if out.status == nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED && len(out.result.Data) > 0 {
+	if out.Status == nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED && len(out.Result.Data) > 0 {
 		var msgResp shieldv1.MsgDepositShieldedSessionResponse
-		if decErr := chaincli.DecodeMsgResponse(out.result, 0, &msgResp); decErr == nil {
+		if decErr := chaincli.DecodeMsgResponse(out.Result, out.MsgIndex, &msgResp); decErr == nil {
 			if msgResp.Balance != nil {
 				resp.Balance = msgResp.Balance
 			}
@@ -778,7 +1041,7 @@ func (s *Service) RelayMergeSplitShield(
 			Reason:      "msg is required",
 		}), nil
 	}
-	params, circuit, _, err := s.precheckCommon(
+	pre, err := s.precheckCommon(
 		ctx,
 		shieldv1.ShieldCircuitKindV1_SHIELD_CIRCUIT_KIND_V1_MERGE_SPLIT,
 		msg.GetRelayerAddress(),
@@ -787,12 +1050,13 @@ func (s *Service) RelayMergeSplitShield(
 		msg.GetMerkleRoot(),
 		msg.GetNullifiers(),
 		msg.GetRelayFee(),
+		false,
 	)
 	if err == nil {
 		outputs := msg.GetOutputCommitments()
 		memos := msg.GetEncryptedMemos()
-		if uint32(len(outputs)) != circuit.GetOutputCount() {
-			err = fmt.Errorf("output_commitments count %d does not match circuit output_count %d", len(outputs), circuit.GetOutputCount())
+		if uint32(len(outputs)) != pre.circuit.GetOutputCount() {
+			err = fmt.Errorf("output_commitments count %d does not match circuit output_count %d", len(outputs), pre.circuit.GetOutputCount())
 		} else if len(memos) != 0 && len(memos) != len(outputs) {
 			err = errors.New("encrypted_memos must be empty or match output_commitments length")
 		} else {
@@ -809,7 +1073,7 @@ func (s *Service) RelayMergeSplitShield(
 					}
 				} else {
 					nonzero++
-					if len(memos) > 0 && uint32(len(memos[i])) > params.GetMaxEncryptedMemoBytes() {
+					if len(memos) > 0 && uint32(len(memos[i])) > pre.params.GetMaxEncryptedMemoBytes() {
 						err = fmt.Errorf("encrypted_memos[%d] exceeds max_encrypted_memo_bytes", i)
 						break
 					}
@@ -820,6 +1084,11 @@ func (s *Service) RelayMergeSplitShield(
 			}
 		}
 	}
+	if err == nil {
+		err = s.verifyLocalGroth16IfAvailable(pre.vk, msg.GetProof(), func() ([]fr.Element, error) {
+			return BuildMergeSplitPublicInputs(s.cfg.ChainID, pre.circuit.GetKind(), msg)
+		})
+	}
 	if err != nil {
 		return connect.NewResponse(&nexusv1.RelayMergeSplitShieldResponse{
 			RelayStatus: nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK,
@@ -827,18 +1096,18 @@ func (s *Service) RelayMergeSplitShield(
 		}), nil
 	}
 
-	out := s.simulateAndSubmit(ctx, "MsgMergeSplitShield", chaincli.TypeURLMsgMergeSplitShield, msg, msg.GetNullifiers())
+	out := s.simulateAndSubmit(ctx, pre.group, "MsgMergeSplitShield", chaincli.TypeURLMsgMergeSplitShield, msg, msg.GetNullifiers())
 	resp := &nexusv1.RelayMergeSplitShieldResponse{
-		RelayStatus: out.status,
-		Code:        out.code,
-		Reason:      out.reason,
+		RelayStatus: out.Status,
+		Code:        out.Code,
+		Reason:      out.Reason,
 	}
-	if len(out.txHash) > 0 {
-		resp.TxHash = out.txHash
+	if len(out.TxHash) > 0 {
+		resp.TxHash = out.TxHash
 	}
-	if out.status == nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED && len(out.result.Data) > 0 {
+	if out.Status == nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED && len(out.Result.Data) > 0 {
 		var msgResp shieldv1.MsgMergeSplitShieldResponse
-		if decErr := chaincli.DecodeMsgResponse(out.result, 0, &msgResp); decErr == nil {
+		if decErr := chaincli.DecodeMsgResponse(out.Result, out.MsgIndex, &msgResp); decErr == nil {
 			if len(msgResp.InsertedLeaves) > 0 {
 				resp.InsertedLeaves = msgResp.InsertedLeaves
 			}
@@ -870,7 +1139,12 @@ func (s *Service) RelayWithdrawShield(
 			Reason:      "msg is required",
 		}), nil
 	}
-	params, _, relayFee, err := s.precheckCommon(
+	recip := strings.TrimSpace(msg.GetRecipientAddress())
+	// SHIELD_OPT_V2_SPEC Section 3: Zero-Change Dust-Sweep Exit permits relay_fee up to
+	// shield_relay_fee_max + (min_denomination - 1) when change_commitment == 0 and signer != recipient.
+	allowDustSweepFee := isZero32(msg.GetChangeCommitment()) && recip != "" && recip != msg.GetSignerAddress()
+
+	pre, err := s.precheckCommon(
 		ctx,
 		shieldv1.ShieldCircuitKindV1_SHIELD_CIRCUIT_KIND_V1_WITHDRAW,
 		msg.GetSignerAddress(),
@@ -879,18 +1153,27 @@ func (s *Service) RelayWithdrawShield(
 		msg.GetMerkleRoot(),
 		msg.GetNullifiers(),
 		msg.GetRelayFee(),
+		allowDustSweepFee,
 	)
 	if err == nil {
-		recip := strings.TrimSpace(msg.GetRecipientAddress())
 		if recip == "" {
 			err = errors.New("recipient_address is required")
-		} else if recip == msg.GetSignerAddress() && relayFee != 0 {
+		} else if recip == msg.GetSignerAddress() && pre.relayFee != 0 {
 			err = errors.New("relay_fee must be 0 when signer_address equals recipient_address")
 		} else if wAmt, pErr := parseAmountU64("withdraw_amount", msg.GetWithdrawAmount()); pErr != nil || wAmt == 0 {
 			err = errors.New("withdraw_amount must be positive")
+		} else if !hasDenomination(pre.params, wAmt) {
+			err = fmt.Errorf("withdraw_amount %d is not an allowed shield denomination", wAmt)
+		} else if _, carry := bits.Add64(wAmt, pre.relayFee, 0); carry != 0 {
+			err = errors.New("withdrawal outflow overflows uint64")
 		} else {
-			err = validateChangeAndMemo(msg.GetChangeCommitment(), msg.GetChangeEncryptedMemo(), params.GetMaxEncryptedMemoBytes())
+			err = validateChangeAndMemo(msg.GetChangeCommitment(), msg.GetChangeEncryptedMemo(), pre.params.GetMaxEncryptedMemoBytes())
 		}
+	}
+	if err == nil {
+		err = s.verifyLocalGroth16IfAvailable(pre.vk, msg.GetProof(), func() ([]fr.Element, error) {
+			return BuildWithdrawPublicInputs(s.cfg.ChainID, pre.circuit.GetKind(), msg)
+		})
 	}
 	if err != nil {
 		return connect.NewResponse(&nexusv1.RelayWithdrawShieldResponse{
@@ -899,18 +1182,18 @@ func (s *Service) RelayWithdrawShield(
 		}), nil
 	}
 
-	out := s.simulateAndSubmit(ctx, "MsgWithdrawShield", chaincli.TypeURLMsgWithdrawShield, msg, msg.GetNullifiers())
+	out := s.simulateAndSubmit(ctx, pre.group, "MsgWithdrawShield", chaincli.TypeURLMsgWithdrawShield, msg, msg.GetNullifiers())
 	resp := &nexusv1.RelayWithdrawShieldResponse{
-		RelayStatus: out.status,
-		Code:        out.code,
-		Reason:      out.reason,
+		RelayStatus: out.Status,
+		Code:        out.Code,
+		Reason:      out.Reason,
 	}
-	if len(out.txHash) > 0 {
-		resp.TxHash = out.txHash
+	if len(out.TxHash) > 0 {
+		resp.TxHash = out.TxHash
 	}
-	if out.status == nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED && len(out.result.Data) > 0 {
+	if out.Status == nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED && len(out.Result.Data) > 0 {
 		var msgResp shieldv1.MsgWithdrawShieldResponse
-		if decErr := chaincli.DecodeMsgResponse(out.result, 0, &msgResp); decErr == nil {
+		if decErr := chaincli.DecodeMsgResponse(out.Result, out.MsgIndex, &msgResp); decErr == nil {
 			if msgResp.ChangeLeafIndex != nil {
 				idx := *msgResp.ChangeLeafIndex
 				resp.ChangeLeafIndex = &idx

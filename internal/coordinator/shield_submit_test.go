@@ -95,3 +95,108 @@ func TestSimulateShieldMsgNeverMutatesSharedSequence(t *testing.T) {
 		t.Fatalf("unexpected post-submit state: valid=%v seq=%d broadcasts=%v", sub.seqValid, sub.sequence, chain.broadcasts)
 	}
 }
+
+type batchCaptureChain struct {
+	shieldSimChain
+	rawTxs [][]byte
+}
+
+func (c *batchCaptureChain) BroadcastTx(ctx context.Context, tx []byte) (chaincli.TxResult, error) {
+	c.rawTxs = append(c.rawTxs, append([]byte(nil), tx...))
+	return c.shieldSimChain.BroadcastTx(ctx, tx)
+}
+
+func TestSubmitShieldBatchPacksMultipleMsgsIntoSingleSequenceTx(t *testing.T) {
+	chain := &batchCaptureChain{
+		shieldSimChain: shieldSimChain{
+			seqChain: seqChain{accSeq: 42},
+			simResp:  []chaincli.SimResult{{OK: true, GasEstimate: 750_000}},
+		},
+	}
+	sg, err := signer.NewFromHex(testKeyHex, "trueopen")
+	if err != nil {
+		t.Fatalf("signer: %v", err)
+	}
+	sub := NewShieldSubmitter(
+		nil,
+		chain,
+		sg,
+		config.ChainConfig{ChainID: "trueopen-localnet", GasLimit: 200_000, FeeDenom: "uusdc", GasPrice: "0.025"},
+		nil,
+	)
+
+	batch := []chaincli.ShieldBatchMsg{
+		{
+			Kind:    "MsgCreateShieldedSession",
+			TypeURL: chaincli.TypeURLMsgCreateShieldedSession,
+			Msg:     &shieldv1.MsgCreateShieldedSession{RelayerAddress: sg.Address(), CircuitVersion: 5},
+		},
+		{
+			Kind:    "MsgDepositShieldedSession",
+			TypeURL: chaincli.TypeURLMsgDepositShieldedSession,
+			Msg:     &shieldv1.MsgDepositShieldedSession{RelayerAddress: sg.Address(), CircuitVersion: 5},
+		},
+		{
+			Kind:    "MsgMergeSplitShield",
+			TypeURL: chaincli.TypeURLMsgMergeSplitShield,
+			Msg:     &shieldv1.MsgMergeSplitShield{RelayerAddress: sg.Address(), CircuitVersion: 5},
+		},
+		{
+			Kind:    "MsgWithdrawShield",
+			TypeURL: chaincli.TypeURLMsgWithdrawShield,
+			Msg:     &shieldv1.MsgWithdrawShield{SignerAddress: sg.Address(), RecipientAddress: "trueopen1recipient", CircuitVersion: 5},
+		},
+	}
+
+	sim, err := sub.SimulateShieldBatch(context.Background(), batch, 2_400_000)
+	if err != nil || !sim.OK || sim.GasEstimate != 750_000 {
+		t.Fatalf("SimulateShieldBatch = (%+v, %v), want OK GasEstimate=750000", sim, err)
+	}
+	if len(chain.broadcasts) != 0 {
+		t.Fatalf("SimulateShieldBatch must not broadcast, got %d broadcasts", len(chain.broadcasts))
+	}
+
+	res, err := sub.SubmitShieldBatch(context.Background(), batch, 2_400_000)
+	if err != nil || res.Code != 0 {
+		t.Fatalf("SubmitShieldBatch failed: res=%+v err=%v", res, err)
+	}
+	if len(chain.broadcasts) != 1 || chain.broadcasts[0] != 42 {
+		t.Fatalf("expected 1 broadcast at sequence 42, got %v", chain.broadcasts)
+	}
+	if len(chain.rawTxs) != 1 {
+		t.Fatalf("expected 1 raw tx, got %d", len(chain.rawTxs))
+	}
+
+	var raw txv1beta1.TxRaw
+	if err := proto.Unmarshal(chain.rawTxs[0], &raw); err != nil {
+		t.Fatalf("unmarshal TxRaw: %v", err)
+	}
+	var body txv1beta1.TxBody
+	if err := proto.Unmarshal(raw.BodyBytes, &body); err != nil {
+		t.Fatalf("unmarshal TxBody: %v", err)
+	}
+	if len(body.Messages) != len(batch) {
+		t.Fatalf("packed message count = %d, want %d", len(body.Messages), len(batch))
+	}
+	for i, want := range batch {
+		if body.Messages[i].GetTypeUrl() != want.TypeURL {
+			t.Fatalf("msg[%d] type_url = %q, want %q", i, body.Messages[i].GetTypeUrl(), want.TypeURL)
+		}
+	}
+	var auth txv1beta1.AuthInfo
+	if err := proto.Unmarshal(raw.AuthInfoBytes, &auth); err != nil {
+		t.Fatalf("unmarshal AuthInfo: %v", err)
+	}
+	if auth.GetFee().GetGasLimit() != 2_400_000 {
+		t.Fatalf("batch gas_limit = %d, want 2400000", auth.GetFee().GetGasLimit())
+	}
+
+	// Next batch submission consumes sequence 43 (proving the 4-msg batch consumed only 1 sequence).
+	res2, err := sub.SubmitShieldBatch(context.Background(), batch[:2], 1_200_000)
+	if err != nil || res2.Code != 0 {
+		t.Fatalf("second SubmitShieldBatch failed: res=%+v err=%v", res2, err)
+	}
+	if len(chain.broadcasts) != 2 || chain.broadcasts[1] != 43 {
+		t.Fatalf("expected second broadcast at sequence 43, got %v", chain.broadcasts)
+	}
+}
