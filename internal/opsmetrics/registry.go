@@ -58,6 +58,10 @@ const (
 	// CounterWinnerClass counts accepted orders by whether the winning Worker was bonded or
 	// unbonded in its candidate pool snapshot (WinnerBonded / WinnerUnstaked).
 	CounterWinnerClass = "winner_class"
+	// CounterInputRefusalsCharged counts the input refusals (INVALID_TICKET after an offer-stage
+	// read) charged to their operator's reject rate because another Worker accepted the order:
+	// "uncorroborated".
+	CounterInputRefusalsCharged = "input_refusals_charged"
 )
 
 // Winner class labels for CounterWinnerClass.
