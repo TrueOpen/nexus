@@ -14,6 +14,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/dispatchstream"
 	"github.com/TrueOpen/nexus/internal/inflight"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
+	"github.com/TrueOpen/nexus/internal/types"
 )
 
 // offerInputEnv is a metered env whose orders are image orders of an 11-byte input, with
@@ -214,5 +215,92 @@ func TestInputRefusalsCountOnlyAfterARead(t *testing.T) {
 	}
 	if op, _, _ := e.lastOffer(); op != op3 {
 		t.Fatalf("with no limit the walk goes on to op3, offered to %s", op)
+	}
+}
+
+// refuseAfterRead has the Worker the ticket out is offered to read the input and refuse it
+// INVALID_TICKET; it returns that Worker.
+func (e *env) refuseAfterRead() string {
+	e.t.Helper()
+	_, ticket, hash := e.lastOffer()
+	if err := e.offerRead(ticket, hash, ""); err != nil {
+		e.t.Fatalf("read: %v", err)
+	}
+	return e.rejectInvalid()
+}
+
+// exhaustWithOneRefusal walks order o past its three members in testEpoch: the first refuses its
+// input after a read, the other two reject it NO_CAPACITY. The order fails NO_CAPACITY (one
+// refusal is under the limit of 2) and the drawer moves to the next epoch, where a retry of the
+// sequence is drawn afresh.
+func (e *env) exhaustWithOneRefusal(o types.Order) string {
+	e.t.Helper()
+	e.dispatch(o)
+	refuser := e.refuseAfterRead()
+	e.reject()
+	e.reject()
+	if e.ledgerState(o) != inflight.StateFailed {
+		e.t.Fatal("not failed")
+	}
+	for _, err := range e.observer.snapshot().failed {
+		if errors.Is(err, ErrInputRefusedByWorkers) {
+			e.t.Fatalf("one refusal ended the order: %v", err)
+		}
+	}
+	e.drawer.mu.Lock()
+	e.drawer.epoch = nextEpoch
+	e.drawer.mu.Unlock()
+	return refuser
+}
+
+// The refusal count belongs to one signed order. A failed sequence sent again with another
+// task_hash (another input; with a pooled session, possibly another user's order) starts from
+// zero: one refusal of the new input does not end it because the earlier input was refused too.
+// Devnet 2026-12-08: a Builder at the limit of 2 with one Worker ended the second, different input
+// of a sequence after a single refusal of it.
+func TestInputRefusalsRestartForAnotherOrderOnTheSequence(t *testing.T) {
+	e := offerInputEnv(t, 1<<20, 2)
+	s := e.session(0xaa, 0)
+	e.exhaustWithOneRefusal(e.order(s, 0, 1))
+	e.dispatch(e.order(s, 0, 2))
+	e.refuseAfterRead()
+	for _, err := range e.observer.snapshot().failed {
+		if errors.Is(err, ErrInputRefusedByWorkers) {
+			t.Fatalf("the refusal of the earlier input counted for the new one: %v", err)
+		}
+	}
+	if n := len(e.streams.offers()); n != 5 {
+		t.Fatalf("%d offers, want the walk of the new order to go on after its first refusal", n)
+	}
+}
+
+// The limit counts Workers, not refusals: the same Worker refusing the same order again (the
+// retry's walk in a later epoch) is still one Worker. A second Worker's refusal ends the order.
+func TestInputRefusalsCountDistinctWorkers(t *testing.T) {
+	e := offerInputEnv(t, 1<<20, 2)
+	s := e.session(0xaa, 0)
+	first := e.exhaustWithOneRefusal(e.order(s, 0, 1))
+	e.dispatch(e.order(s, 0, 1)) // the same order re-sent (re-reserved) in the next epoch
+	again := e.refuseAfterRead()
+	if again != first {
+		t.Skipf("the retry was offered to %s first, not the earlier refuser %s", again, first)
+	}
+	for _, err := range e.observer.snapshot().failed {
+		if errors.Is(err, ErrInputRefusedByWorkers) {
+			t.Fatalf("the same Worker counted twice: %v", err)
+		}
+	}
+	other := e.refuseAfterRead()
+	if other == first {
+		t.Fatalf("offered to %s twice in one walk", other)
+	}
+	var refused int
+	for _, err := range e.observer.snapshot().failed {
+		if errors.Is(err, ErrInputRefusedByWorkers) {
+			refused++
+		}
+	}
+	if refused != 1 {
+		t.Fatalf("a second Worker's refusal should end the order; failures = %v", e.observer.snapshot().failed)
 	}
 }

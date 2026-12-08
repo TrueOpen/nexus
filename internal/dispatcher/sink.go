@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"google.golang.org/protobuf/proto"
 
@@ -227,8 +228,12 @@ func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstre
 	refused := false
 	if invalid && a.InputReads > 0 {
 		// The Worker read the input before it answered: its input rules refuse what this
-		// Builder's accepted (wire PHASE1_CONTRACT "Offer-stage input read").
-		st.InputRefusals++
+		// Builder's accepted (wire PHASE1_CONTRACT "Offer-stage input read"). A Worker that
+		// refuses the same order again (a later epoch's walk) is not a second Worker.
+		if !slices.Contains(st.InputRefusers, a.Operator) {
+			st.InputRefusers = append(st.InputRefusers, a.Operator)
+		}
+		st.InputRefusals = uint32(len(st.InputRefusers))
 		limit := d.cfg.Dispatch.InputRefusalLimit
 		refused = limit != 0 && st.InputRefusals >= limit
 	}

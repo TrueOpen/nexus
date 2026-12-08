@@ -576,6 +576,11 @@ func (d *Dispatcher) Dispatch(ctx context.Context, o types.Order) error {
 		}
 		prev := cloneState(existing.st)
 		st := existing.st
+		if st.TaskHash != o.TaskHash {
+			// Another order on the sequence (another input, possibly another user of a pooled
+			// session): the refusals of the earlier input say nothing about this one.
+			st.InputRefusals, st.InputRefusers = 0, nil
+		}
 		st.TaskID, st.TaskHash, st.SignedOrder = o.TaskID, o.TaskHash, o.SignedOrder
 		st.InputTokens = o.InputTokensAttestation
 		st.Phase, st.FailReason, st.NewRound = phaseDispatching, "", true
@@ -944,6 +949,7 @@ func (d *Dispatcher) recordDeadline(o *order, e inflight.Entry) uint64 {
 func cloneState(s *orderState) *orderState {
 	out := *s
 	out.Members = append(s.Members[:0:0], s.Members...)
+	out.InputRefusers = append(s.InputRefusers[:0:0], s.InputRefusers...)
 	out.Rounds = make([]roundState, len(s.Rounds))
 	for i, r := range s.Rounds {
 		out.Rounds[i] = r
