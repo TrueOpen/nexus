@@ -194,7 +194,7 @@ func (s *orderState) winner() *attemptState {
 // order quota left) is counted under that rule, and named only when there is one: waiting for the
 // member to come back does not help such an order.
 func (s *orderState) skipSummary() string {
-	var timedOut, unreachable, rejected, paused, bondFloor, bondMultiple, quota int
+	var timedOut, unreachable, rejected, paused, bondFloor, bondMultiple, bondUnknown, quota int
 	for i := range s.Rounds {
 		for j := range s.Rounds[i].Attempts {
 			switch a := &s.Rounds[i].Attempts[j]; {
@@ -209,6 +209,8 @@ func (s *orderState) skipSummary() string {
 				bondFloor++
 			case a.Skip == opsmetrics.SkipWorkerBondMultiple:
 				bondMultiple++
+			case a.Skip == opsmetrics.SkipWorkerBondUnknown:
+				bondUnknown++
 			case a.Skip == opsmetrics.SkipWorkerQuota:
 				quota++
 			default:
@@ -220,7 +222,7 @@ func (s *orderState) skipSummary() string {
 	for _, rule := range []struct {
 		count int
 		name  string
-	}{{paused, "paused on chain"}, {bondFloor, "below the Worker bond floor"}, {bondMultiple, "with a bond below the order's value multiple"}, {quota, "without order quota"}} {
+	}{{paused, "paused on chain"}, {bondFloor, "below the Worker bond floor"}, {bondMultiple, "with a bond below the order's value multiple"}, {bondUnknown, "with a bond the chain did not answer"}, {quota, "without order quota"}} {
 		if rule.count != 0 {
 			summary += fmt.Sprintf(", %d %s", rule.count, rule.name)
 		}
