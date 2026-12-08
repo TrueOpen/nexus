@@ -116,10 +116,10 @@ type Handlers struct {
 	Store        *Store
 	Token        string
 	DownloadAuth DownloadAuthorizer
-	// Participant reports whether requester works on a task the file's meta names (its Worker or
-	// a drawn panel member) as this Builder knows it; such a download may take a reserved slot.
-	// Nil: every requester may (one shared pool). It may be set after Routes.
-	Participant func(requester string, meta Meta) bool
+	// Participant reports whether requester works on one of refs, the tasks naming the file (its
+	// Worker or a drawn panel member), as this Builder knows it; such a download may take a
+	// reserved slot. Nil: every requester may (one shared pool). It may be set after Routes.
+	Participant func(requester string, refs []Ref) bool
 	Limits      Limits
 	Log         *slog.Logger
 
@@ -339,7 +339,12 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 	}
 	// The bearer token is this Builder's own operator (the API); a Cortex is a participant when it
 	// works on a task the file is named by.
-	participant := requester == "" || h.Participant == nil || h.Participant(requester, meta)
+	participant := requester == "" || h.Participant == nil
+	if !participant {
+		if refs, err := h.Store.Refs(sha); err == nil {
+			participant = h.Participant(requester, refs)
+		}
+	}
 	release := h.takeDownloadSlot(participant)
 	if release == nil {
 		w.Header().Set("Retry-After", "10")
