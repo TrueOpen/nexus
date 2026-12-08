@@ -249,8 +249,8 @@ func (s *service) openTask(
 		return nil, mapOrderErr(err)
 	}
 	isDiffusionOrder := false
+	var signed taskv1.SignedOrderV2
 	if s.diffusion != nil {
-		var signed taskv1.SignedOrderV2
 		if err := proto.Unmarshal(order.SignedOrder, &signed); err != nil {
 			for stream.Receive() {
 			}
@@ -320,7 +320,7 @@ func (s *service) openTask(
 	}
 	prepared = true
 	if isDiffusionOrder {
-		if err := s.diffusion.CheckInput(diffusionInputBuf); err != nil {
+		if err := s.diffusion.CheckOrderInput(ctx, signed.GetOrder(), diffusionInputBuf); err != nil {
 			return nil, mapDiffusionErr(err)
 		}
 	}

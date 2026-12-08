@@ -39,20 +39,50 @@ func (d *Dispatcher) quotaExhausted(ctx context.Context, o *order, operator stri
 }
 
 // quotaSkip asks the chain's Worker bond rules whether the order may be offered to operator: the
-// bond floor of the order's Profile resource tier first, then the quota ledger. It returns the
+// bond floor of the order's Profile resource tier first, then the bond multiple of the order's
+// value (under either admission mode), then the quota ledger. It returns the
 // skip reason of a member that may not ("" otherwise) and, when the member may, holds the order's
 // value for it. The floor is checked first so a member below it holds no quota. Under stakeless
 // admission, bond floors are not checked, pass 2 (quota exhausted) and pass 3 (unbonded) do not
 // reject for exhausted period quota (only on-chain dispatch pause applies). Without a floor reader
-// and a ledger nothing is checked. Caller holds o.mu.
+// and a ledger nothing is checked.
+//
+// The bond rules fail closed: a member whose bond, or a parameter of the rule, cannot be read gets
+// no ticket (SkipWorkerBondUnknown), and without the order's exact value the multiple is checked
+// against the largest value the chain can derive for it. An offer the chain then refuses at record
+// time fails the user's order, so a ticket is only offered when the rule surely admits it.
+// Caller holds o.mu.
 func (d *Dispatcher) quotaSkip(ctx context.Context, o *order, operator string, hold time.Duration) string {
 	order := o.signed.GetOrder()
 	stakeless := o.st.stakeless()
 	if !stakeless && d.cfg.BondFloor != nil {
-		if below, known, bond, floor := d.cfg.BondFloor.BelowFloor(ctx, operator, order.GetModelId(), order.GetProfileVersion()); known && below {
+		below, known, bond, floor := d.cfg.BondFloor.BelowFloor(ctx, operator, order.GetModelId(), order.GetProfileVersion())
+		switch {
+		case !known:
+			d.log.Warn("dispatch member's bond or the Worker bond floor cannot be read; ticket times out unsent",
+				"operator", operator, "bond_floor", floor)
+			return opsmetrics.SkipWorkerBondUnknown
+		case below:
 			d.log.Info("dispatch member is below the Worker bond floor of the order's resource tier; ticket times out unsent",
 				"operator", operator, "effective_bond", bond, "bond_floor", floor)
 			return opsmetrics.SkipWorkerBondFloor
+		}
+	}
+	if d.cfg.BondMultiple != nil {
+		value, exact := d.exactOrderValue(ctx, order)
+		if !exact {
+			value = d.orderValue(ctx, order) // never below the chain's order_value
+		}
+		below, known, bond, required := d.cfg.BondMultiple.BelowMultiple(ctx, operator, value)
+		switch {
+		case !known:
+			d.log.Warn("dispatch member's bond or worker_bond_order_value_multiple cannot be read; ticket times out unsent",
+				"operator", operator, "order_value", value)
+			return opsmetrics.SkipWorkerBondUnknown
+		case below:
+			d.log.Info("dispatch member's bond is below worker_bond_order_value_multiple times the order's value; ticket times out unsent",
+				"operator", operator, "bond", bond, "required", required, "order_value", value, "order_value_exact", exact)
+			return opsmetrics.SkipWorkerBondMultiple
 		}
 	}
 	if d.cfg.Quota == nil {
@@ -94,8 +124,8 @@ func (d *Dispatcher) quotaSettle(sessionID string, sequence uint64) {
 }
 
 // exactOrderValue computes order_value using the Profile's exact on-chain verify_ratio_bps.
-// When Pricing is unset or unreadable, or PriceBid cannot be parsed, it returns (0, false) so
-// pre-dispatch roster filters fail open instead of overestimating and causing false omissions.
+// When Pricing is unset or unreadable, or PriceBid cannot be parsed, it returns (0, false); the
+// stakeless liability filter then fails open, the bond multiple check uses orderValue's bound.
 func (d *Dispatcher) exactOrderValue(ctx context.Context, order *taskv1.TaskOrderV3) (uint64, bool) {
 	if d.cfg.Pricing == nil {
 		return 0, false

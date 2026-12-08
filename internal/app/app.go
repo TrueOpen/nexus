@@ -547,7 +547,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	anchorPanels, _ := taskChain.(chaincli.AnchorPanelQuerier)
 	taskBudgets, _ := taskChain.(chaincli.TaskBudgetQuerier)
 	ingressOpts = append(ingressOpts, ingress.WithDiffusionChecker(
-		ingress.NewDiffusionChecker(registrationChain, anchorPanelParams, registrationChain, diffusionLoader),
+		ingress.NewDiffusionChecker(registrationChain, anchorPanelParams, registrationChain, diffusionLoader).
+			WithTiming(diffusionTiming(cfg)),
 	))
 	if serviceSG != nil {
 		// A Task data request may expire up to service.max_service_material_expiry_blocks above the
@@ -1014,4 +1015,21 @@ func stopRuntimeModules(
 			onError(current.name, err)
 		}
 	}
+}
+
+// diffusionTiming is ingress.diffusion_timeout with its defaults: the block time of
+// chain.tx_confirm when none is set, DefaultDiffusionTimeoutAllowance, and a work factor of 1.
+func diffusionTiming(cfg config.Config) ingress.DiffusionTiming {
+	t := cfg.Ingress.DiffusionTimeout
+	timing := ingress.DiffusionTiming{BlockInterval: t.BlockInterval, Allowance: t.Allowance, QueueWait: t.QueueWait, WorkFactor: t.WorkFactor}
+	if timing.BlockInterval == 0 {
+		timing.BlockInterval, _ = cfg.Chain.TxConfirm.Effective()
+	}
+	if timing.Allowance == 0 {
+		timing.Allowance = config.DefaultDiffusionTimeoutAllowance
+	}
+	if timing.WorkFactor == 0 {
+		timing.WorkFactor = 1
+	}
+	return timing
 }

@@ -5,10 +5,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
+	"time"
 
 	"connectrpc.com/connect"
 
+	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/diffusion"
@@ -44,6 +47,62 @@ type DiffusionChecker struct {
 
 	profileMu    sync.Mutex
 	profileCache map[profileCacheKey]chaincli.ProfileState
+
+	timing DiffusionTiming
+}
+
+// DiffusionTiming is what the Builder needs to tell whether the timeout the chain finds for an
+// order's W is long enough for an honest Worker (wire ANCHOR_DIFFUSION_STEP_SAMPLING_V1 section
+// 4.1: the timeout covers generation, upload, check and inclusion). With BlockInterval zero only
+// the existence of a covering entry is checked.
+type DiffusionTiming struct {
+	// BlockInterval converts timeout_blocks to time.
+	BlockInterval time.Duration
+	// Allowance covers upload, the Builder's file check and the receipt's inclusion.
+	Allowance time.Duration
+	// QueueWait is the GPU wait an honest Worker may meet before it generates.
+	QueueWait time.Duration
+	// WorkFactor scales the registered generation time W x 10 ms to what the Workers really take
+	// (a slower or shared GPU takes longer in proportion to W). Below 1 counts as 1.
+	WorkFactor float64
+}
+
+// WorkUnitTime is the registered batch-1 generation time of W: W is counted in units of 10 ms.
+const WorkUnitTime = 10 * time.Millisecond
+
+// Need is the time an order of W work units needs before its inference deadline:
+// W x 10 ms x WorkFactor + QueueWait + Allowance, saturating at the largest duration.
+func (t DiffusionTiming) Need(w uint64) time.Duration {
+	return satAdd(satAdd(t.Generation(w), t.QueueWait), t.Allowance)
+}
+
+// Generation is the generation time the Builder allows an order of W work units:
+// W x 10 ms x WorkFactor (a factor below 1, or NaN, counts as 1), saturating at the largest duration.
+func (t DiffusionTiming) Generation(w uint64) time.Duration {
+	f := t.WorkFactor
+	if !(f >= 1) {
+		f = 1
+	}
+	gen := float64(w) * float64(WorkUnitTime) * f
+	if gen >= math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return time.Duration(math.Ceil(gen))
+}
+
+func satAdd(a, b time.Duration) time.Duration {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+// WithTiming sets the timing the timeout check uses and returns the checker.
+func (c *DiffusionChecker) WithTiming(timing DiffusionTiming) *DiffusionChecker {
+	if c != nil {
+		c.timing = timing
+	}
+	return c
 }
 
 type profileCacheKey struct {
@@ -111,7 +170,8 @@ func (c *DiffusionChecker) CheckHeader(ctx context.Context, order *taskv1.TaskOr
 	profile, err := c.loadProfile(ctx, modelID, order.GetProfileVersion())
 	if err != nil {
 		// If profile query fails on a non-diffusion task type, let the normal chain precheck
-		// report it; for explicit IMAGE_GENERATION / VIDEO_GENERATION orders, fail closed here.
+		// report it; for explicit IMAGE_GENERATION / VIDEO_GENERATION / SPEECH_GENERATION orders,
+		// fail closed here.
 		if diffusion.IsDiffusionTaskType(order.GetTaskType()) {
 			return false, err
 		}
@@ -182,30 +242,89 @@ func (c *DiffusionChecker) CheckHeader(ctx context.Context, order *taskv1.TaskOr
 			}
 			return true, fmt.Errorf("%w: query timeout bucket: %v", diffusion.ErrUnavailable, err)
 		}
-		if !timeoutBucketCovers(bucket.Entries, w) {
+		blocks, ok := timeoutForWorkUnits(bucket.Entries, w)
+		if !ok {
 			return true, fmt.Errorf("%w: timeout bucket %q version %d has no entry covering W=%d",
 				diffusion.ErrInvalidOrder, defaultTimeoutBucketKey, order.GetTimeoutBucketVersion(), w)
+		}
+		if interval := c.timing.BlockInterval; interval > 0 {
+			// An honest Worker must be able to finish inside the timeout, or it is slashed for the
+			// network's sizing. Neither the user nor a retry can change that: the order is not
+			// dispatched (FailedPrecondition), and the operator raises the bucket or the profile's W.
+			have := time.Duration(math.MaxInt64)
+			if blocks < uint64(math.MaxInt64/int64(interval)) {
+				have = time.Duration(blocks) * interval
+			}
+			if need := c.timing.Need(w); have < need {
+				return true, fmt.Errorf("timeout bucket %q version %d gives W=%d %d blocks (%s at %s per block), "+
+					"less than the %s an honest Worker needs (%s generation, W x 10 ms x work factor %g, + %s GPU queue + %s upload, check and inclusion)",
+					defaultTimeoutBucketKey, order.GetTimeoutBucketVersion(), w, blocks, have, interval, need,
+					c.timing.Generation(w), max(c.timing.WorkFactor, 1), c.timing.QueueWait, c.timing.Allowance)
+			}
 		}
 	}
 
 	return true, nil
 }
 
-// CheckInput strictly validates diffusion order input bytes before dispatch.
+// CheckInput strictly validates image or video order input bytes before dispatch.
 func (c *DiffusionChecker) CheckInput(raw []byte) error {
 	_, err := diffusion.ParseOrderInput(raw)
 	return err
 }
 
+// CheckOrderInput strictly validates the input bytes of an order CheckHeader reported as a
+// diffusion order. An image or video order takes the four-member input; a speech order takes the
+// input of its entry's form (phonemes, or a Qwen3-TTS text form whose voice profile is checked on
+// the CPU here) and must also have a checker request: a registered voice and language, phonemes
+// inside the registered alphabet, and W naming the smallest open spec that fits the input
+// (wire docs/ANCHOR_SPEECH_GENERATION_V1.md sections 3 and 4).
+func (c *DiffusionChecker) CheckOrderInput(ctx context.Context, order *taskv1.TaskOrderV3, raw []byte) error {
+	if order.GetTaskType() != sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION {
+		return c.CheckInput(raw)
+	}
+	modelID := hex.EncodeToString(order.GetModelId())
+	profile, err := c.loadProfile(ctx, modelID, order.GetProfileVersion())
+	if err != nil {
+		return err
+	}
+	entry, err := c.loader.LoadEntry(ctx, diffusion.ProfileRef{
+		ModelID:          modelID,
+		ProfileVersion:   order.GetProfileVersion(),
+		ManifestURI:      profile.ManifestURI,
+		ManifestHash:     profile.ManifestHash,
+		RegistrationHash: profile.AnchorRegistrationHash,
+	})
+	if err != nil {
+		return err
+	}
+	// The input is read by the input form of the entry the profile registers: phonemes, or one of
+	// the text forms (qwen-custom, qwen-design, qwen-clone). A non-speech entry reads it as phonemes
+	// and is refused for its kind below.
+	form := diffusion.SpeechInputPhonemes
+	if entry.IsSpeech() && entry.Speech != nil {
+		form = entry.Speech.Input
+	}
+	input, err := diffusion.ParseSpeechOrderInputForm(raw, form)
+	if err != nil {
+		return err
+	}
+	_, _, err = entry.CheckSpeechRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input)
+	return err
+}
+
 const defaultTimeoutBucketKey = "default"
 
-func timeoutBucketCovers(entries []chaincli.TimeoutBucketEntry, w uint64) bool {
+// timeoutForWorkUnits is the chain's lookup (node x/task timeoutForWorkUnits): the first entry, in
+// table order, whose upper bound covers W gives the timeout. An entry with zero blocks covers
+// nothing a Worker could finish.
+func timeoutForWorkUnits(entries []chaincli.TimeoutBucketEntry, w uint64) (uint64, bool) {
 	for _, e := range entries {
-		if e.MaxWorkUnits >= w && e.TimeoutBlocks > 0 {
-			return true
+		if w <= e.MaxWorkUnits {
+			return e.TimeoutBlocks, e.TimeoutBlocks > 0
 		}
 	}
-	return false
+	return 0, false
 }
 
 func mapDiffusionErr(err error) error {

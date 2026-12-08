@@ -65,6 +65,11 @@ var (
 	ErrAnswerInvalid = errors.New("dispatch answer does not match its ticket")
 	// ErrInputRefused refuses an input request that does not name the accept this Builder holds.
 	ErrInputRefused = errors.New("dispatch input request refused")
+	// ErrInputRefusedByWorkers fails an order whose input the Workers of
+	// dispatch.input_refusal_limit distinct operators read at the offer stage and refused
+	// INVALID_TICKET: their input rules and this Builder's disagree, so no Worker would serve it.
+	// Nothing reaches the chain and nothing is charged.
+	ErrInputRefusedByWorkers = errors.New("order input refused by the Workers that read it")
 	// ErrRecordDeadline fails an order that could not be dispatched before its record deadline.
 	ErrRecordDeadline = errors.New("record deadline passed before a Worker accepted")
 	// ErrBoundElsewhere fails the orders of a session the chain bound to another Builder.
@@ -131,10 +136,18 @@ type Quota interface {
 }
 
 // BondFloor answers whether a Worker's effective bond is below the chain's Worker bond floor of a
-// Profile's resource tier. known is false when the chain could not be read: the order is then
-// offered and the chain decides at record time.
+// Profile's resource tier. known is false when the chain could not be read: the member then gets
+// no ticket (the rules fail closed).
 type BondFloor interface {
 	BelowFloor(ctx context.Context, operator string, modelID []byte, profileVersion uint32) (below, known bool, bond, floor uint64)
+}
+
+// BondMultiple answers the chain's worker_bond_order_value_multiple rule: a Worker takes an order
+// only while its bond in force is at least the multiple times the order's value. A multiple of 0
+// is no rule (known, not below). known is false when the chain could not be read: the member then
+// gets no ticket (the rules fail closed).
+type BondMultiple interface {
+	BelowMultiple(ctx context.Context, operator string, orderValue uint64) (below, known bool, bond, required uint64)
 }
 
 // LiabilityFilter checks pre-dispatch on-chain liability availability under stakeless admission:
@@ -306,6 +319,12 @@ type Config struct {
 	// floor of the order's Profile resource tier gets a ticket that times out unsent, since the
 	// chain would refuse the dispatch record. Not enforced under stakeless admission. nil checks nothing.
 	BondFloor BondFloor
+	// BondMultiple reads the chain's worker_bond_order_value_multiple: a member whose bond in force
+	// is below the multiple times the order's value gets a ticket that times out unsent, since the
+	// chain would refuse the dispatch record. It applies under either admission mode and uses the
+	// order's exact value (Pricing), else the largest value the chain can derive. nil checks
+	// nothing.
+	BondMultiple BondMultiple
 	// Liability filters candidates before offering tickets under stakeless admission based on live
 	// ServiceBond available bond (bonded) or CortexNode in-flight duty count (unbonded). nil checks nothing.
 	Liability LiabilityFilter
@@ -553,6 +572,11 @@ func (d *Dispatcher) Dispatch(ctx context.Context, o types.Order) error {
 		}
 		prev := cloneState(existing.st)
 		st := existing.st
+		if st.TaskHash != o.TaskHash {
+			// Another order on the sequence (another input, possibly another user of a pooled
+			// session): the refusals of the earlier input say nothing about this one.
+			st.InputRefusals, st.InputRefusers, st.HeldRefusers = 0, nil, nil
+		}
 		st.TaskID, st.TaskHash, st.SignedOrder = o.TaskID, o.TaskHash, o.SignedOrder
 		st.InputTokens = o.InputTokensAttestation
 		st.Phase, st.FailReason, st.NewRound = phaseDispatching, "", true
@@ -921,6 +945,8 @@ func (d *Dispatcher) recordDeadline(o *order, e inflight.Entry) uint64 {
 func cloneState(s *orderState) *orderState {
 	out := *s
 	out.Members = append(s.Members[:0:0], s.Members...)
+	out.InputRefusers = append(s.InputRefusers[:0:0], s.InputRefusers...)
+	out.HeldRefusers = append(s.HeldRefusers[:0:0], s.HeldRefusers...)
 	out.Rounds = make([]roundState, len(s.Rounds))
 	for i, r := range s.Rounds {
 		out.Rounds[i] = r

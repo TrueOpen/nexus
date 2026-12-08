@@ -1,6 +1,7 @@
 package taskdata
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -60,6 +61,10 @@ type UploadHeader struct {
 	OutputFilePath [][]byte
 	// OutputLeafCount is 1 on version-3 diffusion whole-file OUTPUT uploads and 0 otherwise.
 	OutputLeafCount uint64
+	// RequiredPrefix, when not empty, is the bytes the object must begin with: the canonical WAV
+	// header of a speech order's delivered file. It is set by the Service after authorization,
+	// never taken from the uploader.
+	RequiredPrefix []byte `json:",omitempty"`
 }
 
 type Option func(*Store)
@@ -286,6 +291,16 @@ func (u *Upload) WriteChunk(chunk []byte) error {
 	if u.written > u.header.SizeBytes || uint64(len(chunk)) > u.header.SizeBytes-u.written {
 		u.abortLocked()
 		return fmt.Errorf("%w: received bytes exceed declaration", ErrHashMismatch)
+	}
+	if u.written < uint64(len(u.header.RequiredPrefix)) {
+		want := u.header.RequiredPrefix[u.written:]
+		if len(want) > len(chunk) {
+			want = want[:len(chunk)]
+		}
+		if !bytes.Equal(chunk[:len(want)], want) {
+			u.abortLocked()
+			return fmt.Errorf("%w: object does not begin with the required header", ErrMalformed)
+		}
 	}
 	if _, err := u.file.Write(chunk); err != nil {
 		u.abortLocked()
