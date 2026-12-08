@@ -139,9 +139,12 @@ type orderState struct {
 	// Pass is the active dispatch pass under stakeless admission (1 = bonded with quota left,
 	// 2 = bonded with quota used up, 3 = unbonded), or 0 when stakeless admission is off.
 	Pass uint32 `json:"pass,omitempty"`
-	// InputRefusals counts the INVALID_TICKET rejects of Workers that had read the order's input
-	// at the offer stage; at dispatch.input_refusal_limit the order fails.
-	InputRefusals uint32 `json:"input_refusals,omitempty"`
+	// InputRefusals counts the distinct Workers (InputRefusers) that read the order's input at the
+	// offer stage and rejected it INVALID_TICKET; at dispatch.input_refusal_limit the order fails.
+	// Both belong to one signed order: a failed sequence sent again with another task_hash (another
+	// input) starts from zero.
+	InputRefusals uint32   `json:"input_refusals,omitempty"`
+	InputRefusers []string `json:"input_refusers,omitempty"`
 	// Cursor is the first rank not considered yet in the current pass; Skips counts REJECTED and TIMEOUT attempts.
 	Cursor uint32 `json:"cursor"`
 	Skips  uint32 `json:"skips"`
