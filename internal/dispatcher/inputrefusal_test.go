@@ -46,8 +46,8 @@ func TestUncorroboratedInputRefusalCountsWhenTheOrderIsAccepted(t *testing.T) {
 		t.Fatalf("a held input refusal fed the reject rate at once: %v", got)
 	}
 	_, st := e.phaseOf(s, 0)
-	if want := []inputRefuser{{Operator: op7, Held: true}}; !reflect.DeepEqual(st.InputRefusers, want) {
-		t.Fatalf("stored refusers = %+v, want %+v", st.InputRefusers, want)
+	if want := []string{op7}; !reflect.DeepEqual(st.InputRefusers, want) || !reflect.DeepEqual(st.HeldRefusers, want) {
+		t.Fatalf("stored refusers = %v, held %v, want %v held", st.InputRefusers, st.HeldRefusers, want)
 	}
 
 	if err := e.d.Stop(context.Background()); err != nil {
@@ -66,8 +66,8 @@ func TestUncorroboratedInputRefusalCountsWhenTheOrderIsAccepted(t *testing.T) {
 		t.Fatalf("reject-rate outcomes = %v, want op1's accept and op7's charged refusal", got)
 	}
 	_, st = e.phaseOf(s, 0)
-	if want := []inputRefuser{{Operator: op7}}; !reflect.DeepEqual(st.InputRefusers, want) {
-		t.Fatalf("stored refusers after the accept = %+v, want op7 released", st.InputRefusers)
+	if !reflect.DeepEqual(st.InputRefusers, []string{op7}) || len(st.HeldRefusers) != 0 {
+		t.Fatalf("stored refusers after the accept = %v, held %v, want op7 released", st.InputRefusers, st.HeldRefusers)
 	}
 }
 
@@ -89,13 +89,13 @@ func TestHeldInputRefusalIsDroppedWhenTheOrderFails(t *testing.T) {
 		}
 	}
 	_, st := e.phaseOf(s, 0)
-	if want := []inputRefuser{{Operator: op7}}; !reflect.DeepEqual(st.InputRefusers, want) {
-		t.Fatalf("stored refusers = %+v, want op7 released", st.InputRefusers)
+	if !reflect.DeepEqual(st.InputRefusers, []string{op7}) || len(st.HeldRefusers) != 0 {
+		t.Fatalf("stored refusers = %v, held %v, want op7 released", st.InputRefusers, st.HeldRefusers)
 	}
 }
 
 // The tally counts distinct operators: one operator refusing again (another identity, another
-// round) adds nothing. Refusals stored before operators were kept still count.
+// round) adds nothing.
 func TestInputRefusalTallyCountsDistinctOperators(t *testing.T) {
 	var st orderState
 	for i, c := range []struct {
@@ -111,9 +111,5 @@ func TestInputRefusalTallyCountsDistinctOperators(t *testing.T) {
 	}
 	if held := st.takeHeldRefusers(); len(held) != 0 {
 		t.Fatalf("held twice: %v", held)
-	}
-	legacy := orderState{InputRefusals: 1}
-	if got := legacy.addInputRefusal(op3); got != 2 {
-		t.Fatalf("with one stored refusal: tally %d, want 2", got)
 	}
 }
