@@ -21,8 +21,8 @@ func (c *multipleChain) QueryWorkerBondOrderValueMultiple(context.Context) (uint
 }
 
 // The rule is the chain's: below when the bond in force < multiple x order value, the product
-// taken without overflow. A multiple of 0 or an unreadable one restricts nobody; a top-up counts
-// from its effective epoch.
+// taken without overflow. A multiple of 0 restricts nobody (known, without a bond read); an
+// unreadable one is not known; a top-up counts from its effective epoch.
 func TestWorkerBondMultipleFollowsTheChainRule(t *testing.T) {
 	chain := &multipleChain{floorChain: &floorChain{epochLength: 100, bonds: map[string]bondRow{
 		"low": bonded(39_999), "exact": bonded(40_000), "high": bonded(1 << 40),
@@ -52,7 +52,7 @@ func TestWorkerBondMultipleFollowsTheChainRule(t *testing.T) {
 	chain.multiple = 0
 	clock.t = clock.t.Add(time.Minute)
 	reads := chain.bondReads
-	if below, known, _, _ := f.BelowMultiple(ctx, "low", 100); below || known || chain.bondReads != reads {
+	if below, known, _, _ := f.BelowMultiple(ctx, "low", 100); below || !known || chain.bondReads != reads {
 		t.Fatalf("rule off: below %v known %v, bond reads %d", below, known, chain.bondReads-reads)
 	}
 

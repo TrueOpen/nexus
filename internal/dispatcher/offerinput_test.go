@@ -137,9 +137,10 @@ func TestOfferStageInputReadRefusals(t *testing.T) {
 
 // The Builder's input rules and the Workers' disagree: the Builder took an input that every
 // Worker refuses. Each Worker reads it at the offer stage and refuses INVALID_TICKET; at the
-// second such refusal the order fails at once with ErrInputRefusedByWorkers, nothing goes to the
-// Recorder (no record, no charge), the ledger entry fails so the sequence can be sent again, and
-// neither Worker's reject rate is fed.
+// second such refusal (a second distinct operator) the order fails at once with
+// ErrInputRefusedByWorkers, nothing goes to the Recorder (no record, no charge), the ledger entry
+// fails so the sequence can be sent again, and neither Worker's reject rate is fed: the refusals
+// corroborate each other.
 func TestOrderFailsWhenWorkersRefuseItsInput(t *testing.T) {
 	e := offerInputEnv(t, 1<<20, 2)
 	s := e.session(0xaa, 0)
