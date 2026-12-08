@@ -438,6 +438,38 @@ func TestDiffusionPreRecordUploadHoldPromoteAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("receipt hash: %v", err)
 	}
+
+	// QueryTask says RECEIPT_ACCEPTED but, as on the real chain, carries no receipt hashes: the
+	// Builder reads them with QueryInferReceipt. Unreadable: still not ready (retriable).
+	env.fx.authority.task.ReceiptAccepted = true
+	env.nonce++
+	if _, _, _, err := env.service.OpenFetch(ctx, env.fx.fixtureRequest(t, env.fx.user, MethodFetch, meta.Key, fetchBody[:], env.nonce, env.fx.authority.height+10), nil); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("OpenFetch with an unreadable accepted receipt = %v, want ErrNotReady", err)
+	}
+	// An accepted receipt for other bytes is a conflict, and the OUTPUT is not promoted.
+	otherOutput := sha256.Sum256([]byte("other output"))
+	env.fx.authority.acceptedReceipt = &chaincli.AcceptedInferReceipt{OutputHash: otherOutput[:], InferReceiptHash: receiptHash[:]}
+	env.nonce++
+	if _, _, _, err := env.service.OpenFetch(ctx, env.fx.fixtureRequest(t, env.fx.user, MethodFetch, meta.Key, fetchBody[:], env.nonce, env.fx.authority.height+10), nil); !errors.Is(err, ErrConflict) {
+		t.Fatalf("OpenFetch with a different accepted output = %v, want ErrConflict", err)
+	}
+	// The matching accepted receipt promotes the OUTPUT and the exact bytes are served.
+	acceptedOutput, err := hex.DecodeString(header.Receipt.OutputHash)
+	if err != nil {
+		t.Fatalf("output hash: %v", err)
+	}
+	env.fx.authority.acceptedReceipt = &chaincli.AcceptedInferReceipt{OutputHash: acceptedOutput, InferReceiptHash: receiptHash[:]}
+	env.nonce++
+	queried, _, queriedMeta, err := env.service.OpenFetch(ctx, env.fx.fixtureRequest(t, env.fx.user, MethodFetch, meta.Key, fetchBody[:], env.nonce, env.fx.authority.height+10), nil)
+	if err != nil {
+		t.Fatalf("OpenFetch after QueryInferReceipt shows the receipt accepted: %v", err)
+	}
+	queriedBytes, err := io.ReadAll(queried)
+	queried.Close()
+	if err != nil || !bytes.Equal(queriedBytes, payload) || queriedMeta.State != StateReady {
+		t.Fatalf("served %q (err %v, state %s), want the output READY", queriedBytes, err, queriedMeta.State)
+	}
+
 	env.fx.authority.task.ReceiptAccepted = true
 	env.fx.authority.task.InferReceipt = chaincli.InferReceiptState{
 		InferReceiptHash:      hex.EncodeToString(receiptHash[:]),

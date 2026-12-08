@@ -44,6 +44,13 @@ type Authority interface {
 	QueryProfile(ctx context.Context, modelID string, profileVersion uint32) (chaincli.ProfileState, error)
 }
 
+// AcceptedReceiptAuthority reads the hashes of a task's accepted InferReceipt
+// (task.v1.Query/InferReceipt). QueryTask does not carry them; an Authority that also implements
+// this lets a Builder that does not track the task promote a diffusion OUTPUT it holds.
+type AcceptedReceiptAuthority interface {
+	QueryInferReceipt(ctx context.Context, taskID string) (chaincli.AcceptedInferReceipt, error)
+}
+
 // AttemptSource names the winning dispatch attempt of each task this Builder dispatched
 // (attempt.Book).
 type AttemptSource interface {
