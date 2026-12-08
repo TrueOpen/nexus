@@ -25,6 +25,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/ingress"
 	"github.com/TrueOpen/nexus/internal/ingresstls"
 	"github.com/TrueOpen/nexus/internal/kv"
+	"github.com/TrueOpen/nexus/internal/lorastore"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/nodeinventory"
 	"github.com/TrueOpen/nexus/internal/ops"
@@ -602,6 +603,11 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			// task-data requests are.
 			support, _ := registrationChain.(chaincli.ModelSupportQuerier)
 			loraHandlers.DownloadAuth = loraDownloadAuth{verifier: taskAuthorizer, support: support}
+			parts := loraParticipantSource{tasks: coord}
+			if attempts != nil {
+				parts.attempts = attempts
+			}
+			loraHandlers.Participant = parts.participant
 			loraGC = newLoraCollector(loraStore, taskAuthorizer, cfg.Diffusion.LoraStore, log)
 		}
 		taskService, serviceErr := taskdata.NewService(taskStore, taskAuthorizer)
@@ -1030,6 +1036,15 @@ func diffusionTiming(cfg config.Config) ingress.DiffusionTiming {
 	}
 	if timing.WorkFactor == 0 {
 		timing.WorkFactor = 1
+	}
+	if store := cfg.Diffusion.LoraStore; store.Dir != "" {
+		// (lorastore.DefaultMinDownloadRate when unset.)
+		// A Worker downloads an order's LoRA files before it generates, at worst at the slowest rate
+		// the store serves.
+		timing.LoraRate, timing.LoraFileSlack = store.MinDownloadBytesPerSecond, ingress.DefaultLoraFileSlack
+		if timing.LoraRate == 0 {
+			timing.LoraRate = lorastore.DefaultMinDownloadRate
+		}
 	}
 	return timing
 }

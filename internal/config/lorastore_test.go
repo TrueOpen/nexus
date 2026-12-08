@@ -49,4 +49,13 @@ func TestLoraStoreConfig(t *testing.T) {
 	if (LoraStoreConfig{UploadTokenFile: "x"}).Validate() == nil {
 		t.Fatal("a token file without a dir must fail")
 	}
+	if (LoraStoreConfig{MaxConcurrentDownloads: 4, ReservedDownloads: 5}).Validate() == nil {
+		t.Fatal("more reserved download slots than slots must fail")
+	}
+	if (LoraStoreConfig{MinDownloadBytesPerSecond: -1}).Validate() == nil {
+		t.Fatal("a negative download rate must fail")
+	}
+	if err := (LoraStoreConfig{ReservedDownloads: -1}).Validate(); err != nil {
+		t.Fatalf("reserved_downloads -1 (none): %v", err)
+	}
 }

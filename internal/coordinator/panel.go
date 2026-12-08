@@ -757,3 +757,27 @@ func (f *taskFSM) panelHandraiseLocked(hr *taskv1.VerifierHandraiseV1) bool {
 	f.onPanelHandraiseLocked(hr)
 	return true
 }
+
+// TaskParticipant reports whether operator works on the task (sessionID, taskID) as this Builder
+// last read it: its recorded Worker, or a drawn member of one of its Verifier panel rounds. It
+// reads memory only; a task this Builder does not follow is no one's.
+func (c *Coordinator) TaskParticipant(sessionID, taskID, operator string) bool {
+	if operator == "" {
+		return false
+	}
+	fsm, ok := c.getFSM(sessionID, taskID)
+	if !ok {
+		return false
+	}
+	fsm.mu.Lock()
+	defer fsm.mu.Unlock()
+	if fsm.winner == operator {
+		return true
+	}
+	for _, round := range fsm.panelRounds {
+		if round.Drawn() && round.Member(operator) {
+			return true
+		}
+	}
+	return false
+}

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TrueOpen/nexus/internal/attempt"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/ingress"
@@ -39,9 +40,10 @@ func newLoraStore(log *slog.Logger, cfg config.LoraStoreConfig) ([]ingress.Optio
 	}
 	h := &lorastore.Handlers{Store: st, Token: token, Log: log, Limits: lorastore.Limits{
 		MaxConcurrentUploads: cfg.MaxConcurrentUploads, MaxConcurrentDownloads: cfg.MaxConcurrentDownloads,
-		MaxDownloadsPerRequester: cfg.MaxDownloadsPerRequester, UploaderMaxBytes: cfg.UploaderMaxBytes,
-		UploaderMaxFiles: cfg.UploaderMaxFiles, UploadsPerUploaderPerHour: cfg.UploadsPerUploaderPerHour,
-		MinTransferRate: cfg.MinTransferBytesPerSecond,
+		MaxDownloadsPerRequester: cfg.MaxDownloadsPerRequester, ReservedDownloads: cfg.ReservedDownloads,
+		UploaderMaxBytes: cfg.UploaderMaxBytes, UploaderMaxFiles: cfg.UploaderMaxFiles,
+		UploadsPerUploaderPerHour: cfg.UploadsPerUploaderPerHour,
+		MinTransferRate:           cfg.MinTransferBytesPerSecond, MinDownloadRate: cfg.MinDownloadBytesPerSecond,
 	}}
 	var opts []ingress.Option
 	for pattern, handler := range h.Routes() {
@@ -49,6 +51,35 @@ func newLoraStore(log *slog.Logger, cfg config.LoraStoreConfig) ([]ingress.Optio
 	}
 	log.Info("lora store enabled", "dir", cfg.Dir, "uploads", token != "")
 	return opts, st, h, nil
+}
+
+// loraParticipantSource is what tells a participant of a task: the coordinator's recorded Worker
+// and drawn panel members, and the dispatcher's winning attempt before its record.
+type loraParticipantSource struct {
+	tasks interface {
+		TaskParticipant(sessionID, taskID, operator string) bool
+	}
+	attempts interface {
+		Current(taskID string) (attempt.Attempt, bool)
+	}
+}
+
+// participant implements lorastore Handlers.Participant: requester works on one of the tasks the
+// file's meta names (newest first), as this Builder knows from memory; no chain read.
+func (p loraParticipantSource) participant(requester string, meta lorastore.Meta) bool {
+	for i := len(meta.Refs) - 1; i >= 0; i-- {
+		ref := meta.Refs[i]
+		if p.tasks != nil && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
+			return true
+		}
+		if p.attempts == nil {
+			continue
+		}
+		if a, ok := p.attempts.Current(ref.TaskID); ok && a.SessionID == ref.SessionID && a.Worker == requester && a.Status != attempt.Rejected {
+			return true
+		}
+	}
+	return false
 }
 
 // loraCortexVerifier is the part of the task-data authorizer a LoRA download is checked with.

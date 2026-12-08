@@ -68,6 +68,33 @@ type DiffusionTiming struct {
 	// WorkFactor scales the registered generation time W x 10 ms to what the Workers really take
 	// (a slower or shared GPU takes longer in proportion to W). Below 1 counts as 1.
 	WorkFactor float64
+	// LoraRate is the download rate (bytes per second) a Worker is assumed to fetch an order's LoRA
+	// files at: the slowest download the LoRA store serves (lorastore Limits.MinDownloadRate). 0
+	// leaves LoRA downloads out of the check.
+	LoraRate int64
+	// LoraFileSlack is added per LoRA file for the request, its authorization and the connection.
+	LoraFileSlack time.Duration
+}
+
+// DefaultLoraFileSlack is DiffusionTiming.LoraFileSlack when the store is configured without one.
+const DefaultLoraFileSlack = 15 * time.Second
+
+// LoraDownload is the time the Worker is allowed to fetch files LoRA files of bytes bytes in all,
+// one after the other: bytes / LoraRate, rounded up to the second, + files x LoraFileSlack. Zero
+// without files or without LoraRate.
+func (t DiffusionTiming) LoraDownload(bytes int64, files int) time.Duration {
+	if files == 0 || t.LoraRate <= 0 {
+		return 0
+	}
+	seconds := (max(bytes, 0) + t.LoraRate - 1) / t.LoraRate
+	d := time.Duration(math.MaxInt64)
+	if seconds < int64(math.MaxInt64/int64(time.Second)) {
+		d = time.Duration(seconds) * time.Second
+	}
+	for i := 0; i < files; i++ {
+		d = satAdd(d, t.LoraFileSlack)
+	}
+	return d
 }
 
 // WorkUnitTime is the registered batch-1 generation time of W: W is counted in units of 10 ms.
@@ -250,38 +277,56 @@ func (c *DiffusionChecker) CheckHeader(ctx context.Context, order *taskv1.TaskOr
 		}
 	}
 
-	if c.timeouts != nil && order.GetTimeoutBucketVersion() > 0 {
-		bucket, err := c.timeouts.QueryTimeoutBucket(ctx, defaultTimeoutBucketKey, order.GetTimeoutBucketVersion(), 0)
-		if err != nil {
-			if errors.Is(err, chaincli.ErrNotFound) {
-				return true, fmt.Errorf("%w: timeout bucket %q version %d not found",
-					diffusion.ErrInvalidOrder, defaultTimeoutBucketKey, order.GetTimeoutBucketVersion())
-			}
-			return true, fmt.Errorf("%w: query timeout bucket: %v", diffusion.ErrUnavailable, err)
-		}
-		blocks, ok := timeoutForWorkUnits(bucket.Entries, w)
-		if !ok {
-			return true, fmt.Errorf("%w: timeout bucket %q version %d has no entry covering W=%d",
-				diffusion.ErrInvalidOrder, defaultTimeoutBucketKey, order.GetTimeoutBucketVersion(), w)
-		}
-		if interval := c.timing.BlockInterval; interval > 0 {
-			// An honest Worker must be able to finish inside the timeout, or it is slashed for the
-			// network's sizing. Neither the user nor a retry can change that: the order is not
-			// dispatched (FailedPrecondition), and the operator raises the bucket or the profile's W.
-			have := time.Duration(math.MaxInt64)
-			if blocks < uint64(math.MaxInt64/int64(interval)) {
-				have = time.Duration(blocks) * interval
-			}
-			if need := c.timing.Need(w); have < need {
-				return true, fmt.Errorf("timeout bucket %q version %d gives W=%d %d blocks (%s at %s per block), "+
-					"less than the %s an honest Worker needs (%s generation, W x 10 ms x work factor %g, + %s GPU queue + %s upload, check and inclusion)",
-					defaultTimeoutBucketKey, order.GetTimeoutBucketVersion(), w, blocks, have, interval, need,
-					c.timing.Generation(w), max(c.timing.WorkFactor, 1), c.timing.QueueWait, c.timing.Allowance)
-			}
-		}
+	if err := c.checkTimeoutCovers(ctx, order, w, 0, 0); err != nil {
+		return true, err
 	}
 
 	return true, nil
+}
+
+// checkTimeoutCovers checks that the timeout the chain finds for W in the order's timeout bucket
+// is an entry at all and, with a block interval, long enough for an honest Worker: Need(W), plus
+// the download of the order's loraFiles LoRA files of loraBytes bytes (LoraDownload).
+func (c *DiffusionChecker) checkTimeoutCovers(ctx context.Context, order *taskv1.TaskOrderV3, w uint64, loraBytes int64, loraFiles int) error {
+	if c.timeouts == nil || order.GetTimeoutBucketVersion() == 0 {
+		return nil
+	}
+	bucket, err := c.timeouts.QueryTimeoutBucket(ctx, defaultTimeoutBucketKey, order.GetTimeoutBucketVersion(), 0)
+	if err != nil {
+		if errors.Is(err, chaincli.ErrNotFound) {
+			return fmt.Errorf("%w: timeout bucket %q version %d not found",
+				diffusion.ErrInvalidOrder, defaultTimeoutBucketKey, order.GetTimeoutBucketVersion())
+		}
+		return fmt.Errorf("%w: query timeout bucket: %v", diffusion.ErrUnavailable, err)
+	}
+	blocks, ok := timeoutForWorkUnits(bucket.Entries, w)
+	if !ok {
+		return fmt.Errorf("%w: timeout bucket %q version %d has no entry covering W=%d",
+			diffusion.ErrInvalidOrder, defaultTimeoutBucketKey, order.GetTimeoutBucketVersion(), w)
+	}
+	interval := c.timing.BlockInterval
+	if interval <= 0 {
+		return nil
+	}
+	// An honest Worker must be able to finish inside the timeout, or it is slashed for the
+	// network's sizing. Neither the user nor a retry can change that: the order is not
+	// dispatched (FailedPrecondition), and the operator raises the bucket or the profile's W.
+	have := time.Duration(math.MaxInt64)
+	if blocks < uint64(math.MaxInt64/int64(interval)) {
+		have = time.Duration(blocks) * interval
+	}
+	lora := c.timing.LoraDownload(loraBytes, loraFiles)
+	if need := satAdd(c.timing.Need(w), lora); have < need {
+		loraPart := ""
+		if lora > 0 {
+			loraPart = fmt.Sprintf(" + %s to download %d LoRA files of %d bytes", lora, loraFiles, loraBytes)
+		}
+		return fmt.Errorf("timeout bucket %q version %d gives W=%d %d blocks (%s at %s per block), "+
+			"less than the %s an honest Worker needs (%s generation, W x 10 ms x work factor %g, + %s GPU queue + %s upload, check and inclusion%s)",
+			defaultTimeoutBucketKey, order.GetTimeoutBucketVersion(), w, blocks, have, interval, need,
+			c.timing.Generation(w), max(c.timing.WorkFactor, 1), c.timing.QueueWait, c.timing.Allowance, loraPart)
+	}
+	return nil
 }
 
 // CheckInput strictly validates image or video order input bytes before dispatch.
@@ -345,10 +390,16 @@ func (c *DiffusionChecker) checkOrderInput(ctx context.Context, order *taskv1.Ta
 		if err != nil {
 			return nil, err
 		}
-		if _, err = entry.CheckRefRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input); err != nil {
+		w := order.GetGenerationParams().GetMaxOutputTokens()
+		if _, err = entry.CheckRefRequest(w, order.GetTaskType(), input); err != nil {
 			return nil, err
 		}
-		return input.Loras, c.checkLoraFiles(input.Loras, registration)
+		loraBytes, err := c.checkLoraFiles(input.Loras, registration)
+		if err != nil || len(input.Loras) == 0 {
+			return input.Loras, err
+		}
+		// The Worker downloads the files before it generates: the timeout must cover that too.
+		return input.Loras, c.checkTimeoutCovers(ctx, order, w, loraBytes, len(input.Loras))
 	}
 	modelID := hex.EncodeToString(order.GetModelId())
 	profile, err := c.loadProfile(ctx, modelID, order.GetProfileVersion())
@@ -381,29 +432,39 @@ func (c *DiffusionChecker) checkOrderInput(ctx context.Context, order *taskv1.Ta
 }
 
 // checkLoraFiles is section 5.2: every LoRA the order names must be in the store (else
-// lora_unavailable) and checked against the profile's registration hash (else lora_file).
-func (c *DiffusionChecker) checkLoraFiles(loras []diffusion.LoRA, registration string) error {
+// lora_unavailable) and checked against the profile's registration hash (else lora_file). It
+// returns the files' total size.
+func (c *DiffusionChecker) checkLoraFiles(loras []diffusion.LoRA, registration string) (int64, error) {
 	if len(loras) == 0 {
-		return nil
+		return 0, nil
 	}
+	var total int64
 	registration, regErr := lorastore.NormalizeRegistration(registration)
 	for _, l := range loras {
 		if c.loras == nil {
-			return &diffusion.RequestError{Code: diffusion.RequestLoraUnavailable, Detail: "this Builder has no LoRA store"}
+			return 0, &diffusion.RequestError{Code: diffusion.RequestLoraUnavailable, Detail: "this Builder has no LoRA store"}
 		}
 		meta, err := c.loras.Meta(l.SHA256)
 		if errors.Is(err, lorastore.ErrNotFound) {
-			return &diffusion.RequestError{Code: diffusion.RequestLoraUnavailable, Detail: fmt.Sprintf("LoRA %s is not in the store", l.SHA256)}
+			return 0, &diffusion.RequestError{Code: diffusion.RequestLoraUnavailable, Detail: fmt.Sprintf("LoRA %s is not in the store", l.SHA256)}
 		}
 		if err != nil {
-			return fmt.Errorf("%w: read LoRA store meta %s: %v", diffusion.ErrUnavailable, l.SHA256, err)
+			return 0, fmt.Errorf("%w: read LoRA store meta %s: %v", diffusion.ErrUnavailable, l.SHA256, err)
 		}
 		if regErr != nil || !slices.Contains(meta.Checked, registration) {
-			return &diffusion.RequestError{Code: diffusion.RequestLoraFile,
+			return 0, &diffusion.RequestError{Code: diffusion.RequestLoraFile,
 				Detail: fmt.Sprintf("LoRA %s was not checked against registration %s", l.SHA256, registration)}
 		}
+		total = satAdd64(total, meta.Size)
 	}
-	return nil
+	return total, nil
+}
+
+func satAdd64(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + max(b, 0)
 }
 
 // orderEntry is the verified registry entry of the order's profile (cached by the loader), with

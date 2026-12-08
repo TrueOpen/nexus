@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/TrueOpen/nexus/internal/config"
+	"github.com/TrueOpen/nexus/internal/ingress"
+	"github.com/TrueOpen/nexus/internal/lorastore"
 )
 
 // ingress.diffusion_timeout reaches the checker with its defaults: work_factor 0 is 1 (the
@@ -23,5 +25,22 @@ func TestDiffusionTimingWorkFactor(t *testing.T) {
 	}
 	if need := got.Need(74000); need != 37*time.Minute+30*time.Minute+10*time.Second {
 		t.Fatalf("Wan 720p needs %v", need)
+	}
+}
+
+// With a LoRA store the timeout check counts the download of an order's LoRA files at the store's
+// slowest download rate; without one it counts none.
+func TestDiffusionTimingLoraDownload(t *testing.T) {
+	var cfg config.Config
+	if got := diffusionTiming(cfg); got.LoraRate != 0 {
+		t.Fatalf("no store: %+v", got)
+	}
+	cfg.Diffusion.LoraStore.Dir = "/var/lib/nexus/loras"
+	if got := diffusionTiming(cfg); got.LoraRate != lorastore.DefaultMinDownloadRate || got.LoraFileSlack != ingress.DefaultLoraFileSlack {
+		t.Fatalf("store defaults: %+v", got)
+	}
+	cfg.Diffusion.LoraStore.MinDownloadBytesPerSecond = 8 << 20
+	if got := diffusionTiming(cfg); got.LoraRate != 8<<20 {
+		t.Fatalf("set rate: %+v", got)
 	}
 }
