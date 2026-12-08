@@ -107,16 +107,16 @@ func TestDiffusionCheckerLoraFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sha := range []string{shaA, shaB} {
-		if m, err := store.Meta(sha); err != nil || len(m.Refs) != 1 || m.Refs[0].TaskID != "task-1" || m.Refs[0].SessionID != "sess" {
-			t.Fatalf("refs of %s: %+v %v", sha, m.Refs, err)
+		if refs, err := store.Refs(sha); err != nil || len(refs) != 1 || refs[0].TaskID != "task-1" || refs[0].SessionID != "sess" {
+			t.Fatalf("refs of %s: %+v %v", sha, refs, err)
 		}
 	}
 	if err := checker.CheckOrderInputFor(ctx, makeDiffusionOrder(modelID, sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION, 20),
 		loraInput(shaA), "sess", "task-2"); err == nil {
 		t.Fatal("a refused order was admitted")
 	}
-	if m, _ := store.Meta(shaA); len(m.Refs) != 1 {
-		t.Fatalf("a refused order recorded a ref: %+v", m.Refs)
+	if refs, _ := store.Refs(shaA); len(refs) != 1 {
+		t.Fatalf("a refused order recorded a ref: %+v", refs)
 	}
 
 	// The input and request rules come first, whatever the store holds.
@@ -258,8 +258,8 @@ func TestDiffusionCheckerTimeoutCoversLoraDownload(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "to download 2 LoRA files of 22 bytes") {
 		t.Fatalf("two files in 40 s: %v, want the download named", err)
 	}
-	if m, _ := store.Meta(shaB); len(m.Refs) != 0 {
-		t.Fatalf("a refused order recorded a ref: %+v", m.Refs)
+	if refs, _ := store.Refs(shaB); len(refs) != 0 {
+		t.Fatalf("a refused order recorded a ref: %+v", refs)
 	}
 	if got := (DiffusionTiming{LoraRate: 2 << 20, LoraFileSlack: DefaultLoraFileSlack}).LoraDownload(384<<20, 1); got != 192*time.Second+DefaultLoraFileSlack {
 		t.Fatalf("384 MiB at 2 MiB/s: %s", got)

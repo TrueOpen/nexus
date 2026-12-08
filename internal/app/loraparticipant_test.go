@@ -32,14 +32,14 @@ func TestLoraParticipantSource(t *testing.T) {
 			"t4": {SessionID: "other", Worker: "elsewhere", Status: attempt.Pending},
 		},
 	}
-	meta := lorastore.Meta{Refs: []lorastore.Ref{{SessionID: "s", TaskID: "t1"}, {SessionID: "s", TaskID: "t2"},
-		{SessionID: "s", TaskID: "t3"}, {SessionID: "s", TaskID: "t4"}}}
+	refs := []lorastore.Ref{{SessionID: "s", TaskID: "t1"}, {SessionID: "s", TaskID: "t2"},
+		{SessionID: "s", TaskID: "t3"}, {SessionID: "s", TaskID: "t4"}}
 	for requester, want := range map[string]bool{"member": true, "fresh-winner": true, "refused": false, "elsewhere": false, "stranger": false} {
-		if got := p.participant(requester, meta); got != want {
+		if got := p.participant(requester, refs); got != want {
 			t.Fatalf("%s: %v, want %v", requester, got, want)
 		}
 	}
-	if p.participant("member", lorastore.Meta{}) {
+	if p.participant("member", nil) {
 		t.Fatal("a file no task names has no participant")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -149,22 +150,26 @@ func TestRefsDeleteAndUnreadableMeta(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	m, _ := st.Meta(sha)
-	if len(m.Refs) != 2 {
-		t.Fatalf("refs %+v", m.Refs)
+	refs, _ := st.Refs(sha)
+	if len(refs) != 2 {
+		t.Fatalf("refs %+v", refs)
 	}
-	m, err := st.DropRefs(sha, func(r Ref) bool { return r.TaskID == "t1" })
-	if err != nil || len(m.Refs) != 1 || m.Refs[0].TaskID != "t2" {
-		t.Fatalf("drop refs: %+v %v", m, err)
+	left, err := st.DropRefs(sha, func(r Ref) bool { return r.TaskID == "t1" })
+	if refs, _ := st.Refs(sha); err != nil || left != 1 || len(refs) != 1 || refs[0].TaskID != "t2" {
+		t.Fatalf("drop refs: %d %+v %v", left, refs, err)
 	}
-	if deleted, err := st.Delete(sha, func(m Meta) bool { return len(m.Refs) > 0 }); err != nil || deleted {
+	keepNamed := func(_ Meta, refs int) bool { return refs > 0 }
+	if deleted, err := st.Delete(sha, keepNamed); err != nil || deleted {
 		t.Fatalf("a referenced file was deleted: %v %v", deleted, err)
 	}
 	if _, err := st.DropRefs(sha, func(Ref) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	if deleted, err := st.Delete(sha, func(m Meta) bool { return len(m.Refs) > 0 }); err != nil || !deleted {
+	if deleted, err := st.Delete(sha, keepNamed); err != nil || !deleted {
 		t.Fatalf("delete: %v %v", deleted, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "refs", sha)); !os.IsNotExist(err) {
+		t.Fatalf("ref index left: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, sha+".safetensors")); !os.IsNotExist(err) {
 		t.Fatalf("file left: %v", err)
@@ -222,8 +227,8 @@ func TestReservedDownloadSlotsServeParticipants(t *testing.T) {
 	}
 	auth := &fakeDownloadAuth{}
 	h := &Handlers{Store: st, DownloadAuth: auth, Limits: Limits{MaxConcurrentDownloads: 3, ReservedDownloads: 1}}
-	h.Participant = func(requester string, meta Meta) bool {
-		return requester == "worker" && len(meta.Refs) == 1 && meta.Refs[0].TaskID == "task"
+	h.Participant = func(requester string, refs []Ref) bool {
+		return requester == "worker" && len(refs) == 1 && refs[0].TaskID == "task"
 	}
 	srv := serve(t, h)
 	url := srv.URL + "/v1/loras/" + sha
@@ -279,5 +284,61 @@ func TestDownloadLimitDefaults(t *testing.T) {
 	}
 	if l := (Limits{MaxConcurrentDownloads: 2, ReservedDownloads: 5}).withDefaults(); l.ReservedDownloads != 2 {
 		t.Fatalf("reserved above the slots: %d", l.ReservedDownloads)
+	}
+}
+
+// The refs of a file are never truncated (audit3 #15): a file named by many tasks keeps every ref
+// until its own task is done. The refs list of an earlier meta is moved into the index by Open,
+// keeping when each ref was made.
+func TestRefsAreNeverTruncatedAndLegacyRefsMove(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := Open(dir)
+	body := []byte("popular lora")
+	sha := hashOf(body)
+	if _, err := st.Put(sha, bytes.NewReader(body), []string{regA}); err != nil {
+		t.Fatal(err)
+	}
+	const n = 4100 // above the 4096 refs an earlier version kept
+	for i := 0; i < n; i++ {
+		if err := st.AddRef(sha, "sess", fmt.Sprintf("task-%05d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := st.RefCount(sha); err != nil || got != n {
+		t.Fatalf("ref count %d %v, want %d", got, err, n)
+	}
+	// Every task but the oldest is final: the oldest still keeps the file.
+	left, err := st.DropRefs(sha, func(r Ref) bool { return r.TaskID != "task-00000" })
+	if err != nil || left != 1 {
+		t.Fatalf("left %d %v", left, err)
+	}
+	if deleted, _ := st.Delete(sha, func(_ Meta, refs int) bool { return refs > 0 }); deleted {
+		t.Fatal("the file of a task still open was deleted")
+	}
+	if err := st.AddRef(sha, "sess", strings.Repeat("x", 91)); !errors.Is(err, ErrBadRef) {
+		t.Fatalf("an oversized task id: %v", err)
+	}
+
+	// A meta written by an earlier version, with its refs inline.
+	legacy := []byte("legacy lora")
+	old := hashOf(legacy)
+	if _, err := st.Put(old, bytes.NewReader(legacy), []string{regA}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := st.Meta(old)
+	m.Refs = []Ref{{SessionID: "s", TaskID: "t-old", AddedUnix: 1_700_000_000}, {SessionID: "s", TaskID: "t-new", AddedUnix: 1_700_000_100}}
+	if err := st.writeMeta(m); err != nil {
+		t.Fatal(err)
+	}
+	st, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := st.Refs(old)
+	if err != nil || len(refs) != 2 || refs[0].TaskID != "t-old" || refs[0].AddedUnix != 1_700_000_000 || refs[1].TaskID != "t-new" {
+		t.Fatalf("moved refs %+v %v", refs, err)
+	}
+	if m, _ := st.Meta(old); len(m.Refs) != 0 {
+		t.Fatalf("the meta keeps its refs list: %+v", m.Refs)
 	}
 }

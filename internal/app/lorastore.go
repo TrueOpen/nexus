@@ -64,11 +64,11 @@ type loraParticipantSource struct {
 	}
 }
 
-// participant implements lorastore Handlers.Participant: requester works on one of the tasks the
-// file's meta names (newest first), as this Builder knows from memory; no chain read.
-func (p loraParticipantSource) participant(requester string, meta lorastore.Meta) bool {
-	for i := len(meta.Refs) - 1; i >= 0; i-- {
-		ref := meta.Refs[i]
+// participant implements lorastore Handlers.Participant: requester works on one of the tasks
+// naming the file (newest first), as this Builder knows from memory; no chain read.
+func (p loraParticipantSource) participant(requester string, refs []lorastore.Ref) bool {
+	for i := len(refs) - 1; i >= 0; i-- {
+		ref := refs[i]
 		if p.tasks != nil && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
 			return true
 		}
@@ -240,22 +240,27 @@ func (c *loraCollector) sweep(ctx context.Context) (deleted int) {
 		if ctx.Err() != nil {
 			return deleted
 		}
-		meta := m
-		if len(meta.Refs) > 0 {
-			if meta, err = c.store.DropRefs(m.SHA256, isFinal); err != nil {
+		named, err := c.store.RefCount(m.SHA256)
+		if err != nil {
+			c.log.Warn("lora store sweep: count refs", "sha256", m.SHA256, "err", err)
+			continue
+		}
+		left := named
+		if named > 0 {
+			// Every ref is checked: none is dropped before its own task is done.
+			if left, err = c.store.DropRefs(m.SHA256, isFinal); err != nil {
 				c.log.Warn("lora store sweep: drop refs", "sha256", m.SHA256, "err", err)
 				continue
 			}
 		}
 		// A file that was named by a task is deleted once every such task is final; one no task named
 		// only after OrphanTTL, which leaves the uploader time to place the order it was uploaded for.
-		named := len(m.Refs) > 0
-		if len(meta.Refs) > 0 || (!named && c.now().Sub(time.Unix(meta.UploadedUnix, 0)) < c.orphan) {
+		if left > 0 || (named == 0 && c.now().Sub(time.Unix(m.UploadedUnix, 0)) < c.orphan) {
 			continue
 		}
-		ok, err := c.store.Delete(m.SHA256, func(cur lorastore.Meta) bool {
+		ok, err := c.store.Delete(m.SHA256, func(cur lorastore.Meta, refs int) bool {
 			// Re-read under the lock: a task may have named the file since.
-			return len(cur.Refs) > 0 || (!named && c.now().Sub(time.Unix(cur.UploadedUnix, 0)) < c.orphan)
+			return refs > 0 || (named == 0 && c.now().Sub(time.Unix(cur.UploadedUnix, 0)) < c.orphan)
 		})
 		if err != nil {
 			c.log.Warn("lora store sweep: delete", "sha256", m.SHA256, "err", err)
@@ -263,7 +268,7 @@ func (c *loraCollector) sweep(ctx context.Context) (deleted int) {
 		}
 		if ok {
 			deleted++
-			c.log.Info("lora file deleted", "sha256", m.SHA256, "size", m.Size, "named_by_tasks", named)
+			c.log.Info("lora file deleted", "sha256", m.SHA256, "size", m.Size, "named_by_tasks", named > 0)
 		}
 	}
 	return deleted
