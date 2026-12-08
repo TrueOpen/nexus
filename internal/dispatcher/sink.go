@@ -3,16 +3,19 @@ package dispatcher
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 
+	"github.com/TrueOpen/wire/dispatch"
 	"google.golang.org/protobuf/proto"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/diffusion"
 	"github.com/TrueOpen/nexus/internal/dispatchdraw"
+	"github.com/TrueOpen/nexus/internal/dispatchevidence"
 	"github.com/TrueOpen/nexus/internal/dispatchstream"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
 	"github.com/TrueOpen/nexus/internal/servicekey"
@@ -326,7 +329,7 @@ func (d *Dispatcher) HandleDispatchInputRequest(ctx context.Context, from dispat
 	o := d.tickets[string(m.GetDispatchTicketHash())]
 	d.mu.Unlock()
 	if o == nil {
-		return fmt.Errorf("%w: unknown ticket %x", ErrInputRefused, m.GetDispatchTicketHash())
+		return d.serveRecordedInput(ctx, from, m)
 	}
 	o.mu.Lock()
 	st := o.st
@@ -343,6 +346,52 @@ func (d *Dispatcher) HandleDispatchInputRequest(ctx context.Context, from dispat
 	}
 	return d.sendInput(ctx, from.Operator, sessionID, taskID, taskHash, ticket.GetTaskId(), m.GetDispatchTicketHash(), inputHash,
 		ticket.GetServiceAuthorizationNonce())
+}
+
+// dispatchAcceptMessage is the wire name of DispatchAcceptV1, which selects its signing projection.
+const dispatchAcceptMessage = "task.v1.DispatchAcceptV1"
+
+// EvidenceReader reads the dispatch evidence of a ticket (dispatchevidence.Store).
+type EvidenceReader interface {
+	ByTicket(hash []byte) (*dispatchevidence.Order, *dispatchevidence.Attempt, bool, error)
+}
+
+// serveRecordedInput serves the input request of a winner whose order this Builder no longer
+// holds because the chain recorded it (Recorded forgets the order). The first input request rides
+// right behind the accept, but on a slow link it can arrive after the record, which may follow
+// the accept within a second; every retry of it was then refused as an unknown ticket and the
+// Worker, whose only input source is this stream, could never start the task. The request is
+// checked against the retained evidence exactly as against a live order: this Builder's own
+// order, recorded, the ticket named is the accepted winner's, the requester is its target, and
+// the dispatch_accept_digest is the digest of the accept the evidence holds.
+func (d *Dispatcher) serveRecordedInput(ctx context.Context, from dispatchstream.Origin, m *nexusv1.DispatchInputRequestV1) error {
+	unknown := fmt.Errorf("%w: unknown ticket %x", ErrInputRefused, m.GetDispatchTicketHash())
+	reader, ok := d.cfg.Evidence.(EvidenceReader)
+	if !ok {
+		return unknown
+	}
+	ev, att, found, err := reader.ByTicket(m.GetDispatchTicketHash())
+	if err != nil {
+		return fmt.Errorf("%w: read dispatch evidence: %v", dispatchstream.ErrTransient, err)
+	}
+	if !found || att == nil || ev.Builder != "" || !ev.Recorded || len(ev.Accept) == 0 {
+		return unknown
+	}
+	var accept taskv1.DispatchAcceptV1
+	var ticket taskv1.DispatchTicketV1
+	var signed taskv1.SignedOrderV2
+	digest, derr := dispatch.SigningDigest(dispatchAcceptMessage, ev.Accept)
+	ok = derr == nil && proto.Unmarshal(ev.Accept, &accept) == nil && proto.Unmarshal(att.Ticket, &ticket) == nil &&
+		proto.Unmarshal(ev.SignedOrder, &signed) == nil &&
+		bytes.Equal(accept.GetDispatchTicketHash(), m.GetDispatchTicketHash()) && bytes.Equal(att.Hash, m.GetDispatchTicketHash()) &&
+		att.Operator == from.Operator && proto.Equal(m.GetMember(), ticket.GetTarget()) &&
+		bytes.Equal(m.GetTaskId(), ticket.GetTaskId()) && bytes.Equal(accept.GetTaskHash(), ticket.GetTaskHash()) &&
+		hex.EncodeToString(ticket.GetTaskHash()) == ev.TaskHash && bytes.Equal(m.GetDispatchAcceptDigest(), digest[:])
+	if !ok {
+		return fmt.Errorf("%w: ticket %x is not the recorded accepted winner with that accept", ErrInputRefused, m.GetDispatchTicketHash())
+	}
+	return d.sendInput(ctx, from.Operator, ev.SessionID, ev.TaskID, ev.TaskHash, ticket.GetTaskId(), m.GetDispatchTicketHash(),
+		signed.GetOrder().GetInputHash(), ticket.GetServiceAuthorizationNonce())
 }
 
 // sendInput sends the input as signed chunks answering the ticket of ticketHash, whose nonce is
