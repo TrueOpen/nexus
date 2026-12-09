@@ -54,6 +54,19 @@ import (
 //   - who may serve is the chain's rule (the audit capability); a Cortex without it does not
 //     hand-raise, and the chain refuses one that does.
 //
+// The first panel round of an audit (kind INITIAL, attempt 0) is not closed when it cannot form a
+// panel: while it stays open and undrawn the chain drops the failed candidate window and freezes a
+// new one for the same verify round, one challenge.handraise_window_blocks later, until a formation
+// deadline. Either the round is open with no window for a while (too few eligible operators; the
+// window is read at every block until it appears, as for any round just opened), or a window formed
+// and its draw failed (too few hand-raises, the beacon, a reservation): the chain then drops it at
+// its selection height and later freezes another with new heights. For such a round this Builder
+// keeps reading the window once the known one's hand-raise close has passed while the row still
+// says the round is collecting (panelWindowStaleLocked), and when it finds a window with another
+// window randomness height it starts the round's collection over: the hand-raises, proposals and
+// exclusions of the dropped window are forgotten and OPEN_VERIFY goes out again, so the Cortex nodes
+// hand-raise for the new window (followRefrozenWindowLocked).
+//
 // The hand-raise state is kept in memory only: after a restart the first reconciliation of the
 // task finds the open round again and OPEN_VERIFY is sent again, which makes the Cortex nodes
 // hand-raise again.
@@ -116,6 +129,31 @@ type panelRoundState struct {
 	// retryHeight, except for the last height of the window.
 	refusals    uint
 	retryHeight uint64
+	// refreezable is set for the first panel round of the audit (kind INITIAL, attempt 0): the only
+	// round whose window the chain freezes again when it cannot form a panel.
+	refreezable bool
+}
+
+// anchorPanelKindInitial is AnchorPanelRoundKindV1 INITIAL: the panel round and the round after a
+// late submission (attempt 0 and 1).
+const anchorPanelKindInitial = uint32(taskv1.AnchorPanelRoundKindV1_ANCHOR_PANEL_ROUND_KIND_V1_INITIAL)
+
+// refreezableRound reports whether the open round of p is the audit's first panel round (kind
+// INITIAL, attempt 0), whose window the chain freezes again while it cannot form a panel. The
+// attempt is read from the row's entry for the round; a row that lists no entry for it counts as
+// attempt 0 only when it lists no earlier round either.
+func refreezableRound(p chaincli.AnchorPanel) bool {
+	if p.Kind != anchorPanelKindInitial {
+		return false
+	}
+	earlier := false
+	for _, r := range p.Rounds {
+		if r.Round == p.Round {
+			return r.Kind == anchorPanelKindInitial && r.Attempt == 0
+		}
+		earlier = earlier || r.Round < p.Round
+	}
+	return !earlier
 }
 
 // needsPanelRound reports whether reconciliation should read the task's panel state: only for a
@@ -154,6 +192,9 @@ func (f *taskFSM) setPanelRound(p chaincli.AnchorPanel) (retire uint32) {
 			"handraises", len(f.panel.handraises), "proposed", len(f.panel.proposed))
 		f.panel = nil
 	}
+	if f.panel != nil && collecting {
+		f.panel.refreezable = refreezableRound(p)
+	}
 	if !collecting || f.panel != nil || p.Round <= f.panelRetired {
 		return retire
 	}
@@ -165,7 +206,7 @@ func (f *taskFSM) setPanelRound(p chaincli.AnchorPanel) (retire uint32) {
 		barred[member] = true
 	}
 	f.panel = &panelRoundState{
-		round: p.Round, kind: p.Kind, barred: barred,
+		round: p.Round, kind: p.Kind, barred: barred, refreezable: refreezableRound(p),
 		handraises: map[string]*taskv1.VerifierHandraiseV1{}, proposed: map[string]bool{}, excluded: map[string]struct{}{},
 	}
 	f.log.Info("panel round open: collecting Verifier hand-raises", "task_id", f.taskID,
@@ -220,22 +261,65 @@ func (c *Coordinator) refreshPanelForRelay(fsm *taskFSM, round uint32, verifier 
 }
 
 // panelWindowRound is the round whose Verifier window reconciliation should read, or zero.
-func (f *taskFSM) panelWindowRound() uint32 {
+// refreezable tells that the chain may freeze a window of that round again, so a read that finds
+// none is expected, not a failure.
+func (f *taskFSM) panelWindowRound() (round uint32, refreezable bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.panel == nil || f.panel.closed || (f.panel.windowKnown && f.panel.window.Ready) {
-		return 0
+	if f.panel == nil {
+		return 0, false
 	}
-	return f.panel.round
+	if f.panelWindowStaleLocked(f.observedHeight) {
+		return f.panel.round, true
+	}
+	if f.panel.closed || (f.panel.windowKnown && f.panel.window.Ready) {
+		return 0, false
+	}
+	return f.panel.round, f.panel.refreezable
 }
 
-func (f *taskFSM) setPanelWindow(round uint32, window chaincli.VerifierWindow) {
+// panelWindowStaleLocked reports whether the known window of the open round may have been replaced:
+// the round is the audit's first (refreezable), the row still says it is collecting (the panel is
+// dropped otherwise), and height is past the known window's hand-raise close, after which that
+// window can no longer gather hand-raises. Caller must hold the lock, with a panel round open.
+func (f *taskFSM) panelWindowStaleLocked(height uint64) bool {
+	p := f.panel
+	return p.refreezable && p.windowKnown && height > p.window.HandraiseCloseHeight
+}
+
+// setPanelWindow records the window read for the open round. It reports whether the window is a
+// new one the chain froze for the round after dropping the one known here (another window
+// randomness height): the round's collection then starts over (followRefrozenWindowLocked).
+func (f *taskFSM) setPanelWindow(round uint32, window chaincli.VerifierWindow) (refrozen bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.panel == nil || f.panel.round != round {
-		return
+		return false
 	}
-	f.panel.window, f.panel.windowKnown = window, true
+	p := f.panel
+	refrozen = p.refreezable && p.windowKnown && window.WindowRandomnessHeight != p.window.WindowRandomnessHeight
+	if refrozen {
+		f.followRefrozenWindowLocked(window)
+	}
+	p.window, p.windowKnown = window, true
+	return refrozen
+}
+
+// followRefrozenWindowLocked starts the open round's collection over for a new window of the same
+// round: the hand-raises, proposals, exclusions and refusals of the dropped window are forgotten,
+// the round is open for proposals again, and OPEN_VERIFY is to be sent again. Caller must hold the
+// lock.
+func (f *taskFSM) followRefrozenWindowLocked(window chaincli.VerifierWindow) {
+	p := f.panel
+	f.log.Info("panel round window frozen again: collecting Verifier hand-raises for the new window", "task_id", f.taskID,
+		"panel_round", p.round, "old_window_randomness_height", p.window.WindowRandomnessHeight,
+		"new_window_randomness_height", window.WindowRandomnessHeight, "dropped_handraises", len(p.handraises),
+		"dropped_proposed", len(p.proposed))
+	p.handraises = map[string]*taskv1.VerifierHandraiseV1{}
+	p.proposed = map[string]bool{}
+	p.excluded = map[string]struct{}{}
+	p.refusals, p.retryHeight = 0, 0
+	p.published, p.closed = false, false
 }
 
 // advancePanelRound sends OPEN_VERIFY for the open panel round (once) and proposes the hand-raises
@@ -458,7 +542,8 @@ func (f *taskFSM) panelPollDue(height uint64) (due, openRound bool, polled uint6
 	}
 	switch {
 	case f.panel != nil:
-		due = !f.panel.closed && (!f.panel.windowKnown || !f.panel.published)
+		due = !f.panel.closed && (!f.panel.windowKnown || !f.panel.published) ||
+			f.panelWindowStaleLocked(max(height, f.observedHeight))
 		openRound = due
 	case f.panelExpect:
 		due = f.panelExpectUntil == 0 || height <= f.panelExpectUntil+1
@@ -605,15 +690,22 @@ func (c *Coordinator) fillPanelRound(fsm *taskFSM) {
 	if retire := fsm.setPanelRound(panel); retire != 0 {
 		c.retirePanelMessages(fsm.taskID, retire)
 	}
-	if round := fsm.panelWindowRound(); round != 0 && c.verifierWindows != nil {
+	if round, refreezable := fsm.panelWindowRound(); round != 0 && c.verifierWindows != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), reconcileQueryTimeout)
 		window, err := c.verifierWindows.QueryVerifierCandidateWindow(ctx, fsm.taskID, round)
 		cancel()
 		switch {
 		case err == nil:
-			fsm.setPanelWindow(round, window)
+			if fsm.setPanelWindow(round, window) {
+				// The Cortex link gives a retained OPEN_VERIFY only once per stream: retire the
+				// dropped window's, so the one advancePanelRound sends reaches every node again.
+				c.retirePanelMessages(fsm.taskID, round)
+			}
 		case errors.Is(err, chaincli.ErrVerifierWindowNotReady):
 			// The round is open and its window not generated yet: read again at the next block.
+		case refreezable && errors.Is(err, chaincli.ErrNotFound):
+			// The first panel round has no window now: none frozen yet (too few eligible
+			// operators) or the failed one dropped and the next not frozen yet. Read again.
 		default:
 			if suppressed, ok := c.panelWindowWarn.Allow(c.now()); ok {
 				c.log.Warn("panel round window query failed; no hand-raise of the round is proposed until it answers",
@@ -664,4 +756,28 @@ func (f *taskFSM) panelHandraiseLocked(hr *taskv1.VerifierHandraiseV1) bool {
 	}
 	f.onPanelHandraiseLocked(hr)
 	return true
+}
+
+// TaskParticipant reports whether operator works on the task (sessionID, taskID) as this Builder
+// last read it: its recorded Worker, or a drawn member of one of its Verifier panel rounds. It
+// reads memory only; a task this Builder does not follow is no one's.
+func (c *Coordinator) TaskParticipant(sessionID, taskID, operator string) bool {
+	if operator == "" {
+		return false
+	}
+	fsm, ok := c.getFSM(sessionID, taskID)
+	if !ok {
+		return false
+	}
+	fsm.mu.Lock()
+	defer fsm.mu.Unlock()
+	if fsm.winner == operator {
+		return true
+	}
+	for _, round := range fsm.panelRounds {
+		if round.Drawn() && round.Member(operator) {
+			return true
+		}
+	}
+	return false
 }

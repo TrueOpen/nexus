@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -747,5 +748,37 @@ func TestOutputReplicaWaitSettings(t *testing.T) {
 	t.Setenv("NEXUS_INGRESS_OUTPUT_REPLICA_WAIT", "500ms")
 	if got := Load().Ingress.ReplicaWait(); got != 500*time.Millisecond {
 		t.Fatalf("env: %v", got)
+	}
+}
+
+// ingress.diffusion_timeout.work_factor: 0 (unset) means 1; otherwise it must be a number in
+// [1, MaxDiffusionWorkFactor]. It is read from YAML.
+func TestDiffusionTimeoutWorkFactor(t *testing.T) {
+	cfg := defaults()
+	if cfg.Ingress.DiffusionTimeout.WorkFactor != 0 {
+		t.Fatalf("default work_factor = %v", cfg.Ingress.DiffusionTimeout.WorkFactor)
+	}
+	for _, ok := range []float64{0, 1, 1.5, 3, MaxDiffusionWorkFactor} {
+		cfg.Ingress.DiffusionTimeout.WorkFactor = ok
+		if err := cfg.ValidateTransport(); err != nil {
+			t.Fatalf("work_factor %v: %v", ok, err)
+		}
+	}
+	for _, bad := range []float64{0.5, -1, MaxDiffusionWorkFactor + 0.1, math.NaN(), math.Inf(1)} {
+		cfg.Ingress.DiffusionTimeout.WorkFactor = bad
+		if err := cfg.ValidateTransport(); err == nil || !strings.Contains(err.Error(), "work_factor") {
+			t.Fatalf("work_factor %v was accepted: %v", bad, err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "nexus.yaml")
+	if err := os.WriteFile(path, []byte("ingress:\n  diffusion_timeout:\n    block_interval: 800ms\n    queue_wait: 30m\n    work_factor: 3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loaded.Ingress.DiffusionTimeout; got.WorkFactor != 3 || got.QueueWait != 30*time.Minute || got.BlockInterval != 800*time.Millisecond {
+		t.Fatalf("loaded %+v", got)
 	}
 }

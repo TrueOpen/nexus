@@ -77,6 +77,32 @@ func TestDispatchEventsCarryTheirDetail(t *testing.T) {
 	}
 }
 
+// A TASK_FAILED says why only when the Workers that read the input refused it (reject_code
+// TICKET_INVALID): a client must not resend that input. Any other failure (bound elsewhere, a
+// dispatch lost in a restart, ...) carries no detail, and a client may resend on another Session.
+func TestTaskFailedNamesAnInputRefusal(t *testing.T) {
+	c, _ := newTaskTrackingCoordinator(t, kv.NewMemStore())
+	c.SetDispatcher(&fakeDispatcher{})
+	ctx := context.Background()
+	refused := testPlaceholderOrder("session-1", "task-1")
+	other := testPlaceholderOrder("session-2", "task-2")
+	for _, order := range []types.Order{refused, other} {
+		if err := c.OnOrder(ctx, order); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.DispatchFailed(refused.SessionID, refused.TaskID, fmt.Errorf("%w: 2 of them refused it INVALID_TICKET", dispatcher.ErrInputRefusedByWorkers))
+	code, d := lastDetail(t, c, refused.SessionID, refused.TaskID)
+	if code != EvTaskFailed || d == nil || *d != (types.TaskEventDetail{RejectCode: int32(taskv1.DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_TICKET_INVALID)}) {
+		t.Fatalf("refused input: %s detail = %+v", code, d)
+	}
+	c.DispatchFailed(other.SessionID, other.TaskID, fmt.Errorf("session bound elsewhere"))
+	code, d = lastDetail(t, c, other.SessionID, other.TaskID)
+	if code != EvTaskFailed || d != nil {
+		t.Fatalf("other failure: %s detail = %+v", code, d)
+	}
+}
+
 // A takeover's events name this Builder: as candidate with the activation height while pending,
 // as bound Builder once it took effect.
 func TestTakeoverEventsCarryTheirDetail(t *testing.T) {

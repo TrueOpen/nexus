@@ -277,7 +277,11 @@ func (c *Coordinator) DispatchAccepted(sessionID, taskID string, ticket [32]byte
 
 // DispatchFailed implements dispatcher.Observer: the order's attempt ended without a winner
 // (NO_CAPACITY; RECORD_REJECTED when it or an earlier order of the session cannot be recorded by
-// its deadline; TASK_FAILED for any other reason). The task is dropped; its abandoned task record
+// its deadline; TASK_FAILED for any other reason). A TASK_FAILED for an input the Workers that
+// read it refused (dispatcher.ErrInputRefusedByWorkers) carries reject_code TICKET_INVALID, so a
+// client can tell an input that will be refused again from a failure a resend on another Session
+// may get past (a Session bound elsewhere, a dispatch lost in a restart, ...), which carries no
+// detail. The task is dropped; its abandoned task record
 // keeps the journal readable by the user for the retention, and a retry of the sequence starts a
 // new task on it. Its input stays for that retry.
 func (c *Coordinator) DispatchFailed(sessionID, taskID string, reason error) {
@@ -307,6 +311,8 @@ func (c *Coordinator) DispatchFailed(sessionID, taskID string, reason error) {
 		code, detail = EvRecordRejected, c.recordRejection(sessionID, taskID, taskv1.DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_CONFLICT)
 	case errors.Is(reason, dispatcher.ErrRecordDeadline):
 		code, detail = EvRecordRejected, c.recordRejection(sessionID, taskID, taskv1.DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_RECORD_LATE)
+	case errors.Is(reason, dispatcher.ErrInputRefusedByWorkers):
+		detail = &types.TaskEventDetail{RejectCode: int32(taskv1.DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_TICKET_INVALID)}
 	}
 	fsm.mu.Lock()
 	fsm.emitDetail(code, 0, detail)

@@ -278,3 +278,29 @@ func toHashes(in [][]byte) [][32]byte {
 	}
 	return out
 }
+
+// A root built without its leaf digests (outside IssueRoot and the store) proves its leaves the
+// same way as the issued root.
+func TestProofOfARootWithoutLeafDigests(t *testing.T) {
+	e := newEnv(t)
+	a := e.addCortex(0x11, 1)
+	b := e.addCortex(0x12, 2)
+	e.mustAccept(a, e.handraise(a, 100, 1))
+	e.mustAccept(b, e.handraise(b, 100, 1))
+	issued := e.mustIssue()
+
+	bare := &IssuedRoot{Root: issued.Root, Leaves: issued.Leaves, Digest: issued.Digest}
+	for i := range issued.Leaves {
+		want, err := issued.Proof(uint32(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := bare.Proof(uint32(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !proto.Equal(got, want) {
+			t.Fatalf("leaf %d: proof %v, want %v", i, got, want)
+		}
+	}
+}

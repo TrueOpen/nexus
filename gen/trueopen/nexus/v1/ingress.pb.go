@@ -1465,13 +1465,14 @@ func (x *OpenTaskResponse) GetServiceKeyRotationEffectiveHeight() uint64 {
 // The upload body includes size_bytes and media_type.
 //
 // A task of anchor commitment schema version 3 uploads its delivered file
-// whole here as OUTPUT, with media_type image/png for IMAGE_GENERATION or
-// video/mp4 for VIDEO_GENERATION, and carries
+// whole here as OUTPUT, with media_type image/png for IMAGE_GENERATION,
+// video/mp4 for VIDEO_GENERATION or audio/wav for SPEECH_GENERATION, and carries
 // infer_receipt and output_file_path in the same header. The Builder accepts
 // the receipt only after the file's SHA-256 and size equal its output_hash and
 // output_size_bytes and output_file_path links the file to the receipt's
 // anchor root; it then submits the receipt and releases the file once the
-// chain has accepted it (docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 4).
+// chain has accepted it (docs/ANCHOR_DIFFUSION_STEP_SAMPLING_V1.md section 4;
+// docs/ANCHOR_SPEECH_GENERATION_V1.md section 5 for a WAV file).
 // Both fields stay outside TRUEOPEN_TASK_DATA_UPLOAD_BODY_V2: the receipt
 // carries the Worker's own signature and the path is checked against it.
 // Every other upload leaves both empty. The Worker uploads to the dispatch

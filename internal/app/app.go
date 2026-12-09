@@ -25,6 +25,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/ingress"
 	"github.com/TrueOpen/nexus/internal/ingresstls"
 	"github.com/TrueOpen/nexus/internal/kv"
+	"github.com/TrueOpen/nexus/internal/lorastore"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/nodeinventory"
 	"github.com/TrueOpen/nexus/internal/ops"
@@ -108,6 +109,16 @@ func (a taskDataAuthority) LatestHeight(ctx context.Context) (uint64, error) {
 
 func (a taskDataAuthority) QueryTask(ctx context.Context, key chaincli.TaskKey) (chaincli.OnChainTask, error) {
 	return a.tasks.QueryTask(ctx, key)
+}
+
+// QueryInferReceipt forwards to the Task Chain when it can read accepted receipts (taskdata's
+// AcceptedReceiptAuthority).
+func (a taskDataAuthority) QueryInferReceipt(ctx context.Context, taskID string) (chaincli.AcceptedInferReceipt, error) {
+	reader, ok := a.tasks.(taskdata.AcceptedReceiptAuthority)
+	if !ok {
+		return chaincli.AcceptedInferReceipt{}, chaincli.ErrNotFound
+	}
+	return reader.QueryInferReceipt(ctx, taskID)
 }
 
 func (a taskDataAuthority) QueryCurrentServiceKey(ctx context.Context, participantType, operator string) (chaincli.ServiceKeyState, error) {
@@ -516,6 +527,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	streams.SetSinks(sinks)
 	ingressOpts = append(ingressOpts, ingress.WithDispatchStream(streams))
 	var taskAuthorizer *taskdata.Authorizer
+	var loraGC *loraCollector
 	// The output limits and fan-out, when streaming output is on; a group member writes its output
 	// replicas under the same limits and hands their frames to the same subscribers.
 	var outputConfig taskdata.OutputStreamConfig
@@ -546,9 +558,18 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	anchorPanelParams, _ := taskChain.(chaincli.AnchorPanelParamsQuerier)
 	anchorPanels, _ := taskChain.(chaincli.AnchorPanelQuerier)
 	taskBudgets, _ := taskChain.(chaincli.TaskBudgetQuerier)
-	ingressOpts = append(ingressOpts, ingress.WithDiffusionChecker(
-		ingress.NewDiffusionChecker(registrationChain, anchorPanelParams, registrationChain, diffusionLoader),
-	))
+	diffusionChecker := ingress.NewDiffusionChecker(registrationChain, anchorPanelParams, registrationChain, diffusionLoader).
+		WithTiming(diffusionTiming(cfg))
+	loraRoutes, loraStore, loraHandlers, err := newLoraStore(log, cfg.Diffusion.LoraStore)
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("lora store: %w", err)
+	}
+	if loraStore != nil {
+		diffusionChecker.SetLoraStore(loraStore)
+	}
+	ingressOpts = append(ingressOpts, ingress.WithDiffusionChecker(diffusionChecker))
+	ingressOpts = append(ingressOpts, loraRoutes...)
 	if serviceSG != nil {
 		// A Task data request may expire up to service.max_service_material_expiry_blocks above the
 		// current height; the value is read once at startup.
@@ -586,6 +607,18 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		if err != nil {
 			_ = store.Close()
 			return nil, fmt.Errorf("task data authorizer: %w", err)
+		}
+		if loraHandlers != nil {
+			// LoRA downloads are signed by a Cortex service key and checked against the chain, as the
+			// task-data requests are.
+			support, _ := registrationChain.(chaincli.ModelSupportQuerier)
+			loraHandlers.DownloadAuth = loraDownloadAuth{verifier: taskAuthorizer, support: support}
+			parts := loraParticipantSource{tasks: coord}
+			if attempts != nil {
+				parts.attempts = attempts
+			}
+			loraHandlers.Participant = parts.participant
+			loraGC = newLoraCollector(loraStore, taskAuthorizer, cfg.Diffusion.LoraStore, log)
 		}
 		taskService, serviceErr := taskdata.NewService(taskStore, taskAuthorizer)
 		if serviceErr != nil {
@@ -754,6 +787,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		complete:  coord.CompleteOutputRecovery,
 	}
 	modules = append(modules, runtimeModules(taskDataModule, rl, coord, outputModule, streams, ing)...)
+	if loraGC != nil {
+		modules = append(modules, loraGC.module())
+	}
 	if dispatchModule != nil {
 		// Roots are issued once the coordinator follows the chain, and before streams are served.
 		modules = insertBefore(modules, "dispatch-stream", *dispatchModule)
@@ -1014,4 +1050,30 @@ func stopRuntimeModules(
 			onError(current.name, err)
 		}
 	}
+}
+
+// diffusionTiming is ingress.diffusion_timeout with its defaults: the block time of
+// chain.tx_confirm when none is set, DefaultDiffusionTimeoutAllowance, and a work factor of 1.
+func diffusionTiming(cfg config.Config) ingress.DiffusionTiming {
+	t := cfg.Ingress.DiffusionTimeout
+	timing := ingress.DiffusionTiming{BlockInterval: t.BlockInterval, Allowance: t.Allowance, QueueWait: t.QueueWait, WorkFactor: t.WorkFactor}
+	if timing.BlockInterval == 0 {
+		timing.BlockInterval, _ = cfg.Chain.TxConfirm.Effective()
+	}
+	if timing.Allowance == 0 {
+		timing.Allowance = config.DefaultDiffusionTimeoutAllowance
+	}
+	if timing.WorkFactor == 0 {
+		timing.WorkFactor = 1
+	}
+	if store := cfg.Diffusion.LoraStore; store.Dir != "" {
+		// (lorastore.DefaultMinDownloadRate when unset.)
+		// A Worker downloads an order's LoRA files before it generates, at worst at the slowest rate
+		// the store serves.
+		timing.LoraRate, timing.LoraFileSlack = store.MinDownloadBytesPerSecond, ingress.DefaultLoraFileSlack
+		if timing.LoraRate == 0 {
+			timing.LoraRate = lorastore.DefaultMinDownloadRate
+		}
+	}
+	return timing
 }

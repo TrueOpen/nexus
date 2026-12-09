@@ -604,3 +604,35 @@ func TestBatchDigestMismatchIsCheckedOnChain(t *testing.T) {
 		t.Fatalf("resubmitted %v", entriesOf(again))
 	}
 }
+
+// A winner the chain finds bonded below worker_bond_order_value_multiple x the order's value (or
+// below the tier floor) is refused with a plain WINNER_NOT_ELIGIBLE item rejection: nothing is
+// recorded, so nothing of the user's session balance is reserved. The order fails like every
+// refused record (RECORD_REJECTED with the code, REJECTED notice, the session suspended from its
+// sequence for a resend) and the Worker's attempt is told it lost; the other sessions go on.
+func TestWinnerNotEligibleRefusalFailsTheOrderUncharged(t *testing.T) {
+	const codeNotEligible = taskv1.DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_WINNER_NOT_ELIGIBLE
+	e := newEnv(t)
+	a0, b0 := bundle(0xaa, 0, 1, 50), bundle(0xbb, 0, 2, 50)
+	e.record(a0, b0)
+	e.block(10)
+	msg, raw := e.lastSent()
+	e.chain.execute(raw, executed(t, msg, 11, refused(codeNotEligible), ok()))
+	e.block(11)
+
+	if want := []orderKey{{b0.SessionID, 0}}; !reflect.DeepEqual(e.ledger.recorded, want) || !reflect.DeepEqual(e.orders.recorded, want) {
+		t.Fatalf("recorded: ledger %v, orders %v", e.ledger.recorded, e.orders.recorded)
+	}
+	if want := []taskReport{{taskID: a0.TaskID, code: codeNotEligible}}; !reflect.DeepEqual(e.tasks.rejected, want) {
+		t.Fatalf("tasks rejected = %v", e.tasks.rejected)
+	}
+	if want := []orderKey{{a0.SessionID, 0}}; !reflect.DeepEqual(e.ledger.suspended, want) {
+		t.Fatalf("ledger suspended = %v", e.ledger.suspended)
+	}
+	if s := e.orders.suspended; len(s) != 1 || s[0].session != a0.SessionID || !errors.Is(s[0].reason, dispatcher.ErrRecordRejected) {
+		t.Fatalf("orders suspended = %v", s)
+	}
+	if got := e.notices(); len(got) != 2 || got[0].n.GetStatus() != taskv1.DispatchRecordStatusV1_DISPATCH_RECORD_STATUS_V1_REJECTED || got[0].n.GetRejectCode() != codeNotEligible {
+		t.Fatalf("notices = %v", got)
+	}
+}

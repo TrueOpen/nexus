@@ -74,6 +74,12 @@ type yamlPathFields struct {
 		VRFKeyFiles                     *[]string `yaml:"vrf_key_files"`
 		VRFKeyPasswordFile              *string   `yaml:"vrf_key_password_file"`
 	} `yaml:"identity"`
+	Diffusion struct {
+		LoraStore struct {
+			Dir             *string `yaml:"dir"`
+			UploadTokenFile *string `yaml:"upload_token_file"`
+		} `yaml:"lora_store"`
+	} `yaml:"diffusion"`
 }
 
 func resolveYAMLPaths(path string, data []byte, cfg *Config) error {
@@ -126,6 +132,12 @@ func resolveYAMLPaths(path string, data []byte, cfg *Config) error {
 	}
 	if fields.Identity.VRFKeyPasswordFile != nil {
 		cfg.Identity.VRFKeyPasswordFile = resolveRelativePath(baseDir, cfg.Identity.VRFKeyPasswordFile)
+	}
+	if fields.Diffusion.LoraStore.Dir != nil {
+		cfg.Diffusion.LoraStore.Dir = resolveRelativePath(baseDir, cfg.Diffusion.LoraStore.Dir)
+	}
+	if fields.Diffusion.LoraStore.UploadTokenFile != nil {
+		cfg.Diffusion.LoraStore.UploadTokenFile = resolveRelativePath(baseDir, cfg.Diffusion.LoraStore.UploadTokenFile)
 	}
 	return nil
 }
