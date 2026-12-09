@@ -683,7 +683,8 @@ Only plain Cosmos `secp256k1` is accepted; `eth_secp256k1`/EVM keystores are rej
 nexus keys create-keystore --private-key-file ./private-key.txt
 
 # When --private-key-file is omitted, the private key is also read via hidden terminal input.
-# The keystore passphrase is always read twice via hidden terminal input.
+# The keystore passphrase is read twice via hidden terminal input, or from --password-file
+# (mode 0600; the same file can be NEXUS_KEYSTORE_PASSWORD_FILE), which needs no terminal.
 export NEXUS_KEYSTORE_FILE=./builder.keystore
 export NEXUS_KEYSTORE_PASSWORD_FILE=/path/to/builder.keystore.pass
 ```

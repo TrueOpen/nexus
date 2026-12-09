@@ -49,7 +49,7 @@ func newKeysCmdWithDeps(deps keysCommandDeps) *cobra.Command {
 }
 
 func newCreateKeystoreCmd(deps keysCommandDeps) *cobra.Command {
-	var privateKeyFile, output string
+	var privateKeyFile, passwordFile, output string
 	cmd := &cobra.Command{
 		Use:           "create-keystore",
 		Short:         "Encrypt a raw secp256k1 private key as a Cosmos keystore",
@@ -61,7 +61,12 @@ func newCreateKeystoreCmd(deps keysCommandDeps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			password, err := readConfirmedPassword(cmd, deps.readSecret)
+			var password []byte
+			if strings.TrimSpace(passwordFile) == "" {
+				password, err = readConfirmedPassword(cmd, deps.readSecret)
+			} else {
+				password, err = readKeystorePasswordFile(passwordFile)
+			}
 			if err != nil {
 				return err
 			}
@@ -81,6 +86,7 @@ func newCreateKeystoreCmd(deps keysCommandDeps) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&privateKeyFile, "private-key-file", "", "file containing a 32-byte hex private key; omit for hidden terminal input")
+	cmd.Flags().StringVar(&passwordFile, "password-file", "", "keystore password file (mode 0600; usable as identity.keystore_password_file); omit for hidden terminal input")
 	cmd.Flags().StringVar(&output, "output", "builder.keystore", "new keystore output path")
 	return cmd
 }
@@ -141,6 +147,33 @@ func readPrivateKey(cmd *cobra.Command, path string, readSecret secretReader) ([
 		return nil, err
 	}
 	return signer.ParsePrivateKeyHex(string(value))
+}
+
+// readKeystorePasswordFile reads the keystore password from a file, for use
+// without a terminal. The trailing line break is dropped, as the daemon does
+// for identity.keystore_password_file, so the same file opens the keystore
+// there. The file must be a regular file that group and others cannot read,
+// and must not be empty.
+func readKeystorePasswordFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("keystore password file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("keystore password file %s is not a regular file", path)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("keystore password file %s is readable by group or others (mode %04o); use 0600", path, info.Mode().Perm())
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("keystore password file: %w", err)
+	}
+	password := []byte(strings.TrimRight(string(raw), "\r\n"))
+	if len(password) == 0 {
+		return nil, fmt.Errorf("keystore password file %s is empty", path)
+	}
+	return password, nil
 }
 
 func readConfirmedPassword(cmd *cobra.Command, readSecret secretReader) ([]byte, error) {
