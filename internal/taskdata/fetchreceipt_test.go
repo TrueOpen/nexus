@@ -31,7 +31,7 @@ func newFetchReceiptFixture(t *testing.T, backend kv.Store) *fetchReceiptFixture
 	if backend == nil {
 		store, _, _ = newTestStore(t, testStoreConfig())
 	} else {
-		created, err := NewStore(slog.New(slog.NewTextHandler(io.Discard, nil)), filepath.Join(t.TempDir(), "objects"), backend, testStoreConfig())
+		created, err := NewStore(slog.New(slog.NewTextHandler(io.Discard, nil)), filepath.Join(t.TempDir(), "objects"), backend, testStoreConfig(), testDiskUsageOption())
 		if err != nil {
 			t.Fatal(err)
 		}

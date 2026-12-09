@@ -36,6 +36,8 @@ const (
 	ShieldCircuitKindV1_SHIELD_CIRCUIT_KIND_V1_MERGE_SPLIT ShieldCircuitKindV1 = 3
 	// Spends pool notes to withdraw a fixed denomination back to the original deposit address.
 	ShieldCircuitKindV1_SHIELD_CIRCUIT_KIND_V1_WITHDRAW ShieldCircuitKindV1 = 4
+	// Universal 2-input, 2-output circuit verifying CREATE_SESSION, DEPOSIT_SESSION, MERGE_SPLIT, and WITHDRAW.
+	ShieldCircuitKindV1_SHIELD_CIRCUIT_KIND_V1_UNIVERSAL_JOIN_SPLIT ShieldCircuitKindV1 = 5
 )
 
 // Enum value maps for ShieldCircuitKindV1.
@@ -46,13 +48,15 @@ var (
 		2: "SHIELD_CIRCUIT_KIND_V1_DEPOSIT_SESSION",
 		3: "SHIELD_CIRCUIT_KIND_V1_MERGE_SPLIT",
 		4: "SHIELD_CIRCUIT_KIND_V1_WITHDRAW",
+		5: "SHIELD_CIRCUIT_KIND_V1_UNIVERSAL_JOIN_SPLIT",
 	}
 	ShieldCircuitKindV1_value = map[string]int32{
-		"SHIELD_CIRCUIT_KIND_V1_UNSPECIFIED":     0,
-		"SHIELD_CIRCUIT_KIND_V1_CREATE_SESSION":  1,
-		"SHIELD_CIRCUIT_KIND_V1_DEPOSIT_SESSION": 2,
-		"SHIELD_CIRCUIT_KIND_V1_MERGE_SPLIT":     3,
-		"SHIELD_CIRCUIT_KIND_V1_WITHDRAW":        4,
+		"SHIELD_CIRCUIT_KIND_V1_UNSPECIFIED":          0,
+		"SHIELD_CIRCUIT_KIND_V1_CREATE_SESSION":       1,
+		"SHIELD_CIRCUIT_KIND_V1_DEPOSIT_SESSION":      2,
+		"SHIELD_CIRCUIT_KIND_V1_MERGE_SPLIT":          3,
+		"SHIELD_CIRCUIT_KIND_V1_WITHDRAW":             4,
+		"SHIELD_CIRCUIT_KIND_V1_UNIVERSAL_JOIN_SPLIT": 5,
 	}
 )
 
@@ -84,9 +88,9 @@ func (ShieldCircuitKindV1) EnumDescriptor() ([]byte, []int) {
 }
 
 // ShieldCircuitStatusV1 controls whether a registered circuit version may verify new proofs.
-// WITHDRAW_ONLY is valid only for SHIELD_CIRCUIT_KIND_V1_WITHDRAW circuits (indicating
-// deprecated-generation exit-only availability); setting a non-WITHDRAW circuit to
-// WITHDRAW_ONLY is rejected (non-WITHDRAW circuits transition directly to DISABLED).
+// WITHDRAW_ONLY is valid only for SHIELD_CIRCUIT_KIND_V1_WITHDRAW and
+// SHIELD_CIRCUIT_KIND_V1_UNIVERSAL_JOIN_SPLIT circuits (indicating deprecated-generation
+// exit-only availability); setting any other circuit kind to WITHDRAW_ONLY is rejected.
 type ShieldCircuitStatusV1 int32
 
 const (
@@ -94,7 +98,7 @@ const (
 	ShieldCircuitStatusV1_SHIELD_CIRCUIT_STATUS_V1_UNSPECIFIED ShieldCircuitStatusV1 = 0
 	// Accepts all valid proofs for its registered kind.
 	ShieldCircuitStatusV1_SHIELD_CIRCUIT_STATUS_V1_ACTIVE ShieldCircuitStatusV1 = 1
-	// Valid only on WITHDRAW circuits: accepts exit/migration withdrawals for a deprecated generation.
+	// Valid only on WITHDRAW and UNIVERSAL_JOIN_SPLIT circuits: accepts exit/migration withdrawals for a deprecated generation.
 	ShieldCircuitStatusV1_SHIELD_CIRCUIT_STATUS_V1_WITHDRAW_ONLY ShieldCircuitStatusV1 = 2
 	// Fully disabled; all proofs targeting this circuit_version are rejected.
 	ShieldCircuitStatusV1_SHIELD_CIRCUIT_STATUS_V1_DISABLED ShieldCircuitStatusV1 = 3
@@ -1001,13 +1005,14 @@ const file_shield_v1_shield_proto_rawDesc = "" +
 	"\x14refund_owner_binding\x18\x04 \x01(\fR\x12refundOwnerBinding\x12)\n" +
 	"\x06amount\x18\x05 \x01(\v2\x11.shared.v1.AmountR\x06amount\x12#\n" +
 	"\rqueued_height\x18\x06 \x01(\x04R\fqueuedHeight\x12%\n" +
-	"\x0eencrypted_memo\x18\a \x01(\fR\rencryptedMemo*\xe1\x01\n" +
+	"\x0eencrypted_memo\x18\a \x01(\fR\rencryptedMemo*\x92\x02\n" +
 	"\x13ShieldCircuitKindV1\x12&\n" +
 	"\"SHIELD_CIRCUIT_KIND_V1_UNSPECIFIED\x10\x00\x12)\n" +
 	"%SHIELD_CIRCUIT_KIND_V1_CREATE_SESSION\x10\x01\x12*\n" +
 	"&SHIELD_CIRCUIT_KIND_V1_DEPOSIT_SESSION\x10\x02\x12&\n" +
 	"\"SHIELD_CIRCUIT_KIND_V1_MERGE_SPLIT\x10\x03\x12#\n" +
-	"\x1fSHIELD_CIRCUIT_KIND_V1_WITHDRAW\x10\x04*\xb9\x01\n" +
+	"\x1fSHIELD_CIRCUIT_KIND_V1_WITHDRAW\x10\x04\x12/\n" +
+	"+SHIELD_CIRCUIT_KIND_V1_UNIVERSAL_JOIN_SPLIT\x10\x05*\xb9\x01\n" +
 	"\x15ShieldCircuitStatusV1\x12(\n" +
 	"$SHIELD_CIRCUIT_STATUS_V1_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fSHIELD_CIRCUIT_STATUS_V1_ACTIVE\x10\x01\x12*\n" +

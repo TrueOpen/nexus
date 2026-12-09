@@ -147,7 +147,8 @@ func (x *MsgUpdateShieldParamsResponse) GetStatus() v1.MutationStatusV1 {
 
 // MsgUpdateShieldCircuitStatus transitions an already-registered circuit version's status
 // via governance without altering verifying keys. WITHDRAW_ONLY is permitted only for
-// SHIELD_CIRCUIT_KIND_V1_WITHDRAW circuits; non-WITHDRAW circuits may only be ACTIVE or DISABLED.
+// SHIELD_CIRCUIT_KIND_V1_WITHDRAW and SHIELD_CIRCUIT_KIND_V1_UNIVERSAL_JOIN_SPLIT circuits;
+// other circuit kinds may only be ACTIVE or DISABLED.
 type MsgUpdateShieldCircuitStatus struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Authority      string                 `protobuf:"bytes,1,opt,name=authority,proto3" json:"authority,omitempty"`
@@ -429,7 +430,7 @@ func (x *MsgDepositShieldResponse) GetStatus() v1.MutationStatusV1 {
 //   - Requires !shield_paused, Task isolated_session_enabled == true, and
 //     SESSION_FUNDER_KIND_V1_SHIELD_POOL enabled in Task isolated_session_funder_types.
 //   - relayer_address must be an active BuilderSet member; relay_fee <= shield_relay_fee_max.
-//   - circuit_version must resolve to an ACTIVE CREATE_SESSION circuit at current_height >= activated_height.
+//   - circuit_version must resolve to an ACTIVE CREATE_SESSION (or UNIVERSAL_JOIN_SPLIT) circuit at current_height >= activated_height.
 //   - len(nullifiers) must equal circuit.input_count; all nullifiers must be canonical BN254 Fr (< r),
 //     pairwise distinct, and absent from the single pool-wide spent nullifier set (checked and marked atomically).
 //   - Conservation: sum(input_amounts) == initial_deposit + admin_reserve + relay_fee + change_amount,
@@ -717,7 +718,7 @@ func (x *MsgCreateShieldedSessionResponse) GetStatus() v1.MutationStatusV1 {
 //   - Ordinary task.v1.MsgDepositSession MUST reject SHIELD_POOL-funded sessions; this
 //     message is the sole top-up path for SHIELD_POOL sessions.
 //   - Requires !shield_paused, active BuilderSet relayer_address, relay_fee <= shield_relay_fee_max,
-//     and an ACTIVE DEPOSIT_SESSION circuit at current_height >= activated_height.
+//     and an ACTIVE DEPOSIT_SESSION (or UNIVERSAL_JOIN_SPLIT) circuit at current_height >= activated_height.
 //   - len(nullifiers) must equal circuit.input_count; all nullifiers must be canonical BN254 Fr (< r),
 //     pairwise distinct, and unused in the pool-wide spent set (atomically checked and marked).
 //   - Conservation: sum(input_amounts) == deposit_amount + relay_fee + change_amount.
@@ -923,7 +924,7 @@ func (x *MsgDepositShieldedSessionResponse) GetStatus() v1.MutationStatusV1 {
 //
 // Admission rules:
 //   - Requires !shield_paused, active BuilderSet relayer_address, relay_fee <= shield_relay_fee_max,
-//     and an ACTIVE MERGE_SPLIT circuit at current_height >= activated_height.
+//     and an ACTIVE MERGE_SPLIT (or UNIVERSAL_JOIN_SPLIT) circuit at current_height >= activated_height.
 //   - len(nullifiers) must equal circuit.input_count; all nullifiers must be canonical BN254 Fr (< r),
 //     pairwise distinct, and unused in the pool-wide spent set (atomically checked and marked).
 //   - len(output_commitments) must equal circuit.output_count; each entry must be canonical BN254 Fr (< r).
@@ -1103,10 +1104,11 @@ func (x *MsgMergeSplitShieldResponse) GetStatus() v1.MutationStatusV1 {
 // notes' original deposit address.
 //
 // Admission rules:
-//   - Requires !shield_paused and a WITHDRAW circuit in ACTIVE or WITHDRAW_ONLY status
+//   - Requires !shield_paused and a WITHDRAW (or UNIVERSAL_JOIN_SPLIT) circuit in ACTIVE or WITHDRAW_ONLY status
 //     at current_height >= activated_height.
 //   - Either recipient_address signs directly (relay_fee must be 0), or an active
-//     BuilderSet relayer signs and receives relay_fee <= shield_relay_fee_max.
+//     BuilderSet relayer signs and receives relay_fee <= shield_relay_fee_max (or up to
+//     shield_relay_fee_max + min(shield_denominations) - 1 on zero-change full exit).
 //   - len(nullifiers) must equal circuit.input_count; all nullifiers must be canonical BN254 Fr (< r),
 //     pairwise distinct, and unused in the pool-wide spent set (atomically checked and marked).
 //   - Fixed-denomination privacy rule: withdraw_amount MUST match an entry in

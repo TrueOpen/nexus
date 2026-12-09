@@ -23,6 +23,10 @@ func testStoreConfig() Config {
 	}
 }
 
+func testDiskUsageOption() Option {
+	return WithDiskUsage(func(string) (uint64, uint64, error) { return 1 << 30, 0, nil })
+}
+
 func newTestStore(t *testing.T, cfg Config, options ...Option) (*Store, kv.Store, string) {
 	t.Helper()
 	root := t.TempDir()
@@ -31,7 +35,8 @@ func newTestStore(t *testing.T, cfg Config, options ...Option) (*Store, kv.Store
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = backend.Close() })
-	created, err := NewStore(slog.New(slog.NewTextHandler(io.Discard, nil)), filepath.Join(root, "objects"), backend, cfg, options...)
+	opts := append([]Option{testDiskUsageOption()}, options...)
+	created, err := NewStore(slog.New(slog.NewTextHandler(io.Discard, nil)), filepath.Join(root, "objects"), backend, cfg, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}

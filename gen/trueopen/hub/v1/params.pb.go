@@ -779,8 +779,20 @@ type ServiceParamsV1 struct {
 	MinValidatorSeparation bool `protobuf:"varint,27,opt,name=min_validator_separation,json=minValidatorSeparation,proto3" json:"min_validator_separation,omitempty"`
 	// Minimum effective bond of a Worker dispatch candidate per resource tier.
 	WorkerBondFloorByTier []*WorkerBondFloorV1 `protobuf:"bytes,28,rep,name=worker_bond_floor_by_tier,json=workerBondFloorByTier,proto3" json:"worker_bond_floor_by_tier,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// Field 29: Worker bond against the order it serves. A Worker may be the
+	// recorded winner of an order only when its bond in force (the effective
+	// active bond of the current epoch, the bond the tier floor reads) is at
+	// least this multiple of the order's order_value (worker_max + verify_max),
+	// computed without overflow; an order whose product overflows is refused.
+	// The record of any other winner is refused as winner ineligible
+	// (BOND_INSUFFICIENT), a LIABILITY_EXHAUSTED reject of such an order holds,
+	// and a timed-out ticket of such a member is not counted against it. It
+	// gates both admission modes: while it is positive a Worker with no bond
+	// serves no order. Verifier duties are not affected. Zero leaves the rule
+	// off, which is the default.
+	WorkerBondOrderValueMultiple uint32 `protobuf:"varint,29,opt,name=worker_bond_order_value_multiple,json=workerBondOrderValueMultiple,proto3" json:"worker_bond_order_value_multiple,omitempty"`
+	unknownFields                protoimpl.UnknownFields
+	sizeCache                    protoimpl.SizeCache
 }
 
 func (x *ServiceParamsV1) Reset() {
@@ -1007,6 +1019,13 @@ func (x *ServiceParamsV1) GetWorkerBondFloorByTier() []*WorkerBondFloorV1 {
 		return x.WorkerBondFloorByTier
 	}
 	return nil
+}
+
+func (x *ServiceParamsV1) GetWorkerBondOrderValueMultiple() uint32 {
+	if x != nil {
+		return x.WorkerBondOrderValueMultiple
+	}
+	return 0
 }
 
 // WorkerBondFloorV1 is the minimum effective bond of a Worker serving Profiles
@@ -2447,7 +2466,7 @@ const file_hub_v1_params_proto_rawDesc = "" +
 	"0max_candidate_slot_binding_prune_items_per_block\x18\b \x01(\rR)maxCandidateSlotBindingPruneItemsPerBlock\x12J\n" +
 	"\"candidate_pool_query_default_limit\x18\t \x01(\rR\x1ecandidatePoolQueryDefaultLimit\x12D\n" +
 	"\x1fcandidate_pool_query_hard_limit\x18\n" +
-	" \x01(\rR\x1bcandidatePoolQueryHardLimit\"\xaf\x10\n" +
+	" \x01(\rR\x1bcandidatePoolQueryHardLimit\"\xf7\x10\n" +
 	"\x0fServiceParamsV1\x12E\n" +
 	"\x1fservice_unbonding_period_blocks\x18\x01 \x01(\x04R\x1cserviceUnbondingPeriodBlocks\x12N\n" +
 	"$unbonding_slash_safety_margin_blocks\x18\x02 \x01(\x04R unbondingSlashSafetyMarginBlocks\x12S\n" +
@@ -2477,7 +2496,8 @@ const file_hub_v1_params_proto_rawDesc = "" +
 	"\x1fstop_dispatch_on_unbond_request\x18\x19 \x01(\bR\x1bstopDispatchOnUnbondRequest\x12@\n" +
 	"\x1dunbond_requires_no_open_tasks\x18\x1a \x01(\bR\x19unbondRequiresNoOpenTasks\x128\n" +
 	"\x18min_validator_separation\x18\x1b \x01(\bR\x16minValidatorSeparation\x12S\n" +
-	"\x19worker_bond_floor_by_tier\x18\x1c \x03(\v2\x19.hub.v1.WorkerBondFloorV1R\x15workerBondFloorByTier\"f\n" +
+	"\x19worker_bond_floor_by_tier\x18\x1c \x03(\v2\x19.hub.v1.WorkerBondFloorV1R\x15workerBondFloorByTier\x12F\n" +
+	" worker_bond_order_value_multiple\x18\x1d \x01(\rR\x1cworkerBondOrderValueMultiple\"f\n" +
 	"\x11WorkerBondFloorV1\x12#\n" +
 	"\rresource_tier\x18\x01 \x01(\rR\fresourceTier\x12,\n" +
 	"\bmin_bond\x18\x02 \x01(\v2\x11.shared.v1.AmountR\aminBond\"\x99\x06\n" +

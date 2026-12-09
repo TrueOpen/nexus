@@ -51,7 +51,7 @@ func newHookedStreamStore(t *testing.T) (*Store, *streamReadHook) {
 	}
 	t.Cleanup(func() { _ = backend.Close() })
 	hooked := &streamReadHook{Store: backend}
-	store, err := NewStore(slog.New(slog.NewTextHandler(io.Discard, nil)), filepath.Join(root, "objects"), hooked, streamStoreConfig())
+	store, err := NewStore(slog.New(slog.NewTextHandler(io.Discard, nil)), filepath.Join(root, "objects"), hooked, streamStoreConfig(), testDiskUsageOption())
 	if err != nil {
 		t.Fatal(err)
 	}

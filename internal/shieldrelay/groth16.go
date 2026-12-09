@@ -21,7 +21,7 @@ const (
 	// CircuitKindUniversalJoinSplit is SHIELD_CIRCUIT_KIND_V1_UNIVERSAL_JOIN_SPLIT = 5
 	// (SHIELD_OPT_V2_SPEC Section 1): a single 2-input, 2-output, 10-public-input
 	// BN254 Groth16 circuit verifying all four shielded spend messages.
-	CircuitKindUniversalJoinSplit = shieldv1.ShieldCircuitKindV1(5)
+	CircuitKindUniversalJoinSplit = shieldv1.ShieldCircuitKindV1_SHIELD_CIRCUIT_KIND_V1_UNIVERSAL_JOIN_SPLIT
 	circuitKindUniversalJoinSplit = CircuitKindUniversalJoinSplit
 
 	UniversalJoinSplitInputCount       = uint32(2)

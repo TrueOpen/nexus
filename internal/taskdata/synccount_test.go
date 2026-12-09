@@ -59,7 +59,7 @@ func (c *syncCounter) now() syncCount {
 func newCountingStore(t *testing.T, root string, backend *kvtest.Store) (*Store, *syncCounter) {
 	t.Helper()
 	counter := &syncCounter{backend: backend}
-	store, err := NewStore(slog.New(slog.NewTextHandler(io.Discard, nil)), filepath.Join(root, "objects"), backend, testStoreConfig(), counter.options()...)
+	store, err := NewStore(slog.New(slog.NewTextHandler(io.Discard, nil)), filepath.Join(root, "objects"), backend, testStoreConfig(), append([]Option{testDiskUsageOption()}, counter.options()...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

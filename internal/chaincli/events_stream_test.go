@@ -67,9 +67,25 @@ func TestTaskEventTrackingSharesSessionStream(t *testing.T) {
 	c.sessionMu.Unlock()
 }
 
+type taskEventSend struct {
+	resp *taskv1.SubscribeTaskEventsResponse
+	err  chan error
+}
+
 type taskEventCall struct {
 	request *taskv1.SubscribeTaskEventsRequest
-	stream  *connect.ServerStream[taskv1.SubscribeTaskEventsResponse]
+	sendCh  chan taskEventSend
+	done    <-chan struct{}
+}
+
+func (c taskEventCall) Send(resp *taskv1.SubscribeTaskEventsResponse) error {
+	req := taskEventSend{resp: resp, err: make(chan error, 1)}
+	select {
+	case c.sendCh <- req:
+		return <-req.err
+	case <-c.done:
+		return context.Canceled
+	}
 }
 
 type taskEventTestService struct {
@@ -89,13 +105,22 @@ func (s *taskEventTestService) SubscribeTaskEvents(
 	s.mu.Lock()
 	s.requests = append(s.requests, cloned)
 	s.mu.Unlock()
+	sendCh := make(chan taskEventSend)
+	done := make(chan struct{})
+	defer close(done)
 	select {
-	case s.calls <- taskEventCall{request: cloned, stream: stream}:
+	case s.calls <- taskEventCall{request: cloned, sendCh: sendCh, done: done}:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	<-ctx.Done()
-	return ctx.Err()
+	for {
+		select {
+		case sendReq := <-sendCh:
+			sendReq.err <- stream.Send(sendReq.resp)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 func cloneTaskEventRequest(req *taskv1.SubscribeTaskEventsRequest) *taskv1.SubscribeTaskEventsRequest {
@@ -160,7 +185,7 @@ func TestTaskEventStreamUsesHeightAndPersistsCursor(t *testing.T) {
 	if hex.EncodeToString(call.request.GetSessionId()) != testSessionIDHex || call.request.GetAfterCursor() != "" || call.request.GetFromHeight() != 41 {
 		t.Fatalf("request = %+v", call.request)
 	}
-	if err := call.stream.Send(&taskv1.SubscribeTaskEventsResponse{Item: &taskv1.SubscribeTaskEventsResponse_Event{Event: completeTaskEvent("v1:42:0:1:2", 42)}}); err != nil {
+	if err := call.Send(&taskv1.SubscribeTaskEventsResponse{Item: &taskv1.SubscribeTaskEventsResponse_Event{Event: completeTaskEvent("v1:42:0:1:2", 42)}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -191,7 +216,7 @@ func TestTaskEventCheckpointPersistsCursorWithoutBusinessEvent(t *testing.T) {
 	}
 
 	call := receiveTaskEventCall(t, service.calls)
-	if err := call.stream.Send(&taskv1.SubscribeTaskEventsResponse{
+	if err := call.Send(&taskv1.SubscribeTaskEventsResponse{
 		Item: &taskv1.SubscribeTaskEventsResponse_Checkpoint{Checkpoint: &sharedv1.StreamCheckpoint{
 			Cursor: "checkpoint-cursor", ChainHeight: 42,
 		}},
@@ -229,7 +254,7 @@ func TestTaskEventMissingItemStopsWithoutCursorAdvance(t *testing.T) {
 	}()
 
 	call := receiveTaskEventCall(t, service.calls)
-	if err := call.stream.Send(&taskv1.SubscribeTaskEventsResponse{}); err != nil {
+	if err := call.Send(&taskv1.SubscribeTaskEventsResponse{}); err != nil {
 		t.Fatal(err)
 	}
 	resync := receiveChainEvent(t, c.Events())
@@ -599,7 +624,7 @@ func TestTaskEventSessionCreatedIsSkippedAndAdvancesCursor(t *testing.T) {
 	}
 
 	call := receiveTaskEventCall(t, service.calls)
-	if err := call.stream.Send(&taskv1.SubscribeTaskEventsResponse{Item: &taskv1.SubscribeTaskEventsResponse_Event{Event: &taskv1.TaskEvent{
+	if err := call.Send(&taskv1.SubscribeTaskEventsResponse{Item: &taskv1.SubscribeTaskEventsResponse_Event{Event: &taskv1.TaskEvent{
 		Cursor: "session-created-cursor", ChainHeight: 42, BlockHash: []byte("BLOCK"), TxHash: []byte("TX"), TxIndex: 1, EventIndex: 0,
 		Source: sharedv1.TaskEventSource_TASK_EVENT_SOURCE_TX, SessionId: testSessionIDBytes,
 		Code: sharedv1.ProtocolEventCodeV1_PROTOCOL_EVENT_CODE_V1_SESSION_CREATED,
@@ -626,7 +651,7 @@ func TestTaskEventSessionCreatedIsSkippedAndAdvancesCursor(t *testing.T) {
 	}
 
 	// The same stream was not dropped: the following task event is delivered as usual.
-	if err := call.stream.Send(&taskv1.SubscribeTaskEventsResponse{Item: &taskv1.SubscribeTaskEventsResponse_Event{Event: completeTaskEvent("task-cursor", 43)}}); err != nil {
+	if err := call.Send(&taskv1.SubscribeTaskEventsResponse{Item: &taskv1.SubscribeTaskEventsResponse_Event{Event: completeTaskEvent("task-cursor", 43)}}); err != nil {
 		t.Fatal(err)
 	}
 	event := receiveChainEvent(t, c.Events())

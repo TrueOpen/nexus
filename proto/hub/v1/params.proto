@@ -155,6 +155,18 @@ message ServiceParamsV1 {
   bool min_validator_separation = 27;
   // Minimum effective bond of a Worker dispatch candidate per resource tier.
   repeated WorkerBondFloorV1 worker_bond_floor_by_tier = 28;
+  // Field 29: Worker bond against the order it serves. A Worker may be the
+  // recorded winner of an order only when its bond in force (the effective
+  // active bond of the current epoch, the bond the tier floor reads) is at
+  // least this multiple of the order's order_value (worker_max + verify_max),
+  // computed without overflow; an order whose product overflows is refused.
+  // The record of any other winner is refused as winner ineligible
+  // (BOND_INSUFFICIENT), a LIABILITY_EXHAUSTED reject of such an order holds,
+  // and a timed-out ticket of such a member is not counted against it. It
+  // gates both admission modes: while it is positive a Worker with no bond
+  // serves no order. Verifier duties are not affected. Zero leaves the rule
+  // off, which is the default.
+  uint32 worker_bond_order_value_multiple = 29;
 }
 
 // WorkerBondFloorV1 is the minimum effective bond of a Worker serving Profiles

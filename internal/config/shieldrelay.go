@@ -47,14 +47,15 @@ const (
 
 func defaultShieldRelay() ShieldRelayConfig {
 	return ShieldRelayConfig{
-		Enabled:           false,
-		GasLimit:          1_200_000,
-		MaxConcurrent:     32,
-		RequestsPerSecond: 50,
-		Burst:             64,
-		WaitConfirm:       true,
-		BatchWindowMs:     50,
-		MaxBatchSize:      32,
+		Enabled:                  false,
+		SupportedCircuitVersions: []uint32{1, 2, 3, 4, 5},
+		GasLimit:                 1_200_000,
+		MaxConcurrent:            32,
+		RequestsPerSecond:        50,
+		Burst:                    64,
+		WaitConfirm:              true,
+		BatchWindowMs:            50,
+		MaxBatchSize:             32,
 	}
 }
 

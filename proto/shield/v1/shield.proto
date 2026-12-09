@@ -17,18 +17,20 @@ enum ShieldCircuitKindV1 {
   SHIELD_CIRCUIT_KIND_V1_MERGE_SPLIT = 3;
   // Spends pool notes to withdraw a fixed denomination back to the original deposit address.
   SHIELD_CIRCUIT_KIND_V1_WITHDRAW = 4;
+  // Universal 2-input, 2-output circuit verifying CREATE_SESSION, DEPOSIT_SESSION, MERGE_SPLIT, and WITHDRAW.
+  SHIELD_CIRCUIT_KIND_V1_UNIVERSAL_JOIN_SPLIT = 5;
 }
 
 // ShieldCircuitStatusV1 controls whether a registered circuit version may verify new proofs.
-// WITHDRAW_ONLY is valid only for SHIELD_CIRCUIT_KIND_V1_WITHDRAW circuits (indicating
-// deprecated-generation exit-only availability); setting a non-WITHDRAW circuit to
-// WITHDRAW_ONLY is rejected (non-WITHDRAW circuits transition directly to DISABLED).
+// WITHDRAW_ONLY is valid only for SHIELD_CIRCUIT_KIND_V1_WITHDRAW and
+// SHIELD_CIRCUIT_KIND_V1_UNIVERSAL_JOIN_SPLIT circuits (indicating deprecated-generation
+// exit-only availability); setting any other circuit kind to WITHDRAW_ONLY is rejected.
 enum ShieldCircuitStatusV1 {
   // Never stored or accepted.
   SHIELD_CIRCUIT_STATUS_V1_UNSPECIFIED = 0;
   // Accepts all valid proofs for its registered kind.
   SHIELD_CIRCUIT_STATUS_V1_ACTIVE = 1;
-  // Valid only on WITHDRAW circuits: accepts exit/migration withdrawals for a deprecated generation.
+  // Valid only on WITHDRAW and UNIVERSAL_JOIN_SPLIT circuits: accepts exit/migration withdrawals for a deprecated generation.
   SHIELD_CIRCUIT_STATUS_V1_WITHDRAW_ONLY = 2;
   // Fully disabled; all proofs targeting this circuit_version are rejected.
   SHIELD_CIRCUIT_STATUS_V1_DISABLED = 3;

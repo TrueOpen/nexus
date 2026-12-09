@@ -247,6 +247,22 @@ support_relay:
   gas_per_confirmation: 100000
   gas_per_model: 50000
 
+# Native gRPC-only, unauthenticated ShieldRelayService (nexus.v1.ShieldRelayService) for Builder
+# relaying of shielded pool spends (V1 circuits 1..4 and V2 Universal JoinSplit circuit 5).
+# Needs the account signer (identity keystore); disabled by default until fee bounds are set.
+shield_relay:
+  enabled: false
+  min_relay_fee: 0
+  max_relay_fee: 0
+  supported_circuit_versions: [1, 2, 3, 4, 5]
+  gas_limit: 1200000
+  max_concurrent: 32
+  requests_per_second: 50
+  burst: 64
+  wait_confirm: true
+  batch_window_ms: 50
+  max_batch_size: 32
+
 # Node GPU inventory reports (IngressAPI.ReportNodeInventory / ListNodeInventories /
 # GetNodeInventory): Cortex nodes report their GPUs signed by their service key, and this Builder
 # keeps the latest report per operator for explorers. Display data only: it never enters dispatch,

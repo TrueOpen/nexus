@@ -18,7 +18,7 @@ import (
 // Moving to a new wire release means re-running the tool, regenerating, and updating this value.
 func TestNodeMirrorDescriptorFingerprint(t *testing.T) {
 	got, summary := protofingerprint.Descriptor("hub/v1/", "shared/v1/", "task/v1/")
-	const want = "7ae5208ccc0f3261953d253baa05d70e4027f5e3c690ec67a78918db6dda34fd"
+	const want = "9e918260df1dc2c59c4f897d77fc4dcabea135f9eae92ea710ddfcd11f72306f"
 	if got != want {
 		t.Fatalf("Node mirror descriptor fingerprint = %s, want %s (messages=%d enums=%d methods=%d)", got, want, summary.Messages, summary.Enums, summary.Methods)
 	}
@@ -29,10 +29,11 @@ func TestShieldMirrorDescriptorFingerprint(t *testing.T) {
 	if summary.Messages == 0 || summary.Methods == 0 {
 		t.Fatalf("shield.v1 descriptor is empty: messages=%d enums=%d methods=%d", summary.Messages, summary.Enums, summary.Methods)
 	}
-	const want = "38ae6c5b6d1344025fa4eeebfd1771b7555b52f6cec9009e63fc0ebd6dc5b983"
+	const want = "821ed1a167d59289abbb551ff6339499027fcea739bb091af3e9890eb0145068"
 	if got != want {
 		t.Fatalf("shield.v1 mirror descriptor fingerprint = %s, want %s (messages=%d enums=%d methods=%d)", got, want, summary.Messages, summary.Enums, summary.Methods)
 	}
+	assertContractEnumValue(t, "shield.v1.ShieldCircuitKindV1", "SHIELD_CIRCUIT_KIND_V1_UNIVERSAL_JOIN_SPLIT", 5)
 }
 
 // TestNodeDescriptorTaskMsgWire pins the Task Msg wire: wire names the Task Msg surface and

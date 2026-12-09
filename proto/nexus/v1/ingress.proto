@@ -1131,6 +1131,12 @@ message GetTaskEventsResponse {
 // takeover_activation_height; a Session bound to another Builder supplies
 // bound_builder; cancellation/closure need no destination.
 // DISPATCH_ACCEPTED supplies the ticket and worker_operator_address.
+// TASK_FAILED of an order that never reached the chain supplies reject_code
+// TICKET_INVALID when the Workers that read the order input refused it
+// (INVALID_TICKET): the same input is refused again, so the client does not
+// resend it. Any other such TASK_FAILED (a Session bound to another Builder, a
+// dispatch lost in a restart, ...) has no detail, and a resend on another
+// Session may succeed.
 // RECORD_REJECTED supplies a nonzero reject_code and the rejected entry's ticket
 // when one exists. dispatch_ticket_hash is absent when no ticket exists: a
 // rejected takeover entry, or an order that missed its record deadline before

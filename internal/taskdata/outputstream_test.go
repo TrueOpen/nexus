@@ -223,7 +223,7 @@ func TestOutputStreamTakeoverAndRestart(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = backend.Close() })
 	newStore := func() *Store {
-		s, err := NewStore(slog.New(slog.NewTextHandler(io.Discard, nil)), filepath.Join(root, "objects"), backend, testStoreConfig())
+		s, err := NewStore(slog.New(slog.NewTextHandler(io.Discard, nil)), filepath.Join(root, "objects"), backend, testStoreConfig(), testDiskUsageOption())
 		if err != nil {
 			t.Fatal(err)
 		}
