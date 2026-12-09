@@ -453,3 +453,21 @@ diffusion:
     # retain_after_finality_blocks: 2000
     # orphan_ttl: 168h
     # gc_interval: 10m
+
+# Optional optimistic direct-streaming OpenAI-compatible fast path (/v1/chat/completions,
+# /v1/models, /v1/fast-track/stats) on the ingress port; disabled by default.
+fast_track:
+  enabled: false
+  upstream_url: ""
+  upstream_api_key: ""
+  upstream_api_key_file: ""
+  tls_insecure_skip_verify: false
+  tls_pubkey_hash: ""
+  api_keys: []
+  default_disable_thinking: true
+  strip_logprobs: true
+  max_concurrent: 256
+  request_timeout_ms: 300000
+  default_model: ""
+  model_aliases: {}
+

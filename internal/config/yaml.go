@@ -80,6 +80,9 @@ type yamlPathFields struct {
 			UploadTokenFile *string `yaml:"upload_token_file"`
 		} `yaml:"lora_store"`
 	} `yaml:"diffusion"`
+	FastTrack struct {
+		UpstreamAPIKeyFile *string `yaml:"upstream_api_key_file"`
+	} `yaml:"fast_track"`
 }
 
 func resolveYAMLPaths(path string, data []byte, cfg *Config) error {
@@ -138,6 +141,9 @@ func resolveYAMLPaths(path string, data []byte, cfg *Config) error {
 	}
 	if fields.Diffusion.LoraStore.UploadTokenFile != nil {
 		cfg.Diffusion.LoraStore.UploadTokenFile = resolveRelativePath(baseDir, cfg.Diffusion.LoraStore.UploadTokenFile)
+	}
+	if fields.FastTrack.UpstreamAPIKeyFile != nil {
+		cfg.FastTrack.UpstreamAPIKeyFile = resolveRelativePath(baseDir, cfg.FastTrack.UpstreamAPIKeyFile)
 	}
 	return nil
 }

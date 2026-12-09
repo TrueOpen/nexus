@@ -31,6 +31,7 @@ type Config struct {
 	ShieldRelay    ShieldRelayConfig    `yaml:"shield_relay"`
 	NodeInventory  NodeInventoryConfig  `yaml:"node_inventory"`
 	Diffusion      DiffusionConfig      `yaml:"diffusion"`
+	FastTrack      FastTrackConfig      `yaml:"fast_track"`
 }
 
 // DiffusionConfig covers diffusion order handling that is local to this Builder.
@@ -842,6 +843,7 @@ func defaults() Config {
 		SupportRelay:  defaultSupportRelay(),
 		ShieldRelay:   defaultShieldRelay(),
 		NodeInventory: defaultNodeInventory(),
+		FastTrack:     defaultFastTrack(),
 		Identity: IdentityConfig{
 			Bech32Prefix:                "trueopen",
 			DescriptorValidityBlocks:    100000,
@@ -890,6 +892,7 @@ func applyEnv(cfg *Config) {
 	applySupportRelayEnv(&cfg.SupportRelay)
 	applyShieldRelayEnv(&cfg.ShieldRelay)
 	applyNodeInventoryEnv(&cfg.NodeInventory)
+	applyFastTrackEnv(&cfg.FastTrack)
 	if value, ok := nonEmptyEnv("NEXUS_API_KEYS"); ok {
 		cfg.Ingress.APIKeys = splitNonEmpty(value)
 	}

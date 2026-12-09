@@ -243,6 +243,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if err := cfg.NodeInventory.Validate(); err != nil {
 		return nil, err
 	}
+	if err := cfg.FastTrack.Validate(); err != nil {
+		return nil, err
+	}
 	// The ingress terminates TLS itself: the certificate is created by `nexus tls init` and the operator puts the
 	// fingerprint on chain via `nexus builder register`; start only loads it and checks it against the on-chain fingerprint in the registration module.
 	// When TLS is not enabled it stays plaintext h2c.
@@ -745,6 +748,15 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			"supported_circuit_versions", cfg.ShieldRelay.SupportedCircuitVersions,
 			"max_concurrent", cfg.ShieldRelay.MaxConcurrent)
 	}
+	fastTrackOpts, fastTrackHandler, err := newFastTrack(log, cfg.FastTrack, selfAddr)
+	if err != nil {
+		if closeShieldRelay != nil {
+			closeShieldRelay()
+		}
+		_ = store.Close()
+		return nil, fmt.Errorf("fast track: %w", err)
+	}
+	ingressOpts = append(ingressOpts, fastTrackOpts...)
 	// Node inventory reports are display data Cortex nodes sign with their service key; they are
 	// checked against the registration chain's keys and judged at the task chain's height, like
 	// standing handraises.
@@ -753,6 +765,12 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		Chain: registrationChain, Keys: keyCache, Streams: streams, Handraises: dispatch.Registry, Store: store, Log: log,
 	})
 	if err != nil {
+		if fastTrackHandler != nil {
+			fastTrackHandler.Close()
+		}
+		if closeShieldRelay != nil {
+			closeShieldRelay()
+		}
 		_ = store.Close()
 		return nil, fmt.Errorf("node inventory: %w", err)
 	}
@@ -766,6 +784,12 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	}
 	ing, err := ingress.New(log, cfg.Ingress, authParams, coord, ingressOpts...)
 	if err != nil {
+		if fastTrackHandler != nil {
+			fastTrackHandler.Close()
+		}
+		if closeShieldRelay != nil {
+			closeShieldRelay()
+		}
 		_ = store.Close()
 		return nil, fmt.Errorf("ingress: %w", err)
 	}
@@ -813,6 +837,18 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			stop:  func(context.Context) error { closeShieldRelay(); return nil },
 		})
 	}
+	beginIngressStop := ing.BeginStop
+	if fastTrackHandler != nil {
+		beginIngressStop = func(ctx context.Context) error {
+			fastTrackHandler.BeginStop()
+			return ing.BeginStop(ctx)
+		}
+		modules = insertBefore(modules, "ingress", module{
+			name:  "fast-track",
+			start: func(context.Context) error { return nil },
+			stop:  func(context.Context) error { fastTrackHandler.Close(); return nil },
+		})
+	}
 	// A drain request left while the daemon was down is taken before the order path resumes its
 	// orders (which would otherwise issue tickets) and before ingress takes new ones.
 	opsBefore := "ingress"
@@ -823,7 +859,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 
 	app := &App{
 		cfg: cfg, log: log, kv: store, modules: modules,
-		beginIngressStop: ing.BeginStop,
+		beginIngressStop: beginIngressStop,
 		chainReset:       chainResetMonitor,
 	}
 	if dispatchModule != nil {
