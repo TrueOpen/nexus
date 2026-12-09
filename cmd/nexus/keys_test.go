@@ -290,3 +290,81 @@ func assertNoSecret(t *testing.T, output string, secrets ...string) {
 		}
 	}
 }
+
+func TestCreateKeystoreWithPasswordFileNeedsNoTerminal(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "private-key.txt")
+	passFile := filepath.Join(dir, "keystore.pass")
+	output := filepath.Join(dir, "builder.keystore")
+	if err := os.WriteFile(keyFile, []byte(cliTestKeyHex+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(passFile, []byte("file password\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newKeysCmdWithDeps(keysCommandDeps{
+		readSecret: func(*cobra.Command, string) ([]byte, error) {
+			t.Fatal("no hidden input may be read when both files are given")
+			return nil, nil
+		},
+		writeFile:    writeNewKeystoreFile,
+		bech32Prefix: func(*cobra.Command) string { return "trueopen" },
+	})
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"create-keystore", "--private-key-file", keyFile, "--password-file", passFile, "--output", output})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	// The password is the file content without its line break, which is what
+	// the daemon reads from identity.keystore_password_file.
+	if _, err := signer.LoadKeystoreFile(output, []byte("file password"), "trueopen"); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSecret(t, stdout.String()+stderr.String(), cliTestKeyHex, "file password")
+}
+
+func TestCreateKeystoreRejectsBadPasswordFile(t *testing.T) {
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "private-key.txt")
+	if err := os.WriteFile(keyFile, []byte(cliTestKeyHex+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	open := filepath.Join(dir, "open.pass")
+	if err := os.WriteFile(open, []byte("password\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(dir, "empty.pass")
+	if err := os.WriteFile(empty, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ file, want string }{
+		"missing":            {filepath.Join(dir, "none.pass"), "keystore password file"},
+		"readable by others": {open, "readable by group or others"},
+		"empty":              {empty, "is empty"},
+		"directory":          {dir, "not a regular file"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "builder.keystore")
+			cmd := newKeysCmdWithDeps(keysCommandDeps{
+				readSecret: func(*cobra.Command, string) ([]byte, error) {
+					t.Fatal("a bad password file must not fall back to the terminal")
+					return nil, nil
+				},
+				writeFile:    writeNewKeystoreFile,
+				bech32Prefix: func(*cobra.Command) string { return "trueopen" },
+			})
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+			cmd.SetArgs([]string{"create-keystore", "--private-key-file", keyFile, "--password-file", tc.file, "--output", output})
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.want)
+			}
+			if _, statErr := os.Stat(output); !os.IsNotExist(statErr) {
+				t.Fatalf("a keystore was written: %v", statErr)
+			}
+		})
+	}
+}
