@@ -81,6 +81,7 @@ func TestFastTrackMountedOnTLSAndPlainIngressWithGracefulDrain(t *testing.T) {
 	ftCfg := config.FastTrackConfig{
 		Enabled:                true,
 		UpstreamURL:            upstream.URL + "/v1",
+		ClientAPIKey:           "ingress-fasttrack-bearer",
 		DefaultDisableThinking: true,
 		StripLogprobs:          true,
 		MaxConcurrent:          32,
@@ -128,7 +129,7 @@ func TestFastTrackMountedOnTLSAndPlainIngressWithGracefulDrain(t *testing.T) {
 	}
 	baseURL := "https://" + srv.Addr()
 
-	// /healthz still works alongside fast-track routes.
+	// /healthz still works alongside fast-track routes WITHOUT fast-track Bearer auth!
 	healthResp, err := httpsClient.Get(baseURL + "/healthz")
 	if err != nil {
 		t.Fatal(healthResp, err)
@@ -138,23 +139,40 @@ func TestFastTrackMountedOnTLSAndPlainIngressWithGracefulDrain(t *testing.T) {
 		t.Fatalf("/healthz status = %d", healthResp.StatusCode)
 	}
 
-	// GET /v1/models works over HTTP/2 TLS without Connect API key or SDK envelope.
-	modelsResp, err := httpsClient.Get(baseURL + "/v1/models")
+	// Unauthenticated GET /v1/models returns 401 when client_api_key is configured.
+	unauthModelsResp, err := httpsClient.Get(baseURL + "/v1/models")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unauthModelsResp.Body.Close()
+	if unauthModelsResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /v1/models = %d, want 401", unauthModelsResp.StatusCode)
+	}
+
+	// Authenticated GET /v1/models works over HTTP/2 TLS without Connect API key or SDK envelope.
+	modelsReq, _ := http.NewRequest(http.MethodGet, baseURL+"/v1/models", nil)
+	modelsReq.Header.Set("Authorization", "Bearer ingress-fasttrack-bearer")
+	modelsResp, err := httpsClient.Do(modelsReq)
 	if err != nil {
 		t.Fatal(err)
 	}
 	modelsBody, _ := io.ReadAll(modelsResp.Body)
 	_ = modelsResp.Body.Close()
-	if modelsResp.StatusCode != http.StatusOK || modelsResp.Header.Get(fasttrack.HeaderExecutionMode) != "fast-track" {
-		t.Fatalf("GET /v1/models = %d %s", modelsResp.StatusCode, string(modelsBody))
+	if modelsResp.StatusCode != http.StatusOK ||
+		modelsResp.Header.Get(fasttrack.HeaderExecutionMode) != "fast-track" ||
+		modelsResp.Header.Get(fasttrack.HeaderChainVerified) != "false" {
+		t.Fatalf("GET /v1/models = %d %s (headers=%v)", modelsResp.StatusCode, string(modelsBody), modelsResp.Header)
 	}
 
 	// Start streaming POST /v1/chat/completions over HTTP/2 TLS and verify first chunk flushes immediately.
-	streamResp, err := httpsClient.Post(
+	streamReq, _ := http.NewRequest(
+		http.MethodPost,
 		baseURL+"/v1/chat/completions",
-		"application/json",
 		strings.NewReader(`{"model":"Qwen/Qwen3.8-27B-FP8","stream":true,"messages":[{"role":"user","content":"hi"}]}`),
 	)
+	streamReq.Header.Set("Authorization", "Bearer ingress-fasttrack-bearer")
+	streamReq.Header.Set("Content-Type", "application/json")
+	streamResp, err := httpsClient.Do(streamReq)
 	if err != nil {
 		t.Fatal(err)
 	}

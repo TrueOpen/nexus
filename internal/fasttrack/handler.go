@@ -1,9 +1,11 @@
 // Package fasttrack implements the optimistic direct-streaming OpenAI-compatible HTTP
-// fast path (/v1/chat/completions, /v1/models, /v1/fast-track/stats) for Devnet Nexus Builders.
+// fast path (/v1/chat/completions, /v1/responses, /v1/models, /v1/fast-track/stats)
+// for Devnet Nexus Builders.
 //
 // It bypasses synchronous pre-inference VRF/NATS/chain-admission and LMCV top-k logprobs while
-// preserving Builder identity response headers, immediate chunk-by-chunk SSE flushing with
-// zero response buffering, and non-blocking asynchronous audit telemetry.
+// preserving Builder identity response headers, HTTP/2 multiplexed upstream connection pooling,
+// proactive startup pre-warming & keep-alive heartbeats, immediate chunk-by-chunk SSE flushing
+// with zero response buffering, short-TTL /v1/models caching, and non-blocking async telemetry.
 package fasttrack
 
 import (
@@ -13,7 +15,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -24,6 +25,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,19 +38,23 @@ import (
 const (
 	RouteChatCompletions        = "POST /v1/chat/completions"
 	RouteChatCompletionsOptions = "OPTIONS /v1/chat/completions"
+	RouteResponses              = "POST /v1/responses"
+	RouteResponsesOptions       = "OPTIONS /v1/responses"
 	RouteModels                 = "GET /v1/models"
 	RouteModelsOptions          = "OPTIONS /v1/models"
 	RouteStats                  = "GET /v1/fast-track/stats"
 	RouteStatsOptions           = "OPTIONS /v1/fast-track/stats"
 )
 
-// Response headers identifying fast-track Builder execution.
+// Response headers identifying fast-track Builder execution vs verifiable on-chain LMCV.
 const (
 	HeaderExecutionMode = "X-TrueOpen-Execution-Mode"
+	HeaderChainVerified = "X-TrueOpen-Chain-Verified"
 	HeaderBuilder       = "X-TrueOpen-Builder"
 	HeaderFastRequestID = "X-TrueOpen-Fast-Request-Id"
 
 	ExecutionModeValue = "fast-track"
+	ChainVerifiedValue = "false"
 )
 
 const (
@@ -56,18 +62,45 @@ const (
 	MaxRequestBodyBytes = 16 << 20
 	// maxModelsResponseBytes bounds upstream GET /v1/models responses (4 MiB).
 	maxModelsResponseBytes = 4 << 20
+	// maxPooledReqBufCap bounds request body buffers retained in reqBufPool (256 KiB).
+	maxPooledReqBufCap = 256 << 10
 	// streamBufferBytes is the fixed read/write chunk buffer for zero-latency SSE pumping.
 	streamBufferBytes = 32 << 10
 	// maxScannerLineBytes bounds per-stream carryover when scanning SSE lines for async usage telemetry.
 	maxScannerLineBytes = 256 << 10
 	// auditQueueSize bounds the non-blocking async telemetry/audit channel.
 	auditQueueSize = 1024
+	// ttftRingSize is the rolling sample window for ttft_p50_ms and ttft_p95_ms percentiles.
+	ttftRingSize = 256
+)
+
+const (
+	protoUnknown uint32 = 0
+	protoHTTP11  uint32 = 1
+	protoHTTP2   uint32 = 2
+)
+
+var (
+	rawBoolTrue                 = json.RawMessage("true")
+	rawBoolFalse                = json.RawMessage("false")
+	rawKwargsEnableThinking     = json.RawMessage(`{"enable_thinking":true}`)
+	rawKwargsDisableThinking    = json.RawMessage(`{"enable_thinking":false}`)
+	emptyObjEnableThinking      = []byte(`{"chat_template_kwargs":{"enable_thinking":true}}`)
+	emptyObjDisableThinking     = []byte(`{"chat_template_kwargs":{"enable_thinking":false}}`)
+	appendEnableThinkingSuffix  = []byte(`,"chat_template_kwargs":{"enable_thinking":true}}`)
+	appendDisableThinkingSuffix = []byte(`,"chat_template_kwargs":{"enable_thinking":false}}`)
 )
 
 var streamBufPool = sync.Pool{
 	New: func() any {
 		b := make([]byte, streamBufferBytes)
 		return &b
+	},
+}
+
+var reqBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 4096))
 	},
 }
 
@@ -82,17 +115,28 @@ type Stats struct {
 	Enabled               bool    `json:"enabled"`
 	BuilderAddress        string  `json:"builder_address"`
 	UpstreamURL           string  `json:"upstream_url"`
+	UpstreamProto         string  `json:"upstream_proto"`
 	RequestsTotal         uint64  `json:"requests_total"`
 	RequestsOK            uint64  `json:"requests_ok"`
 	RequestsFailed        uint64  `json:"requests_failed"`
 	RequestsInflight      int64   `json:"requests_inflight"`
 	TTFTLastMs            float64 `json:"ttft_last_ms"`
 	TTFTAvgMs             float64 `json:"ttft_avg_ms"`
+	TTFTP50Ms             float64 `json:"ttft_p50_ms"`
+	TTFTP95Ms             float64 `json:"ttft_p95_ms"`
 	TTFTSamples           uint64  `json:"ttft_samples"`
+	ModelsCacheHits       uint64  `json:"models_cache_hits"`
+	WarmupsTotal          uint64  `json:"warmups_total"`
 	SSEChunksTotal        uint64  `json:"sse_chunks_total"`
 	PromptTokensTotal     uint64  `json:"prompt_tokens_total"`
 	CompletionTokensTotal uint64  `json:"completion_tokens_total"`
 	TotalTokensTotal      uint64  `json:"total_tokens_total"`
+}
+
+type modelsCacheEntry struct {
+	body        []byte
+	contentType string
+	expiresAtNs int64
 }
 
 type auditEvent struct {
@@ -107,22 +151,30 @@ type auditEvent struct {
 	flushAck     chan struct{}
 }
 
-// Handler serves the fast-track endpoints using a persistent, zero-compression upstream transport.
+// Handler serves the fast-track endpoints using a persistent HTTP/2-capable, zero-compression upstream transport.
 type Handler struct {
 	log            *slog.Logger
 	builderAddress string
 	upstreamRawURL string
 	chatURL        string
+	responsesURL   string
 	modelsURL      string
 	upstreamAPIKey string
+	isHTTPS        bool
 
 	apiKeyHashes           [][32]byte
 	defaultDisableThinking bool
 	stripLogprobs          bool
 	defaultModel           string
+	allowedModels          map[string]struct{}
 	modelAliases           map[string]string
+	encodedModels          map[string]json.RawMessage
 	requestTimeout         time.Duration
+	warmConnections        int
+	keepAliveInterval      time.Duration
+	modelsCacheTTL         time.Duration
 
+	mux       *http.ServeMux
 	sem       chan struct{}
 	transport *http.Transport
 	client    *http.Client
@@ -130,15 +182,23 @@ type Handler struct {
 	reqIDPrefix [8]byte
 	reqSeq      atomic.Uint64
 
+	upstreamProto          atomic.Uint32
+	lastUpstreamActivityNs atomic.Int64
+	modelsCache            atomic.Pointer[modelsCacheEntry]
+	modelsCacheHits        atomic.Uint64
+	warmupsTotal           atomic.Uint64
+
 	requestsTotal    atomic.Uint64
 	requestsOK       atomic.Uint64
 	requestsFailed   atomic.Uint64
 	requestsInflight atomic.Int64
 
-	ttftMu    sync.Mutex
-	ttftLast  int64
-	ttftSum   int64
-	ttftCount uint64
+	ttftMu      sync.Mutex
+	ttftLast    int64
+	ttftSum     int64
+	ttftCount   uint64
+	ttftRing    [ttftRingSize]int64
+	ttftRingPos int
 
 	sseChunksTotal        atomic.Uint64
 	promptTokensTotal     atomic.Uint64
@@ -147,14 +207,16 @@ type Handler struct {
 
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
+	warmerDone     chan struct{}
 	auditCh        chan auditEvent
 	auditStop      chan struct{}
 	closeOnce      sync.Once
 	auditDone      chan struct{}
 }
 
-// New validates cfg, builds the persistent TCP_NODELAY / DisableCompression upstream transport,
-// and starts the background non-blocking audit worker.
+// New validates cfg, builds the persistent HTTP/2 + TCP_NODELAY + DisableCompression upstream
+// transport, performs an initial bounded non-fatal connection pre-warm, and starts the background
+// keep-alive warmer and non-blocking audit worker.
 func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*Handler, error) {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -169,10 +231,17 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 	if err != nil {
 		return nil, err
 	}
+	clientKeys, err := cfg.ResolveClientAPIKeys()
+	if err != nil {
+		return nil, err
+	}
 	tlsCfg, err := buildUpstreamTLSConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
+
+	trimmedUpstream := strings.TrimSpace(cfg.UpstreamURL)
+	isHTTPS := strings.HasPrefix(strings.ToLower(trimmedUpstream), "https://")
 
 	dialer := &net.Dialer{
 		Timeout:   5 * time.Second,
@@ -185,8 +254,16 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   5 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
+		WriteBufferSize:       streamBufferBytes,
+		ReadBufferSize:        streamBufferBytes,
 		DisableCompression:    true, // Never wrap SSE streams in a buffering gzip reader.
+		ForceAttemptHTTP2:     isHTTPS,
 		TLSClientConfig:       tlsCfg,
+		HTTP2: &http.HTTP2Config{
+			StrictMaxConcurrentRequests: false,
+			SendPingTimeout:             30 * time.Second,
+			PingTimeout:                 10 * time.Second,
+		},
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			conn, dialErr := dialer.DialContext(ctx, network, addr)
 			if dialErr != nil {
@@ -199,19 +276,42 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 		},
 	}
 
-	chatURL, modelsURL := buildUpstreamEndpoints(cfg.UpstreamURL)
+	chatURL, responsesURL, modelsURL := buildUpstreamEndpoints(trimmedUpstream)
 
-	keyHashes := make([][32]byte, 0, len(cfg.APIKeys))
-	for _, k := range cfg.APIKeys {
+	keyHashes := make([][32]byte, 0, len(clientKeys))
+	for _, k := range clientKeys {
 		trimmed := strings.TrimSpace(k)
 		if trimmed != "" {
 			keyHashes = append(keyHashes, sha256.Sum256([]byte(trimmed)))
 		}
 	}
 
+	defaultModel := strings.TrimSpace(cfg.DefaultModel)
+	allowedModels := make(map[string]struct{}, len(cfg.AllowedModels))
 	aliases := make(map[string]string, len(cfg.ModelAliases))
+	encodedModels := make(map[string]json.RawMessage, len(cfg.ModelAliases)+len(cfg.AllowedModels)+1)
+	if defaultModel != "" {
+		if enc, mErr := json.Marshal(defaultModel); mErr == nil {
+			encodedModels[defaultModel] = enc
+		}
+	}
+	for _, m := range cfg.AllowedModels {
+		cleanModel := strings.TrimSpace(m)
+		if cleanModel != "" {
+			allowedModels[cleanModel] = struct{}{}
+			if enc, mErr := json.Marshal(cleanModel); mErr == nil {
+				encodedModels[cleanModel] = enc
+			}
+		}
+	}
 	for src, dst := range cfg.ModelAliases {
-		aliases[strings.TrimSpace(src)] = strings.TrimSpace(dst)
+		cleanDst := strings.TrimSpace(dst)
+		aliases[strings.TrimSpace(src)] = cleanDst
+		if cleanDst != "" {
+			if enc, mErr := json.Marshal(cleanDst); mErr == nil {
+				encodedModels[cleanDst] = enc
+			}
+		}
 	}
 
 	var prefix [8]byte
@@ -219,41 +319,72 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 		binary.BigEndian.PutUint64(prefix[:], uint64(time.Now().UnixNano()))
 	}
 
+	warmConns := cfg.EffectiveWarmConnections()
+	// Plaintext http:// has no TLS handshake overhead; when PrewarmConnections/WarmConnections were
+	// left unset (0), warm 1 sequential keep-alive socket + /v1/models cache unless >1 was configured.
+	if !isHTTPS && cfg.PrewarmConnections == 0 && cfg.WarmConnections == 0 && warmConns > 1 {
+		warmConns = 1
+	}
+
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 
 	h := &Handler{
 		log:                    log,
 		builderAddress:         strings.TrimSpace(builderAddress),
-		upstreamRawURL:         strings.TrimSpace(cfg.UpstreamURL),
+		upstreamRawURL:         trimmedUpstream,
 		chatURL:                chatURL,
+		responsesURL:           responsesURL,
 		modelsURL:              modelsURL,
 		upstreamAPIKey:         upstreamKey,
+		isHTTPS:                isHTTPS,
 		apiKeyHashes:           keyHashes,
 		defaultDisableThinking: cfg.DefaultDisableThinking,
 		stripLogprobs:          cfg.StripLogprobs,
-		defaultModel:           strings.TrimSpace(cfg.DefaultModel),
+		defaultModel:           defaultModel,
+		allowedModels:          allowedModels,
 		modelAliases:           aliases,
+		encodedModels:          encodedModels,
 		requestTimeout:         cfg.EffectiveRequestTimeout(),
+		warmConnections:        warmConns,
+		keepAliveInterval:      cfg.EffectiveKeepAliveInterval(),
+		modelsCacheTTL:         cfg.EffectiveModelsCacheTTL(),
 		sem:                    make(chan struct{}, cfg.EffectiveMaxConcurrent()),
 		transport:              transport,
 		client:                 &http.Client{Transport: transport},
 		reqIDPrefix:            prefix,
 		shutdownCtx:            shutdownCtx,
 		shutdownCancel:         shutdownCancel,
+		warmerDone:             make(chan struct{}),
 		auditCh:                make(chan auditEvent, auditQueueSize),
 		auditStop:              make(chan struct{}),
 		auditDone:              make(chan struct{}),
 	}
+	h.mux = h.buildMux()
 	go h.runAuditWorker()
+
+	if h.warmConnections > 0 {
+		initCtx, initCancel := context.WithTimeout(h.shutdownCtx, minDuration(3*time.Second, h.requestTimeout))
+		h.warmUpstream(initCtx, h.warmConnections)
+		initCancel()
+
+		if h.keepAliveInterval > 0 {
+			go h.runKeepAliveWarmer()
+		} else {
+			close(h.warmerDone)
+		}
+	} else {
+		close(h.warmerDone)
+	}
+
 	return h, nil
 }
 
-func buildUpstreamEndpoints(rawBase string) (chatURL, modelsURL string) {
+func buildUpstreamEndpoints(rawBase string) (chatURL, responsesURL, modelsURL string) {
 	base := strings.TrimRight(strings.TrimSpace(rawBase), "/")
 	if strings.HasSuffix(base, "/v1") {
-		return base + "/chat/completions", base + "/models"
+		return base + "/chat/completions", base + "/responses", base + "/models"
 	}
-	return base + "/v1/chat/completions", base + "/v1/models"
+	return base + "/v1/chat/completions", base + "/v1/responses", base + "/v1/models"
 }
 
 func buildUpstreamTLSConfig(cfg config.FastTrackConfig) (*tls.Config, error) {
@@ -261,22 +392,30 @@ func buildUpstreamTLSConfig(cfg config.FastTrackConfig) (*tls.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	nextProtos := []string{"h2", "http/1.1"}
+	sessionCache := tls.NewLRUClientSessionCache(64)
+
 	if pubKeyHash != "" {
+		rawExpected, decErr := hex.DecodeString(pubKeyHash)
+		if decErr != nil || len(rawExpected) != sha256.Size {
+			return nil, fmt.Errorf("fast_track upstream tls: decode pubkey hash: %w", decErr)
+		}
+		var expectedPin [sha256.Size]byte
+		copy(expectedPin[:], rawExpected)
+
 		return &tls.Config{
 			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: true, // CA chain bypassed; peer leaf SPKI SHA-256 verified below.
-			VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-				if len(rawCerts) == 0 {
+			NextProtos:         nextProtos,
+			ClientSessionCache: sessionCache,
+			InsecureSkipVerify: true, // CA chain bypassed; peer leaf SPKI SHA-256 verified on every handshake below.
+			VerifyConnection: func(cs tls.ConnectionState) error {
+				if len(cs.PeerCertificates) == 0 {
 					return errors.New("fast_track upstream tls: peer presented no certificate")
 				}
-				leaf, parseErr := x509.ParseCertificate(rawCerts[0])
-				if parseErr != nil {
-					return fmt.Errorf("fast_track upstream tls: parse leaf certificate: %w", parseErr)
-				}
-				sum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
-				got := hex.EncodeToString(sum[:])
-				if subtle.ConstantTimeCompare([]byte(got), []byte(pubKeyHash)) != 1 {
-					return fmt.Errorf("fast_track upstream tls: pubkey hash mismatch: got %s, want %s", got, pubKeyHash)
+				sum := sha256.Sum256(cs.PeerCertificates[0].RawSubjectPublicKeyInfo)
+				if subtle.ConstantTimeCompare(sum[:], expectedPin[:]) != 1 {
+					return fmt.Errorf("fast_track upstream tls: pubkey hash mismatch: got %s, want %s",
+						hex.EncodeToString(sum[:]), pubKeyHash)
 				}
 				return nil
 			},
@@ -285,11 +424,15 @@ func buildUpstreamTLSConfig(cfg config.FastTrackConfig) (*tls.Config, error) {
 	if cfg.TLSInsecureSkipVerify {
 		return &tls.Config{
 			MinVersion:         tls.VersionTLS12,
+			NextProtos:         nextProtos,
+			ClientSessionCache: sessionCache,
 			InsecureSkipVerify: true,
 		}, nil
 	}
 	return &tls.Config{
-		MinVersion: tls.VersionTLS12,
+		MinVersion:         tls.VersionTLS12,
+		NextProtos:         nextProtos,
+		ClientSessionCache: sessionCache,
 	}, nil
 }
 
@@ -298,6 +441,8 @@ func (h *Handler) Routes() []Route {
 	return []Route{
 		{Pattern: RouteChatCompletions, Handler: http.HandlerFunc(h.handleChatCompletions)},
 		{Pattern: RouteChatCompletionsOptions, Handler: http.HandlerFunc(h.handleOptions)},
+		{Pattern: RouteResponses, Handler: http.HandlerFunc(h.handleResponses)},
+		{Pattern: RouteResponsesOptions, Handler: http.HandlerFunc(h.handleOptions)},
 		{Pattern: RouteModels, Handler: http.HandlerFunc(h.handleModels)},
 		{Pattern: RouteModelsOptions, Handler: http.HandlerFunc(h.handleOptions)},
 		{Pattern: RouteStats, Handler: http.HandlerFunc(h.handleStats)},
@@ -305,8 +450,7 @@ func (h *Handler) Routes() []Route {
 	}
 }
 
-// Mux builds a standalone *http.ServeMux mounting all fast-track routes (useful in tests).
-func (h *Handler) Mux() *http.ServeMux {
+func (h *Handler) buildMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	for _, r := range h.Routes() {
 		mux.Handle(r.Pattern, r.Handler)
@@ -314,15 +458,44 @@ func (h *Handler) Mux() *http.ServeMux {
 	return mux
 }
 
+// Mux returns a *http.ServeMux mounting all fast-track routes (useful in tests).
+func (h *Handler) Mux() *http.ServeMux {
+	if h.mux != nil {
+		return h.mux
+	}
+	return h.buildMux()
+}
+
+// ServeHTTP dispatches fast-track HTTP endpoints directly so *Handler implements http.Handler.
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h.Mux().ServeHTTP(w, r)
+}
+
+// ClientAuthEnabled reports whether inbound client Bearer token authentication is active.
+func (h *Handler) ClientAuthEnabled() bool {
+	return len(h.apiKeyHashes) > 0
+}
+
+// WarmNow triggers an immediate upstream connection pre-warm pass and returns the number of warmed connections.
+func (h *Handler) WarmNow(ctx context.Context) int {
+	target := h.warmConnections
+	if target <= 0 {
+		target = 1
+	}
+	return h.warmUpstream(ctx, target)
+}
+
 // BeginStop cancels in-flight upstream requests so active SSE handlers exit promptly during server drain.
 func (h *Handler) BeginStop() {
 	h.shutdownCancel()
 }
 
-// Close cancels active upstream streams, drains the async audit worker, and closes idle upstream connections.
+// Close cancels active upstream streams, stops the keep-alive warmer, drains the async audit worker,
+// and closes idle upstream connections.
 func (h *Handler) Close() {
 	h.closeOnce.Do(func() {
 		h.shutdownCancel()
+		<-h.warmerDone
 		close(h.auditStop)
 		<-h.auditDone
 		h.transport.CloseIdleConnections()
@@ -349,6 +522,141 @@ func (h *Handler) FlushAudit(ctx context.Context) error {
 	}
 }
 
+func (h *Handler) runKeepAliveWarmer() {
+	defer close(h.warmerDone)
+
+	retryDelay := minDuration(5*time.Second, h.keepAliveInterval)
+	timer := time.NewTimer(h.nextWarmerDelay(retryDelay))
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-h.shutdownCtx.Done():
+			return
+		case <-timer.C:
+			if h.shutdownCtx.Err() != nil {
+				return
+			}
+			target := 1
+			if h.upstreamProto.Load() != protoHTTP2 && h.requestsInflight.Load() == 0 && h.warmConnections > 1 {
+				lastNs := h.lastUpstreamActivityNs.Load()
+				if lastNs == 0 || time.Since(time.Unix(0, lastNs)) >= h.keepAliveInterval/2 {
+					target = h.warmConnections
+				}
+			}
+			h.warmUpstream(h.shutdownCtx, target)
+			timer.Reset(h.nextWarmerDelay(retryDelay))
+		}
+	}
+}
+
+func (h *Handler) nextWarmerDelay(retryDelay time.Duration) time.Duration {
+	if h.warmupsTotal.Load() == 0 && retryDelay > 0 {
+		return retryDelay
+	}
+	return h.keepAliveInterval
+}
+
+func (h *Handler) warmUpstream(ctx context.Context, targetConns int) int {
+	if targetConns <= 0 {
+		return 0
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, minDuration(3*time.Second, h.requestTimeout))
+	defer cancel()
+
+	resp1, err := h.doWarmProbe(probeCtx)
+	if err != nil {
+		return 0
+	}
+	h.observeUpstreamResp(resp1)
+
+	// HTTP/2 multiplexes 100+ concurrent streams over 1 warm TLS connection:
+	// do not open extra TCP+TLS connections once h2 is negotiated.
+	if resp1.ProtoMajor >= 2 || targetConns == 1 {
+		h.consumeWarmModelsResp(resp1, true)
+		h.warmupsTotal.Add(1)
+		return 1
+	}
+
+	// HTTP/1.1 fallback with targetConns > 1: hold resp1.Body open briefly while launching
+	// targetConns-1 concurrent probes so http.Transport dials and pools targetConns distinct
+	// warm keep-alive sockets in parallel (1 RTT total).
+	extra := targetConns - 1
+	extraResps := make([]*http.Response, extra)
+	var wg sync.WaitGroup
+	wg.Add(extra)
+	for i := 0; i < extra; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			r, doErr := h.doWarmProbe(probeCtx)
+			if doErr == nil {
+				h.observeUpstreamResp(r)
+				extraResps[idx] = r
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	h.consumeWarmModelsResp(resp1, true)
+	warmed := 1
+	for _, r := range extraResps {
+		if r != nil {
+			h.consumeWarmModelsResp(r, false)
+			warmed++
+		}
+	}
+	h.warmupsTotal.Add(uint64(warmed))
+	return warmed
+}
+
+func (h *Handler) doWarmProbe(ctx context.Context) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.modelsURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	if h.upstreamAPIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+h.upstreamAPIKey)
+	}
+	return h.client.Do(req)
+}
+
+func (h *Handler) consumeWarmModelsResp(resp *http.Response, mayPopulateCache bool) {
+	if mayPopulateCache && h.modelsCacheTTL > 0 && resp.StatusCode == http.StatusOK {
+		rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxModelsResponseBytes))
+		_ = resp.Body.Close()
+		if readErr == nil {
+			_, _ = h.augmentAndCacheModels(rawBody, resp.Header.Get("Content-Type"), true)
+		}
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxModelsResponseBytes))
+	_ = resp.Body.Close()
+}
+
+func (h *Handler) observeUpstreamResp(resp *http.Response) {
+	if resp == nil {
+		return
+	}
+	if resp.ProtoMajor >= 2 {
+		h.upstreamProto.Store(protoHTTP2)
+	} else if resp.ProtoMajor == 1 {
+		h.upstreamProto.Store(protoHTTP11)
+	}
+	h.lastUpstreamActivityNs.Store(time.Now().UnixNano())
+}
+
+func (h *Handler) upstreamProtoLabel() string {
+	switch h.upstreamProto.Load() {
+	case protoHTTP2:
+		return "h2"
+	case protoHTTP11:
+		return "http/1.1"
+	default:
+		return ""
+	}
+}
+
 func (h *Handler) nextRequestID() string {
 	seq := h.reqSeq.Add(1)
 	var raw [16]byte
@@ -360,12 +668,13 @@ func (h *Handler) nextRequestID() string {
 func (h *Handler) setCommonHeaders(w http.ResponseWriter, reqID string) {
 	hdr := w.Header()
 	hdr.Set(HeaderExecutionMode, ExecutionModeValue)
+	hdr.Set(HeaderChainVerified, ChainVerifiedValue)
 	hdr.Set(HeaderBuilder, h.builderAddress)
 	if reqID != "" {
 		hdr.Set(HeaderFastRequestID, reqID)
 	}
 	hdr.Set("Access-Control-Allow-Origin", "*")
-	hdr.Set("Access-Control-Expose-Headers", HeaderExecutionMode+", "+HeaderBuilder+", "+HeaderFastRequestID)
+	hdr.Set("Access-Control-Expose-Headers", HeaderExecutionMode+", "+HeaderChainVerified+", "+HeaderBuilder+", "+HeaderFastRequestID)
 }
 
 func (h *Handler) handleOptions(w http.ResponseWriter, _ *http.Request) {
@@ -381,15 +690,11 @@ func (h *Handler) authorizeClient(r *http.Request) bool {
 	if len(h.apiKeyHashes) == 0 {
 		return true
 	}
-	var candidate string
-	if auth := strings.TrimSpace(r.Header.Get("Authorization")); auth != "" {
-		if len(auth) <= 7 || !strings.EqualFold(auth[:7], "Bearer ") {
-			return false
-		}
-		candidate = strings.TrimSpace(auth[7:])
-	} else if apiKey := strings.TrimSpace(r.Header.Get("X-API-Key")); apiKey != "" {
-		candidate = apiKey
+	auth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(auth) <= 7 || !strings.EqualFold(auth[:7], "Bearer ") {
+		return false
 	}
+	candidate := strings.TrimSpace(auth[7:])
 	if candidate == "" {
 		return false
 	}
@@ -401,28 +706,60 @@ func (h *Handler) authorizeClient(r *http.Request) bool {
 	return matched == 1
 }
 
+type openAIErrorEnvelope struct {
+	Error openAIErrorDetail `json:"error"`
+}
+
+type openAIErrorDetail struct {
+	Message string  `json:"message"`
+	Type    string  `json:"type"`
+	Param   *string `json:"param"`
+	Code    *string `json:"code"`
+}
+
+type requestValidationError struct {
+	param string
+	code  string
+	msg   string
+}
+
+func (e *requestValidationError) Error() string {
+	return e.msg
+}
+
+func (h *Handler) writeUnauthorizedError(w http.ResponseWriter, reqID string) {
+	h.writeOpenAIErrorWithParam(
+		w,
+		reqID,
+		http.StatusUnauthorized,
+		"invalid_request_error",
+		nil,
+		"invalid_api_key",
+		"Invalid or missing API key.",
+	)
+}
+
 func (h *Handler) writeOpenAIError(w http.ResponseWriter, reqID string, status int, errType, code, msg string) {
+	h.writeOpenAIErrorWithParam(w, reqID, status, errType, nil, code, msg)
+}
+
+func (h *Handler) writeOpenAIErrorWithParam(w http.ResponseWriter, reqID string, status int, errType string, param *string, code, msg string) {
 	h.setCommonHeaders(w, reqID)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 	}
 	w.WriteHeader(status)
-	body, _ := json.Marshal(struct {
-		Error struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
-			Code    string `json:"code,omitempty"`
-		} `json:"error"`
-	}{
-		Error: struct {
-			Message string `json:"message"`
-			Type    string `json:"type"`
-			Code    string `json:"code,omitempty"`
-		}{
+	var codePtr *string
+	if code != "" {
+		codePtr = &code
+	}
+	body, _ := json.Marshal(openAIErrorEnvelope{
+		Error: openAIErrorDetail{
 			Message: msg,
 			Type:    errType,
-			Code:    code,
+			Param:   param,
+			Code:    codePtr,
 		},
 	})
 	_, _ = w.Write(body)
@@ -438,13 +775,26 @@ func (h *Handler) newUpstreamContext(r *http.Request) (context.Context, context.
 }
 
 func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+	h.serveInferencePOST(w, r, h.chatURL, h.mutateChatCompletionRequest)
+}
+
+func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
+	h.serveInferencePOST(w, r, h.responsesURL, h.mutateResponsesRequest)
+}
+
+func (h *Handler) serveInferencePOST(
+	w http.ResponseWriter,
+	r *http.Request,
+	targetURL string,
+	mutator func([]byte) ([]byte, string, bool, error),
+) {
 	start := time.Now()
 	reqID := h.nextRequestID()
 	h.requestsTotal.Add(1)
 
 	if !h.authorizeClient(r) {
 		h.requestsFailed.Add(1)
-		h.writeOpenAIError(w, reqID, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Invalid or missing Bearer API key")
+		h.writeUnauthorizedError(w, reqID)
 		return
 	}
 
@@ -460,8 +810,22 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	h.requestsInflight.Add(1)
 	defer h.requestsInflight.Add(-1)
 
+	rawBuf := reqBufPool.Get().(*bytes.Buffer)
+	rawBuf.Reset()
+	returnRawBuf := func() {
+		if rawBuf != nil {
+			b := rawBuf
+			rawBuf = nil
+			if b.Cap() <= maxPooledReqBufCap {
+				b.Reset()
+				reqBufPool.Put(b)
+			}
+		}
+	}
+	defer returnRawBuf()
+
 	limitedBody := http.MaxBytesReader(w, r.Body, MaxRequestBodyBytes)
-	rawBody, err := io.ReadAll(limitedBody)
+	_, err := rawBuf.ReadFrom(limitedBody)
 	_ = limitedBody.Close()
 	if err != nil {
 		h.requestsFailed.Add(1)
@@ -474,9 +838,21 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	mutatedBody, resolvedModel, isStream, err := h.mutateChatCompletionRequest(rawBody)
+	mutatedBody, resolvedModel, isStream, err := mutator(rawBuf.Bytes())
+	// Release rawBuf immediately back to sync.Pool before blocking on upstream network I/O.
+	returnRawBuf()
 	if err != nil {
 		h.requestsFailed.Add(1)
+		var valErr *requestValidationError
+		if errors.As(err, &valErr) {
+			var paramPtr *string
+			if valErr.param != "" {
+				p := valErr.param
+				paramPtr = &p
+			}
+			h.writeOpenAIErrorWithParam(w, reqID, http.StatusBadRequest, "invalid_request_error", paramPtr, valErr.code, valErr.msg)
+			return
+		}
 		h.writeOpenAIError(w, reqID, http.StatusBadRequest, "invalid_request_error", "invalid_json", err.Error())
 		return
 	}
@@ -484,7 +860,7 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := h.newUpstreamContext(r)
 	defer cancel()
 
-	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, h.chatURL, bytes.NewReader(mutatedBody))
+	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(mutatedBody))
 	if err != nil {
 		h.requestsFailed.Add(1)
 		h.writeOpenAIError(w, reqID, http.StatusInternalServerError, "server_error", "upstream_request_build_failed", "Failed to construct upstream request")
@@ -513,6 +889,7 @@ func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) 
 	}
 	defer upResp.Body.Close()
 
+	h.observeUpstreamResp(upResp)
 	h.setCommonHeaders(w, reqID)
 
 	upContentType := upResp.Header.Get("Content-Type")
@@ -615,6 +992,7 @@ func (h *Handler) pumpSSEStream(w http.ResponseWriter, upResp *http.Response, re
 		}
 	}
 
+	h.lastUpstreamActivityNs.Store(time.Now().UnixNano())
 	scanner.finish()
 	if scanner.chunks > 0 {
 		h.sseChunksTotal.Add(scanner.chunks)
@@ -637,10 +1015,46 @@ func (h *Handler) pumpSSEStream(w http.ResponseWriter, upResp *http.Response, re
 	})
 }
 
+type chatFastProbe struct {
+	Model              json.RawMessage `json:"model"`
+	Stream             json.RawMessage `json:"stream"`
+	ChatTemplateKwargs json.RawMessage `json:"chat_template_kwargs"`
+	Logprobs           json.RawMessage `json:"logprobs"`
+	TopLogprobs        json.RawMessage `json:"top_logprobs"`
+}
+
+type kwargsFastProbe struct {
+	EnableThinking json.RawMessage `json:"enable_thinking"`
+}
+
+func parseFastProbeStreamAndModel(probe *chatFastProbe) (isStream bool, rawModelStr string, hasStringModel bool, err error) {
+	if len(probe.Stream) > 0 && !isJSONNull(probe.Stream) {
+		s := bytes.TrimSpace(probe.Stream)
+		switch {
+		case bytes.Equal(s, []byte("true")):
+			isStream = true
+		case bytes.Equal(s, []byte("false")):
+			isStream = false
+		default:
+			var bad bool
+			uErr := json.Unmarshal(probe.Stream, &bad)
+			return false, "", false, fmt.Errorf("field \"stream\" must be a boolean: %w", uErr)
+		}
+	}
+	if len(probe.Model) > 0 && !isJSONNull(probe.Model) {
+		if uErr := json.Unmarshal(probe.Model, &rawModelStr); uErr != nil {
+			return false, "", false, fmt.Errorf("field \"model\" must be a string: %w", uErr)
+		}
+		hasStringModel = true
+	}
+	return isStream, rawModelStr, hasStringModel, nil
+}
+
 // mutateChatCompletionRequest applies fast top-level JSON mutations without re-parsing messages/tools:
 //   - model_aliases remapping, default_model fallback, and "-thinking" suffix handling;
 //   - default_disable_thinking -> chat_template_kwargs.enable_thinking=false when not set by caller;
 //   - strip_logprobs -> removes logprobs and top_logprobs so vLLM MTP speculative decoding stays active;
+//   - fast zero-map path avoids map allocations and re-marshaling on common OpenAI requests;
 //   - leaves caller's stream_options and all other fields byte-for-byte intact.
 func (h *Handler) mutateChatCompletionRequest(rawBody []byte) (mutated []byte, resolvedModel string, isStream bool, err error) {
 	trimmed := bytes.TrimSpace(rawBody)
@@ -648,32 +1062,71 @@ func (h *Handler) mutateChatCompletionRequest(rawBody []byte) (mutated []byte, r
 		return nil, "", false, errors.New("request body must be a JSON object")
 	}
 
-	var payload map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &payload); err != nil {
+	var probe chatFastProbe
+	if err := json.Unmarshal(trimmed, &probe); err != nil {
 		return nil, "", false, fmt.Errorf("invalid JSON request body: %w", err)
 	}
-	if payload == nil {
+
+	isStream, rawModelStr, hasStringModel, err := parseFastProbeStreamAndModel(&probe)
+	if err != nil {
+		return nil, "", false, err
+	}
+
+	incomingModel := strings.TrimSpace(rawModelStr)
+	if err := h.checkModelAllowed(incomingModel); err != nil {
+		return nil, "", false, err
+	}
+	var forceEnableThinking bool
+	resolvedModel, forceEnableThinking = h.resolveModelAndThinking(incomingModel)
+
+	needModelRewrite := resolvedModel != "" && (!hasStringModel || resolvedModel != rawModelStr)
+	hasLogprobsToStrip := h.stripLogprobs && (len(probe.Logprobs) > 0 || len(probe.TopLogprobs) > 0)
+
+	// Hot fast path: model needs no rewrite and no logprobs fields need stripping.
+	if !needModelRewrite && !hasLogprobsToStrip {
+		if !forceEnableThinking && !h.defaultDisableThinking {
+			return bytes.Clone(trimmed), resolvedModel, isStream, nil
+		}
+		if len(probe.ChatTemplateKwargs) == 0 {
+			inner := bytes.TrimSpace(trimmed[1 : len(trimmed)-1])
+			if len(inner) == 0 {
+				if forceEnableThinking {
+					return bytes.Clone(emptyObjEnableThinking), resolvedModel, isStream, nil
+				}
+				return bytes.Clone(emptyObjDisableThinking), resolvedModel, isStream, nil
+			}
+			suffix := appendDisableThinkingSuffix
+			if forceEnableThinking {
+				suffix = appendEnableThinkingSuffix
+			}
+			out := make([]byte, len(trimmed)-1+len(suffix))
+			copy(out, trimmed[:len(trimmed)-1])
+			copy(out[len(trimmed)-1:], suffix)
+			return out, resolvedModel, isStream, nil
+		}
+		if !forceEnableThinking && h.defaultDisableThinking && !isJSONNull(probe.ChatTemplateKwargs) {
+			kwTrim := bytes.TrimSpace(probe.ChatTemplateKwargs)
+			if len(kwTrim) == 0 || kwTrim[0] != '{' {
+				return nil, "", false, errors.New("field \"chat_template_kwargs\" must be an object")
+			}
+			var kwProbe kwargsFastProbe
+			if kwErr := json.Unmarshal(kwTrim, &kwProbe); kwErr != nil {
+				return nil, "", false, fmt.Errorf("field \"chat_template_kwargs\" must be an object: %w", kwErr)
+			}
+			if len(kwProbe.EnableThinking) > 0 && !isJSONNull(kwProbe.EnableThinking) {
+				return bytes.Clone(trimmed), resolvedModel, isStream, nil
+			}
+		}
+	}
+
+	// Fallback path for model alias/default rewrites, logprobs stripping, or nested kwargs merge.
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &payload); err != nil || payload == nil {
 		return nil, "", false, errors.New("request body must be a JSON object")
 	}
 
-	if rawStream, ok := payload["stream"]; ok && !isJSONNull(rawStream) {
-		if err := json.Unmarshal(rawStream, &isStream); err != nil {
-			return nil, "", false, fmt.Errorf("field \"stream\" must be a boolean: %w", err)
-		}
-	}
-
-	var incomingModel string
-	if rawModel, ok := payload["model"]; ok && !isJSONNull(rawModel) {
-		if err := json.Unmarshal(rawModel, &incomingModel); err != nil {
-			return nil, "", false, fmt.Errorf("field \"model\" must be a string: %w", err)
-		}
-	}
-	incomingModel = strings.TrimSpace(incomingModel)
-
-	var forceEnableThinking bool
-	resolvedModel, forceEnableThinking = h.resolveModelAndThinking(incomingModel)
-	if resolvedModel != "" && resolvedModel != incomingModel {
-		encodedModel, marshalErr := json.Marshal(resolvedModel)
+	if needModelRewrite {
+		encodedModel, marshalErr := h.encodeModelString(resolvedModel)
 		if marshalErr != nil {
 			return nil, "", false, marshalErr
 		}
@@ -681,39 +1134,40 @@ func (h *Handler) mutateChatCompletionRequest(rawBody []byte) (mutated []byte, r
 	}
 
 	if forceEnableThinking || h.defaultDisableThinking {
-		var kwargs map[string]json.RawMessage
-		if rawKwargs, ok := payload["chat_template_kwargs"]; ok && !isJSONNull(rawKwargs) {
-			if err := json.Unmarshal(rawKwargs, &kwargs); err != nil {
-				return nil, "", false, fmt.Errorf("field \"chat_template_kwargs\" must be an object: %w", err)
+		rawKwargs, hasKwargs := payload["chat_template_kwargs"]
+		if !hasKwargs || isJSONNull(rawKwargs) {
+			if forceEnableThinking {
+				payload["chat_template_kwargs"] = rawKwargsEnableThinking
+			} else {
+				payload["chat_template_kwargs"] = rawKwargsDisableThinking
 			}
-		}
-		if forceEnableThinking {
-			if kwargs == nil {
-				kwargs = make(map[string]json.RawMessage, 1)
+		} else {
+			var kwargs map[string]json.RawMessage
+			if err := json.Unmarshal(rawKwargs, &kwargs); err != nil || kwargs == nil {
+				return nil, "", false, fmt.Errorf("field \"chat_template_kwargs\" must be an object")
 			}
-			kwargs["enable_thinking"] = json.RawMessage("true")
-			encodedKwargs, marshalErr := json.Marshal(kwargs)
-			if marshalErr != nil {
-				return nil, "", false, marshalErr
-			}
-			payload["chat_template_kwargs"] = encodedKwargs
-		} else if h.defaultDisableThinking {
-			rawEnable, hasEnable := kwargs["enable_thinking"]
-			if !hasEnable || isJSONNull(rawEnable) {
-				if kwargs == nil {
-					kwargs = make(map[string]json.RawMessage, 1)
-				}
-				kwargs["enable_thinking"] = json.RawMessage("false")
+			if forceEnableThinking {
+				kwargs["enable_thinking"] = rawBoolTrue
 				encodedKwargs, marshalErr := json.Marshal(kwargs)
 				if marshalErr != nil {
 					return nil, "", false, marshalErr
 				}
 				payload["chat_template_kwargs"] = encodedKwargs
+			} else if h.defaultDisableThinking {
+				rawEnable, hasEnable := kwargs["enable_thinking"]
+				if !hasEnable || isJSONNull(rawEnable) {
+					kwargs["enable_thinking"] = rawBoolFalse
+					encodedKwargs, marshalErr := json.Marshal(kwargs)
+					if marshalErr != nil {
+						return nil, "", false, marshalErr
+					}
+					payload["chat_template_kwargs"] = encodedKwargs
+				}
 			}
 		}
 	}
 
-	if h.stripLogprobs {
+	if hasLogprobsToStrip {
 		delete(payload, "logprobs")
 		delete(payload, "top_logprobs")
 	}
@@ -723,6 +1177,99 @@ func (h *Handler) mutateChatCompletionRequest(rawBody []byte) (mutated []byte, r
 		return nil, "", false, fmt.Errorf("encode mutated JSON body: %w", err)
 	}
 	return out, resolvedModel, isStream, nil
+}
+
+// mutateResponsesRequest supports OpenAI POST /v1/responses pass-through with model alias/default
+// resolution and optional logprobs stripping without injecting chat_template_kwargs.
+func (h *Handler) mutateResponsesRequest(rawBody []byte) (mutated []byte, resolvedModel string, isStream bool, err error) {
+	trimmed := bytes.TrimSpace(rawBody)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, "", false, errors.New("request body must be a JSON object")
+	}
+
+	var probe chatFastProbe
+	if err := json.Unmarshal(trimmed, &probe); err != nil {
+		return nil, "", false, fmt.Errorf("invalid JSON request body: %w", err)
+	}
+
+	isStream, rawModelStr, hasStringModel, err := parseFastProbeStreamAndModel(&probe)
+	if err != nil {
+		return nil, "", false, err
+	}
+
+	incomingModel := strings.TrimSpace(rawModelStr)
+	if err := h.checkModelAllowed(incomingModel); err != nil {
+		return nil, "", false, err
+	}
+	resolvedModel, _ = h.resolveModelAndThinking(incomingModel)
+
+	needModelRewrite := resolvedModel != "" && (!hasStringModel || resolvedModel != rawModelStr)
+	hasLogprobsToStrip := h.stripLogprobs && (len(probe.Logprobs) > 0 || len(probe.TopLogprobs) > 0)
+
+	if !needModelRewrite && !hasLogprobsToStrip {
+		return bytes.Clone(trimmed), resolvedModel, isStream, nil
+	}
+
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &payload); err != nil || payload == nil {
+		return nil, "", false, errors.New("request body must be a JSON object")
+	}
+	if needModelRewrite {
+		encodedModel, marshalErr := h.encodeModelString(resolvedModel)
+		if marshalErr != nil {
+			return nil, "", false, marshalErr
+		}
+		payload["model"] = encodedModel
+	}
+	if hasLogprobsToStrip {
+		delete(payload, "logprobs")
+		delete(payload, "top_logprobs")
+	}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return nil, "", false, fmt.Errorf("encode mutated JSON body: %w", err)
+	}
+	return out, resolvedModel, isStream, nil
+}
+
+func (h *Handler) encodeModelString(model string) (json.RawMessage, error) {
+	if enc, ok := h.encodedModels[model]; ok {
+		return enc, nil
+	}
+	return json.Marshal(model)
+}
+
+func (h *Handler) checkModelAllowed(incoming string) error {
+	if len(h.allowedModels) == 0 {
+		return nil
+	}
+	if incoming == "" {
+		if h.defaultModel != "" {
+			if _, ok := h.allowedModels[h.defaultModel]; ok {
+				return nil
+			}
+		}
+		return &requestValidationError{
+			param: "model",
+			code:  "model_not_found",
+			msg:   "A valid allowed model must be specified on fast-track.",
+		}
+	}
+	if _, ok := h.allowedModels[incoming]; ok {
+		return nil
+	}
+	const thinkingSuffix = "-thinking"
+	if len(incoming) > len(thinkingSuffix) && strings.HasSuffix(incoming, thinkingSuffix) {
+		base := strings.TrimSuffix(incoming, thinkingSuffix)
+		if _, ok := h.allowedModels[base]; ok {
+			return nil
+		}
+	}
+	return &requestValidationError{
+		param: "model",
+		code:  "model_not_found",
+		msg:   fmt.Sprintf("Model %q is not allowed on fast-track.", incoming),
+	}
 }
 
 func (h *Handler) resolveModelAndThinking(incoming string) (resolved string, forceThinking bool) {
@@ -759,8 +1306,20 @@ func (h *Handler) resolveModelAndThinking(incoming string) (resolved string, for
 func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 	reqID := h.nextRequestID()
 	if !h.authorizeClient(r) {
-		h.writeOpenAIError(w, reqID, http.StatusUnauthorized, "authentication_error", "invalid_api_key", "Invalid or missing Bearer API key")
+		h.writeUnauthorizedError(w, reqID)
 		return
+	}
+
+	canUseCache := h.modelsCacheTTL > 0 && r.URL.RawQuery == ""
+	if canUseCache {
+		if entry := h.modelsCache.Load(); entry != nil && time.Now().UnixNano() < entry.expiresAtNs {
+			h.modelsCacheHits.Add(1)
+			h.setCommonHeaders(w, reqID)
+			w.Header().Set("Content-Type", entry.contentType)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(entry.body)
+			return
+		}
 	}
 
 	ctx, cancel := h.newUpstreamContext(r)
@@ -783,6 +1342,9 @@ func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 
 	upResp, err := h.client.Do(upReq)
 	if err != nil {
+		if canUseCache {
+			h.modelsCache.Store(nil)
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			h.writeOpenAIError(w, reqID, http.StatusGatewayTimeout, "upstream_error", "upstream_timeout", "Upstream models endpoint timed out")
 			return
@@ -792,32 +1354,67 @@ func (h *Handler) handleModels(w http.ResponseWriter, r *http.Request) {
 	}
 	defer upResp.Body.Close()
 
+	h.observeUpstreamResp(upResp)
+
 	rawBody, err := io.ReadAll(io.LimitReader(upResp.Body, maxModelsResponseBytes))
 	if err != nil {
+		if canUseCache {
+			h.modelsCache.Store(nil)
+		}
 		h.writeOpenAIError(w, reqID, http.StatusBadGateway, "upstream_error", "upstream_read_failed", "Failed to read upstream models response")
 		return
 	}
 
 	h.setCommonHeaders(w, reqID)
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 
 	if upResp.StatusCode == http.StatusOK {
-		var obj map[string]json.RawMessage
-		if json.Unmarshal(rawBody, &obj) == nil && obj != nil {
-			obj["fast_track"] = json.RawMessage("true")
-			if augmented, marshalErr := json.Marshal(obj); marshalErr == nil {
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(augmented)
-				return
-			}
-		}
+		bodyToWrite, contentType := h.augmentAndCacheModels(rawBody, upResp.Header.Get("Content-Type"), canUseCache)
+		w.Header().Set("Content-Type", contentType)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(bodyToWrite)
+		return
 	}
 
+	if canUseCache {
+		h.modelsCache.Store(nil)
+	}
 	if ct := upResp.Header.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)
+	} else {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	}
 	w.WriteHeader(upResp.StatusCode)
 	_, _ = w.Write(rawBody)
+}
+
+func (h *Handler) augmentAndCacheModels(rawBody []byte, upstreamContentType string, storeInCache bool) ([]byte, string) {
+	const jsonCT = "application/json; charset=utf-8"
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(rawBody, &obj) == nil && obj != nil {
+		obj["fast_track"] = rawBoolTrue
+		if augmented, marshalErr := json.Marshal(obj); marshalErr == nil {
+			if storeInCache && h.modelsCacheTTL > 0 {
+				h.modelsCache.Store(&modelsCacheEntry{
+					body:        augmented,
+					contentType: jsonCT,
+					expiresAtNs: time.Now().Add(h.modelsCacheTTL).UnixNano(),
+				})
+			}
+			return augmented, jsonCT
+		}
+	}
+	ct := upstreamContentType
+	if ct == "" {
+		ct = jsonCT
+	}
+	if storeInCache && h.modelsCacheTTL > 0 {
+		h.modelsCache.Store(&modelsCacheEntry{
+			body:        bytes.Clone(rawBody),
+			contentType: ct,
+			expiresAtNs: time.Now().Add(h.modelsCacheTTL).UnixNano(),
+		})
+	}
+	return rawBody, ct
 }
 
 func (h *Handler) handleStats(w http.ResponseWriter, _ *http.Request) {
@@ -831,34 +1428,65 @@ func (h *Handler) handleStats(w http.ResponseWriter, _ *http.Request) {
 
 // SnapshotStats returns an atomic point-in-time view of fast-track telemetry.
 func (h *Handler) SnapshotStats() Stats {
+	var ringCopy [ttftRingSize]int64
 	h.ttftMu.Lock()
 	lastNs := h.ttftLast
 	sumNs := h.ttftSum
 	samples := h.ttftCount
+	windowLen := int(samples)
+	if windowLen > ttftRingSize {
+		windowLen = ttftRingSize
+	}
+	if windowLen > 0 {
+		copy(ringCopy[:windowLen], h.ttftRing[:windowLen])
+	}
 	h.ttftMu.Unlock()
 
-	var lastMs, avgMs float64
+	var lastMs, avgMs, p50Ms, p95Ms float64
 	if samples > 0 {
 		lastMs = nanosToMillis(lastNs)
 		avgMs = nanosToMillis(int64(math.Round(float64(sumNs) / float64(samples))))
+		window := ringCopy[:windowLen]
+		slices.Sort(window)
+		p50Ms = nanosToMillis(percentileNearestRank(window, 0.50))
+		p95Ms = nanosToMillis(percentileNearestRank(window, 0.95))
 	}
 
 	return Stats{
 		Enabled:               true,
 		BuilderAddress:        h.builderAddress,
 		UpstreamURL:           h.upstreamRawURL,
+		UpstreamProto:         h.upstreamProtoLabel(),
 		RequestsTotal:         h.requestsTotal.Load(),
 		RequestsOK:            h.requestsOK.Load(),
 		RequestsFailed:        h.requestsFailed.Load(),
 		RequestsInflight:      h.requestsInflight.Load(),
 		TTFTLastMs:            lastMs,
 		TTFTAvgMs:             avgMs,
+		TTFTP50Ms:             p50Ms,
+		TTFTP95Ms:             p95Ms,
 		TTFTSamples:           samples,
+		ModelsCacheHits:       h.modelsCacheHits.Load(),
+		WarmupsTotal:          h.warmupsTotal.Load(),
 		SSEChunksTotal:        h.sseChunksTotal.Load(),
 		PromptTokensTotal:     h.promptTokensTotal.Load(),
 		CompletionTokensTotal: h.completionTokensTotal.Load(),
 		TotalTokensTotal:      h.totalTokensTotal.Load(),
 	}
+}
+
+func percentileNearestRank(sorted []int64, q float64) int64 {
+	n := len(sorted)
+	if n == 0 {
+		return 0
+	}
+	idx := int(math.Ceil(q*float64(n))) - 1
+	if idx < 0 {
+		idx = 0
+	} else if idx >= n {
+		idx = n - 1
+	}
+	return sorted[idx]
 }
 
 func nanosToMillis(ns int64) float64 {
@@ -876,6 +1504,8 @@ func (h *Handler) recordTTFT(ns int64) {
 	h.ttftMu.Lock()
 	h.ttftLast = ns
 	h.ttftSum += ns
+	h.ttftRing[h.ttftRingPos] = ns
+	h.ttftRingPos = (h.ttftRingPos + 1) % ttftRingSize
 	h.ttftCount++
 	h.ttftMu.Unlock()
 }
@@ -1078,6 +1708,19 @@ func isJSONNull(raw json.RawMessage) bool {
 
 func maxInt64(a, b int64) int64 {
 	if a > b {
+		return a
+	}
+	return b
+}
+
+func minDuration(a, b time.Duration) time.Duration {
+	if a <= 0 {
+		return b
+	}
+	if b <= 0 {
+		return a
+	}
+	if a < b {
 		return a
 	}
 	return b

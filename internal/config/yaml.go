@@ -82,6 +82,7 @@ type yamlPathFields struct {
 	} `yaml:"diffusion"`
 	FastTrack struct {
 		UpstreamAPIKeyFile *string `yaml:"upstream_api_key_file"`
+		ClientAPIKeyFile   *string `yaml:"client_api_key_file"`
 	} `yaml:"fast_track"`
 }
 
@@ -144,6 +145,9 @@ func resolveYAMLPaths(path string, data []byte, cfg *Config) error {
 	}
 	if fields.FastTrack.UpstreamAPIKeyFile != nil {
 		cfg.FastTrack.UpstreamAPIKeyFile = resolveRelativePath(baseDir, cfg.FastTrack.UpstreamAPIKeyFile)
+	}
+	if fields.FastTrack.ClientAPIKeyFile != nil {
+		cfg.FastTrack.ClientAPIKeyFile = resolveRelativePath(baseDir, cfg.FastTrack.ClientAPIKeyFile)
 	}
 	return nil
 }

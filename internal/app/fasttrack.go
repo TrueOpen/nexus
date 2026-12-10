@@ -24,13 +24,18 @@ func newFastTrack(log *slog.Logger, cfg config.FastTrackConfig, builderAddress s
 	for _, r := range routes {
 		opts = append(opts, ingress.WithRoute(r.Pattern, r.Handler))
 	}
+	st := h.SnapshotStats()
 	log.Info("fast track direct streaming enabled",
 		"upstream_url", cfg.UpstreamURL,
+		"upstream_proto", st.UpstreamProto,
 		"builder_address", builderAddress,
 		"max_concurrent", cfg.EffectiveMaxConcurrent(),
+		"prewarm_connections", cfg.EffectiveWarmConnections(),
+		"models_cache_ttl", cfg.EffectiveModelsCacheTTL(),
+		"default_model", cfg.DefaultModel,
 		"default_disable_thinking", cfg.DefaultDisableThinking,
 		"strip_logprobs", cfg.StripLogprobs,
-		"client_auth", len(cfg.APIKeys) > 0,
+		"client_auth", h.ClientAuthEnabled(),
 	)
 	return opts, h, nil
 }

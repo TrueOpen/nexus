@@ -455,7 +455,7 @@ diffusion:
     # gc_interval: 10m
 
 # Optional optimistic direct-streaming OpenAI-compatible fast path (/v1/chat/completions,
-# /v1/models, /v1/fast-track/stats) on the ingress port; disabled by default.
+# /v1/responses, /v1/models, /v1/fast-track/stats) on the ingress port; disabled by default.
 fast_track:
   enabled: false
   upstream_url: ""
@@ -463,11 +463,18 @@ fast_track:
   upstream_api_key_file: ""
   tls_insecure_skip_verify: false
   tls_pubkey_hash: ""
+  client_api_key: ""
+  client_api_key_file: ""
   api_keys: []
   default_disable_thinking: true
   strip_logprobs: true
   max_concurrent: 256
   request_timeout_ms: 300000
+  prewarm_connections: 0
+  warm_connections: 4
+  keepalive_interval_ms: 25000
+  models_cache_ttl_ms: 30000
   default_model: ""
+  allowed_models: []
   model_aliases: {}
 

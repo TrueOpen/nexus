@@ -11,7 +11,7 @@ import (
 )
 
 // FastTrackConfig configures the optional optimistic direct-streaming OpenAI-compatible HTTP endpoints
-// (/v1/chat/completions, /v1/models, /v1/fast-track/stats) on the ingress listener.
+// (/v1/chat/completions, /v1/responses, /v1/models, /v1/fast-track/stats) on the ingress listener.
 // Disabled by default so existing Nexus deployments keep identical behaviour unless explicitly enabled.
 type FastTrackConfig struct {
 	Enabled                bool              `yaml:"enabled"`
@@ -20,23 +20,41 @@ type FastTrackConfig struct {
 	UpstreamAPIKeyFile     string            `yaml:"upstream_api_key_file"`
 	TLSInsecureSkipVerify  bool              `yaml:"tls_insecure_skip_verify"`
 	TLSPubKeyHash          string            `yaml:"tls_pubkey_hash"`
+	ClientAPIKey           string            `yaml:"client_api_key"`
+	ClientAPIKeyFile       string            `yaml:"client_api_key_file"`
 	APIKeys                []string          `yaml:"api_keys"`
 	DefaultDisableThinking bool              `yaml:"default_disable_thinking"`
 	StripLogprobs          bool              `yaml:"strip_logprobs"`
 	MaxConcurrent          int               `yaml:"max_concurrent"`
 	RequestTimeoutMs       int               `yaml:"request_timeout_ms"`
+	PrewarmConnections     int               `yaml:"prewarm_connections"`
+	WarmConnections        int               `yaml:"warm_connections"`
+	KeepAliveIntervalMs    int               `yaml:"keepalive_interval_ms"`
+	ModelsCacheTTLMs       int               `yaml:"models_cache_ttl_ms"`
 	DefaultModel           string            `yaml:"default_model"`
+	AllowedModels          []string          `yaml:"allowed_models"`
 	ModelAliases           map[string]string `yaml:"model_aliases"`
 
-	badMaxConcurrent    bool
-	badRequestTimeoutMs bool
+	badMaxConcurrent       bool
+	badRequestTimeoutMs    bool
+	badPrewarmConnections  bool
+	badWarmConnections     bool
+	badKeepAliveIntervalMs bool
+	badModelsCacheTTLMs    bool
 }
 
 const (
-	DefaultFastTrackMaxConcurrent    = 256
-	DefaultFastTrackRequestTimeoutMs = 300_000
-	MaxFastTrackConcurrent           = 4_096
-	MaxFastTrackRequestTimeoutMs     = 3_600_000
+	DefaultFastTrackMaxConcurrent       = 256
+	DefaultFastTrackRequestTimeoutMs    = 300_000
+	DefaultFastTrackWarmConnections     = 4
+	DefaultFastTrackKeepAliveIntervalMs = 25_000
+	DefaultFastTrackModelsCacheTTLMs    = 30_000
+
+	MaxFastTrackConcurrent          = 4_096
+	MaxFastTrackRequestTimeoutMs    = 3_600_000
+	MaxFastTrackWarmConnections     = 64
+	MaxFastTrackKeepAliveIntervalMs = 600_000
+	MaxFastTrackModelsCacheTTLMs    = 3_600_000
 )
 
 func defaultFastTrack() FastTrackConfig {
@@ -46,6 +64,9 @@ func defaultFastTrack() FastTrackConfig {
 		StripLogprobs:          true,
 		MaxConcurrent:          DefaultFastTrackMaxConcurrent,
 		RequestTimeoutMs:       DefaultFastTrackRequestTimeoutMs,
+		WarmConnections:        DefaultFastTrackWarmConnections,
+		KeepAliveIntervalMs:    DefaultFastTrackKeepAliveIntervalMs,
+		ModelsCacheTTLMs:       DefaultFastTrackModelsCacheTTLMs,
 	}
 }
 
@@ -62,6 +83,48 @@ func (c FastTrackConfig) EffectiveRequestTimeout() time.Duration {
 	ms := c.RequestTimeoutMs
 	if ms == 0 {
 		ms = DefaultFastTrackRequestTimeoutMs
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// EffectiveWarmConnections returns the target number of upstream pre-warmed connections
+// (PrewarmConnections takes precedence when non-zero; otherwise WarmConnections; 4 when both 0; 0 when < 0).
+func (c FastTrackConfig) EffectiveWarmConnections() int {
+	if c.PrewarmConnections < 0 {
+		return 0
+	}
+	if c.PrewarmConnections > 0 {
+		return c.PrewarmConnections
+	}
+	if c.WarmConnections < 0 {
+		return 0
+	}
+	if c.WarmConnections == 0 {
+		return DefaultFastTrackWarmConnections
+	}
+	return c.WarmConnections
+}
+
+// EffectiveKeepAliveInterval returns the background upstream keep-alive interval (25s when 0; 0 when < 0).
+func (c FastTrackConfig) EffectiveKeepAliveInterval() time.Duration {
+	if c.KeepAliveIntervalMs < 0 {
+		return 0
+	}
+	ms := c.KeepAliveIntervalMs
+	if ms == 0 {
+		ms = DefaultFastTrackKeepAliveIntervalMs
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// EffectiveModelsCacheTTL returns the GET /v1/models cache TTL (30s when 0; 0 when < 0).
+func (c FastTrackConfig) EffectiveModelsCacheTTL() time.Duration {
+	if c.ModelsCacheTTLMs < 0 {
+		return 0
+	}
+	ms := c.ModelsCacheTTLMs
+	if ms == 0 {
+		ms = DefaultFastTrackModelsCacheTTLMs
 	}
 	return time.Duration(ms) * time.Millisecond
 }
@@ -85,6 +148,53 @@ func (c FastTrackConfig) ResolveUpstreamAPIKey() (string, error) {
 		return token, nil
 	}
 	return inlineKey, nil
+}
+
+// ResolveClientAPIKey returns the configured inbound client bearer token, reading client_api_key_file when set.
+func (c FastTrackConfig) ResolveClientAPIKey() (string, error) {
+	keyFile := strings.TrimSpace(c.ClientAPIKeyFile)
+	inlineKey := strings.TrimSpace(c.ClientAPIKey)
+	if keyFile != "" && inlineKey != "" {
+		return "", fmt.Errorf("fast_track: client_api_key and client_api_key_file must not be set together")
+	}
+	if keyFile != "" {
+		b, err := os.ReadFile(keyFile)
+		if err != nil {
+			return "", fmt.Errorf("read fast_track.client_api_key_file: %w", err)
+		}
+		token := strings.TrimSpace(string(b))
+		if token == "" {
+			return "", fmt.Errorf("fast_track.client_api_key_file %q is empty", keyFile)
+		}
+		return token, nil
+	}
+	return inlineKey, nil
+}
+
+// ResolveClientAPIKeys returns all configured inbound client bearer tokens from client_api_key,
+// client_api_key_file, and api_keys (deduplicated). Empty slice means inbound auth is not configured.
+func (c FastTrackConfig) ResolveClientAPIKeys() ([]string, error) {
+	singleKey, err := c.ResolveClientAPIKey()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(c.APIKeys)+1)
+	seen := make(map[string]struct{}, len(c.APIKeys)+1)
+	if singleKey != "" {
+		out = append(out, singleKey)
+		seen[singleKey] = struct{}{}
+	}
+	for _, k := range c.APIKeys {
+		trimmed := strings.TrimSpace(k)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := seen[trimmed]; !exists {
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	return out, nil
 }
 
 // NormalizedTLSPubKeyHash returns the validated lowercase 64-hex SPKI SHA-256 fingerprint, or "" if unset.
@@ -123,6 +233,14 @@ func (c FastTrackConfig) Validate() error {
 		return fmt.Errorf("fast_track.max_concurrent contains an invalid integer value")
 	case c.badRequestTimeoutMs:
 		return fmt.Errorf("fast_track.request_timeout_ms contains an invalid integer value")
+	case c.badPrewarmConnections:
+		return fmt.Errorf("fast_track.prewarm_connections contains an invalid integer value")
+	case c.badWarmConnections:
+		return fmt.Errorf("fast_track.warm_connections contains an invalid integer value")
+	case c.badKeepAliveIntervalMs:
+		return fmt.Errorf("fast_track.keepalive_interval_ms contains an invalid integer value")
+	case c.badModelsCacheTTLMs:
+		return fmt.Errorf("fast_track.models_cache_ttl_ms contains an invalid integer value")
 	}
 
 	rawURL := strings.TrimSpace(c.UpstreamURL)
@@ -144,6 +262,15 @@ func (c FastTrackConfig) Validate() error {
 	if strings.TrimSpace(c.UpstreamAPIKey) != "" && strings.TrimSpace(c.UpstreamAPIKeyFile) != "" {
 		return fmt.Errorf("fast_track: upstream_api_key and upstream_api_key_file must not be set together")
 	}
+	if c.ClientAPIKey != "" && strings.TrimSpace(c.ClientAPIKey) == "" {
+		return fmt.Errorf("fast_track.client_api_key must not be whitespace-only")
+	}
+	if c.ClientAPIKeyFile != "" && strings.TrimSpace(c.ClientAPIKeyFile) == "" {
+		return fmt.Errorf("fast_track.client_api_key_file must not be whitespace-only")
+	}
+	if strings.TrimSpace(c.ClientAPIKey) != "" && strings.TrimSpace(c.ClientAPIKeyFile) != "" {
+		return fmt.Errorf("fast_track: client_api_key and client_api_key_file must not be set together")
+	}
 
 	pubKeyHash, err := c.NormalizedTLSPubKeyHash()
 	if err != nil {
@@ -164,6 +291,33 @@ func (c FastTrackConfig) Validate() error {
 	if c.RequestTimeoutMs < 0 || c.RequestTimeoutMs > MaxFastTrackRequestTimeoutMs {
 		return fmt.Errorf("fast_track.request_timeout_ms must be between 1 and %d (0 uses default %d)", MaxFastTrackRequestTimeoutMs, DefaultFastTrackRequestTimeoutMs)
 	}
+	if c.PrewarmConnections < -1 || c.PrewarmConnections > MaxFastTrackWarmConnections {
+		return fmt.Errorf("fast_track.prewarm_connections must be -1 (disabled) or between 0 and %d (0 uses default %d)", MaxFastTrackWarmConnections, DefaultFastTrackWarmConnections)
+	}
+	if c.WarmConnections < -1 || c.WarmConnections > MaxFastTrackWarmConnections {
+		return fmt.Errorf("fast_track.warm_connections must be -1 (disabled) or between 0 and %d (0 uses default %d)", MaxFastTrackWarmConnections, DefaultFastTrackWarmConnections)
+	}
+	if c.KeepAliveIntervalMs < -1 || c.KeepAliveIntervalMs > MaxFastTrackKeepAliveIntervalMs {
+		return fmt.Errorf("fast_track.keepalive_interval_ms must be -1 (disabled) or between 0 and %d (0 uses default %d)", MaxFastTrackKeepAliveIntervalMs, DefaultFastTrackKeepAliveIntervalMs)
+	}
+	if c.ModelsCacheTTLMs < -1 || c.ModelsCacheTTLMs > MaxFastTrackModelsCacheTTLMs {
+		return fmt.Errorf("fast_track.models_cache_ttl_ms must be -1 (disabled) or between 0 and %d (0 uses default %d)", MaxFastTrackModelsCacheTTLMs, DefaultFastTrackModelsCacheTTLMs)
+	}
+	allowedSet := make(map[string]struct{}, len(c.AllowedModels))
+	for _, m := range c.AllowedModels {
+		trimmed := strings.TrimSpace(m)
+		if trimmed == "" {
+			return fmt.Errorf("fast_track.allowed_models must not contain an empty model id")
+		}
+		allowedSet[trimmed] = struct{}{}
+	}
+	if len(allowedSet) > 0 {
+		if def := strings.TrimSpace(c.DefaultModel); def != "" {
+			if _, ok := allowedSet[def]; !ok {
+				return fmt.Errorf("fast_track.default_model %q must be listed in fast_track.allowed_models when allowed_models is configured", def)
+			}
+		}
+	}
 	for src, dst := range c.ModelAliases {
 		if strings.TrimSpace(src) == "" || strings.TrimSpace(dst) == "" {
 			return fmt.Errorf("fast_track.model_aliases keys and values must not be empty")
@@ -179,6 +333,8 @@ func applyFastTrackEnv(c *FastTrackConfig) {
 	c.UpstreamAPIKeyFile = env("NEXUS_FAST_TRACK_UPSTREAM_API_KEY_FILE", c.UpstreamAPIKeyFile)
 	c.TLSInsecureSkipVerify = envBool("NEXUS_FAST_TRACK_TLS_INSECURE_SKIP_VERIFY", c.TLSInsecureSkipVerify)
 	c.TLSPubKeyHash = env("NEXUS_FAST_TRACK_TLS_PUBKEY_HASH", c.TLSPubKeyHash)
+	c.ClientAPIKey = env("NEXUS_FAST_TRACK_CLIENT_API_KEY", c.ClientAPIKey)
+	c.ClientAPIKeyFile = env("NEXUS_FAST_TRACK_CLIENT_API_KEY_FILE", c.ClientAPIKeyFile)
 	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_API_KEYS"); ok {
 		c.APIKeys = splitNonEmpty(v)
 	}
@@ -198,7 +354,38 @@ func applyFastTrackEnv(c *FastTrackConfig) {
 			c.badRequestTimeoutMs = true
 		}
 	}
+	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_PREWARM_CONNECTIONS"); ok {
+		if n, ok := parseStrictInt(v); ok {
+			c.PrewarmConnections = n
+		} else {
+			c.badPrewarmConnections = true
+		}
+	}
+	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_WARM_CONNECTIONS"); ok {
+		if n, ok := parseStrictInt(v); ok {
+			c.WarmConnections = n
+		} else {
+			c.badWarmConnections = true
+		}
+	}
+	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_KEEPALIVE_INTERVAL_MS"); ok {
+		if n, ok := parseStrictInt(v); ok {
+			c.KeepAliveIntervalMs = n
+		} else {
+			c.badKeepAliveIntervalMs = true
+		}
+	}
+	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_MODELS_CACHE_TTL_MS"); ok {
+		if n, ok := parseStrictInt(v); ok {
+			c.ModelsCacheTTLMs = n
+		} else {
+			c.badModelsCacheTTLMs = true
+		}
+	}
 	c.DefaultModel = env("NEXUS_FAST_TRACK_DEFAULT_MODEL", c.DefaultModel)
+	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_ALLOWED_MODELS"); ok {
+		c.AllowedModels = splitNonEmpty(v)
+	}
 }
 
 func parseStrictInt(s string) (int, bool) {

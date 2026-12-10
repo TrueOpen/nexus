@@ -1,4 +1,5 @@
 bin
+build
 tmp.txt
 .DS_Store
 .idea
