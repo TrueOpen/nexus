@@ -38,33 +38,83 @@ func (f *fakeLoraVerifier) Profile(context.Context, string, uint32) (chaincli.Pr
 	return chaincli.ProfileState{AnchorRegistrationHash: "0x" + f.registration}, nil
 }
 
-type fakeSupport map[string]bool
+type fakeRefs map[string][]lorastore.Ref
 
-func (f fakeSupport) QueryModelSupportDeclared(_ context.Context, operator, model string) (bool, error) {
-	return f[operator+"/"+model], nil
+func (f fakeRefs) Refs(sha string) ([]lorastore.Ref, error) {
+	return f[sha], nil
+}
+
+type fakePreDispatch map[string]string // taskID -> winner worker
+
+func (f fakePreDispatch) HasActivePreDispatchTicket(taskIDHex string, workerOperator string) bool {
+	return f[taskIDHex] == workerOperator
+}
+
+type fakePanelQuerier map[string]chaincli.AnchorPanel
+
+func (f fakePanelQuerier) QueryAnchorPanel(_ context.Context, taskID string) (chaincli.AnchorPanel, error) {
+	p, ok := f[taskID]
+	if !ok {
+		return chaincli.AnchorPanel{}, chaincli.ErrNotFound
+	}
+	return p, nil
 }
 
 func TestLoraDownloadAuth(t *testing.T) {
 	reg := strings.Repeat("11", 32)
 	model := strings.Repeat("ab", 32)
-	req := lorastore.DownloadRequest{SHA256: strings.Repeat("cd", 32), ModelID: model, ProfileVersion: 1, RPCMethod: lorastore.RPCMethodGetLoraFile,
+	sha := strings.Repeat("cd", 32)
+	taskID := strings.Repeat("ef", 32)
+	req := lorastore.DownloadRequest{SHA256: sha, ModelID: model, ProfileVersion: 1, RPCMethod: lorastore.RPCMethodGetLoraFile,
 		Auth: lorastore.RequestAuthJSON{RequestNonce: strings.Repeat("00", 32), Signature: strings.Repeat("00", 64)}}
 	httpReq, _ := http.NewRequest(http.MethodGet, "/", nil)
-	verifier := &fakeLoraVerifier{requester: "trueopen1auditor", registration: reg}
-	auth := loraDownloadAuth{verifier: verifier, support: fakeSupport{"trueopen1auditor/" + model: true}}
-	if who, err := auth.AuthorizeDownload(httpReq, req, lorastore.Meta{Checked: []string{reg}}); err != nil || who != "trueopen1auditor" {
-		t.Fatalf("an Auditor of a checked profile: %q %v", who, err)
+
+	refs := fakeRefs{sha: {{SessionID: "sess-1", TaskID: taskID}}}
+	panels := fakePanelQuerier{
+		taskID: {
+			AuditMode: chaincli.AnchorAuditModePanel,
+			Round:     2,
+			Rounds: []chaincli.AnchorPanelRound{{
+				Round:            2,
+				AssignmentHeight: 102, // drawn at H+2!
+				Members:          []string{"trueopen1panelv1", "trueopen1panelv2", "trueopen1panelv3"},
+			}},
+		},
+	}
+	parts := loraParticipantSource{
+		preDispatch: fakePreDispatch{taskID: "trueopen1winnerworker"},
+		panels:      panels,
+	}
+
+	// 1. WinnerWorker holding live PreDispatchTicket is admitted!
+	verifier := &fakeLoraVerifier{requester: "trueopen1winnerworker", registration: reg}
+	auth := loraDownloadAuth{verifier: verifier, refs: refs, participants: parts}
+	if who, err := auth.AuthorizeDownload(httpReq, req, lorastore.Meta{Checked: []string{reg}}); err != nil || who != "trueopen1winnerworker" {
+		t.Fatalf("PreDispatchTicket WinnerWorker rejected: %q %v", who, err)
 	}
 	if verifier.gotMethod != lorastore.RPCMethodGetLoraFile {
 		t.Fatalf("verified against %q", verifier.gotMethod)
 	}
+
+	// 2. Drawn H+2 3-Verifier Panel member is admitted!
+	verifier.requester = "trueopen1panelv2"
+	if who, err := auth.AuthorizeDownload(httpReq, req, lorastore.Meta{Checked: []string{reg}}); err != nil || who != "trueopen1panelv2" {
+		t.Fatalf("drawn H+2 3-Verifier Panel member rejected: %q %v", who, err)
+	}
+
+	// 3. Registered miner who declared ModelSupport for the model MUST be rejected with ErrNotTaskParticipant (403 Forbidden)!
+	verifier.requester = "trueopen1modelsupportminer"
+	if _, err := auth.AuthorizeDownload(httpReq, req, lorastore.Meta{Checked: []string{reg}}); !errors.Is(err, lorastore.ErrNotTaskParticipant) {
+		t.Fatalf("ModelSupport-only non-participant miner must be rejected with ErrNotTaskParticipant, got %v", err)
+	}
+
+	// 4. Unchecked profile registration is rejected.
+	verifier.requester = "trueopen1winnerworker"
 	if _, err := auth.AuthorizeDownload(httpReq, req, lorastore.Meta{Checked: []string{strings.Repeat("22", 32)}}); err == nil {
 		t.Fatal("a profile the file was not checked against was admitted")
 	}
-	stranger := loraDownloadAuth{verifier: verifier, support: fakeSupport{}}
-	if _, err := stranger.AuthorizeDownload(httpReq, req, lorastore.Meta{Checked: []string{reg}}); err == nil {
-		t.Fatal("a Cortex with no declared support was admitted")
-	}
+
+	// 5. Chain unavailability surfaces as Temporary() -> 503 Retry-After.
 	verifier.verifyErr = taskdata.ErrAuthorityUnavailable
 	_, err := auth.AuthorizeDownload(httpReq, req, lorastore.Meta{Checked: []string{reg}})
 	var temporary interface{ Temporary() bool }

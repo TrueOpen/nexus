@@ -1,0 +1,169 @@
+syntax = "proto3";
+package task.v1;
+
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
+
+// SubLeaseStatusV1 models the lifecycle of a session-to-Nexus sub-lease certificate.
+enum SubLeaseStatusV1 {
+  // SUB_LEASE_STATUS_V1_UNSPECIFIED is invalid.
+  SUB_LEASE_STATUS_V1_UNSPECIFIED = 0;
+  // SUB_LEASE_STATUS_V1_ACTIVE permits live voucher accumulation and pre-dispatch tickets.
+  SUB_LEASE_STATUS_V1_ACTIVE = 1;
+  // SUB_LEASE_STATUS_V1_DRAINING freezes new dispatches for 30 blocks during session takeover.
+  SUB_LEASE_STATUS_V1_DRAINING = 2;
+  // SUB_LEASE_STATUS_V1_RELEASED unlocks all unused cap back to the session escrow.
+  SUB_LEASE_STATUS_V1_RELEASED = 3;
+}
+
+// SubLeaseCertV1 delegates bounded spending authority from a session key to a Regional Edge Nexus.
+message SubLeaseCertV1 {
+  string chain_id = 1;
+  bytes session_id = 2;
+  string nexus_operator_address = 3;
+  uint64 epoch_start = 4;
+  uint64 epoch_end = 5;
+  uint64 sub_lease_seq = 6;
+  uint64 max_cap_micro = 7;
+  bytes session_signature = 8;
+}
+
+// PreDispatchTicketV1 authorizes a Worker under a SubLeaseCertV1 prior to streaming execution.
+message PreDispatchTicketV1 {
+  string chain_id = 1;
+  bytes session_id = 2;
+  bytes sub_lease_digest = 3;
+  string nexus_operator_address = 4;
+  string worker_operator_address = 5;
+  uint64 ticket_seq = 6;
+  uint64 max_fee_micro = 7;
+  uint64 max_audit_work_tokens = 8;
+  uint64 issued_height = 9;
+  uint64 expiry_height = 10;
+  bytes input_prompt_hash = 11;
+  bytes nexus_signature = 12;
+}
+
+// MSTNode2DV1 commits a 2D (fee_micro, audit_work_tokens) Merkle-Sum Tree root or internal node.
+message MSTNode2DV1 {
+  bytes hash = 1;
+  uint64 fee_micro = 2;
+  uint64 audit_work_tokens = 3;
+}
+
+// MSTProofStep2DV1 carries one sibling node along a 2D Merkle-Sum Tree inclusion path.
+message MSTProofStep2DV1 {
+  MSTNode2DV1 sibling = 1;
+  bool is_right = 2;
+}
+
+// DualSignedCumulativeVoucherV1 settles cumulative Epoch fees bound 1:1 to a 2D MST root.
+message DualSignedCumulativeVoucherV1 {
+  string chain_id = 1;
+  bytes session_id = 2;
+  bytes sub_lease_digest = 3;
+  string nexus_operator_address = 4;
+  string worker_operator_address = 5;
+  uint64 epoch = 6;
+  uint64 voucher_seq = 7;
+  uint64 cumulative_fee_micro = 8;
+  uint64 cumulative_audit_work_tokens = 9;
+  MSTNode2DV1 epoch_mst_root = 10;
+  uint64 leaf_count = 11;
+  bytes nexus_signature = 12;
+  bytes worker_signature = 13;
+}
+
+// SubStreamSegmentHeaderV1 commits one 256-token self-contained boundary-capsule segment.
+message SubStreamSegmentHeaderV1 {
+  bytes task_id = 1;
+  uint32 segment_index = 2;
+  bool is_prefill = 3;
+  uint32 start_token_pos = 4;
+  uint32 end_token_pos = 5;
+  uint64 fee_micro = 6;
+  uint64 audit_work_tokens = 7;
+  bytes boundary_capsule_root = 8;
+  bytes segment_merkle_root = 9;
+  bytes prev_seg_hash = 10;
+  bytes start_gdn_ckpt_hash = 11;
+  bytes end_gdn_ckpt_hash = 12;
+  bytes start_conv_tail_hash = 13;
+  bytes end_conv_tail_hash = 14;
+  bytes cum_kv_mmr_root = 15;
+  bool has_eos = 16;
+}
+
+// ShardMicrobatchHeaderV1 commits a 2s Regional Edge Nexus microbatch and monotonic chain_acc_k.
+message ShardMicrobatchHeaderV1 {
+  string nexus_operator_address = 1;
+  uint64 mb_seq = 2;
+  uint64 window_unix_ms = 3;
+  MSTNode2DV1 mst_root = 4;
+  uint32 leaf_count = 5;
+  bytes prev_chain_acc = 6;
+  bytes chain_acc = 7;
+  bytes nexus_signature = 8;
+}
+
+// GlobalMicrobatchAnchorV1 anchors one 2s global microbatch root submitted by the rotating M=5 committee.
+message GlobalMicrobatchAnchorV1 {
+  string aggregator_operator_address = 1;
+  uint64 global_seq = 2;
+  MSTNode2DV1 global_mst_root = 3;
+  repeated ShardMicrobatchHeaderV1 shard_headers = 4;
+}
+
+// ShardMicrobatchRangeBundleV1 delivers 1..4 consecutive shard microbatches via the 3s direct escape hatch.
+message ShardMicrobatchRangeBundleV1 {
+  string nexus_operator_address = 1;
+  repeated ShardMicrobatchHeaderV1 headers = 2;
+}
+
+// RecipientWrappedKeyV1 carries one deterministic HPKE key wrap for {P1, P2, V1, V2, V3}.
+message RecipientWrappedKeyV1 {
+  bytes ephemeral_pub_key = 1;
+  bytes wrapped_cek = 2;
+}
+
+// KeyCommittingOpeningHeaderV1 records the on-chain KC_tag and 5-party wraps for an audited segment.
+message KeyCommittingOpeningHeaderV1 {
+  bytes task_id = 1;
+  bytes segment_digest = 2;
+  bytes kc_tag = 3;
+  bytes ciphertext_sha256 = 4;
+  repeated RecipientWrappedKeyV1 recipients = 5;
+}
+
+// PanelCustodyVoteV1 is one staked H+2 Panel member's custody signature over an opening blob.
+message PanelCustodyVoteV1 {
+  uint32 verifier_index = 1;
+  bytes signature = 2;
+}
+
+// OpeningDAReceiptV1 discharges Worker timeout liability once >= 2/3 of the staked Panel sign custody.
+message OpeningDAReceiptV1 {
+  bytes task_id = 1;
+  bytes segment_digest = 2;
+  bytes ciphertext_sha256 = 3;
+  bytes kc_tag = 4;
+  repeated PanelCustodyVoteV1 votes = 5;
+}
+
+// DLEQFaultProofReportV1 submits a 96-byte Chaum-Pedersen DLEQ decryption fault proof against a Worker.
+message DLEQFaultProofReportV1 {
+  string reporter_operator_address = 1;
+  bytes task_id = 2;
+  bytes segment_digest = 3;
+  uint32 party_index = 4;
+  bytes dleq_proof = 5;
+}
+
+// MalformedOpeningReportV1 wakes the H+2 Panel to run <0.5s CPU --check-opening-only adjudication.
+message MalformedOpeningReportV1 {
+  string prover_operator_address = 1;
+  bytes task_id = 2;
+  bytes segment_digest = 3;
+  uint64 fault_offset = 4;
+  uint32 fault_exit_code = 5;
+}

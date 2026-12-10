@@ -44,11 +44,19 @@ var (
 	ErrBadRegistration = errors.New("checked registration hash must be 64 hex digits")
 )
 
+// Asset kinds stored in the private content-addressed store.
+const (
+	AssetKindLoRA  = "lora"
+	AssetKindVoice = "voice"
+)
+
 // Meta is the record kept next to each file.
 type Meta struct {
 	SHA256  string   `json:"sha256"`
 	Size    int64    `json:"size"`
 	Checked []string `json:"checked"`
+	// Kind distinguishes biometric cas/voice ("voice") from default LoRA files ("" / "lora").
+	Kind string `json:"kind,omitempty"`
 	// Uploader is who first uploaded the file (the uploader the API names), "" when unnamed; the
 	// file counts against that uploader's quota until it is deleted.
 	Uploader string `json:"uploader,omitempty"`
@@ -517,6 +525,16 @@ func (s *Store) Put(sha string, body io.Reader, checked []string) (Meta, error) 
 
 // PutAs is Put naming the uploader, which a new file is counted against.
 func (s *Store) PutAs(sha string, body io.Reader, checked []string, uploader string) (Meta, error) {
+	return s.PutKindAs(sha, AssetKindLoRA, body, checked, uploader)
+}
+
+// PutVoiceAs stores encrypted biometric voice_prompt bytes under cas/voice/<sha256>.
+func (s *Store) PutVoiceAs(sha string, body io.Reader, checked []string, uploader string) (Meta, error) {
+	return s.PutKindAs(sha, AssetKindVoice, body, checked, uploader)
+}
+
+// PutKindAs stores body under sha with explicit asset kind ("lora" or "voice").
+func (s *Store) PutKindAs(sha, kind string, body io.Reader, checked []string, uploader string) (Meta, error) {
 	if !ValidName(sha) {
 		return Meta{}, ErrBadHash
 	}
@@ -577,7 +595,11 @@ func (s *Store) PutAs(sha string, body io.Reader, checked []string, uploader str
 	switch {
 	case errors.Is(err, ErrNotFound):
 		// No meta yet: a new file (the bytes were just verified).
-		meta = Meta{SHA256: sha, Checked: []string{}, Uploader: uploader, UploadedUnix: s.now().Unix()}
+		storedKind := ""
+		if kind == AssetKindVoice {
+			storedKind = AssetKindVoice
+		}
+		meta = Meta{SHA256: sha, Kind: storedKind, Checked: []string{}, Uploader: uploader, UploadedUnix: s.now().Unix()}
 		created = true
 	case err != nil:
 		// An unreadable meta (a transient read error, or a damaged file) is not replaced: that

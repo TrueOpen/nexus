@@ -34,6 +34,11 @@ type FastTrackConfig struct {
 	DefaultModel           string            `yaml:"default_model"`
 	AllowedModels          []string          `yaml:"allowed_models"`
 	ModelAliases           map[string]string `yaml:"model_aliases"`
+	UpstreamURLs           []string          `yaml:"upstream_urls"`
+	StreamAcceptedTimeoutMs int              `yaml:"stream_accepted_timeout_ms"`
+	RetryBudgetRatioBps    int               `yaml:"retry_budget_ratio_bps"`
+	DownstreamRingBytes    int               `yaml:"downstream_ring_bytes"`
+	SlowClientTimeoutMs    int               `yaml:"slow_client_timeout_ms"`
 
 	badMaxConcurrent       bool
 	badRequestTimeoutMs    bool
@@ -49,6 +54,10 @@ const (
 	DefaultFastTrackWarmConnections     = 4
 	DefaultFastTrackKeepAliveIntervalMs = 25_000
 	DefaultFastTrackModelsCacheTTLMs    = 30_000
+	DefaultFastTrackStreamAcceptedMs    = 150
+	DefaultFastTrackRetryBudgetBps      = 300        // 3.00%
+	DefaultFastTrackDownstreamRingBytes = 256 << 10  // 256 KiB
+	DefaultFastTrackSlowClientTimeoutMs = 15_000     // 15s
 
 	MaxFastTrackConcurrent          = 4_096
 	MaxFastTrackRequestTimeoutMs    = 3_600_000
@@ -125,6 +134,49 @@ func (c FastTrackConfig) EffectiveModelsCacheTTL() time.Duration {
 	ms := c.ModelsCacheTTLMs
 	if ms == 0 {
 		ms = DefaultFastTrackModelsCacheTTLMs
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// EffectiveStreamAcceptedTimeout returns the Stream-Accepted failover SLA (150ms when 0; 0 when < 0).
+func (c FastTrackConfig) EffectiveStreamAcceptedTimeout() time.Duration {
+	if c.StreamAcceptedTimeoutMs < 0 {
+		return 0
+	}
+	ms := c.StreamAcceptedTimeoutMs
+	if ms == 0 {
+		ms = DefaultFastTrackStreamAcceptedMs
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// EffectiveRetryBudgetRatioBps returns the global retry budget ratio in basis points (300 bps = 3.0% when 0).
+func (c FastTrackConfig) EffectiveRetryBudgetRatioBps() int {
+	if c.RetryBudgetRatioBps < 0 {
+		return 0
+	}
+	if c.RetryBudgetRatioBps == 0 {
+		return DefaultFastTrackRetryBudgetBps
+	}
+	return c.RetryBudgetRatioBps
+}
+
+// EffectiveDownstreamRingBytes returns the downstream SSE circular buffer size (256 KiB when <= 0).
+func (c FastTrackConfig) EffectiveDownstreamRingBytes() int {
+	if c.DownstreamRingBytes <= 0 {
+		return DefaultFastTrackDownstreamRingBytes
+	}
+	return c.DownstreamRingBytes
+}
+
+// EffectiveSlowClientTimeout returns the zero-window slow-client circuit breaker timeout (15s when 0; 0 when < 0).
+func (c FastTrackConfig) EffectiveSlowClientTimeout() time.Duration {
+	if c.SlowClientTimeoutMs < 0 {
+		return 0
+	}
+	ms := c.SlowClientTimeoutMs
+	if ms == 0 {
+		ms = DefaultFastTrackSlowClientTimeoutMs
 	}
 	return time.Duration(ms) * time.Millisecond
 }
@@ -244,19 +296,40 @@ func (c FastTrackConfig) Validate() error {
 	}
 
 	rawURL := strings.TrimSpace(c.UpstreamURL)
-	if rawURL == "" {
+	if rawURL == "" && len(c.UpstreamURLs) == 0 {
 		return fmt.Errorf("fast_track.upstream_url must not be empty when enabled")
 	}
-	parsed, err := url.Parse(rawURL)
-	if err != nil {
-		return fmt.Errorf("fast_track.upstream_url %q: %w", c.UpstreamURL, err)
+	var hasHTTPS bool
+	validateEndpoint := func(field, raw string) error {
+		parsed, err := url.Parse(raw)
+		if err != nil {
+			return fmt.Errorf("%s %q: %w", field, raw, err)
+		}
+		scheme := strings.ToLower(parsed.Scheme)
+		if (scheme != "http" && scheme != "https") || parsed.Host == "" {
+			return fmt.Errorf("%s %q must be an http:// or https:// URL with a host", field, raw)
+		}
+		if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+			return fmt.Errorf("%s %q must not contain userinfo, query string, or fragment", field, raw)
+		}
+		if scheme == "https" {
+			hasHTTPS = true
+		}
+		return nil
 	}
-	scheme := strings.ToLower(parsed.Scheme)
-	if (scheme != "http" && scheme != "https") || parsed.Host == "" {
-		return fmt.Errorf("fast_track.upstream_url %q must be an http:// or https:// URL with a host", c.UpstreamURL)
+	if rawURL != "" {
+		if err := validateEndpoint("fast_track.upstream_url", rawURL); err != nil {
+			return err
+		}
 	}
-	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return fmt.Errorf("fast_track.upstream_url %q must not contain userinfo, query string, or fragment", c.UpstreamURL)
+	for _, u := range c.UpstreamURLs {
+		cleanU := strings.TrimSpace(u)
+		if cleanU == "" {
+			return fmt.Errorf("fast_track.upstream_urls must not contain empty URLs")
+		}
+		if err := validateEndpoint("fast_track.upstream_urls", cleanU); err != nil {
+			return err
+		}
 	}
 
 	if strings.TrimSpace(c.UpstreamAPIKey) != "" && strings.TrimSpace(c.UpstreamAPIKeyFile) != "" {
@@ -276,8 +349,11 @@ func (c FastTrackConfig) Validate() error {
 	if err != nil {
 		return err
 	}
-	if pubKeyHash != "" && scheme != "https" {
+	if pubKeyHash != "" && !hasHTTPS {
 		return fmt.Errorf("fast_track.tls_pubkey_hash requires an https:// upstream_url")
+	}
+	if c.RetryBudgetRatioBps < 0 || c.RetryBudgetRatioBps > 10_000 {
+		return fmt.Errorf("fast_track.retry_budget_ratio_bps must be between 0 and 10000")
 	}
 
 	for _, k := range c.APIKeys {

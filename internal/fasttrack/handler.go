@@ -31,6 +31,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/TrueOpen/nexus/internal/affinity"
 	"github.com/TrueOpen/nexus/internal/config"
 )
 
@@ -128,9 +129,13 @@ type Stats struct {
 	ModelsCacheHits       uint64  `json:"models_cache_hits"`
 	WarmupsTotal          uint64  `json:"warmups_total"`
 	SSEChunksTotal        uint64  `json:"sse_chunks_total"`
-	PromptTokensTotal     uint64  `json:"prompt_tokens_total"`
-	CompletionTokensTotal uint64  `json:"completion_tokens_total"`
-	TotalTokensTotal      uint64  `json:"total_tokens_total"`
+	PromptTokensTotal          uint64  `json:"prompt_tokens_total"`
+	CompletionTokensTotal      uint64  `json:"completion_tokens_total"`
+	TotalTokensTotal           uint64  `json:"total_tokens_total"`
+	FailoversTotal             uint64  `json:"failovers_total"`
+	RetriesThrottledTotal      uint64  `json:"retries_throttled_total"`
+	SlowClientDisconnectsTotal uint64  `json:"slow_client_disconnects_total"`
+	PartialSettlementsTotal    uint64  `json:"partial_settlements_total"`
 }
 
 type modelsCacheEntry struct {
@@ -173,6 +178,13 @@ type Handler struct {
 	warmConnections        int
 	keepAliveInterval      time.Duration
 	modelsCacheTTL         time.Duration
+	streamAcceptedTimeout  time.Duration
+	downstreamRingBytes    int
+	slowClientTimeout      time.Duration
+
+	affinityRouter      atomic.Pointer[affinity.Router]
+	retryBucket         *RetryBudgetBucket
+	partialSettleHook   atomic.Pointer[func(PartialSettlementReceipt)]
 
 	mux       *http.ServeMux
 	sem       chan struct{}
@@ -200,10 +212,14 @@ type Handler struct {
 	ttftRing    [ttftRingSize]int64
 	ttftRingPos int
 
-	sseChunksTotal        atomic.Uint64
-	promptTokensTotal     atomic.Uint64
-	completionTokensTotal atomic.Uint64
-	totalTokensTotal      atomic.Uint64
+	sseChunksTotal             atomic.Uint64
+	promptTokensTotal          atomic.Uint64
+	completionTokensTotal      atomic.Uint64
+	totalTokensTotal           atomic.Uint64
+	failoversTotal             atomic.Uint64
+	retriesThrottledTotal      atomic.Uint64
+	slowClientDisconnectsTotal atomic.Uint64
+	partialSettlementsTotal    atomic.Uint64
 
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
@@ -241,7 +257,15 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 	}
 
 	trimmedUpstream := strings.TrimSpace(cfg.UpstreamURL)
+	if trimmedUpstream == "" && len(cfg.UpstreamURLs) > 0 {
+		trimmedUpstream = strings.TrimSpace(cfg.UpstreamURLs[0])
+	}
 	isHTTPS := strings.HasPrefix(strings.ToLower(trimmedUpstream), "https://")
+	for _, u := range cfg.UpstreamURLs {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(u)), "https://") {
+			isHTTPS = true
+		}
+	}
 
 	dialer := &net.Dialer{
 		Timeout:   5 * time.Second,
@@ -348,6 +372,12 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 		warmConnections:        warmConns,
 		keepAliveInterval:      cfg.EffectiveKeepAliveInterval(),
 		modelsCacheTTL:         cfg.EffectiveModelsCacheTTL(),
+		streamAcceptedTimeout:  cfg.EffectiveStreamAcceptedTimeout(),
+		downstreamRingBytes:    cfg.EffectiveDownstreamRingBytes(),
+		slowClientTimeout:      cfg.EffectiveSlowClientTimeout(),
+		retryBucket: NewRetryBudgetBucket(RetryBudgetConfig{
+			RatioBps: cfg.EffectiveRetryBudgetRatioBps(),
+		}),
 		sem:                    make(chan struct{}, cfg.EffectiveMaxConcurrent()),
 		transport:              transport,
 		client:                 &http.Client{Transport: transport},
@@ -359,6 +389,28 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 		auditStop:              make(chan struct{}),
 		auditDone:              make(chan struct{}),
 	}
+	if len(cfg.UpstreamURLs) > 0 {
+		router, rErr := affinity.NewRouter(affinity.RouterConfig{})
+		if rErr != nil {
+			return nil, rErr
+		}
+		specs := make([]affinity.WorkerSpec, 0, len(cfg.UpstreamURLs))
+		for idx, rawU := range cfg.UpstreamURLs {
+			cleanU := strings.TrimSpace(rawU)
+			if cleanU == "" {
+				continue
+			}
+			specs = append(specs, affinity.WorkerSpec{
+				ID:             fmt.Sprintf("worker-%03d", idx),
+				Endpoint:       cleanU,
+				CapacityTokens: affinity.DefaultWorkerCapacityTokens,
+				Healthy:        true,
+			})
+		}
+		router.UpsertWorkers(specs...)
+		h.affinityRouter.Store(router)
+	}
+
 	h.mux = h.buildMux()
 	go h.runAuditWorker()
 
@@ -474,6 +526,31 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // ClientAuthEnabled reports whether inbound client Bearer token authentication is active.
 func (h *Handler) ClientAuthEnabled() bool {
 	return len(h.apiKeyHashes) > 0
+}
+
+// SetAffinityRouter attaches or replaces the L2 salted HMAC + 30s CMS + P2C affinity router.
+func (h *Handler) SetAffinityRouter(router *affinity.Router) {
+	h.affinityRouter.Store(router)
+}
+
+// AffinityRouter returns the active L2 affinity router, or nil in single-upstream mode.
+func (h *Handler) AffinityRouter() *affinity.Router {
+	return h.affinityRouter.Load()
+}
+
+// RetryBudget returns the handler's global <= 3% retry budget token bucket.
+func (h *Handler) RetryBudget() *RetryBudgetBucket {
+	return h.retryBucket
+}
+
+// SetPartialSettlementHook registers an asynchronous callback invoked whenever a stream is cut early
+// (e.g. by the 15s slow-client zero-window circuit breaker or downstream disconnect).
+func (h *Handler) SetPartialSettlementHook(fn func(PartialSettlementReceipt)) {
+	if fn == nil {
+		h.partialSettleHook.Store(nil)
+		return
+	}
+	h.partialSettleHook.Store(&fn)
 }
 
 // WarmNow triggers an immediate upstream connection pre-warm pass and returns the number of warmed connections.
@@ -775,17 +852,18 @@ func (h *Handler) newUpstreamContext(r *http.Request) (context.Context, context.
 }
 
 func (h *Handler) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
-	h.serveInferencePOST(w, r, h.chatURL, h.mutateChatCompletionRequest)
+	h.serveInferencePOST(w, r, h.chatURL, endpointChatCompletions, h.mutateChatCompletionRequest)
 }
 
 func (h *Handler) handleResponses(w http.ResponseWriter, r *http.Request) {
-	h.serveInferencePOST(w, r, h.responsesURL, h.mutateResponsesRequest)
+	h.serveInferencePOST(w, r, h.responsesURL, endpointResponses, h.mutateResponsesRequest)
 }
 
 func (h *Handler) serveInferencePOST(
 	w http.ResponseWriter,
 	r *http.Request,
 	targetURL string,
+	kind endpointKind,
 	mutator func([]byte) ([]byte, string, bool, error),
 ) {
 	start := time.Now()
@@ -839,6 +917,10 @@ func (h *Handler) serveInferencePOST(
 	}
 
 	mutatedBody, resolvedModel, isStream, err := mutator(rawBuf.Bytes())
+	var affReq affinity.TextRouteRequest
+	if router := h.affinityRouter.Load(); router != nil && err == nil {
+		affReq = extractTextAffinityRequest(r, rawBuf.Bytes(), resolvedModel, kind)
+	}
 	// Release rawBuf immediately back to sync.Pool before blocking on upstream network I/O.
 	returnRawBuf()
 	if err != nil {
@@ -860,24 +942,88 @@ func (h *Handler) serveInferencePOST(
 	ctx, cancel := h.newUpstreamContext(r)
 	defer cancel()
 
-	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(mutatedBody))
-	if err != nil {
-		h.requestsFailed.Add(1)
-		h.writeOpenAIError(w, reqID, http.StatusInternalServerError, "server_error", "upstream_request_build_failed", "Failed to construct upstream request")
-		return
-	}
-	upReq.Header.Set("Content-Type", "application/json")
-	if isStream {
-		upReq.Header.Set("Accept", "text/event-stream")
-	} else {
-		upReq.Header.Set("Accept", "application/json")
-	}
-	if h.upstreamAPIKey != "" {
-		upReq.Header.Set("Authorization", "Bearer "+h.upstreamAPIKey)
-	}
-	upReq.Header.Set(HeaderFastRequestID, reqID)
+	h.retryBucket.RecordRequest()
 
-	upResp, err := h.client.Do(upReq)
+	var (
+		primaryURL   = targetURL
+		secondaryURL string
+		primaryID    string
+		secondaryID  string
+		releaseLoad  = func() {}
+	)
+	if router := h.affinityRouter.Load(); router != nil {
+		dec, routeErr := router.RouteText(affReq)
+		if routeErr != nil {
+			h.requestsFailed.Add(1)
+			h.writeOpenAIError(w, reqID, http.StatusServiceUnavailable, "upstream_error", "no_eligible_worker", routeErr.Error())
+			return
+		}
+		primaryID = dec.Primary.ID
+		primaryURL = endpointURLForBase(dec.Primary.Endpoint, kind)
+		releaseLoad = router.AcquireLoad(primaryID, 256)
+		if dec.Secondary != nil && dec.Secondary.ID != primaryID {
+			secondaryID = dec.Secondary.ID
+			secondaryURL = endpointURLForBase(dec.Secondary.Endpoint, kind)
+		}
+	}
+	defer func() { releaseLoad() }()
+
+	var (
+		upResp       *http.Response
+		activeWorker = primaryID
+		usedFailover bool
+		streamCancel = cancel
+	)
+
+	if secondaryURL != "" && h.streamAcceptedTimeout > 0 {
+		pResp, cancelPrimary, accepted, nonRetry4xx, pErr := h.attemptPrimaryWithStreamAccepted(
+			ctx, primaryURL, mutatedBody, isStream, reqID, h.streamAcceptedTimeout,
+		)
+		if accepted || nonRetry4xx {
+			upResp = pResp
+			streamCancel = func() {
+				cancelPrimary()
+				cancel()
+			}
+			defer cancelPrimary()
+		} else {
+			// Primary missed 150ms Stream-Accepted SLA or refused connection: consult <= 3% retry bucket!
+			if h.retryBucket.TryAcquireRetry() {
+				releaseLoad()
+				releaseLoad = func() {}
+				if router := h.affinityRouter.Load(); router != nil && secondaryID != "" {
+					releaseLoad = router.AcquireLoad(secondaryID, 256)
+				}
+				h.failoversTotal.Add(1)
+				usedFailover = true
+				activeWorker = secondaryID
+
+				secReq, buildErr := h.buildInferenceUpstreamRequest(ctx, secondaryURL, mutatedBody, isStream, reqID)
+				if buildErr != nil {
+					h.requestsFailed.Add(1)
+					h.writeOpenAIError(w, reqID, http.StatusInternalServerError, "server_error", "upstream_request_build_failed", "Failed to construct secondary upstream request")
+					return
+				}
+				upResp, err = h.client.Do(secReq)
+			} else {
+				h.retriesThrottledTotal.Add(1)
+				err = pErr
+				if err == nil {
+					err = context.DeadlineExceeded
+				}
+			}
+		}
+	} else {
+		var upReq *http.Request
+		upReq, err = h.buildInferenceUpstreamRequest(ctx, primaryURL, mutatedBody, isStream, reqID)
+		if err != nil {
+			h.requestsFailed.Add(1)
+			h.writeOpenAIError(w, reqID, http.StatusInternalServerError, "server_error", "upstream_request_build_failed", "Failed to construct upstream request")
+			return
+		}
+		upResp, err = h.client.Do(upReq)
+	}
+
 	if err != nil {
 		h.requestsFailed.Add(1)
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -891,13 +1037,19 @@ func (h *Handler) serveInferencePOST(
 
 	h.observeUpstreamResp(upResp)
 	h.setCommonHeaders(w, reqID)
+	if activeWorker != "" {
+		w.Header().Set(HeaderRoutedWorker, activeWorker)
+	}
+	if usedFailover {
+		w.Header().Set(HeaderFailoverUsed, "1")
+	}
 
 	upContentType := upResp.Header.Get("Content-Type")
 	isSSEResponse := upResp.StatusCode >= 200 && upResp.StatusCode < 300 &&
 		(isStream || strings.Contains(strings.ToLower(upContentType), "text/event-stream"))
 
 	if isSSEResponse {
-		h.pumpSSEStream(w, upResp, reqID, resolvedModel, start)
+		h.pumpSSEStream(w, upResp, reqID, resolvedModel, activeWorker, start, streamCancel)
 		return
 	}
 
@@ -943,7 +1095,13 @@ func (h *Handler) serveInferencePOST(
 	})
 }
 
-func (h *Handler) pumpSSEStream(w http.ResponseWriter, upResp *http.Response, reqID, model string, start time.Time) {
+func (h *Handler) pumpSSEStream(
+	w http.ResponseWriter,
+	upResp *http.Response,
+	reqID, model, workerID string,
+	start time.Time,
+	cancelStream context.CancelFunc,
+) {
 	hdr := w.Header()
 	hdr.Set("Content-Type", "text/event-stream; charset=utf-8")
 	hdr.Set("Cache-Control", "no-cache")
@@ -955,6 +1113,21 @@ func (h *Handler) pumpSSEStream(w http.ResponseWriter, upResp *http.Response, re
 	w.WriteHeader(upResp.StatusCode)
 	_ = rc.Flush()
 
+	var hook func(PartialSettlementReceipt)
+	if ptr := h.partialSettleHook.Load(); ptr != nil {
+		hook = *ptr
+	}
+	ringWriter := NewBoundedSSERingWriter(w, BoundedSSERingConfig{
+		RequestID:          reqID,
+		Model:              model,
+		WorkerID:           workerID,
+		CapacityBytes:      h.downstreamRingBytes,
+		SlowClientTimeout:  h.slowClientTimeout,
+		PricePerTokenMicro: 1,
+		CancelUpstream:     cancelStream,
+		OnPartialSettle:    hook,
+	})
+
 	bufPtr := streamBufPool.Get().(*[]byte)
 	buf := *bufPtr
 	defer streamBufPool.Put(bufPtr)
@@ -965,7 +1138,6 @@ func (h *Handler) pumpSSEStream(w http.ResponseWriter, upResp *http.Response, re
 		atLineStart  = true
 		inComment    = false
 		streamFailed bool
-		scanner      sseLineScanner
 	)
 
 	for {
@@ -977,25 +1149,35 @@ func (h *Handler) pumpSSEStream(w http.ResponseWriter, upResp *http.Response, re
 				ttftNs = maxInt64(1, time.Since(start).Nanoseconds())
 				h.recordTTFT(ttftNs)
 			}
-			if _, writeErr := w.Write(chunk); writeErr != nil {
+			if _, writeErr := ringWriter.Write(chunk); writeErr != nil {
 				streamFailed = true
 				break
 			}
-			_ = rc.Flush()
-			scanner.feed(chunk)
 		}
 		if readErr != nil {
 			if !errors.Is(readErr, io.EOF) {
 				streamFailed = true
+				ringWriter.AbortUpstream(readErr)
 			}
 			break
 		}
 	}
 
+	rec, closeErr := ringWriter.Close()
+	if closeErr != nil {
+		streamFailed = true
+		if errors.Is(closeErr, ErrSlowClientZeroWindowTimeout) {
+			h.slowClientDisconnectsTotal.Add(1)
+		}
+	}
+	if rec.Aborted || rec.Reason != PartialSettlementCompleted {
+		h.partialSettlementsTotal.Add(1)
+	}
+
 	h.lastUpstreamActivityNs.Store(time.Now().UnixNano())
-	scanner.finish()
-	if scanner.chunks > 0 {
-		h.sseChunksTotal.Add(scanner.chunks)
+	consumedChunks, usagePayload := ringWriter.ConsumedScannerSnapshot()
+	if consumedChunks > 0 {
+		h.sseChunksTotal.Add(consumedChunks)
 	}
 	if streamFailed {
 		h.requestsFailed.Add(1)
@@ -1008,10 +1190,10 @@ func (h *Handler) pumpSSEStream(w http.ResponseWriter, upResp *http.Response, re
 		model:        model,
 		stream:       true,
 		statusCode:   upResp.StatusCode,
-		sseChunks:    scanner.chunks,
+		sseChunks:    consumedChunks,
 		ttftNs:       ttftNs,
 		durationNs:   time.Since(start).Nanoseconds(),
-		usagePayload: scanner.usagePayload,
+		usagePayload: usagePayload,
 	})
 }
 
@@ -1469,9 +1651,13 @@ func (h *Handler) SnapshotStats() Stats {
 		ModelsCacheHits:       h.modelsCacheHits.Load(),
 		WarmupsTotal:          h.warmupsTotal.Load(),
 		SSEChunksTotal:        h.sseChunksTotal.Load(),
-		PromptTokensTotal:     h.promptTokensTotal.Load(),
-		CompletionTokensTotal: h.completionTokensTotal.Load(),
-		TotalTokensTotal:      h.totalTokensTotal.Load(),
+		PromptTokensTotal:          h.promptTokensTotal.Load(),
+		CompletionTokensTotal:      h.completionTokensTotal.Load(),
+		TotalTokensTotal:           h.totalTokensTotal.Load(),
+		FailoversTotal:             h.failoversTotal.Load(),
+		RetriesThrottledTotal:      h.retriesThrottledTotal.Load(),
+		SlowClientDisconnectsTotal: h.slowClientDisconnectsTotal.Load(),
+		PartialSettlementsTotal:    h.partialSettlementsTotal.Load(),
 	}
 }
 

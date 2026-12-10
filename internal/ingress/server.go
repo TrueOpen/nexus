@@ -357,7 +357,9 @@ func (s *Server) Stop(ctx context.Context) error {
 		return err
 	}
 	if s.srv != nil {
-		return s.srv.Shutdown(ctx)
+		if err := s.srv.Shutdown(ctx); err != nil && !errors.Is(err, net.ErrClosed) {
+			return err
+		}
 	}
 	return nil
 }

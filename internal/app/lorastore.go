@@ -53,8 +53,12 @@ func newLoraStore(log *slog.Logger, cfg config.LoraStoreConfig) ([]ingress.Optio
 	return opts, st, h, nil
 }
 
-// loraParticipantSource is what tells a participant of a task: the coordinator's recorded Worker
-// and drawn panel members, and the dispatcher's winning attempt before its record.
+// loraParticipantSource determines whether an operator is a strict task participant on at least one
+// active task referencing a private LoRA or biometric cas/voice asset:
+//   1. WinnerWorker holding a live PreDispatchTicket (ADR-0047), OR
+//   2. WinnerWorker holding a live DispatchTicket / winning attempt in attempt.Book, OR
+//   3. Recorded WinnerWorker or drawn H+2 3-Verifier Panel member in Coordinator memory, OR
+//   4. Recorded WinnerWorker or drawn H+2 3-Verifier Panel member on L5 chain.
 type loraParticipantSource struct {
 	tasks interface {
 		TaskParticipant(sessionID, taskID, operator string) bool
@@ -62,38 +66,94 @@ type loraParticipantSource struct {
 	attempts interface {
 		Current(taskID string) (attempt.Attempt, bool)
 	}
+	preDispatch lorastore.PreDispatchTicketChecker
+	panels      chaincli.AnchorPanelQuerier
+	chainTasks  interface {
+		Task(ctx context.Context, key chaincli.TaskKey) (chaincli.OnChainTask, error)
+	}
 }
 
-// participant implements lorastore Handlers.Participant: requester works on one of the tasks
-// naming the file (newest first), as this Builder knows from memory; no chain read.
+// participant implements lorastore Handlers.Participant from local Builder state (no chain RPC).
 func (p loraParticipantSource) participant(requester string, refs []lorastore.Ref) bool {
+	if requester == "" {
+		return false
+	}
 	for i := len(refs) - 1; i >= 0; i-- {
 		ref := refs[i]
+		if p.preDispatch != nil && p.preDispatch.HasActivePreDispatchTicket(ref.TaskID, requester) {
+			return true
+		}
 		if p.tasks != nil && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
 			return true
 		}
-		if p.attempts == nil {
-			continue
-		}
-		if a, ok := p.attempts.Current(ref.TaskID); ok && a.SessionID == ref.SessionID && a.Worker == requester && a.Status != attempt.Rejected {
-			return true
+		if p.attempts != nil {
+			if a, ok := p.attempts.Current(ref.TaskID); ok && a.SessionID == ref.SessionID && a.Worker == requester && a.Status != attempt.Rejected {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-// loraCortexVerifier is the part of the task-data authorizer a LoRA download is checked with.
+// authorizeParticipant verifies task participation using fast in-memory checks first, falling back
+// to L5 chain Winner / drawn H+2 3-Verifier Panel queries if needed.
+func (p loraParticipantSource) authorizeParticipant(ctx context.Context, requester string, refs []lorastore.Ref) (bool, error) {
+	if len(refs) == 0 || requester == "" {
+		return false, nil
+	}
+	if p.participant(requester, refs) {
+		return true, nil
+	}
+	for i := len(refs) - 1; i >= 0; i-- {
+		ref := refs[i]
+		if p.chainTasks != nil {
+			t, err := p.chainTasks.Task(ctx, chaincli.TaskKey{SessionID: ref.SessionID, TaskID: ref.TaskID})
+			if err != nil && !errors.Is(err, chaincli.ErrNotFound) {
+				return false, err
+			}
+			if err == nil && !t.Compacted && !strings.EqualFold(t.Settlement.FinalityStatus, "FINAL") {
+				if t.Winner == requester || slices.Contains(t.Verifiers, requester) {
+					return true, nil
+				}
+			}
+		}
+		if p.panels != nil {
+			panel, err := p.panels.QueryAnchorPanel(ctx, ref.TaskID)
+			if err != nil && !errors.Is(err, chaincli.ErrNotFound) && !errors.Is(err, chaincli.ErrAnchorPanelUnsupported) {
+				return false, err
+			}
+			if err == nil {
+				for _, round := range panel.Rounds {
+					if round.Drawn() && round.ClosedHeight == 0 && round.Member(requester) {
+						return true, nil
+					}
+				}
+			}
+		}
+	}
+	return false, nil
+}
+
+// loraCortexVerifier is the part of the task-data authorizer a LoRA/voice download is checked with.
 type loraCortexVerifier interface {
 	VerifyCortexServiceRequest(ctx context.Context, request taskdata.RequestAuthV1, rpcMethod string) (string, uint64, error)
 	Profile(ctx context.Context, modelID string, profileVersion uint32) (chaincli.ProfileState, error)
 }
 
-// loraDownloadAuth admits a download (or meta read) of a stored LoRA file by a Cortex that signed
-// the request with its current service key, declared support (as Worker or Auditor) for the
-// profile's model, and asks for a profile whose registration the file was checked against.
+// loraRefReader reads active task references naming a private LoRA or cas/voice SHA-256.
+type loraRefReader interface {
+	Refs(sha string) ([]lorastore.Ref, error)
+}
+
+// loraDownloadAuth enforces ADR-0047 v4.0 Strict Task-Participant Capability Auth for private LoRA
+// and biometric cas/voice downloads:
+//   - Broad ModelSupport-only admission is completely abolished;
+//   - Admits ONLY an authenticated requester verified as the task's WinnerWorker (PreDispatchTicket /
+//     DispatchTicket / on-chain Winner) or drawn H+2 3-Verifier Panel member!
 type loraDownloadAuth struct {
-	verifier loraCortexVerifier
-	support  chaincli.ModelSupportQuerier
+	verifier     loraCortexVerifier
+	refs         loraRefReader
+	participants loraParticipantSource
 }
 
 type temporaryError struct{ error }
@@ -134,15 +194,35 @@ func (a loraDownloadAuth) AuthorizeDownload(r *http.Request, req lorastore.Downl
 	if err != nil || !slices.Contains(meta.Checked, registration) {
 		return "", fmt.Errorf("the file was not checked against the registration of %s@%d", req.ModelID, req.ProfileVersion)
 	}
-	if a.support == nil {
-		return "", errors.New("this Builder's chain client reads no model support")
+	if a.refs == nil {
+		return "", lorastore.ErrNotTaskParticipant
 	}
-	declared, err := a.support.QueryModelSupportDeclared(ctx, requester, req.ModelID)
+	refs, err := a.refs.Refs(req.SHA256)
 	if err != nil {
-		return "", temporaryError{fmt.Errorf("read model support: %w", err)}
+		if errors.Is(err, lorastore.ErrNotFound) {
+			return "", lorastore.ErrNotTaskParticipant
+		}
+		return "", temporaryError{fmt.Errorf("read asset task refs: %w", err)}
 	}
-	if !declared {
-		return "", fmt.Errorf("%s declared no support for model %s (neither Worker nor Auditor)", requester, req.ModelID)
+	if req.TaskID != "" || req.SessionID != "" {
+		filtered := make([]lorastore.Ref, 0, len(refs))
+		for _, ref := range refs {
+			if req.TaskID != "" && !strings.EqualFold(ref.TaskID, req.TaskID) {
+				continue
+			}
+			if req.SessionID != "" && ref.SessionID != req.SessionID {
+				continue
+			}
+			filtered = append(filtered, ref)
+		}
+		refs = filtered
+	}
+	ok, err := a.participants.authorizeParticipant(ctx, requester, refs)
+	if err != nil {
+		return "", temporaryError{fmt.Errorf("check task participant: %w", err)}
+	}
+	if !ok {
+		return "", lorastore.ErrNotTaskParticipant
 	}
 	return requester, nil
 }

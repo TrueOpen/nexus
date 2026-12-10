@@ -612,15 +612,23 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			return nil, fmt.Errorf("task data authorizer: %w", err)
 		}
 		if loraHandlers != nil {
-			// LoRA downloads are signed by a Cortex service key and checked against the chain, as the
-			// task-data requests are.
-			support, _ := registrationChain.(chaincli.ModelSupportQuerier)
-			loraHandlers.DownloadAuth = loraDownloadAuth{verifier: taskAuthorizer, support: support}
-			parts := loraParticipantSource{tasks: coord}
+			// Private LoRA and biometric cas/voice downloads enforce ADR-0047 Strict Task-Participant
+			// Capability Auth: only the task's WinnerWorker or drawn H+2 3-Verifier Panel members are admitted.
+			parts := loraParticipantSource{
+				tasks:      coord,
+				panels:     anchorPanels,
+				chainTasks: taskAuthorizer,
+			}
 			if attempts != nil {
 				parts.attempts = attempts
 			}
+			loraHandlers.DownloadAuth = loraDownloadAuth{
+				verifier:     taskAuthorizer,
+				refs:         loraStore,
+				participants: parts,
+			}
 			loraHandlers.Participant = parts.participant
+			loraHandlers.RequireParticipant = true
 			loraGC = newLoraCollector(loraStore, taskAuthorizer, cfg.Diffusion.LoraStore, log)
 		}
 		taskService, serviceErr := taskdata.NewService(taskStore, taskAuthorizer)

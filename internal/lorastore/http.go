@@ -12,11 +12,17 @@ import (
 	"time"
 )
 
-// The store's HTTP routes (http.ServeMux patterns), section 5.1.
+// The store's HTTP routes (http.ServeMux patterns), section 5.1 + ADR-0047 cas/voice/<sha256>.
 const (
-	RoutePut  = "PUT /v1/loras/{sha256}"
-	RouteGet  = "GET /v1/loras/{sha256}"
-	RouteMeta = "GET /v1/loras/{sha256}/meta"
+	RoutePut            = "PUT /v1/loras/{sha256}"
+	RouteGet            = "GET /v1/loras/{sha256}"
+	RouteMeta           = "GET /v1/loras/{sha256}/meta"
+	RouteVoicePut       = "PUT /v1/cas/voice/{sha256}"
+	RouteVoiceGet       = "GET /v1/cas/voice/{sha256}"
+	RouteVoiceMeta      = "GET /v1/cas/voice/{sha256}/meta"
+	RouteVoiceAliasPut  = "PUT /cas/voice/{sha256}"
+	RouteVoiceAliasGet  = "GET /cas/voice/{sha256}"
+	RouteVoiceAliasMeta = "GET /cas/voice/{sha256}/meta"
 )
 
 // CheckedRegistrationsHeader names the registrations the uploader checked the file against.
@@ -120,7 +126,11 @@ type Handlers struct {
 	// Worker or a drawn panel member), as this Builder knows it; such a download may take a
 	// reserved slot. Nil: every requester may (one shared pool). It may be set after Routes.
 	Participant func(requester string, refs []Ref) bool
-	Limits      Limits
+	// RequireParticipant enforces ADR-0047 Strict Task-Participant Capability Auth at the HTTP layer
+	// (returning 403 Forbidden to any authenticated miner who is neither WinnerWorker nor drawn 3-Verifier).
+	// Biometric cas/voice routes ALWAYS enforce strict participant auth whenever Participant is set.
+	RequireParticipant bool
+	Limits             Limits
 	Log         *slog.Logger
 
 	once      sync.Once
@@ -151,13 +161,19 @@ func (h *Handlers) init() {
 	})
 }
 
-// Routes is every route of the store, pattern to handler.
+// Routes is every route of the store, pattern to handler (covering private LoRAs and cas/voice).
 func (h *Handlers) Routes() map[string]http.Handler {
 	h.init()
 	return map[string]http.Handler{
-		RoutePut:  http.HandlerFunc(h.put),
-		RouteGet:  http.HandlerFunc(h.get),
-		RouteMeta: http.HandlerFunc(h.meta),
+		RoutePut:            http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.putKind(w, r, AssetKindLoRA) }),
+		RouteGet:            http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.getKind(w, r, AssetKindLoRA, RPCMethodGetLoraFile) }),
+		RouteMeta:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.metaKind(w, r, AssetKindLoRA, RPCMethodGetLoraMeta) }),
+		RouteVoicePut:       http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.putKind(w, r, AssetKindVoice) }),
+		RouteVoiceGet:       http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.getKind(w, r, AssetKindVoice, RPCMethodGetVoiceFile) }),
+		RouteVoiceMeta:      http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.metaKind(w, r, AssetKindVoice, RPCMethodGetVoiceMeta) }),
+		RouteVoiceAliasPut:  http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.putKind(w, r, AssetKindVoice) }),
+		RouteVoiceAliasGet:  http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.getKind(w, r, AssetKindVoice, RPCMethodGetVoiceFile) }),
+		RouteVoiceAliasMeta: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.metaKind(w, r, AssetKindVoice, RPCMethodGetVoiceMeta) }),
 	}
 }
 
@@ -270,7 +286,7 @@ func (h *Handlers) takeDownloadSlot(participant bool) func() {
 	}
 }
 
-func (h *Handlers) put(w http.ResponseWriter, r *http.Request) {
+func (h *Handlers) putKind(w http.ResponseWriter, r *http.Request, kind string) {
 	h.init()
 	if !h.authorized(r) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
@@ -342,7 +358,7 @@ func (h *Handlers) put(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	meta, err := h.Store.PutAs(sha, r.Body, checked, uploader)
+	meta, err := h.Store.PutKindAs(sha, kind, r.Body, checked, uploader)
 	switch {
 	case errors.Is(err, ErrTooLarge):
 		httpError(w, http.StatusRequestEntityTooLarge, "LoRA file above 402653184 bytes")
@@ -362,12 +378,12 @@ func (h *Handlers) put(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, meta)
 }
 
-func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
+func (h *Handlers) getKind(w http.ResponseWriter, r *http.Request, kind, rpcMethod string) {
 	h.init()
 	sha := r.PathValue("sha256")
 	meta, err := h.Store.Meta(sha)
-	if errors.Is(err, ErrNotFound) {
-		httpError(w, http.StatusNotFound, "no such LoRA")
+	if errors.Is(err, ErrNotFound) || (kind == AssetKindVoice && meta.Kind != AssetKindVoice) || (kind == AssetKindLoRA && meta.Kind == AssetKindVoice) {
+		httpError(w, http.StatusNotFound, "no such file")
 		return
 	}
 	if err != nil {
@@ -375,8 +391,24 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "read failed")
 		return
 	}
-	requester, ok := h.authorizeRead(w, r, sha, RPCMethodGetLoraFile, meta)
+	requester, ok := h.authorizeRead(w, r, sha, rpcMethod, meta)
 	if !ok {
+		return
+	}
+	// The bearer token is this Builder's own operator (the API); a Cortex is a participant when it
+	// works on a task the file is named by.
+	participant := requester == ""
+	if !participant {
+		if h.Participant != nil {
+			if refs, err := h.Store.Refs(sha); err == nil {
+				participant = h.Participant(requester, filterRefsByHeaders(r, refs))
+			}
+		} else if !h.RequireParticipant && kind != AssetKindVoice {
+			participant = true
+		}
+	}
+	if requester != "" && (h.RequireParticipant || kind == AssetKindVoice) && h.Participant != nil && !participant {
+		httpError(w, http.StatusForbidden, ErrNotTaskParticipant.Error())
 		return
 	}
 	if requester != "" {
@@ -386,14 +418,6 @@ func (h *Handlers) get(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer h.releaseCaller(requester)
-	}
-	// The bearer token is this Builder's own operator (the API); a Cortex is a participant when it
-	// works on a task the file is named by.
-	participant := requester == "" || h.Participant == nil
-	if !participant {
-		if refs, err := h.Store.Refs(sha); err == nil {
-			participant = h.Participant(requester, refs)
-		}
 	}
 	release := h.takeDownloadSlot(participant)
 	if release == nil {
@@ -475,12 +499,12 @@ func (h *Handlers) authorizeRead(w http.ResponseWriter, r *http.Request, sha, rp
 	return requester, true
 }
 
-func (h *Handlers) meta(w http.ResponseWriter, r *http.Request) {
+func (h *Handlers) metaKind(w http.ResponseWriter, r *http.Request, kind, rpcMethod string) {
 	h.init()
 	sha := r.PathValue("sha256")
 	meta, err := h.Store.Meta(sha)
-	if errors.Is(err, ErrNotFound) {
-		httpError(w, http.StatusNotFound, "no such LoRA")
+	if errors.Is(err, ErrNotFound) || (kind == AssetKindVoice && meta.Kind != AssetKindVoice) || (kind == AssetKindLoRA && meta.Kind == AssetKindVoice) {
+		httpError(w, http.StatusNotFound, "no such file")
 		return
 	}
 	if err != nil {
@@ -488,8 +512,19 @@ func (h *Handlers) meta(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "read failed")
 		return
 	}
-	if _, ok := h.authorizeRead(w, r, sha, RPCMethodGetLoraMeta, meta); !ok {
+	requester, ok := h.authorizeRead(w, r, sha, rpcMethod, meta)
+	if !ok {
 		return
+	}
+	if requester != "" && (h.RequireParticipant || kind == AssetKindVoice) && h.Participant != nil {
+		var participant bool
+		if refs, rErr := h.Store.Refs(sha); rErr == nil {
+			participant = h.Participant(requester, filterRefsByHeaders(r, refs))
+		}
+		if !participant {
+			httpError(w, http.StatusForbidden, ErrNotTaskParticipant.Error())
+			return
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	// Who uploaded the file, when, and which tasks named it are this Builder's own records.

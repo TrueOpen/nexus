@@ -23,10 +23,17 @@ const (
 	// ModelIDHeader and ProfileVersionHeader name the profile the caller fetches the file for.
 	ModelIDHeader        = "X-Lora-Model-Id"
 	ProfileVersionHeader = "X-Lora-Profile-Version"
-	// RPCMethodGetLoraFile is the rpc_method a download request signs.
+	// TaskIDHeader and SessionIDHeader optionally pin a download request to a specific active task.
+	TaskIDHeader    = "X-Trueopen-Task-Id"
+	SessionIDHeader = "X-Trueopen-Session-Id"
+	// RPCMethodGetLoraFile is the rpc_method a LoRA download request signs.
 	RPCMethodGetLoraFile = "/nexus.v1.LoraStore/GetLoraFile"
-	// RPCMethodGetLoraMeta is the rpc_method a meta request signs.
+	// RPCMethodGetLoraMeta is the rpc_method a LoRA meta request signs.
 	RPCMethodGetLoraMeta = "/nexus.v1.LoraStore/GetLoraMeta"
+	// RPCMethodGetVoiceFile is the rpc_method a private biometric cas/voice download signs.
+	RPCMethodGetVoiceFile = "/nexus.v1.LoraStore/GetVoiceFile"
+	// RPCMethodGetVoiceMeta is the rpc_method a private biometric cas/voice meta read signs.
+	RPCMethodGetVoiceMeta = "/nexus.v1.LoraStore/GetVoiceMeta"
 )
 
 // RequestAuthJSON is the signed request a download carries.
@@ -80,6 +87,9 @@ func DownloadBodyDigest(rpcMethod, sha, modelID string, profileVersion uint32) (
 // DownloadRequest is what a download names and signs.
 type DownloadRequest struct {
 	SHA256         string
+	Kind           string // "" / "lora" or "voice"
+	TaskID         string
+	SessionID      string
 	ModelID        string
 	ProfileVersion uint32
 	RPCMethod      string
@@ -90,7 +100,7 @@ type DownloadRequest struct {
 func ParseDownloadRequest(sha, rpcMethod string, header func(string) string) (DownloadRequest, error) {
 	value := header(RequestAuthHeader)
 	if value == "" {
-		return DownloadRequest{}, errors.New("a LoRA download needs a request signed by a Cortex service key")
+		return DownloadRequest{}, errors.New("a private asset download needs a request signed by a Cortex service key")
 	}
 	auth, err := DecodeRequestAuth(value)
 	if err != nil {
@@ -108,5 +118,18 @@ func ParseDownloadRequest(sha, rpcMethod string, header func(string) string) (Do
 	if auth.RPCMethod != rpcMethod || !strings.EqualFold(auth.BodyDigest, hex.EncodeToString(digest[:])) {
 		return DownloadRequest{}, errors.New("the signed request is not for this file and profile")
 	}
-	return DownloadRequest{SHA256: sha, ModelID: modelID, ProfileVersion: uint32(version), RPCMethod: rpcMethod, Auth: auth}, nil
+	kind := AssetKindLoRA
+	if rpcMethod == RPCMethodGetVoiceFile || rpcMethod == RPCMethodGetVoiceMeta {
+		kind = AssetKindVoice
+	}
+	return DownloadRequest{
+		SHA256:         sha,
+		Kind:           kind,
+		TaskID:         strings.TrimSpace(header(TaskIDHeader)),
+		SessionID:      strings.TrimSpace(header(SessionIDHeader)),
+		ModelID:        modelID,
+		ProfileVersion: uint32(version),
+		RPCMethod:      rpcMethod,
+		Auth:           auth,
+	}, nil
 }
