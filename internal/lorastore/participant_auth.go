@@ -23,6 +23,24 @@ func normalizeTaskIDFilter(s string) string {
 	return strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(s), "0x"), "0X"))
 }
 
+func normalizeSessionIDFilter(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) == 66 && (strings.HasPrefix(trimmed, "0x") || strings.HasPrefix(trimmed, "0X")) {
+		cand := strings.ToLower(trimmed[2:])
+		if ValidName(cand) {
+			return cand
+		}
+	}
+	return trimmed
+}
+
+func matchSessionFilter(refSession, filterSession string) bool {
+	if refSession == "*" || filterSession == "*" {
+		return true
+	}
+	return normalizeSessionIDFilter(refSession) == normalizeSessionIDFilter(filterSession)
+}
+
 func filterRefsByHeaders(r *http.Request, refs []Ref) []Ref {
 	if r == nil || len(refs) == 0 {
 		return refs
@@ -40,7 +58,7 @@ func filterRefsByHeaders(r *http.Request, refs []Ref) []Ref {
 		if taskFilter != "" && normalizeTaskIDFilter(ref.TaskID) != taskFilter {
 			continue
 		}
-		if sessFilter != "" && ref.SessionID != "*" && ref.SessionID != sessFilter {
+		if sessFilter != "" && !matchSessionFilter(ref.SessionID, sessFilter) {
 			continue
 		}
 		out = append(out, ref)
@@ -184,7 +202,7 @@ func (a *StrictTaskParticipantAuthorizer) AuthorizeDownload(r *http.Request, req
 		return "", err
 	}
 	normReg, err := NormalizeRegistration(regHash)
-	if err != nil || !slices.Contains(meta.Checked, normReg) {
+	if err != nil || ((EffectiveKind(meta) == AssetKindLoRA || len(meta.Checked) > 0) && !slices.Contains(meta.Checked, normReg)) {
 		return "", fmt.Errorf("asset was not checked against registration of %s@%d", req.ModelID, req.ProfileVersion)
 	}
 

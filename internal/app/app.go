@@ -852,6 +852,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 				serviceKeys:  keyCache,
 				bech32Prefix: cfg.Identity.Bech32Prefix,
 			}
+			if attempts != nil {
+				parts.attempts = attempts
+			}
 			loraHandlers.DownloadAuth = loraDownloadAuth{
 				refs:         loraStore,
 				participants: parts,

@@ -97,6 +97,7 @@ type Meta struct {
 type Ref struct {
 	SessionID string `json:"session_id"`
 	TaskID    string `json:"task_id"`
+	Kind      string `json:"kind,omitempty"`
 	AddedUnix int64  `json:"added_unix"`
 }
 
@@ -285,10 +286,48 @@ func (s *Store) AddRef(sha, sessionID, taskID string) error {
 	})
 }
 
+// BindTaskRef records that a dispatched task names sha in the per-asset ref index under the
+// asset's lock, succeeding even if the asset blob will be mirrored via PUT after OpenTask.
+func (s *Store) BindTaskRef(sha, sessionID, taskID string) error {
+	return s.BindTaskRefKind(sha, "", sessionID, taskID)
+}
+
+// BindTaskRefKind records a kind-pinned task reference (such as "voice" for voice_prompt_sha256 or
+// "audio-in" for audio_sha256) in refs/<sha>/. If the asset already exists on disk under a
+// different MediaCAS kind, ErrKindConflict is returned; if the asset is not yet on disk, the
+// pending kind-pinned ref is persisted so a subsequent PUT of matching kind immediately inherits it.
+func (s *Store) BindTaskRefKind(sha, kind, sessionID, taskID string) error {
+	if !ValidName(sha) {
+		return ErrNotFound
+	}
+	normKind := strings.ToLower(strings.TrimSpace(kind))
+	if normKind != "" && !IsSupportedCASKind(normKind) {
+		return fmt.Errorf("unsupported cas kind %q", kind)
+	}
+	return s.withLock(sha, func() error {
+		meta, err := s.readMeta(sha)
+		switch {
+		case err == nil:
+			if normKind != "" && EffectiveKind(meta) != normKind {
+				return ErrKindConflict
+			}
+		case errors.Is(err, ErrNotFound):
+			// Pending asset (not yet mirrored to this Builder): persist kind-pinned ref.
+		default:
+			return err
+		}
+		return s.addRefKindLocked(sha, normKind, sessionID, taskID, s.now())
+	})
+}
+
 // addRefLocked creates the index entry of (sessionID, taskID) dated at, unless there is one.
 // Caller holds the file's lock.
 func (s *Store) addRefLocked(sha, sessionID, taskID string, at time.Time) error {
-	name, err := refName(sessionID, taskID)
+	return s.addRefKindLocked(sha, "", sessionID, taskID, at)
+}
+
+func (s *Store) addRefKindLocked(sha, kind, sessionID, taskID string, at time.Time) error {
+	name, err := refNameWithKind(sessionID, taskID, kind)
 	if err != nil {
 		return err
 	}
@@ -315,30 +354,56 @@ func (s *Store) addRefLocked(sha, sessionID, taskID string, at time.Time) error 
 // refName is the index entry name of a ref: base64url of the session id, a dot, base64url of the
 // task id.
 func refName(sessionID, taskID string) (string, error) {
+	return refNameWithKind(sessionID, taskID, "")
+}
+
+func refNameWithKind(sessionID, taskID, kind string) (string, error) {
 	if sessionID == "" || taskID == "" || len(sessionID) > maxRefIDBytes || len(taskID) > maxRefIDBytes {
 		return "", ErrBadRef
 	}
-	return base64.RawURLEncoding.EncodeToString([]byte(sessionID)) + "." + base64.RawURLEncoding.EncodeToString([]byte(taskID)), nil
+	base := base64.RawURLEncoding.EncodeToString([]byte(sessionID)) + "." + base64.RawURLEncoding.EncodeToString([]byte(taskID))
+	if kind == "" {
+		return base, nil
+	}
+	normKind := strings.ToLower(strings.TrimSpace(kind))
+	if !IsSupportedCASKind(normKind) {
+		return "", ErrBadRef
+	}
+	return base + "." + base64.RawURLEncoding.EncodeToString([]byte(normKind)), nil
 }
 
 func parseRefName(name string) (Ref, bool) {
-	sessionPart, taskPart, ok := strings.Cut(name, ".")
-	if !ok {
+	parts := strings.Split(name, ".")
+	if len(parts) != 2 && len(parts) != 3 {
 		return Ref{}, false
 	}
-	session, err1 := base64.RawURLEncoding.DecodeString(sessionPart)
-	task, err2 := base64.RawURLEncoding.DecodeString(taskPart)
+	session, err1 := base64.RawURLEncoding.DecodeString(parts[0])
+	task, err2 := base64.RawURLEncoding.DecodeString(parts[1])
 	if err1 != nil || err2 != nil || len(session) == 0 || len(task) == 0 {
 		return Ref{}, false
 	}
-	return Ref{SessionID: string(session), TaskID: string(task)}, true
+	var kind string
+	if len(parts) == 3 {
+		kindBytes, err3 := base64.RawURLEncoding.DecodeString(parts[2])
+		normKind := strings.ToLower(strings.TrimSpace(string(kindBytes)))
+		if err3 != nil || !IsSupportedCASKind(normKind) {
+			return Ref{}, false
+		}
+		kind = normKind
+	}
+	return Ref{SessionID: string(session), TaskID: string(task), Kind: kind}, true
 }
 
 // Refs returns the tasks naming the file, oldest first (AddedUnix is when the ref was made). A file
-// no task named has none.
+// no task named has none. When the file's meta exists on disk, any kind-pinned ref bound for a
+// different MediaCAS kind is excluded so cross-kind order references can never authorize access.
 func (s *Store) Refs(sha string) ([]Ref, error) {
 	if !ValidName(sha) {
 		return nil, ErrNotFound
+	}
+	var effKind string
+	if meta, mErr := s.readMeta(sha); mErr == nil {
+		effKind = EffectiveKind(meta)
 	}
 	entries, err := os.ReadDir(s.refsPath(sha))
 	if errors.Is(err, os.ErrNotExist) {
@@ -347,15 +412,41 @@ func (s *Store) Refs(sha string) ([]Ref, error) {
 	if err != nil {
 		return nil, err
 	}
-	refs := make([]Ref, 0, len(entries))
+	byKey := make(map[string]Ref, len(entries))
+	conflicted := make(map[string]bool)
 	for _, e := range entries {
 		r, ok := parseRefName(e.Name())
 		if !ok || e.IsDir() {
 			continue
 		}
+		key := r.SessionID + "\x00" + r.TaskID
+		if effKind != "" && r.Kind != "" && r.Kind != effKind {
+			conflicted[key] = true
+			delete(byKey, key)
+			continue
+		}
+		if conflicted[key] {
+			continue
+		}
 		if info, err := e.Info(); err == nil {
 			r.AddedUnix = info.ModTime().Unix()
 		}
+		if prev, exists := byKey[key]; exists {
+			if prev.AddedUnix <= r.AddedUnix {
+				if prev.Kind == "" && r.Kind != "" {
+					prev.Kind = r.Kind
+					byKey[key] = prev
+				}
+				continue
+			}
+			if r.Kind == "" && prev.Kind != "" {
+				r.Kind = prev.Kind
+			}
+		}
+		byKey[key] = r
+	}
+	refs := make([]Ref, 0, len(byKey))
+	for _, r := range byKey {
 		refs = append(refs, r)
 	}
 	slices.SortStableFunc(refs, func(a, b Ref) int {
@@ -375,6 +466,10 @@ func (s *Store) RefCount(sha string) (int, error) {
 	if !ValidName(sha) {
 		return 0, ErrNotFound
 	}
+	var effKind string
+	if meta, mErr := s.readMeta(sha); mErr == nil {
+		effKind = EffectiveKind(meta)
+	}
 	f, err := os.Open(s.refsPath(sha))
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -384,43 +479,116 @@ func (s *Store) RefCount(sha string) (int, error) {
 	}
 	defer f.Close()
 	names, err := f.Readdirnames(-1)
-	n := 0
+	seen := make(map[string]struct{}, len(names))
+	conflicted := make(map[string]struct{})
 	for _, name := range names {
-		if _, ok := parseRefName(name); ok {
-			n++
+		r, ok := parseRefName(name)
+		if !ok {
+			continue
+		}
+		key := r.SessionID + "\x00" + r.TaskID
+		if effKind != "" && r.Kind != "" && r.Kind != effKind {
+			conflicted[key] = struct{}{}
+			delete(seen, key)
+			continue
+		}
+		if _, bad := conflicted[key]; bad {
+			continue
+		}
+		seen[key] = struct{}{}
+	}
+	return len(seen), err
+}
+
+// PendingRefSHAs returns the SHA-256 keys that currently hold a refs/<sha>/ directory without a
+// corresponding stored <sha>.json asset meta, allowing the garbage collector to prune expired
+// pending refs of tasks that finalized or never uploaded their asset to this Builder.
+func (s *Store) PendingRefSHAs() ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(s.dir, "refs"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() || !ValidName(e.Name()) {
+			continue
+		}
+		if _, mErr := os.Stat(s.metaPath(e.Name())); errors.Is(mErr, os.ErrNotExist) {
+			out = append(out, e.Name())
 		}
 	}
-	return n, err
+	return out, nil
 }
 
 // DropRefs removes the refs of tasks for which done reports true and returns how many remain.
 // done is asked without the file's lock (it may read the chain); a ref is only ever removed for
 // its own task, and AddRef of a task done reported on is the same entry.
 func (s *Store) DropRefs(sha string, done func(Ref) bool) (int, error) {
-	refs, err := s.Refs(sha)
+	if !ValidName(sha) {
+		return 0, ErrNotFound
+	}
+	entries, err := os.ReadDir(s.refsPath(sha))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, err
 	}
-	var drop []Ref
-	for _, r := range refs {
-		if done(r) {
-			drop = append(drop, r)
+	var effKind string
+	if meta, mErr := s.readMeta(sha); mErr == nil {
+		effKind = EffectiveKind(meta)
+	}
+	type rawEntry struct {
+		file string
+		ref  Ref
+	}
+	raw := make([]rawEntry, 0, len(entries))
+	for _, e := range entries {
+		r, ok := parseRefName(e.Name())
+		if !ok || e.IsDir() {
+			continue
+		}
+		if info, iErr := e.Info(); iErr == nil {
+			r.AddedUnix = info.ModTime().Unix()
+		}
+		raw = append(raw, rawEntry{file: e.Name(), ref: r})
+	}
+	checked := make(map[string]bool, len(raw))
+	var dropFiles []string
+	for _, item := range raw {
+		if effKind != "" && item.ref.Kind != "" && item.ref.Kind != effKind {
+			dropFiles = append(dropFiles, item.file)
+			continue
+		}
+		key := item.ref.SessionID + "\x00" + item.ref.TaskID
+		remove, seen := checked[key]
+		if !seen {
+			remove = done(item.ref)
+			checked[key] = remove
+		}
+		if remove {
+			dropFiles = append(dropFiles, item.file)
 		}
 	}
-	if len(drop) == 0 {
-		return len(refs), nil
+	if len(dropFiles) == 0 {
+		return s.RefCount(sha)
 	}
 	err = s.withLock(sha, func() error {
-		for _, r := range drop {
-			name, err := refName(r.SessionID, r.TaskID)
-			if err != nil {
-				continue
-			}
-			if err := os.Remove(filepath.Join(s.refsPath(sha), name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		dir := s.refsPath(sha)
+		for _, name := range dropFiles {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
-		syncDir(s.refsPath(sha))
+		if rem, rErr := os.ReadDir(dir); rErr == nil && len(rem) == 0 {
+			if _, mErr := s.readMeta(sha); errors.Is(mErr, ErrNotFound) {
+				_ = os.Remove(dir)
+			}
+		}
+		syncDir(dir)
 		return nil
 	})
 	if err != nil {

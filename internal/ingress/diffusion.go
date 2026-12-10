@@ -352,32 +352,71 @@ func (c *DiffusionChecker) CheckOrderInput(ctx context.Context, order *taskv1.Ta
 	return err
 }
 
-// LoraRefRecorder records that a dispatched task names a stored LoRA file, so the store keeps the
-// file until the task is final (lorastore.Store implements it).
+// LoraRefRecorder records that a dispatched task names a stored LoRA or MediaCAS file, so the
+// store authorizes task participants and keeps the file until the task is final (lorastore.Store implements it).
 type LoraRefRecorder interface {
 	AddRef(sha, sessionID, taskID string) error
 }
 
+// MediaCASRefBinder records a kind-pinned task reference in the MediaCAS store, supporting both
+// already-uploaded assets and delayed-mirror assets (lorastore.Store implements it).
+type MediaCASRefBinder interface {
+	BindTaskRefKind(sha, kind, sessionID, taskID string) error
+}
+
+type orderCASRef struct {
+	kind   string
+	sha256 string
+}
+
 // CheckOrderInputFor is CheckOrderInput for the order of (sessionID, taskID), which also records in
-// the LoRA store that the task names each of its LoRA files.
+// the LoRA / MediaCAS store that the task names each of its private assets (LoRA weights,
+// voice_prompt_sha256 for speech cloning, or audio_sha256 for speech transcription).
 func (c *DiffusionChecker) CheckOrderInputFor(ctx context.Context, order *taskv1.TaskOrderV3, raw []byte, sessionID, taskID string) error {
-	loras, err := c.checkOrderInput(ctx, order, raw)
-	if err != nil || len(loras) == 0 {
+	refs, err := c.checkOrderInput(ctx, order, raw)
+	if err != nil || len(refs) == 0 || c.loras == nil {
 		return err
 	}
-	recorder, ok := c.loras.(LoraRefRecorder)
-	if !ok {
+	binder, hasBinder := c.loras.(MediaCASRefBinder)
+	recorder, hasRecorder := c.loras.(LoraRefRecorder)
+	if !hasBinder && !hasRecorder {
 		return nil
 	}
-	for _, l := range loras {
-		if err := recorder.AddRef(l.SHA256, sessionID, taskID); err != nil {
-			return fmt.Errorf("%w: record that task %s names LoRA %s: %v", diffusion.ErrUnavailable, taskID, l.SHA256, err)
+	for _, ref := range refs {
+		if ref.kind == lorastore.AssetKindLoRA {
+			if !hasRecorder {
+				continue
+			}
+			if err := recorder.AddRef(ref.sha256, sessionID, taskID); err != nil {
+				return fmt.Errorf("%w: record that task %s names LoRA %s: %v", diffusion.ErrUnavailable, taskID, ref.sha256, err)
+			}
+			continue
+		}
+		sess := sessionID
+		if sess == "" && taskID != "" {
+			sess = "*"
+		}
+		if hasBinder {
+			err := binder.BindTaskRefKind(ref.sha256, ref.kind, sess, taskID)
+			if errors.Is(err, lorastore.ErrKindConflict) {
+				return &diffusion.RequestError{
+					Code:   "cas_kind_conflict",
+					Detail: fmt.Sprintf("MediaCAS asset %s kind conflicts with required kind %q", ref.sha256, ref.kind),
+				}
+			}
+			if err != nil {
+				return fmt.Errorf("%w: record that task %s names MediaCAS %s %s: %v", diffusion.ErrUnavailable, taskID, ref.kind, ref.sha256, err)
+			}
+			continue
+		}
+		if err := recorder.AddRef(ref.sha256, sess, taskID); err != nil && !errors.Is(err, lorastore.ErrNotFound) {
+			return fmt.Errorf("%w: record that task %s names MediaCAS %s %s: %v", diffusion.ErrUnavailable, taskID, ref.kind, ref.sha256, err)
 		}
 	}
 	return nil
 }
 
-func (c *DiffusionChecker) checkOrderInput(ctx context.Context, order *taskv1.TaskOrderV3, raw []byte) ([]diffusion.LoRA, error) {
+func (c *DiffusionChecker) checkOrderInput(ctx context.Context, order *taskv1.TaskOrderV3, raw []byte) ([]orderCASRef, error) {
 	switch order.GetTaskType() {
 	case sharedv1.TaskType_TASK_TYPE_SPEECH_TRANSCRIPTION:
 		entry, _, err := c.orderEntry(ctx, order)
@@ -388,8 +427,16 @@ func (c *DiffusionChecker) checkOrderInput(ctx context.Context, order *taskv1.Ta
 		if err != nil {
 			return nil, err
 		}
-		_, err = entry.CheckTranscribeRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input)
-		return nil, err
+		if _, err = entry.CheckTranscribeRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input); err != nil {
+			return nil, err
+		}
+		if input.AudioSHA256 == "" {
+			return nil, nil
+		}
+		if err := c.checkMediaCASKind(input.AudioSHA256, lorastore.AssetKindAudioIn); err != nil {
+			return nil, err
+		}
+		return []orderCASRef{{kind: lorastore.AssetKindAudioIn, sha256: input.AudioSHA256}}, nil
 
 	case sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION:
 		entry, _, err := c.orderEntry(ctx, order)
@@ -409,8 +456,16 @@ func (c *DiffusionChecker) checkOrderInput(ctx context.Context, order *taskv1.Ta
 		if err != nil {
 			return nil, err
 		}
-		_, _, err = entry.CheckSpeechRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input)
-		return nil, err
+		if _, _, err = entry.CheckSpeechRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input); err != nil {
+			return nil, err
+		}
+		if input.VoicePromptSHA256 == "" {
+			return nil, nil
+		}
+		if err := c.checkMediaCASKind(input.VoicePromptSHA256, lorastore.AssetKindVoice); err != nil {
+			return nil, err
+		}
+		return []orderCASRef{{kind: lorastore.AssetKindVoice, sha256: input.VoicePromptSHA256}}, nil
 
 	default:
 		entry, registration, err := c.orderEntry(ctx, order)
@@ -431,11 +486,45 @@ func (c *DiffusionChecker) checkOrderInput(ctx context.Context, order *taskv1.Ta
 		}
 		loraBytes, err := c.checkLoraFiles(input.Loras, registration)
 		if err != nil || len(input.Loras) == 0 {
-			return input.Loras, err
+			return loraCASRefs(input.Loras), err
 		}
 		// The Worker downloads the files before it generates: the timeout must cover that too.
-		return input.Loras, c.checkTimeoutCovers(ctx, order, w, loraBytes, len(input.Loras))
+		return loraCASRefs(input.Loras), c.checkTimeoutCovers(ctx, order, w, loraBytes, len(input.Loras))
 	}
+}
+
+func loraCASRefs(loras []diffusion.LoRA) []orderCASRef {
+	if len(loras) == 0 {
+		return nil
+	}
+	out := make([]orderCASRef, len(loras))
+	for i, l := range loras {
+		out[i] = orderCASRef{kind: lorastore.AssetKindLoRA, sha256: l.SHA256}
+	}
+	return out
+}
+
+// checkMediaCASKind verifies that if the Builder's MediaCAS store already holds sha, its stored
+// kind matches expectedKind (preventing cross-kind asset reference spoofing). When no store is
+// configured or the asset has not yet been mirrored to this Builder, it returns nil.
+func (c *DiffusionChecker) checkMediaCASKind(sha, expectedKind string) error {
+	if c.loras == nil {
+		return nil
+	}
+	meta, err := c.loras.Meta(sha)
+	if errors.Is(err, lorastore.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: read MediaCAS store meta %s: %v", diffusion.ErrUnavailable, sha, err)
+	}
+	if got := lorastore.EffectiveKind(meta); got != expectedKind {
+		return &diffusion.RequestError{
+			Code:   "cas_kind_conflict",
+			Detail: fmt.Sprintf("MediaCAS asset %s has kind %q, order requires %q", sha, got, expectedKind),
+		}
+	}
+	return nil
 }
 
 // checkLoraFiles is section 5.2: every LoRA the order names must be in the store (else
@@ -457,6 +546,10 @@ func (c *DiffusionChecker) checkLoraFiles(loras []diffusion.LoRA, registration s
 		}
 		if err != nil {
 			return 0, fmt.Errorf("%w: read LoRA store meta %s: %v", diffusion.ErrUnavailable, l.SHA256, err)
+		}
+		if gotKind := lorastore.EffectiveKind(meta); gotKind != lorastore.AssetKindLoRA {
+			return 0, &diffusion.RequestError{Code: diffusion.RequestLoraFile,
+				Detail: fmt.Sprintf("MediaCAS asset %s has kind %q, order requires lora", l.SHA256, gotKind)}
 		}
 		if regErr != nil || !slices.Contains(meta.Checked, registration) {
 			return 0, &diffusion.RequestError{Code: diffusion.RequestLoraFile,

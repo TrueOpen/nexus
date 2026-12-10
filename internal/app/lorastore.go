@@ -79,8 +79,22 @@ type loraParticipantSource struct {
 	bech32Prefix string
 }
 
+func normalizeHexID(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) == 66 && (strings.HasPrefix(trimmed, "0x") || strings.HasPrefix(trimmed, "0X")) {
+		cand := strings.ToLower(trimmed[2:])
+		if lorastore.ValidName(cand) {
+			return cand
+		}
+	}
+	return trimmed
+}
+
 func matchRefSession(refSession, actualSession string) bool {
-	return refSession == "*" || refSession == actualSession
+	if refSession == "*" || actualSession == "*" {
+		return true
+	}
+	return normalizeHexID(refSession) == normalizeHexID(actualSession)
 }
 
 // participant implements lorastore Handlers.Participant from local Builder state (no chain RPC).
@@ -256,6 +270,9 @@ func (p loraParticipantSource) authorizeCASPubKey(ctx context.Context, pubCompre
 		if err != nil {
 			continue
 		}
+		if sk.Status != "" && !strings.EqualFold(sk.Status, "ACTIVE") {
+			continue
+		}
 		if strings.EqualFold(strings.TrimPrefix(sk.ServicePubKey, "0x"), pubHex) || (derivedAddr != "" && sk.ServiceAddress == derivedAddr) {
 			return op, nil
 		}
@@ -308,7 +325,10 @@ func (a loraDownloadAuth) AuthorizeDownload(r *http.Request, req lorastore.Downl
 		}
 		filtered := make([]lorastore.Ref, 0, len(refs))
 		for _, ref := range refs {
-			cleanRefTask := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ref.TaskID), "0x"))
+			if ref.Kind != "" && req.Kind != "" && ref.Kind != req.Kind {
+				continue
+			}
+			cleanRefTask := strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(ref.TaskID), "0x"), "0X"))
 			if cleanRefTask != req.CASAuth.TaskIDHex {
 				continue
 			}
@@ -361,7 +381,7 @@ func (a loraDownloadAuth) AuthorizeDownload(r *http.Request, req lorastore.Downl
 		return "", temporaryError{fmt.Errorf("read profile: %w", err)}
 	}
 	registration, err := lorastore.NormalizeRegistration(profile.AnchorRegistrationHash)
-	if err != nil || !slices.Contains(meta.Checked, registration) {
+	if err != nil || ((lorastore.EffectiveKind(meta) == lorastore.AssetKindLoRA || len(meta.Checked) > 0) && !slices.Contains(meta.Checked, registration)) {
 		return "", fmt.Errorf("the file was not checked against the registration of %s@%d", req.ModelID, req.ProfileVersion)
 	}
 	if a.refs == nil {
@@ -376,11 +396,12 @@ func (a loraDownloadAuth) AuthorizeDownload(r *http.Request, req lorastore.Downl
 	}
 	if req.TaskID != "" || req.SessionID != "" {
 		filtered := make([]lorastore.Ref, 0, len(refs))
+		wantTask := normalizeHexID(req.TaskID)
 		for _, ref := range refs {
-			if req.TaskID != "" && !strings.EqualFold(ref.TaskID, req.TaskID) {
+			if wantTask != "" && !strings.EqualFold(normalizeHexID(ref.TaskID), wantTask) {
 				continue
 			}
-			if req.SessionID != "" && ref.SessionID != req.SessionID {
+			if req.SessionID != "" && !matchRefSession(ref.SessionID, req.SessionID) {
 				continue
 			}
 			filtered = append(filtered, ref)
@@ -519,6 +540,16 @@ func (c *loraCollector) sweep(ctx context.Context) (deleted int) {
 		if ok {
 			deleted++
 			c.log.Info("lora file deleted", "sha256", m.SHA256, "size", m.Size, "named_by_tasks", named > 0)
+		}
+	}
+	if pending, pErr := c.store.PendingRefSHAs(); pErr == nil {
+		for _, sha := range pending {
+			if ctx.Err() != nil {
+				return deleted
+			}
+			if _, err := c.store.DropRefs(sha, isFinal); err != nil {
+				c.log.Warn("lora store sweep: drop pending refs", "sha256", sha, "err", err)
+			}
 		}
 	}
 	return deleted
