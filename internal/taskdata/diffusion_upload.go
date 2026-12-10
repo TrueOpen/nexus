@@ -75,6 +75,11 @@ func (a *Authorizer) isAnchorPanelMember(ctx context.Context, request RequestAut
 //   - verifies the locked profile is DIFFUSION_STEP_SAMPLE_V1 (commitment schema version 3),
 //     media_type matches task_type, infer_receipt fields and signature are valid, W matches an
 //     open spec, and output_file_path links the declared output_hash to the receipt's anchor root.
+type diffusionUploadConstraints struct {
+	requiredPrefix        []byte
+	transcribeValidChunks []uint64
+}
+
 func (a *Authorizer) authorizeDiffusionUpload(
 	ctx context.Context, request RequestAuth, header UploadHeader,
 ) (string, uint64, error) {
@@ -85,51 +90,59 @@ func (a *Authorizer) authorizeDiffusionUpload(
 // authorizeDiffusionUploadPrefix is authorizeDiffusionUpload, and also returns the bytes the
 // uploaded file must begin with. It is the canonical WAV header for a speech order, whose bytes
 // are fixed by the entry's channel count and sample rate and the declared file size, and nil for
-// an image or video order. The Store refuses a file with another prefix while it streams in.
+// an image, video or transcription order. The Store refuses a file with another prefix while it streams in.
 func (a *Authorizer) authorizeDiffusionUploadPrefix(
 	ctx context.Context, request RequestAuth, header UploadHeader,
 ) (string, uint64, []byte, error) {
+	acceptedReceiptHash, height, constraints, err := a.authorizeDiffusionUploadConstraints(ctx, request, header)
+	return acceptedReceiptHash, height, constraints.requiredPrefix, err
+}
+
+func (a *Authorizer) authorizeDiffusionUploadConstraints(
+	ctx context.Context, request RequestAuth, header UploadHeader,
+) (string, uint64, diffusionUploadConstraints, error) {
+	var none diffusionUploadConstraints
 	digest, err := UploadBodyDigest(header)
 	if err != nil {
-		return "", 0, nil, formatErr(request, err)
+		return "", 0, none, formatErr(request, err)
 	}
 	if err := serviceBodyBound(request, request.Key == header.Key, digest, "upload"); err != nil {
-		return "", 0, nil, err
+		return "", 0, none, err
 	}
 	if request.Key != header.Key {
-		return "", 0, nil, fmt.Errorf("%w: upload object ref is not the one the request signed", ErrInvalidSignature)
+		return "", 0, none, fmt.Errorf("%w: upload object ref is not the one the request signed", ErrInvalidSignature)
 	}
 	if request.RequesterKind != RequesterKindCortexService {
-		return "", 0, nil, fmt.Errorf("%w: diffusion output uploader must be a Cortex service", ErrUnauthorized)
+		return "", 0, none, fmt.Errorf("%w: diffusion output uploader must be a Cortex service", ErrUnauthorized)
 	}
 	if header.Receipt == nil || !IsDiffusionReceipt(*header.Receipt) {
-		return "", 0, nil, fmt.Errorf("%w: diffusion OUTPUT upload requires a version-3 InferReceiptV3", ErrMalformed)
+		return "", 0, none, fmt.Errorf("%w: diffusion OUTPUT upload requires a version-3 InferReceiptV3", ErrMalformed)
 	}
 	if len(header.OutputFilePath) == 0 || len(header.OutputFilePath) > diffusion.MaxAuditPathLen {
-		return "", 0, nil, fmt.Errorf("%w: output_file_path must contain 1..%d siblings", ErrMalformed, diffusion.MaxAuditPathLen)
+		return "", 0, none, fmt.Errorf("%w: output_file_path must contain 1..%d siblings", ErrMalformed, diffusion.MaxAuditPathLen)
 	}
 	if a.cfg.DiffusionLoader == nil {
-		return "", 0, nil, fmt.Errorf("%w: diffusion registry loader unavailable", ErrServiceKeyUnavailable)
+		return "", 0, none, fmt.Errorf("%w: diffusion registry loader unavailable", ErrServiceKeyUnavailable)
 	}
 
 	receipt := *header.Receipt
 	if receipt.ChainID != a.cfg.ChainID || receipt.SchemaVersion != nodecontract.InferReceiptSchemaVersionV3 {
-		return "", 0, nil, fmt.Errorf("%w: infer receipt chain_id or schema_version", ErrUnauthorized)
+		return "", 0, none, fmt.Errorf("%w: infer receipt chain_id or schema_version", ErrUnauthorized)
 	}
 	if receipt.TaskID != header.Key.TaskID || receipt.TaskHash != header.Key.TaskHash ||
 		receipt.WorkerOperatorAddress != request.RequesterAddress ||
 		receipt.OutputHash != header.SemanticHash || receipt.OutputSizeBytes != header.SizeBytes ||
 		receipt.OutputLeafCount != 1 || header.SizeBytes == 0 {
-		return "", 0, nil, fmt.Errorf("%w: diffusion output receipt binding", ErrUnauthorized)
+		return "", 0, none, fmt.Errorf("%w: diffusion output receipt binding", ErrUnauthorized)
 	}
 	if receipt.OutputKeyCommitment != diffusionZeroHash32Hex ||
 		receipt.WorkerTokenKeyCommitment != diffusionZeroHash32Hex ||
 		receipt.WorkerValueKeyCommitment != diffusionZeroHash32Hex ||
 		receipt.CiphertextOutputRoot != diffusionZeroHash32Hex {
-		return "", 0, nil, fmt.Errorf("%w: diffusion receipt encryption commitments must be zero", ErrMalformed)
+		return "", 0, none, fmt.Errorf("%w: diffusion receipt encryption commitments must be zero", ErrMalformed)
 	}
 	if _, err := receiptFrame(receipt); err != nil {
-		return "", 0, nil, err
+		return "", 0, none, err
 	}
 
 	// Decide pre-record (dispatch Builder pending attempt) vs on-chain task.
@@ -158,20 +171,20 @@ func (a *Authorizer) authorizeDiffusionUploadPrefix(
 	if haveAttempt && won.Status == attempt.Pending {
 		height, _, err = a.verifyLocalRequest(ctx, request, MethodUpload, digest)
 		if err != nil {
-			return "", 0, nil, err
+			return "", 0, none, err
 		}
 		if !won.Live() || !won.AcceptsUploads(height) || receipt.DispatchTicketHash != hex.EncodeToString(won.TicketHash[:]) {
-			return "", 0, nil, fmt.Errorf("%w: diffusion upload ticket is not the task's live attempt", ErrAttemptStale)
+			return "", 0, none, fmt.Errorf("%w: diffusion upload ticket is not the task's live attempt", ErrAttemptStale)
 		}
 		if won.Worker != request.RequesterAddress || won.TaskHash != header.Key.TaskHash {
-			return "", 0, nil, fmt.Errorf("%w: uploader or task_hash does not match live attempt", ErrUnauthorized)
+			return "", 0, none, fmt.Errorf("%w: uploader or task_hash does not match live attempt", ErrUnauthorized)
 		}
 		if a.cfg.LocalTaskMeta == nil {
-			return "", 0, nil, fmt.Errorf("%w: pending diffusion task metadata unavailable", ErrServiceKeyUnavailable)
+			return "", 0, none, fmt.Errorf("%w: pending diffusion task metadata unavailable", ErrServiceKeyUnavailable)
 		}
 		meta, ok := a.cfg.LocalTaskMeta(header.Key.SessionID, header.Key.TaskID)
 		if !ok {
-			return "", 0, nil, fmt.Errorf("%w: pending diffusion task metadata not found", ErrNotReady)
+			return "", 0, none, fmt.Errorf("%w: pending diffusion task metadata not found", ErrNotReady)
 		}
 		modelID = meta.ModelID
 		profileVersion = meta.ProfileVersion
@@ -180,23 +193,23 @@ func (a *Authorizer) authorizeDiffusionUploadPrefix(
 		genParamsDigest = meta.GenerationParamsDigest
 	} else {
 		if haveAttempt && !won.Live() {
-			return "", 0, nil, fmt.Errorf("%w: dispatch attempt was rejected or replaced", ErrAttemptStale)
+			return "", 0, none, fmt.Errorf("%w: dispatch attempt was rejected or replaced", ErrAttemptStale)
 		}
 		task, h, err := a.verifyRequest(ctx, request, MethodUpload, digest)
 		if err != nil {
-			return "", 0, nil, err
+			return "", 0, none, err
 		}
 		height = h
 		permissions := permissionsFor(task, request.RequesterAddress, height)
 		if !permissions.canUpload(request.Key, request.RequesterAddress) {
-			return "", 0, nil, fmt.Errorf("%w: upload role", ErrUnauthorized)
+			return "", 0, none, fmt.Errorf("%w: upload role", ErrUnauthorized)
 		}
 		if task.Assignment.AcceptedTaskHash != header.Key.TaskHash {
-			return "", 0, nil, fmt.Errorf("%w: task_hash does not match accepted order version", ErrUnauthorized)
+			return "", 0, none, fmt.Errorf("%w: task_hash does not match accepted order version", ErrUnauthorized)
 		}
 		if haveAttempt {
 			if !won.AcceptsUploads(height) || receipt.DispatchTicketHash != hex.EncodeToString(won.TicketHash[:]) {
-				return "", 0, nil, fmt.Errorf("%w: diffusion upload ticket is not the task's live attempt", ErrAttemptStale)
+				return "", 0, none, fmt.Errorf("%w: diffusion upload ticket is not the task's live attempt", ErrAttemptStale)
 			}
 		}
 		onChainReceipt = task.InferReceipt
@@ -208,7 +221,7 @@ func (a *Authorizer) authorizeDiffusionUploadPrefix(
 		if a.cfg.TaskBudgets != nil {
 			budget, err := a.cfg.TaskBudgets.QueryTaskBudget(ctx, header.Key.TaskID)
 			if err != nil {
-				return "", 0, nil, fmt.Errorf("%w: query task budget: %v", ErrAuthorityUnavailable, err)
+				return "", 0, none, fmt.Errorf("%w: query task budget: %v", ErrAuthorityUnavailable, err)
 			}
 			workUnits = budget.MaxOutputTokens
 		} else if a.cfg.LocalTaskMeta != nil {
@@ -222,65 +235,65 @@ func (a *Authorizer) authorizeDiffusionUploadPrefix(
 	}
 
 	if workUnits == 0 {
-		return "", 0, nil, fmt.Errorf("%w: task work units W unavailable", ErrAuthorityUnavailable)
+		return "", 0, none, fmt.Errorf("%w: task work units W unavailable", ErrAuthorityUnavailable)
 	}
 	if receipt.GeneratedTokenCount != workUnits {
-		return "", 0, nil, fmt.Errorf("%w: generated_token_count %d must equal order work units %d", ErrUnauthorized, receipt.GeneratedTokenCount, workUnits)
+		return "", 0, none, fmt.Errorf("%w: generated_token_count %d must equal order work units %d", ErrUnauthorized, receipt.GeneratedTokenCount, workUnits)
 	}
 	if genParamsDigest != "" && receipt.GenerationParamsDigest != genParamsDigest {
-		return "", 0, nil, fmt.Errorf("%w: generation_params_digest mismatch", ErrUnauthorized)
+		return "", 0, none, fmt.Errorf("%w: generation_params_digest mismatch", ErrUnauthorized)
 	}
 	if receipt.ExpiryHeight < height {
-		return "", 0, nil, fmt.Errorf("%w: infer receipt expired", ErrExpired)
+		return "", 0, none, fmt.Errorf("%w: infer receipt expired", ErrExpired)
 	}
 
-	// Verify locked profile is a version-3 diffusion profile.
+	// Verify locked profile is a version-3 diffusion / multimodal panel profile.
 	profile, err := a.authority.QueryProfile(ctx, modelID, profileVersion)
 	if err != nil {
-		return "", 0, nil, fmt.Errorf("%w: query diffusion profile: %v", ErrAuthorityUnavailable, err)
+		return "", 0, none, fmt.Errorf("%w: query diffusion profile: %v", ErrAuthorityUnavailable, err)
 	}
 	if !profile.IsDiffusion() {
-		return "", 0, nil, fmt.Errorf("%w: profile is not DIFFUSION_STEP_SAMPLE_V1 version 3", ErrUnauthorized)
+		return "", 0, none, fmt.Errorf("%w: profile is not a version-3 diffusion/multimodal profile", ErrUnauthorized)
 	}
 	wantMediaType, err := diffusion.ExpectedMediaType(taskType)
 	if err != nil {
-		return "", 0, nil, fmt.Errorf("%w: %v", ErrMalformed, err)
+		return "", 0, none, fmt.Errorf("%w: %v", ErrMalformed, err)
 	}
 	if header.MediaType != wantMediaType {
-		return "", 0, nil, fmt.Errorf("%w: media_type %q does not match task_type %s (want %q)", ErrMalformed, header.MediaType, taskType, wantMediaType)
+		return "", 0, none, fmt.Errorf("%w: media_type %q does not match task_type %s (want %q)", ErrMalformed, header.MediaType, taskType, wantMediaType)
 	}
 
 	anchor := receipt.EvidenceCommitments[0]
 	if anchor.HashOrRoot == diffusionZeroHash32Hex || anchor.EncodedSizeBytes == 0 {
-		return "", 0, nil, fmt.Errorf("%w: WORKER_ANCHOR_OPENING commitment must have non-zero root and positive size", ErrMalformed)
+		return "", 0, none, fmt.Errorf("%w: WORKER_ANCHOR_OPENING commitment must have non-zero root and positive size", ErrMalformed)
 	}
 	if profile.AnchorMaxEncodedSizeBytes > 0 && anchor.EncodedSizeBytes > profile.AnchorMaxEncodedSizeBytes {
-		return "", 0, nil, fmt.Errorf("%w: opening encoded_size_bytes %d exceeds profile limit %d",
+		return "", 0, none, fmt.Errorf("%w: opening encoded_size_bytes %d exceeds profile limit %d",
 			ErrMalformed, anchor.EncodedSizeBytes, profile.AnchorMaxEncodedSizeBytes)
 	}
 
 	// Verify Worker signature over TRUEOPEN_INFER_RECEIPT_V3 digest.
 	receiptHash, err := receiptDigest(receipt)
 	if err != nil {
-		return "", 0, nil, fmt.Errorf("%w: infer receipt digest: %v", ErrUnauthorized, err)
+		return "", 0, none, fmt.Errorf("%w: infer receipt digest: %v", ErrUnauthorized, err)
 	}
 	workerPub, workerKey, err := a.currentParticipantServiceKey(ctx, participantTypeCortex, receipt.WorkerOperatorAddress)
 	if err != nil {
-		return "", 0, nil, err
+		return "", 0, none, err
 	}
 	if receipt.ServiceAuthorizationNonce != workerKey.AuthorizationNonce {
-		return "", 0, nil, fmt.Errorf("%w: infer receipt service_authorization_nonce %d does not match current %d",
+		return "", 0, none, fmt.Errorf("%w: infer receipt service_authorization_nonce %d does not match current %d",
 			ErrUnauthorized, receipt.ServiceAuthorizationNonce, workerKey.AuthorizationNonce)
 	}
 	sig, err := hex.DecodeString(receipt.ServiceSignature)
 	if err != nil || !signer.VerifyDigestSig(workerPub, receiptHash[:], sig) {
-		return "", 0, nil, fmt.Errorf("%w: infer receipt service signature", ErrUnauthorized)
+		return "", 0, none, fmt.Errorf("%w: infer receipt service signature", ErrUnauthorized)
 	}
 
 	// Reject a conflicting receipt once the chain has already accepted one.
 	if (onChainReceipt.InferReceiptHash != "" || onChainReceipt.AcceptedItemHash != "") &&
 		!receiptMatchesChain(receipt, onChainReceipt) {
-		return "", 0, nil, fmt.Errorf("%w: accepted infer receipt differs", ErrConflict)
+		return "", 0, none, fmt.Errorf("%w: accepted infer receipt differs", ErrConflict)
 	}
 
 	// Load verified registry entry and check output_file_path against the receipt's anchor root.
@@ -293,56 +306,79 @@ func (a *Authorizer) authorizeDiffusionUploadPrefix(
 	})
 	if err != nil {
 		if errors.Is(err, diffusion.ErrUnavailable) {
-			return "", 0, nil, fmt.Errorf("%w: %v", ErrAuthorityUnavailable, err)
+			return "", 0, none, fmt.Errorf("%w: %v", ErrAuthorityUnavailable, err)
 		}
-		return "", 0, nil, fmt.Errorf("%w: %v", ErrUnauthorized, err)
+		return "", 0, none, fmt.Errorf("%w: %v", ErrUnauthorized, err)
 	}
 	spec, err := entry.SpecByWorkUnits(workUnits, taskType)
 	if err != nil {
-		return "", 0, nil, fmt.Errorf("%w: %v", ErrUnauthorized, err)
+		return "", 0, none, fmt.Errorf("%w: %v", ErrUnauthorized, err)
 	}
 	outputHashRaw, err := hex.DecodeString(receipt.OutputHash)
 	if err != nil || len(outputHashRaw) != sha256.Size {
-		return "", 0, nil, fmt.Errorf("%w: output_hash must be 32 bytes", ErrMalformed)
+		return "", 0, none, fmt.Errorf("%w: output_hash must be 32 bytes", ErrMalformed)
 	}
 	anchorRootRaw, err := hex.DecodeString(anchor.HashOrRoot)
 	if err != nil || len(anchorRootRaw) != sha256.Size {
-		return "", 0, nil, fmt.Errorf("%w: anchor root must be 32 bytes", ErrMalformed)
+		return "", 0, none, fmt.Errorf("%w: anchor root must be 32 bytes", ErrMalformed)
 	}
 	var outputHash32, anchorRoot32 [32]byte
 	copy(outputHash32[:], outputHashRaw)
 	copy(anchorRoot32[:], anchorRootRaw)
+	if entry.IsTranscribe() {
+		if header.SizeBytes > diffusion.MaxDiffusionInputBytes {
+			return "", 0, none, fmt.Errorf("%w: transcript JSON size %d exceeds %d bytes", ErrMalformed, header.SizeBytes, diffusion.MaxDiffusionInputBytes)
+		}
+		validKs, err := diffusion.VerifyTranscribeFileAuditPath(
+			header.Key.TaskID, spec.MaxChunks, outputHash32, header.OutputFilePath, anchorRoot32,
+		)
+		if err != nil {
+			return "", 0, none, fmt.Errorf("%w: %v", ErrUnauthorized, err)
+		}
+		return acceptedReceiptHash, height, diffusionUploadConstraints{transcribeValidChunks: validKs}, nil
+	}
 	if entry.IsSpeech() {
 		// The file is a canonical WAV: its size fixes the sample count, the sample count fixes the
 		// tree, and the header bytes are known before the first chunk arrives.
 		if entry.Speech == nil {
-			return "", 0, nil, fmt.Errorf("%w: speech entry has no speech block", ErrUnauthorized)
+			return "", 0, none, fmt.Errorf("%w: speech entry has no speech block", ErrUnauthorized)
 		}
 		frames, err := diffusion.WAVSampleFrames(header.SizeBytes, entry.Speech.Channels)
 		if err != nil {
-			return "", 0, nil, fmt.Errorf("%w: %v", ErrMalformed, err)
+			return "", 0, none, fmt.Errorf("%w: %v", ErrMalformed, err)
 		}
 		if err := entry.CheckSpeechSampleCount(spec, frames); err != nil {
-			return "", 0, nil, fmt.Errorf("%w: %v", ErrMalformed, err)
+			return "", 0, none, fmt.Errorf("%w: %v", ErrMalformed, err)
 		}
 		wavHeader, err := diffusion.CanonicalWAVHeader(entry.Speech.Channels, entry.Speech.SampleRate, header.SizeBytes-diffusion.WAVHeaderBytes)
 		if err != nil {
-			return "", 0, nil, fmt.Errorf("%w: %v", ErrMalformed, err)
+			return "", 0, none, fmt.Errorf("%w: %v", ErrMalformed, err)
 		}
 		if err := diffusion.VerifySpeechFileAuditPath(
 			header.Key.TaskID, frames, entry.Speech.ChunkSamples, outputHash32, header.OutputFilePath, anchorRoot32,
 		); err != nil {
-			return "", 0, nil, fmt.Errorf("%w: %v", ErrUnauthorized, err)
+			return "", 0, none, fmt.Errorf("%w: %v", ErrUnauthorized, err)
 		}
-		return acceptedReceiptHash, height, wavHeader[:], nil
+		return acceptedReceiptHash, height, diffusionUploadConstraints{requiredPrefix: wavHeader[:]}, nil
+	}
+	if entry.IsIVC4() {
+		if spec.Frames == nil {
+			return "", 0, none, fmt.Errorf("%w: ivc4 spec missing frames", ErrUnauthorized)
+		}
+		if err := diffusion.VerifyIVC4FileAuditPath(
+			header.Key.TaskID, spec.Steps, entry.CallsPerStep, *spec.Frames, entry.BLat, outputHash32, header.OutputFilePath, anchorRoot32,
+		); err != nil {
+			return "", 0, none, fmt.Errorf("%w: %v", ErrUnauthorized, err)
+		}
+		return acceptedReceiptHash, height, none, nil
 	}
 	if err := diffusion.VerifyFileAuditPath(
 		header.Key.TaskID, spec.Steps, entry.CallsPerStep, outputHash32, header.OutputFilePath, anchorRoot32,
 	); err != nil {
-		return "", 0, nil, fmt.Errorf("%w: %v", ErrUnauthorized, err)
+		return "", 0, none, fmt.Errorf("%w: %v", ErrUnauthorized, err)
 	}
 
-	return acceptedReceiptHash, height, nil, nil
+	return acceptedReceiptHash, height, none, nil
 }
 
 type diffusionConfirmRecord struct {

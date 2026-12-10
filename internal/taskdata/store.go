@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/TrueOpen/nexus/internal/diffusion"
 	"github.com/TrueOpen/nexus/internal/kv"
 )
 
@@ -65,6 +66,11 @@ type UploadHeader struct {
 	// header of a speech order's delivered file. It is set by the Service after authorization,
 	// never taken from the uploader.
 	RequiredPrefix []byte `json:",omitempty"`
+	// TranscribeValidChunks, when not empty, holds the ASR1 chunk counts K (1 <= K <= spec.MaxChunks)
+	// matching the authorized OutputFilePath and anchor root. Prepare parses the uploaded
+	// .transcript.json and verifies its canonical 6-key structure and segments count before commit.
+	// Set by the Service after authorization, never taken from the uploader.
+	TranscribeValidChunks []uint64 `json:",omitempty"`
 }
 
 type Option func(*Store)
@@ -154,6 +160,9 @@ type Upload struct {
 	// manifestBody is collected only for EVIDENCE_MANIFEST: Prepare parses the exact bytes strictly
 	// once, and a non-canonical manifest is not allowed to reach STORED.
 	manifestBody []byte
+	// transcriptBody is collected only for SPEECH_TRANSCRIPTION OUTPUT uploads: Prepare validates
+	// the 6-key canonical .transcript.json structure and segments count before committing to STORED.
+	transcriptBody []byte
 	// manifest is the result parsed by Prepare, persisted together with the metadata.
 	manifest   EvidenceBundleManifest
 	written    uint64
@@ -310,6 +319,9 @@ func (u *Upload) WriteChunk(chunk []byte) error {
 	if u.header.Key.Kind == ObjectKindEvidenceManifest {
 		u.manifestBody = append(u.manifestBody, chunk...)
 	}
+	if len(u.header.TranscribeValidChunks) > 0 {
+		u.transcriptBody = append(u.transcriptBody, chunk...)
+	}
 	u.written += uint64(len(chunk))
 	if err := u.store.updateWritten(u.id, u.written); err != nil {
 		u.abortLocked()
@@ -371,6 +383,12 @@ func (u *Upload) prepare(_ context.Context, deferMetadata bool) (Metadata, error
 			return Metadata{}, manifestErr
 		}
 		manifest = parsed
+	}
+	if len(u.header.TranscribeValidChunks) > 0 {
+		if err := diffusion.VerifyTranscriptJSON(u.transcriptBody, u.header.TranscribeValidChunks); err != nil {
+			u.abortLocked()
+			return Metadata{}, fmt.Errorf("%w: %v", ErrMalformed, err)
+		}
 	}
 	u.manifest = manifest
 	if err := u.store.fileSync(u.file); err != nil {

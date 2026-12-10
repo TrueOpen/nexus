@@ -15,6 +15,10 @@ import (
 const (
 	// RuntimeClassV1 is the runtime_class of diffusion profiles.
 	RuntimeClassV1 = "DIFFUSION_STEP_SAMPLE_V1"
+	// RuntimeClassIVC4 is the runtime_class / profile tag of ivc4 distilled chunked-3D-VAE video profiles.
+	RuntimeClassIVC4 = "ivc4"
+	// RuntimeClassSpeechTranscribe is the runtime_class of SPEECH_TRANSCRIBE_V1 deterministic ASR profiles.
+	RuntimeClassSpeechTranscribe = "SPEECH_TRANSCRIBE_V1"
 	// CommitmentSchemaVersionV3 is the WORKER_ANCHOR_OPENING schema version for diffusion step sampling.
 	CommitmentSchemaVersionV3 uint32 = 3
 	// ManifestDomainV1 is the H_V1 domain for DiffusionModelProfileManifestV1.
@@ -26,6 +30,8 @@ const (
 	MediaTypeImagePNG = "image/png"
 	// MediaTypeVideoMP4 is the required OUTPUT media type for VIDEO_GENERATION orders.
 	MediaTypeVideoMP4 = "video/mp4"
+	// MediaTypeApplicationJSON is the required OUTPUT media type for SPEECH_TRANSCRIPTION orders.
+	MediaTypeApplicationJSON = "application/json"
 
 	// MaxManifestBytes bounds fetched DiffusionModelProfileManifestV1 payloads (4 MiB).
 	MaxManifestBytes = 4 << 20
@@ -70,17 +76,20 @@ func ExpectedMediaType(taskType sharedv1.TaskType) (string, error) {
 		return MediaTypeVideoMP4, nil
 	case sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION:
 		return MediaTypeAudioWAV, nil
+	case sharedv1.TaskType_TASK_TYPE_SPEECH_TRANSCRIPTION:
+		return MediaTypeApplicationJSON, nil
 	default:
 		return "", fmt.Errorf("%w: unsupported diffusion task_type %s", ErrInvalidOrder, taskType)
 	}
 }
 
-// IsDiffusionTaskType reports whether taskType is one a DIFFUSION_STEP_SAMPLE_V1 profile serves:
-// IMAGE_GENERATION, VIDEO_GENERATION or SPEECH_GENERATION.
+// IsDiffusionTaskType reports whether taskType is one a whole-file panel profile serves:
+// IMAGE_GENERATION, VIDEO_GENERATION, SPEECH_GENERATION or SPEECH_TRANSCRIPTION.
 func IsDiffusionTaskType(taskType sharedv1.TaskType) bool {
 	return taskType == sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION ||
 		taskType == sharedv1.TaskType_TASK_TYPE_VIDEO_GENERATION ||
-		taskType == sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION
+		taskType == sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION ||
+		taskType == sharedv1.TaskType_TASK_TYPE_SPEECH_TRANSCRIPTION
 }
 
 // ValidateOrderGenerationParams checks the fixed diffusion TaskOrderV3 fields:
@@ -95,7 +104,7 @@ func ValidateOrderGenerationParams(order *taskv1.TaskOrderV3, allowedTaskTypes [
 	}
 	taskType := order.GetTaskType()
 	if !IsDiffusionTaskType(taskType) {
-		return 0, fmt.Errorf("%w: diffusion order task_type must be IMAGE_GENERATION, VIDEO_GENERATION or SPEECH_GENERATION, got %s", ErrInvalidOrder, taskType)
+		return 0, fmt.Errorf("%w: diffusion order task_type must be IMAGE_GENERATION, VIDEO_GENERATION, SPEECH_GENERATION or SPEECH_TRANSCRIPTION, got %s", ErrInvalidOrder, taskType)
 	}
 	if len(allowedTaskTypes) > 0 {
 		declared := false

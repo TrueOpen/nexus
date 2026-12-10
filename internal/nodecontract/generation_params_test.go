@@ -80,10 +80,12 @@ func TestGenerationParamsDigestHexMatchesWireVector(t *testing.T) {
 		t.Fatalf("GenerationParamsDigestHex = %s, want %s", got, vec.DigestHex)
 	}
 
-	// Diffusion IMAGE_GENERATION and VIDEO_GENERATION task types also derive canonical digests.
+	// Diffusion IMAGE_GENERATION, VIDEO_GENERATION, SPEECH_GENERATION, and SPEECH_TRANSCRIPTION task types also derive canonical digests.
 	for _, tt := range []sharedv1.TaskType{
 		sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION,
 		sharedv1.TaskType_TASK_TYPE_VIDEO_GENERATION,
+		sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION,
+		sharedv1.TaskType_TASK_TYPE_SPEECH_TRANSCRIPTION,
 	} {
 		order.TaskType = tt
 		d, err := GenerationParamsDigestHex(order)

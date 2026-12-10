@@ -44,6 +44,33 @@ func (e *InputError) Unwrap() error { return ErrInvalidOrder }
 //  7. invalid_utf8 (unpaired surrogate escape in any string)
 //  8. prompt_empty, then seed_format, then seed_range, then guidance_range
 func ParseOrderInput(raw []byte) (OrderInput, error) {
+	return parseOrderInputWithGuidanceBounds(raw, 1001, 20000, "(1000, 20000]")
+}
+
+// ParseOrderInputForEntry validates the 4-member diffusion order input using entry-specific
+// guidance_milli bounds: entries with profile "ivc4", cfg_rule "none", or explicit
+// guidance_milli_min / guidance_milli_max use those inclusive bounds (defaulting to [1000, 20000]
+// for ivc4 / cfg_rule="none"), while standard ivc1/2/3 entries retain (1000, 20000].
+func ParseOrderInputForEntry(raw []byte, entry Entry) (OrderInput, error) {
+	minG := int64(1001)
+	maxG := int64(20000)
+	rangeDesc := "(1000, 20000]"
+	if entry.IsIVC4() || entry.CFGRule == "none" {
+		minG = 1000
+		rangeDesc = "[1000, 20000]"
+	}
+	if entry.GuidanceMilliMin > 0 {
+		minG = int64(entry.GuidanceMilliMin)
+		rangeDesc = fmt.Sprintf("[%d, %d]", minG, maxG)
+	}
+	if entry.GuidanceMilliMax > 0 {
+		maxG = int64(entry.GuidanceMilliMax)
+		rangeDesc = fmt.Sprintf("[%d, %d]", minG, maxG)
+	}
+	return parseOrderInputWithGuidanceBounds(raw, minG, maxG, rangeDesc)
+}
+
+func parseOrderInputWithGuidanceBounds(raw []byte, minGuidance, maxGuidance int64, rangeDesc string) (OrderInput, error) {
 	if !utf8.Valid(raw) {
 		return OrderInput{}, &InputError{Code: "invalid_utf8", Detail: "input bytes are not valid UTF-8"}
 	}
@@ -121,8 +148,8 @@ func ParseOrderInput(raw []byte) (OrderInput, error) {
 		return OrderInput{}, &InputError{Code: "seed_range", Detail: "seed must be in [0, 2^63)"}
 	}
 	guidanceVal, err := strconv.ParseInt(guidanceNum.raw, 10, 64)
-	if err != nil || guidanceVal <= 1000 || guidanceVal > 20000 {
-		return OrderInput{}, &InputError{Code: "guidance_range", Detail: "guidance_milli must be in (1000, 20000]"}
+	if err != nil || guidanceVal < minGuidance || guidanceVal > maxGuidance {
+		return OrderInput{}, &InputError{Code: "guidance_range", Detail: "guidance_milli must be in " + rangeDesc}
 	}
 
 	return OrderInput{

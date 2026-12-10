@@ -378,13 +378,48 @@ func (c *DiffusionChecker) CheckOrderInputFor(ctx context.Context, order *taskv1
 }
 
 func (c *DiffusionChecker) checkOrderInput(ctx context.Context, order *taskv1.TaskOrderV3, raw []byte) ([]diffusion.LoRA, error) {
-	if order.GetTaskType() != sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION {
+	switch order.GetTaskType() {
+	case sharedv1.TaskType_TASK_TYPE_SPEECH_TRANSCRIPTION:
+		entry, _, err := c.orderEntry(ctx, order)
+		if err != nil {
+			return nil, err
+		}
+		input, err := diffusion.ParseTranscribeOrderInput(raw)
+		if err != nil {
+			return nil, err
+		}
+		_, err = entry.CheckTranscribeRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input)
+		return nil, err
+
+	case sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION:
+		entry, _, err := c.orderEntry(ctx, order)
+		if err != nil {
+			return nil, err
+		}
+		// The input is read by the input form and voice_prompt_policy of the entry the profile
+		// registers: phonemes, or one of the text forms (qwen-custom, qwen-design, qwen-clone,
+		// qwen-clone-cas). A non-speech entry reads it as phonemes and is refused for its kind below.
+		form := diffusion.SpeechInputPhonemes
+		policy := ""
+		if entry.IsSpeech() && !entry.IsTranscribe() && entry.Speech != nil {
+			form = entry.Speech.Input
+			policy = entry.Speech.VoicePromptPolicy
+		}
+		input, err := diffusion.ParseSpeechOrderInputFormWithPolicy(raw, form, policy)
+		if err != nil {
+			return nil, err
+		}
+		_, _, err = entry.CheckSpeechRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input)
+		return nil, err
+
+	default:
 		entry, registration, err := c.orderEntry(ctx, order)
 		if err != nil {
 			return nil, err
 		}
 		if entry.OrderInput == nil {
-			return nil, c.CheckInput(raw)
+			_, err := diffusion.ParseOrderInputForEntry(raw, entry)
+			return nil, err
 		}
 		input, err := diffusion.ParseRefOrderInput(raw, entry.OrderInput)
 		if err != nil {
@@ -401,34 +436,6 @@ func (c *DiffusionChecker) checkOrderInput(ctx context.Context, order *taskv1.Ta
 		// The Worker downloads the files before it generates: the timeout must cover that too.
 		return input.Loras, c.checkTimeoutCovers(ctx, order, w, loraBytes, len(input.Loras))
 	}
-	modelID := hex.EncodeToString(order.GetModelId())
-	profile, err := c.loadProfile(ctx, modelID, order.GetProfileVersion())
-	if err != nil {
-		return nil, err
-	}
-	entry, err := c.loader.LoadEntry(ctx, diffusion.ProfileRef{
-		ModelID:          modelID,
-		ProfileVersion:   order.GetProfileVersion(),
-		ManifestURI:      profile.ManifestURI,
-		ManifestHash:     profile.ManifestHash,
-		RegistrationHash: profile.AnchorRegistrationHash,
-	})
-	if err != nil {
-		return nil, err
-	}
-	// The input is read by the input form of the entry the profile registers: phonemes, or one of
-	// the text forms (qwen-custom, qwen-design, qwen-clone). A non-speech entry reads it as phonemes
-	// and is refused for its kind below.
-	form := diffusion.SpeechInputPhonemes
-	if entry.IsSpeech() && entry.Speech != nil {
-		form = entry.Speech.Input
-	}
-	input, err := diffusion.ParseSpeechOrderInputForm(raw, form)
-	if err != nil {
-		return nil, err
-	}
-	_, _, err = entry.CheckSpeechRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input)
-	return nil, err
 }
 
 // checkLoraFiles is section 5.2: every LoRA the order names must be in the store (else

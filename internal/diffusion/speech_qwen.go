@@ -15,12 +15,19 @@ import (
 // required voice description) and Base (cloning from a voice profile computed before signing and
 // carried in the signed input).
 const (
-	SpeechInputQwenCustom = "qwen-custom"
-	SpeechInputQwenDesign = "qwen-design"
-	SpeechInputQwenClone  = "qwen-clone"
+	SpeechInputQwenCustom   = "qwen-custom"
+	SpeechInputQwenDesign   = "qwen-design"
+	SpeechInputQwenClone    = "qwen-clone"
+	SpeechInputQwenCloneCAS = "qwen-clone-cas"
+
+	VoicePromptPolicyADR0047 = "adr0047"
+	VoicePromptPolicyLegacy  = "legacy"
 
 	VoicePromptICL  = "icl"
 	VoicePromptXVec = "xvec"
+
+	InputInlineVoicePromptForbidden = "inline_voice_prompt_forbidden"
+	InputVoicePromptSHA256Invalid   = "voice_prompt_sha256_invalid"
 )
 
 // The refusal codes of a text-form request that need the registry, in the order they are checked
@@ -46,7 +53,12 @@ const SpeechUnitsWeighted = "weighted-v1"
 
 // IsQwenSpeechForm reports whether a speech input form is one of the text forms.
 func IsQwenSpeechForm(form string) bool {
-	return form == SpeechInputQwenCustom || form == SpeechInputQwenDesign || form == SpeechInputQwenClone
+	return form == SpeechInputQwenCustom || form == SpeechInputQwenDesign ||
+		form == SpeechInputQwenClone || form == SpeechInputQwenCloneCAS
+}
+
+func isQwenCloneForm(form string) bool {
+	return form == SpeechInputQwenClone || form == SpeechInputQwenCloneCAS
 }
 
 // VoicePrompt is the voice profile of a qwen-clone input with its decoded bytes.
@@ -57,13 +69,16 @@ type VoicePrompt struct {
 	RefText  string
 }
 
-func qwenMembers(form string) (required, optional []string) {
+func qwenMembers(form string, useVoicePromptSHA256 bool) (required, optional []string) {
 	switch form {
 	case SpeechInputQwenCustom:
 		return []string{"text", "language", "voice", "seed"}, []string{"instruct"}
 	case SpeechInputQwenDesign:
 		return []string{"text", "language", "instruct", "seed"}, nil
-	case SpeechInputQwenClone:
+	case SpeechInputQwenClone, SpeechInputQwenCloneCAS:
+		if useVoicePromptSHA256 {
+			return []string{"text", "language", "seed", "voice_prompt_sha256"}, nil
+		}
 		return []string{"text", "language", "voice_prompt", "seed"}, nil
 	}
 	return nil, nil
@@ -77,11 +92,32 @@ func qwenMembers(form string) (required, optional []string) {
 // control_character, reserved_sequence, voice_prompt_malformed, ref_text_empty, spk_emb_encoding,
 // spk_emb_not_finite, ref_codes_encoding.
 func ParseSpeechOrderInputForm(raw []byte, form string) (SpeechInput, error) {
+	return ParseSpeechOrderInputFormWithPolicy(raw, form, "")
+}
+
+// ParseSpeechOrderInputFormWithPolicy validates a speech order input by its entry's input form and
+// voice_prompt_policy ("", "adr0047", or "legacy").
+//   - policy == "adr0047" (or form == "qwen-clone-cas"): forbids inline "voice_prompt"
+//     (inline_voice_prompt_forbidden) and requires {"text", "language", "seed", "voice_prompt_sha256"}
+//     with 64 lowercase hex characters (voice_prompt_sha256_invalid).
+//   - policy == "legacy": enforces v0.4 {"text", "language", "voice_prompt", "seed"}.
+//   - policy == "": if the object carries "voice_prompt_sha256" and no "voice_prompt", validates
+//     the ADR-0047 4-key form; otherwise enforces v0.4 rules unchanged.
+func ParseSpeechOrderInputFormWithPolicy(raw []byte, form, policy string) (SpeechInput, error) {
 	if !IsQwenSpeechForm(form) {
 		return ParseSpeechOrderInput(raw)
 	}
 	fail := func(code, detail string) (SpeechInput, error) {
 		return SpeechInput{}, &InputError{Code: code, Detail: detail}
+	}
+	if form == SpeechInputQwenCloneCAS {
+		if policy == VoicePromptPolicyLegacy {
+			return fail("invalid_policy", "qwen-clone-cas forbids legacy voice_prompt_policy")
+		}
+		policy = VoicePromptPolicyADR0047
+	}
+	if policy != "" && policy != VoicePromptPolicyADR0047 && policy != VoicePromptPolicyLegacy {
+		return fail("invalid_policy", fmt.Sprintf("unknown voice_prompt_policy %q", policy))
 	}
 	if !utf8.Valid(raw) {
 		return fail("invalid_utf8", "input bytes are not valid UTF-8")
@@ -103,10 +139,33 @@ func ParseSpeechOrderInputForm(raw []byte, form string) (SpeechInput, error) {
 		return fail("duplicate_key", "a member name appears twice in one object")
 	}
 	members := make(map[string]jsonMember, len(obj.members))
+	hasVoicePrompt := false
+	hasVoicePromptSHA256 := false
 	for _, m := range obj.members {
 		members[m.key] = m
+		if !m.keyBadSurrogate {
+			if m.key == "voice_prompt" {
+				hasVoicePrompt = true
+			} else if m.key == "voice_prompt_sha256" {
+				hasVoicePromptSHA256 = true
+			}
+		}
 	}
-	required, optional := qwenMembers(form)
+	useVoicePromptSHA256 := false
+	if isQwenCloneForm(form) {
+		switch policy {
+		case VoicePromptPolicyADR0047:
+			if hasVoicePrompt {
+				return fail(InputInlineVoicePromptForbidden, "inline voice_prompt is forbidden under ADR-0047; use voice_prompt_sha256")
+			}
+			useVoicePromptSHA256 = true
+		case VoicePromptPolicyLegacy:
+			useVoicePromptSHA256 = false
+		default:
+			useVoicePromptSHA256 = hasVoicePromptSHA256 && !hasVoicePrompt
+		}
+	}
+	required, optional := qwenMembers(form, useVoicePromptSHA256)
 	for _, m := range obj.members {
 		if m.keyBadSurrogate || (!containsString(required, m.key) && !containsString(optional, m.key)) {
 			return fail("unknown_key", fmt.Sprintf("unknown member %q", m.key))
@@ -196,12 +255,20 @@ func ParseSpeechOrderInputForm(raw []byte, form string) (SpeechInput, error) {
 		value := instruct.value
 		input.Instruct = &value
 	}
-	if form == SpeechInputQwenClone {
-		parsed, err := parseVoicePrompt(prompt)
-		if err != nil {
-			return SpeechInput{}, err
+	if isQwenCloneForm(form) {
+		if useVoicePromptSHA256 {
+			sha := texts["voice_prompt_sha256"].value
+			if !isLowerHex64(sha) {
+				return fail(InputVoicePromptSHA256Invalid, "voice_prompt_sha256 must be 64 lowercase hex characters")
+			}
+			input.VoicePromptSHA256 = sha
+		} else {
+			parsed, err := parseVoicePrompt(prompt)
+			if err != nil {
+				return SpeechInput{}, err
+			}
+			input.VoicePrompt = &parsed
 		}
-		input.VoicePrompt = &parsed
 	}
 	return input, nil
 }
@@ -343,9 +410,28 @@ func (e Entry) checkQwenRequest(input SpeechInput) (uint64, error) {
 	if input.Instruct != nil && SpeechTextUnits(*input.Instruct) > s.InstructMax {
 		return 0, &RequestError{Code: RequestInstructTooLong, Detail: fmt.Sprintf("instruct exceeds %d units", s.InstructMax)}
 	}
-	if s.Input == SpeechInputQwenClone {
-		if err := CheckVoicePrompt(*s, *input.VoicePrompt); err != nil {
-			return 0, err
+	if isQwenCloneForm(s.Input) {
+		effPolicy := s.VoicePromptPolicy
+		if s.Input == SpeechInputQwenCloneCAS {
+			effPolicy = VoicePromptPolicyADR0047
+		}
+		if effPolicy == VoicePromptPolicyADR0047 && input.VoicePrompt != nil {
+			return 0, &InputError{Code: InputInlineVoicePromptForbidden, Detail: "inline voice_prompt is forbidden under ADR-0047"}
+		}
+		if effPolicy == VoicePromptPolicyLegacy && input.VoicePromptSHA256 != "" {
+			return 0, &InputError{Code: "unknown_key", Detail: "unknown member \"voice_prompt_sha256\""}
+		}
+		if input.VoicePromptSHA256 != "" {
+			if !isLowerHex64(input.VoicePromptSHA256) {
+				return 0, &InputError{Code: InputVoicePromptSHA256Invalid, Detail: "voice_prompt_sha256 must be 64 lowercase hex characters"}
+			}
+		} else {
+			if input.VoicePrompt == nil {
+				return 0, &InputError{Code: RequestVoicePromptMalformed, Detail: "missing voice_prompt"}
+			}
+			if err := CheckVoicePrompt(*s, *input.VoicePrompt); err != nil {
+				return 0, err
+			}
 		}
 	}
 	return SpeechTextUnits(input.Text), nil
@@ -430,31 +516,58 @@ func parseQwenSpeechParams(name string, m map[string]any, params *SpeechParams) 
 	if params.Input != SpeechInputQwenCustom && len(params.Voices) != 0 {
 		return fmt.Errorf("registry entry %q speech input %q registers no voices", name, params.Input)
 	}
-	if params.Input != SpeechInputQwenClone {
+	if rawPolicy, present := m["voice_prompt_policy"]; present && rawPolicy != nil {
+		policy, ok := rawPolicy.(string)
+		if !ok || (policy != "" && policy != VoicePromptPolicyADR0047 && policy != VoicePromptPolicyLegacy) {
+			return fmt.Errorf("registry entry %q speech.voice_prompt_policy must be %q or %q", name, VoicePromptPolicyADR0047, VoicePromptPolicyLegacy)
+		}
+		if !isQwenCloneForm(params.Input) && policy != "" {
+			return fmt.Errorf("registry entry %q speech input %q registers no voice_prompt_policy", name, params.Input)
+		}
+		if params.Input == SpeechInputQwenCloneCAS && policy == VoicePromptPolicyLegacy {
+			return fmt.Errorf("registry entry %q speech input %q forbids legacy voice_prompt_policy", name, params.Input)
+		}
+		params.VoicePromptPolicy = policy
+	}
+	if params.Input == SpeechInputQwenCloneCAS && params.VoicePromptPolicy == "" {
+		params.VoicePromptPolicy = VoicePromptPolicyADR0047
+	}
+	if !isQwenCloneForm(params.Input) {
 		params.InstructMax, err = positive("instruct_max_units")
 		return err
 	}
-	if params.SpkEmbDim, err = positive("spk_emb_dim"); err != nil {
+	isADR0047 := params.VoicePromptPolicy == VoicePromptPolicyADR0047
+	optOrReqPositive := func(key string) (uint64, error) {
+		if isADR0047 {
+			if raw, present := m[key]; !present || raw == nil {
+				return 0, nil
+			}
+		}
+		return positive(key)
+	}
+	if params.SpkEmbDim, err = optOrReqPositive("spk_emb_dim"); err != nil {
 		return err
 	}
-	if params.SpkEmbAbsMax, err = positive("spk_emb_abs_max"); err != nil {
+	if params.SpkEmbAbsMax, err = optOrReqPositive("spk_emb_abs_max"); err != nil {
 		return err
 	}
-	if params.CodebookSize, err = positive("codebook_size"); err != nil {
+	if params.CodebookSize, err = optOrReqPositive("codebook_size"); err != nil {
 		return err
 	}
-	if params.RefTextMaxUnits, err = positive("ref_text_max_units"); err != nil {
+	if params.RefTextMaxUnits, err = optOrReqPositive("ref_text_max_units"); err != nil {
 		return err
 	}
-	frames, ok := m["ref_frames"].([]any)
-	if !ok || len(frames) != 2 {
-		return fmt.Errorf("registry entry %q speech.ref_frames must be [min, max]", name)
-	}
-	if params.RefFramesMin, err = parsePositiveUint64(frames[0]); err != nil {
-		return fmt.Errorf("registry entry %q speech.ref_frames: %w", name, err)
-	}
-	if params.RefFramesMax, err = parsePositiveUint64(frames[1]); err != nil || params.RefFramesMax < params.RefFramesMin {
-		return fmt.Errorf("registry entry %q speech.ref_frames must be [min, max] with 0 < min <= max", name)
+	if rawFrames, present := m["ref_frames"]; !isADR0047 || (present && rawFrames != nil) {
+		frames, ok := rawFrames.([]any)
+		if !ok || len(frames) != 2 {
+			return fmt.Errorf("registry entry %q speech.ref_frames must be [min, max]", name)
+		}
+		if params.RefFramesMin, err = parsePositiveUint64(frames[0]); err != nil {
+			return fmt.Errorf("registry entry %q speech.ref_frames: %w", name, err)
+		}
+		if params.RefFramesMax, err = parsePositiveUint64(frames[1]); err != nil || params.RefFramesMax < params.RefFramesMin {
+			return fmt.Errorf("registry entry %q speech.ref_frames must be [min, max] with 0 < min <= max", name)
+		}
 	}
 	if params.SpkEmbDim > 1<<16 || params.CodebookSize > 1<<16 {
 		return fmt.Errorf("registry entry %q speech voice profile shape out of range", name)

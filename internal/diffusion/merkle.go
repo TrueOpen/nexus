@@ -6,6 +6,13 @@ import (
 	"math"
 )
 
+const (
+	// DefaultIVC4BLat is the default target latent block size of ivc4 chunked 3D-VAE video.
+	DefaultIVC4BLat uint64 = 2
+	// DefaultIVC4WWarmup is the default causal warmup latent window of ivc4 chunked 3D-VAE video.
+	DefaultIVC4WWarmup uint64 = 2
+)
+
 // FileLeafHash computes the RFC 6962 FILE leaf hash of a diffusion task's delivered file:
 //
 //	SHA-256(0x00 || "IVC1" || 0x04 || u32_be(len(request_id)) || request_id || u32_be(0) || file_sha256)
@@ -13,6 +20,71 @@ import (
 // where request_id is the 64 lowercase hex characters of task_id without "0x".
 func FileLeafHash(taskIDHex string, fileSHA256 [32]byte) ([32]byte, error) {
 	return fileLeafHash("IVC1", taskIDHex, fileSHA256)
+}
+
+// IVC4FileLeafHash computes the RFC 6962 FILE leaf hash of an ivc4 task's delivered MP4:
+//
+//	SHA-256(0x00 || "IVC4" || 0x04 || u32_be(len(request_id)) || request_id || u32_be(0) || file_sha256)
+func IVC4FileLeafHash(taskIDHex string, fileSHA256 [32]byte) ([32]byte, error) {
+	return fileLeafHash("IVC4", taskIDHex, fileSHA256)
+}
+
+// IVC4ChunkCount computes the number of chunked 3D-VAE chunks for frames pixel frames (e.g. 121 -> T_lat=31 -> 15).
+func IVC4ChunkCount(frames int64, bLat uint64) (uint64, error) {
+	if frames < 1 || (frames-1)%4 != 0 {
+		return 0, fmt.Errorf("%w: invalid ivc4 frames=%d (must equal 1 + 4*(T_lat-1))", ErrInvalidProof, frames)
+	}
+	tLat := uint64(1 + (frames-1)/4)
+	if bLat == 0 {
+		bLat = DefaultIVC4BLat
+	}
+	firstLat := min(tLat, 1+bLat)
+	rem := tLat - firstLat
+	numChunks := uint64(1)
+	if rem > 0 {
+		numChunks += (rem + bLat - 1) / bLat
+	}
+	return numChunks, nil
+}
+
+// IVC4LeafCount computes the total leaf count of an ivc4 commitment tree:
+// n = steps*callsPerStep (LEAF_DEN) + 1 (LEAF_ZLAT) + numChunks (LEAF_CHUNK_FRAMES) + 1 (LEAF_FILE).
+func IVC4LeafCount(steps, callsPerStep uint64, frames int64, bLat uint64) (uint64, error) {
+	if steps < 2 || callsPerStep == 0 {
+		return 0, fmt.Errorf("%w: invalid ivc4 spec steps=%d calls_per_step=%d", ErrInvalidProof, steps, callsPerStep)
+	}
+	numChunks, err := IVC4ChunkCount(frames, bLat)
+	if err != nil {
+		return 0, err
+	}
+	if numChunks > math.MaxUint64-2 || steps > (math.MaxUint64-2-numChunks)/callsPerStep {
+		return 0, fmt.Errorf("%w: ivc4 leaf count overflow", ErrInvalidProof)
+	}
+	return steps*callsPerStep + 1 + numChunks + 1, nil
+}
+
+// VerifyIVC4FileAuditPath verifies that auditPath links the delivered ivc4 MP4 (by fileSHA256)
+// as the last leaf (m = n - 1, n = steps*callsPerStep + 1 + numChunks + 1) to expectedRoot.
+func VerifyIVC4FileAuditPath(
+	taskIDHex string, steps, callsPerStep uint64, frames int64, bLat uint64,
+	fileSHA256 [32]byte, auditPath [][]byte, expectedRoot [32]byte,
+) error {
+	n, err := IVC4LeafCount(steps, callsPerStep, frames, bLat)
+	if err != nil {
+		return err
+	}
+	leaf, err := IVC4FileLeafHash(taskIDHex, fileSHA256)
+	if err != nil {
+		return err
+	}
+	root, err := RootFromAuditPath(leaf, n-1, n, auditPath)
+	if err != nil {
+		return err
+	}
+	if root != expectedRoot {
+		return fmt.Errorf("%w: delivered ivc4 file audit path root does not match receipt anchor root", ErrInvalidProof)
+	}
+	return nil
 }
 
 // RootFromAuditPath recomputes the RFC 6962 Merkle tree root from leaf m of an n-leaf tree

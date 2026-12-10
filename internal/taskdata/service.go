@@ -235,8 +235,8 @@ func (s *Service) BeginUpload(ctx context.Context, request RequestAuth, header U
 		err          error
 	)
 	if isDiffusionUpload(header) {
-		var prefix []byte
-		acceptedHash, height, prefix, err = s.authorizer.authorizeDiffusionUploadPrefix(ctx, request, header)
+		var constraints diffusionUploadConstraints
+		acceptedHash, height, constraints, err = s.authorizer.authorizeDiffusionUploadConstraints(ctx, request, header)
 		if err != nil {
 			return nil, err
 		}
@@ -244,7 +244,8 @@ func (s *Service) BeginUpload(ctx context.Context, request RequestAuth, header U
 			return nil, err
 		}
 		header.OutputLeafCount = 1
-		header.RequiredPrefix = prefix
+		header.RequiredPrefix = constraints.requiredPrefix
+		header.TranscribeValidChunks = constraints.transcribeValidChunks
 	} else {
 		acceptedHash, height, err = s.authorizer.AuthorizeUploadObject(ctx, request, header)
 		if err != nil {

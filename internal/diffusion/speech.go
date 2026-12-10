@@ -53,6 +53,8 @@ type SpeechParams struct {
 	RefTextMaxUnits uint64
 	// SamplesPerFrame (text forms) is the number of sample frames one model frame decodes to.
 	SamplesPerFrame uint64
+	// VoicePromptPolicy is the optional voice_prompt_policy of a qwen-clone entry ("", "adr0047", or "legacy").
+	VoicePromptPolicy string
 }
 
 // SpeechInput is a validated speech order input: phonemes and voice for the phonemes form, or
@@ -62,11 +64,12 @@ type SpeechInput struct {
 	Voice    string
 	Seed     int64
 
-	Form        string
-	Text        string
-	Language    string
-	Instruct    *string
-	VoicePrompt *VoicePrompt
+	Form              string
+	Text              string
+	Language          string
+	Instruct          *string
+	VoicePrompt       *VoicePrompt
+	VoicePromptSHA256 string
 }
 
 // RequestError reports why a task has no checker request (wire contract section 4), with the
@@ -180,8 +183,8 @@ func (e Entry) CheckSpeechRequest(w uint64, taskType sharedv1.TaskType, input Sp
 	if err != nil {
 		return Spec{}, 0, err
 	}
-	if !e.IsSpeech() || e.Speech == nil {
-		return Spec{}, 0, &RequestError{Code: RequestSpecTaskTypeMismatch, Detail: fmt.Sprintf("entry %q is not a speech entry", e.Name)}
+	if !e.IsSpeech() || e.IsTranscribe() || e.Speech == nil {
+		return Spec{}, 0, &RequestError{Code: RequestSpecTaskTypeMismatch, Detail: fmt.Sprintf("entry %q is not a speech generation entry", e.Name)}
 	}
 	if IsQwenSpeechForm(e.Speech.Input) || input.Form != "" {
 		units, err := e.checkQwenRequest(input)
@@ -345,8 +348,35 @@ func parseSpeechParams(name string, raw any) (*SpeechParams, error) {
 		return nil, fmt.Errorf("registry entry %q speech must be an object", name)
 	}
 	input, _ := m["input"].(string)
-	if input != SpeechInputPhonemes && !IsQwenSpeechForm(input) {
+	if input != SpeechInputPhonemes && !IsQwenSpeechForm(input) && input != SpeechInputTranscribe {
 		return nil, fmt.Errorf("registry entry %q speech.input %q is not supported", name, input)
+	}
+	if input == SpeechInputTranscribe {
+		sampleRate := uint64(16000)
+		if rawSR, present := m["sample_rate"]; present && rawSR != nil {
+			var err error
+			if sampleRate, err = parsePositiveUint64(rawSR); err != nil {
+				return nil, fmt.Errorf("registry entry %q speech.sample_rate: %w", name, err)
+			}
+		}
+		channels := uint64(1)
+		if rawCh, present := m["channels"]; present && rawCh != nil {
+			var err error
+			if channels, err = parsePositiveUint64(rawCh); err != nil {
+				return nil, fmt.Errorf("registry entry %q speech.channels: %w", name, err)
+			}
+		}
+		chunk := uint64(480000)
+		if rawChunk, present := m["chunk_samples"]; present && rawChunk != nil {
+			var err error
+			if chunk, err = parsePositiveUint64(rawChunk); err != nil {
+				return nil, fmt.Errorf("registry entry %q speech.chunk_samples: %w", name, err)
+			}
+		}
+		if _, err := CanonicalWAVHeader(channels, sampleRate, 0); err != nil {
+			return nil, fmt.Errorf("registry entry %q speech sample_rate or channels out of range", name)
+		}
+		return &SpeechParams{Input: input, SampleRate: sampleRate, Channels: channels, ChunkSamples: chunk}, nil
 	}
 	sampleRate, err := parsePositiveUint64(m["sample_rate"])
 	if err != nil {
@@ -398,6 +428,9 @@ func extractSpeechEntry(name, envClassID, modelID string, entryMap map[string]an
 	speech, err := parseSpeechParams(name, entryMap["speech"])
 	if err != nil {
 		return Entry{}, err
+	}
+	if speech.Input == SpeechInputTranscribe {
+		return extractTranscribeEntry(name, envClassID, modelID, speech, entryMap)
 	}
 	rawSpecs, ok := entryMap["specs"].([]any)
 	if !ok || len(rawSpecs) == 0 {

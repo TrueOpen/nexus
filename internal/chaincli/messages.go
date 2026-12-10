@@ -514,9 +514,18 @@ type ProfileState struct {
 	AnchorRegistrationHash        string              `json:"anchor_registration_hash,omitempty"`
 }
 
-// IsDiffusion reports whether this profile uses diffusion step sampling (anchor commitment schema version 3).
+// IsDiffusion reports whether this profile uses whole-file panel sampling (anchor commitment schema version 3):
+// DIFFUSION_STEP_SAMPLE_V1, ivc4, or SPEECH_TRANSCRIBE_V1.
 func (p ProfileState) IsDiffusion() bool {
-	return p.RuntimeClass == "DIFFUSION_STEP_SAMPLE_V1" && p.AnchorCommitmentSchemaVersion == 3
+	if p.AnchorCommitmentSchemaVersion != 3 {
+		return false
+	}
+	switch p.RuntimeClass {
+	case "DIFFUSION_STEP_SAMPLE_V1", "ivc4", "SPEECH_TRANSCRIBE_V1":
+		return true
+	default:
+		return false
+	}
 }
 
 // TaskBudgetState projects the fields of task.v1.TaskBudgetState that Nexus reads.

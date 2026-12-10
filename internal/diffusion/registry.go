@@ -42,6 +42,8 @@ type Spec struct {
 	References uint64
 	// MaxFrames is the frame cap of a text-form speech spec (zero when not registered).
 	MaxFrames uint64
+	// MaxChunks is the 30-second audio chunk cap of a speech-transcribe-v1 spec (zero on other entries).
+	MaxChunks uint64
 	// Loras is how many LoRA files an order for this spec takes (entries with an order_input.lora block).
 	Loras uint64
 }
@@ -57,9 +59,26 @@ type Entry struct {
 	Specs        []Spec
 	// Speech is the entry's speech block; nil unless Kind is "speech".
 	Speech *SpeechParams
+	// Transcribe is the entry's transcribe block; nil unless speech.input is "speech-transcribe-v1".
+	Transcribe *TranscribeParams
 	// OrderInput is the entry's order_input block; nil for the base four-member input.
 	OrderInput *OrderInputSpec
+	// Profile is the optional model profile identifier (e.g. "ivc4" for distilled chunked-3D-VAE video).
+	Profile string
+	// CFGRule is the optional classifier-free guidance rule (e.g. "none", "batch_uc", "separate").
+	CFGRule string
+	// BLat is the ivc4 target latent block size (default 2 when Profile == "ivc4").
+	BLat uint64
+	// WWarmup is the ivc4 causal warmup latent frame count (default 2 when Profile == "ivc4").
+	WWarmup uint64
+	// GuidanceMilliMin is the optional entry-level minimum guidance_milli (e.g. 1000 for ivc4).
+	GuidanceMilliMin uint64
+	// GuidanceMilliMax is the optional entry-level maximum guidance_milli (e.g. 20000 for ivc4).
+	GuidanceMilliMax uint64
 }
+
+// IsIVC4 reports whether the entry uses the ivc4 distilled chunked-3D-VAE video protocol.
+func (e Entry) IsIVC4() bool { return e.Profile == RuntimeClassIVC4 }
 
 // SpecByWorkUnits finds the open spec whose work_units equals w and matches taskType.
 func (e Entry) SpecByWorkUnits(w uint64, taskType sharedv1.TaskType) (Spec, error) {
@@ -72,6 +91,16 @@ func (e Entry) SpecByWorkUnits(w uint64, taskType sharedv1.TaskType) (Spec, erro
 	for _, spec := range e.Specs {
 		if spec.WorkUnits == nil || *spec.WorkUnits != w {
 			continue
+		}
+		if e.IsTranscribe() != (taskType == sharedv1.TaskType_TASK_TYPE_SPEECH_TRANSCRIPTION) {
+			return Spec{}, &RequestError{Code: RequestSpecTaskTypeMismatch,
+				Detail: fmt.Sprintf("spec W=%d of entry %q does not match task_type %s", w, e.Name, taskType)}
+		}
+		if e.IsTranscribe() {
+			if spec.MaxChunks == 0 || spec.BatchCap == 0 {
+				return Spec{}, fmt.Errorf("%w: registered transcribe spec for W=%d is malformed", ErrInvalidOrder, w)
+			}
+			return spec, nil
 		}
 		if e.IsSpeech() != (taskType == sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION) {
 			return Spec{}, &RequestError{Code: RequestSpecTaskTypeMismatch,
@@ -232,6 +261,51 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 	if kind != "" && kind != "image" && kind != "video" {
 		return Entry{}, fmt.Errorf("registry entry %q unknown kind %q", name, kind)
 	}
+	var profile string
+	if rawProfile, present := entryMap["profile"]; present && rawProfile != nil {
+		var ok bool
+		profile, ok = rawProfile.(string)
+		if !ok || (profile != "" && profile != RuntimeClassIVC4) {
+			return Entry{}, fmt.Errorf("registry entry %q unknown profile %q", name, rawProfile)
+		}
+	}
+	var cfgRule string
+	if rawCFG, present := entryMap["cfg_rule"]; present && rawCFG != nil {
+		var ok bool
+		cfgRule, ok = rawCFG.(string)
+		if !ok {
+			return Entry{}, fmt.Errorf("registry entry %q cfg_rule must be a string", name)
+		}
+	}
+	var bLat, wWarmup uint64
+	if profile == RuntimeClassIVC4 {
+		bLat = DefaultIVC4BLat
+		wWarmup = DefaultIVC4WWarmup
+	}
+	if rawBLat, present := entryMap["b_lat"]; present && rawBLat != nil {
+		if bLat, err = parsePositiveUint64(rawBLat); err != nil {
+			return Entry{}, fmt.Errorf("registry entry %q b_lat: %w", name, err)
+		}
+	}
+	if rawWWarmup, present := entryMap["w_warmup"]; present && rawWWarmup != nil {
+		if wWarmup, err = parsePositiveUint64(rawWWarmup); err != nil {
+			return Entry{}, fmt.Errorf("registry entry %q w_warmup: %w", name, err)
+		}
+	}
+	var gmin, gmax uint64
+	if rawGMin, present := entryMap["guidance_milli_min"]; present && rawGMin != nil {
+		if gmin, err = parsePositiveUint64(rawGMin); err != nil {
+			return Entry{}, fmt.Errorf("registry entry %q guidance_milli_min: %w", name, err)
+		}
+	}
+	if rawGMax, present := entryMap["guidance_milli_max"]; present && rawGMax != nil {
+		if gmax, err = parsePositiveUint64(rawGMax); err != nil {
+			return Entry{}, fmt.Errorf("registry entry %q guidance_milli_max: %w", name, err)
+		}
+	}
+	if gmin > 0 && gmax > 0 && gmax < gmin {
+		return Entry{}, fmt.Errorf("registry entry %q guidance_milli_max %d < guidance_milli_min %d", name, gmax, gmin)
+	}
 	orderInput, err := parseOrderInputSpec(entryMap["order_input"])
 	if err != nil {
 		return Entry{}, fmt.Errorf("registry entry %q: %w", name, err)
@@ -279,6 +353,11 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 			}
 			framesPtr = &f
 		}
+		if profile == RuntimeClassIVC4 {
+			if framesPtr == nil || *framesPtr < 1 || (*framesPtr-1)%4 != 0 {
+				return Entry{}, fmt.Errorf("registry entry %q specs[%d].frames must equal 1 + 4*(T_lat-1) for ivc4", name, i)
+			}
+		}
 		var wPtr *uint64
 		if rawW, present := m["work_units"]; present && rawW != nil {
 			w, err := parsePositiveUint64(rawW)
@@ -303,13 +382,19 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 		})
 	}
 	return Entry{
-		Name:         name,
-		EnvClassID:   envClassID,
-		ModelID:      modelID,
-		Kind:         kind,
-		CallsPerStep: cps,
-		Specs:        specs,
-		OrderInput:   orderInput,
+		Name:             name,
+		EnvClassID:       envClassID,
+		ModelID:          modelID,
+		Kind:             kind,
+		CallsPerStep:     cps,
+		Specs:            specs,
+		OrderInput:       orderInput,
+		Profile:          profile,
+		CFGRule:          cfgRule,
+		BLat:             bLat,
+		WWarmup:          wWarmup,
+		GuidanceMilliMin: gmin,
+		GuidanceMilliMax: gmax,
 	}, nil
 }
 
