@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/TrueOpen/wire/dispatch"
 	"github.com/cosmos/btcutil/bech32"
@@ -249,4 +251,168 @@ func TestStrictTaskParticipantAuthForPrivateLoRAAndBiometricVoiceCAS(t *testing.
 		}(g)
 	}
 	wg.Wait()
+}
+
+func makeStandardCASAuthGet(
+	t *testing.T,
+	url, kind string,
+	plainSHA [32]byte,
+	taskID [32]byte,
+	role string,
+	priv *secp256k1.PrivateKey,
+) *http.Request {
+	t.Helper()
+	ts := uint64(time.Now().Unix())
+	sig := dispatch.SignCASParticipantAuth(priv, kind, plainSHA, taskID, role, ts)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set(dispatch.HeaderCASPubKey, hex.EncodeToString(priv.PubKey().SerializeCompressed()))
+	req.Header.Set(dispatch.HeaderCASTaskID, hex.EncodeToString(taskID[:]))
+	req.Header.Set(dispatch.HeaderCASRole, role)
+	req.Header.Set(dispatch.HeaderCASTimestamp, strconv.FormatUint(ts, 10))
+	req.Header.Set(dispatch.HeaderCASSignature, hex.EncodeToString(sig))
+	return req
+}
+
+func TestUnifiedMediaCASTVP1EnvelopeAndStandardCASAuthV1AcrossVoiceLoraAudioIn(t *testing.T) {
+	winnerAddr, winnerPriv := makeTestOperator(t, 41)
+	panelV1Addr, panelV1Priv := makeTestOperator(t, 42)
+	panelV2Addr, _ := makeTestOperator(t, 43)
+	panelV3Addr, _ := makeTestOperator(t, 44)
+	outsiderAddr, outsiderPriv := makeTestOperator(t, 98)
+
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keyBook := &DirectSecp256k1KeyBook{
+		OperatorPubs: map[string][]byte{
+			winnerAddr:   winnerPriv.PubKey().SerializeCompressed(),
+			panelV1Addr:  panelV1Priv.PubKey().SerializeCompressed(),
+			outsiderAddr: outsiderPriv.PubKey().SerializeCompressed(),
+		},
+	}
+
+	taskID := sha256.Sum256([]byte("task-unified-cas-tvp1"))
+	taskHex := hex.EncodeToString(taskID[:])
+
+	strictAuth := &StrictTaskParticipantAuthorizer{
+		Store:              st,
+		Verifier:           keyBook,
+		PreDispatchTickets: mockPreDispatch{taskHex: winnerAddr},
+		Panel: mockHPlus2Panel{
+			"*/" + taskHex: {panelV1Addr, panelV2Addr, panelV3Addr},
+		},
+	}
+
+	h := &Handlers{
+		Store:              st,
+		Token:              "cas-gateway-token",
+		DownloadAuth:       strictAuth,
+		RequireParticipant: true,
+	}
+	srv := serve(t, h)
+
+	cek := sha256.Sum256([]byte("tvp1-cek-secret"))
+
+	for _, tc := range []struct {
+		kind      string
+		putPrefix string
+		getPrefix string
+		plaintext []byte
+		alg       byte
+	}{
+		{
+			kind:      AssetKindVoice,
+			putPrefix: "/cas/voice/",
+			getPrefix: "/v1/cas/voice/",
+			plaintext: []byte("biometric-voice-prompt-2048d-embedding-raw"),
+			alg:       dispatch.TVP1AlgChaCha20Poly1305,
+		},
+		{
+			kind:      AssetKindLoRA,
+			putPrefix: "/v1/cas/lora/",
+			getPrefix: "/cas/lora/",
+			plaintext: []byte("private-safetensors-rank16-lora-adapter"),
+			alg:       dispatch.TVP1AlgAES256GCM,
+		},
+		{
+			kind:      AssetKindAudioIn,
+			putPrefix: "/cas/audio-in/",
+			getPrefix: "/cas/audio-in/",
+			plaintext: []byte("private-customer-speech-audio-in-pcm16"),
+			alg:       dispatch.TVP1AlgChaCha20Poly1305,
+		},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			envelope, plainSHA, err := dispatch.SealTVP1Envelope(tc.alg, cek, tc.kind, tc.plaintext)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plainHex := hex.EncodeToString(plainSHA[:])
+
+			// Upload TVP1 ciphertext envelope addressed by plainSHA with X-TrueOpen-Cas-Task-Id binding.
+			putReq, _ := http.NewRequest(http.MethodPut, srv.URL+tc.putPrefix+plainHex, bytes.NewReader(envelope))
+			putReq.Header.Set("Authorization", "Bearer cas-gateway-token")
+			putReq.Header.Set(dispatch.HeaderCASTaskID, taskHex)
+			putResp, err := http.DefaultClient.Do(putReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = putResp.Body.Close()
+			if putResp.StatusCode != http.StatusOK {
+				t.Fatalf("PUT %s TVP1 failed: status=%d", tc.putPrefix, putResp.StatusCode)
+			}
+
+			// 1. WinnerWorker with TRUEOPEN_CAS_AUTH_V1 reads verbatim TVP1 envelope via both /cas/ and /v1/cas/!
+			for _, prefix := range []string{"/cas/" + tc.kind + "/", "/v1/cas/" + tc.kind + "/"} {
+				reqW := makeStandardCASAuthGet(t, srv.URL+prefix+plainHex, tc.kind, plainSHA, taskID, dispatch.CASRoleWinnerWorker, winnerPriv)
+				respW, err := http.DefaultClient.Do(reqW)
+				if err != nil {
+					t.Fatal(err)
+				}
+				gotEnvelope, _ := io.ReadAll(respW.Body)
+				_ = respW.Body.Close()
+				if respW.StatusCode != http.StatusOK || !bytes.Equal(gotEnvelope, envelope) {
+					t.Fatalf("WinnerWorker GET %s status=%d len=%d wantLen=%d", prefix, respW.StatusCode, len(gotEnvelope), len(envelope))
+				}
+				opened, openErr := dispatch.OpenTVP1Envelope(cek, tc.kind, plainSHA, gotEnvelope)
+				if openErr != nil || !bytes.Equal(opened, tc.plaintext) {
+					t.Fatalf("OpenTVP1Envelope failed: %v", openErr)
+				}
+			}
+
+			// 2. Drawn H+2 3-Verifier Panel member reads verbatim TVP1 envelope via TRUEOPEN_CAS_AUTH_V1!
+			reqV := makeStandardCASAuthGet(t, srv.URL+tc.getPrefix+plainHex, tc.kind, plainSHA, taskID, dispatch.CASRolePanelVerifier, panelV1Priv)
+			if code := status(t, reqV); code != http.StatusOK {
+				t.Fatalf("PanelVerifier GET %s status=%d, want 200", tc.getPrefix, code)
+			}
+
+			// 3. Non-participant miner MUST receive 403 Forbidden!
+			reqOutW := makeStandardCASAuthGet(t, srv.URL+tc.getPrefix+plainHex, tc.kind, plainSHA, taskID, dispatch.CASRoleWinnerWorker, outsiderPriv)
+			if code := status(t, reqOutW); code != http.StatusForbidden {
+				t.Fatalf("non-participant claiming winner_worker got %d, want 403 Forbidden", code)
+			}
+			reqOutV := makeStandardCASAuthGet(t, srv.URL+tc.getPrefix+plainHex, tc.kind, plainSHA, taskID, dispatch.CASRolePanelVerifier, outsiderPriv)
+			if code := status(t, reqOutV); code != http.StatusForbidden {
+				t.Fatalf("non-participant claiming panel_verifier got %d, want 403 Forbidden", code)
+			}
+
+			// 4. Role spoofing (PanelVerifier claiming winner_worker) MUST receive 403 Forbidden!
+			reqSpoof := makeStandardCASAuthGet(t, srv.URL+tc.getPrefix+plainHex, tc.kind, plainSHA, taskID, dispatch.CASRoleWinnerWorker, panelV1Priv)
+			if code := status(t, reqSpoof); code != http.StatusForbidden {
+				t.Fatalf("panel_verifier spoofing winner_worker got %d, want 403 Forbidden", code)
+			}
+
+			// 5. Tampered signature MUST receive 401 Unauthorized!
+			reqBadSig := makeStandardCASAuthGet(t, srv.URL+tc.getPrefix+plainHex, tc.kind, plainSHA, taskID, dispatch.CASRoleWinnerWorker, winnerPriv)
+			reqBadSig.Header.Set(dispatch.HeaderCASSignature, strings.Repeat("00", 64))
+			if code := status(t, reqBadSig); code != http.StatusUnauthorized {
+				t.Fatalf("forged CAS signature got %d, want 401 Unauthorized", code)
+			}
+		})
+	}
 }

@@ -32,6 +32,10 @@ type Config struct {
 	NodeInventory  NodeInventoryConfig  `yaml:"node_inventory"`
 	Diffusion      DiffusionConfig      `yaml:"diffusion"`
 	FastTrack      FastTrackConfig      `yaml:"fast_track"`
+	SubLease       SubLeaseConfig       `yaml:"sublease"`
+	Microbatch     MicrobatchConfig     `yaml:"microbatch"`
+	Aggregator     AggregatorConfig     `yaml:"aggregator"`
+	Canary         CanaryConfig         `yaml:"canary"`
 }
 
 // DiffusionConfig covers diffusion order handling that is local to this Builder.
@@ -520,6 +524,9 @@ func (c Config) ValidateSecurity() error {
 	if strings.TrimSpace(c.Identity.PrivateKeyHex) != "" {
 		problems = append(problems, "identity.private_key_hex is not allowed in production; use keystore_file + keystore_password_file")
 	}
+	if strings.TrimSpace(c.SubLease.PrivateKeyHex) != "" {
+		problems = append(problems, "sublease.private_key_hex is not allowed in production; use identity keystore or sublease.private_key_file")
+	}
 	if strings.TrimSpace(c.Identity.PrivateKey) != "" {
 		problems = append(problems, "identity.private_key is not allowed in production; use private_key_file or keystore_file")
 	}
@@ -893,6 +900,7 @@ func applyEnv(cfg *Config) {
 	applyShieldRelayEnv(&cfg.ShieldRelay)
 	applyNodeInventoryEnv(&cfg.NodeInventory)
 	applyFastTrackEnv(&cfg.FastTrack)
+	applyADR0047Env(cfg)
 	if value, ok := nonEmptyEnv("NEXUS_API_KEYS"); ok {
 		cfg.Ingress.APIKeys = splitNonEmpty(value)
 	}

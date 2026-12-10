@@ -8,37 +8,43 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/TrueOpen/wire/dispatch"
 )
 
 // FastTrackConfig configures the optional optimistic direct-streaming OpenAI-compatible HTTP endpoints
 // (/v1/chat/completions, /v1/responses, /v1/models, /v1/fast-track/stats) on the ingress listener.
 // Disabled by default so existing Nexus deployments keep identical behaviour unless explicitly enabled.
 type FastTrackConfig struct {
-	Enabled                bool              `yaml:"enabled"`
-	UpstreamURL            string            `yaml:"upstream_url"`
-	UpstreamAPIKey         string            `yaml:"upstream_api_key"`
-	UpstreamAPIKeyFile     string            `yaml:"upstream_api_key_file"`
-	TLSInsecureSkipVerify  bool              `yaml:"tls_insecure_skip_verify"`
-	TLSPubKeyHash          string            `yaml:"tls_pubkey_hash"`
-	ClientAPIKey           string            `yaml:"client_api_key"`
-	ClientAPIKeyFile       string            `yaml:"client_api_key_file"`
-	APIKeys                []string          `yaml:"api_keys"`
-	DefaultDisableThinking bool              `yaml:"default_disable_thinking"`
-	StripLogprobs          bool              `yaml:"strip_logprobs"`
-	MaxConcurrent          int               `yaml:"max_concurrent"`
-	RequestTimeoutMs       int               `yaml:"request_timeout_ms"`
-	PrewarmConnections     int               `yaml:"prewarm_connections"`
-	WarmConnections        int               `yaml:"warm_connections"`
-	KeepAliveIntervalMs    int               `yaml:"keepalive_interval_ms"`
-	ModelsCacheTTLMs       int               `yaml:"models_cache_ttl_ms"`
-	DefaultModel           string            `yaml:"default_model"`
-	AllowedModels          []string          `yaml:"allowed_models"`
-	ModelAliases           map[string]string `yaml:"model_aliases"`
-	UpstreamURLs           []string          `yaml:"upstream_urls"`
-	StreamAcceptedTimeoutMs int              `yaml:"stream_accepted_timeout_ms"`
-	RetryBudgetRatioBps    int               `yaml:"retry_budget_ratio_bps"`
-	DownstreamRingBytes    int               `yaml:"downstream_ring_bytes"`
-	SlowClientTimeoutMs    int               `yaml:"slow_client_timeout_ms"`
+	Enabled                 bool              `yaml:"enabled"`
+	UpstreamURL             string            `yaml:"upstream_url"`
+	UpstreamAPIKey          string            `yaml:"upstream_api_key"`
+	UpstreamAPIKeyFile      string            `yaml:"upstream_api_key_file"`
+	TLSInsecureSkipVerify   bool              `yaml:"tls_insecure_skip_verify"`
+	TLSPubKeyHash           string            `yaml:"tls_pubkey_hash"`
+	ClientAPIKey            string            `yaml:"client_api_key"`
+	ClientAPIKeyFile        string            `yaml:"client_api_key_file"`
+	APIKeys                 []string          `yaml:"api_keys"`
+	DefaultDisableThinking  bool              `yaml:"default_disable_thinking"`
+	StripLogprobs           bool              `yaml:"strip_logprobs"`
+	MaxConcurrent           int               `yaml:"max_concurrent"`
+	RequestTimeoutMs        int               `yaml:"request_timeout_ms"`
+	PrewarmConnections      int               `yaml:"prewarm_connections"`
+	WarmConnections         int               `yaml:"warm_connections"`
+	KeepAliveIntervalMs     int               `yaml:"keepalive_interval_ms"`
+	ModelsCacheTTLMs        int               `yaml:"models_cache_ttl_ms"`
+	DefaultModel            string            `yaml:"default_model"`
+	AllowedModels           []string          `yaml:"allowed_models"`
+	ModelAliases            map[string]string `yaml:"model_aliases"`
+	UpstreamURLs            []string          `yaml:"upstream_urls"`
+	StreamAcceptedTimeoutMs int               `yaml:"stream_accepted_timeout_ms"`
+	RetryBudgetRatioBps     int               `yaml:"retry_budget_ratio_bps"`
+	DownstreamRingBytes     int               `yaml:"downstream_ring_bytes"`
+	SlowClientTimeoutMs     int               `yaml:"slow_client_timeout_ms"`
+	RequireSubLease         bool              `yaml:"require_sublease"`
+	DefaultWorkerOperator   string            `yaml:"default_worker_operator"`
+	WorkerOperators         map[string]string `yaml:"worker_operators"`
+	DefaultOrderMaxFeeMicro uint64            `yaml:"default_order_max_fee_micro"`
 
 	badMaxConcurrent       bool
 	badRequestTimeoutMs    bool
@@ -55,9 +61,10 @@ const (
 	DefaultFastTrackKeepAliveIntervalMs = 25_000
 	DefaultFastTrackModelsCacheTTLMs    = 30_000
 	DefaultFastTrackStreamAcceptedMs    = 150
-	DefaultFastTrackRetryBudgetBps      = 300        // 3.00%
-	DefaultFastTrackDownstreamRingBytes = 256 << 10  // 256 KiB
-	DefaultFastTrackSlowClientTimeoutMs = 15_000     // 15s
+	DefaultFastTrackRetryBudgetBps      = 300       // 3.00%
+	DefaultFastTrackDownstreamRingBytes = 256 << 10 // 256 KiB
+	DefaultFastTrackSlowClientTimeoutMs = 15_000    // 15s
+	DefaultFastTrackOrderMaxFeeMicro    = 1_000     // 0.001 USDC default per-order reserve cap
 
 	MaxFastTrackConcurrent          = 4_096
 	MaxFastTrackRequestTimeoutMs    = 3_600_000
@@ -181,6 +188,14 @@ func (c FastTrackConfig) EffectiveSlowClientTimeout() time.Duration {
 	return time.Duration(ms) * time.Millisecond
 }
 
+// EffectiveDefaultOrderMaxFeeMicro returns the default per-order SubLease fee reservation cap when unset.
+func (c FastTrackConfig) EffectiveDefaultOrderMaxFeeMicro() uint64 {
+	if c.DefaultOrderMaxFeeMicro == 0 {
+		return DefaultFastTrackOrderMaxFeeMicro
+	}
+	return c.DefaultOrderMaxFeeMicro
+}
+
 // ResolveUpstreamAPIKey returns the configured upstream bearer token, reading upstream_api_key_file when set.
 func (c FastTrackConfig) ResolveUpstreamAPIKey() (string, error) {
 	keyFile := strings.TrimSpace(c.UpstreamAPIKeyFile)
@@ -275,8 +290,12 @@ func (c FastTrackConfig) NormalizedTLSPubKeyHash() (string, error) {
 	return strings.ToLower(raw), nil
 }
 
-// Validate checks an enabled fast_track configuration fail-closed.
+// Validate checks an enabled fast_track configuration fail-closed, and always enforces honest
+// model mapping (Iron Law 1: no *-FP8/BF16/FP16 -> NVFP4/4-bit or larger-B -> smaller-B downgrade).
 func (c FastTrackConfig) Validate() error {
+	if err := c.validateHonestModelMappings(); err != nil {
+		return err
+	}
 	if !c.Enabled {
 		return nil
 	}
@@ -399,6 +418,58 @@ func (c FastTrackConfig) Validate() error {
 			return fmt.Errorf("fast_track.model_aliases keys and values must not be empty")
 		}
 	}
+	if op := strings.TrimSpace(c.DefaultWorkerOperator); op != "" {
+		if _, err := dispatch.AddressBytes(op); err != nil {
+			return fmt.Errorf("fast_track.default_worker_operator %q: %w", op, err)
+		}
+	}
+	for k, op := range c.WorkerOperators {
+		if strings.TrimSpace(k) == "" || strings.TrimSpace(op) == "" {
+			return fmt.Errorf("fast_track.worker_operators keys and values must not be empty")
+		}
+		if _, err := dispatch.AddressBytes(strings.TrimSpace(op)); err != nil {
+			return fmt.Errorf("fast_track.worker_operators[%q] %q: %w", k, op, err)
+		}
+	}
+	return nil
+}
+
+func (c FastTrackConfig) validateHonestModelMappings() error {
+	for src, dst := range c.ModelAliases {
+		cleanSrc := strings.TrimSpace(src)
+		cleanDst := strings.TrimSpace(dst)
+		if cleanSrc == "" || cleanDst == "" {
+			return fmt.Errorf("fast_track.model_aliases keys and values must not be empty")
+		}
+		if err := dispatch.ValidateHonestModelMapping(cleanSrc, cleanDst); err != nil {
+			return fmt.Errorf("fast_track.model_aliases[%q -> %q]: %w", cleanSrc, cleanDst, err)
+		}
+	}
+	if wildcardDst, hasWildcard := c.ModelAliases["*"]; hasWildcard {
+		cleanWildcard := strings.TrimSpace(wildcardDst)
+		for _, allowed := range c.AllowedModels {
+			cleanAllowed := strings.TrimSpace(allowed)
+			if cleanAllowed == "" {
+				continue
+			}
+			if _, explicit := c.ModelAliases[cleanAllowed]; !explicit {
+				if err := dispatch.ValidateHonestModelMapping(cleanAllowed, cleanWildcard); err != nil {
+					return fmt.Errorf("fast_track.model_aliases[* -> %q] for allowed_model %q: %w", cleanWildcard, cleanAllowed, err)
+				}
+			}
+		}
+	}
+	if def := strings.TrimSpace(c.DefaultModel); def != "" {
+		target := def
+		if mapped, ok := c.ModelAliases[def]; ok {
+			target = strings.TrimSpace(mapped)
+		} else if wildcardDst, ok := c.ModelAliases["*"]; ok {
+			target = strings.TrimSpace(wildcardDst)
+		}
+		if err := dispatch.ValidateHonestModelMapping(def, target); err != nil {
+			return fmt.Errorf("fast_track.default_model[%q -> %q]: %w", def, target, err)
+		}
+	}
 	return nil
 }
 
@@ -462,6 +533,8 @@ func applyFastTrackEnv(c *FastTrackConfig) {
 	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_ALLOWED_MODELS"); ok {
 		c.AllowedModels = splitNonEmpty(v)
 	}
+	c.RequireSubLease = envBool("NEXUS_FAST_TRACK_REQUIRE_SUBLEASE", c.RequireSubLease)
+	c.DefaultWorkerOperator = env("NEXUS_FAST_TRACK_DEFAULT_WORKER_OPERATOR", c.DefaultWorkerOperator)
 }
 
 func parseStrictInt(s string) (int, bool) {

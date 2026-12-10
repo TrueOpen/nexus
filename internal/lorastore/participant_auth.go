@@ -1,6 +1,7 @@
 package lorastore
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/TrueOpen/nexus/internal/signer"
 	"github.com/TrueOpen/wire/dispatch"
 )
 
@@ -17,21 +19,28 @@ import (
 // WinnerWorker (holding a valid PreDispatchTicket / DispatchTicket) or drawn H+2 3-Verifier Panel member.
 var ErrNotTaskParticipant = errors.New("forbidden: requester is neither the task WinnerWorker nor a drawn H+2 3-Verifier Panel member")
 
+func normalizeTaskIDFilter(s string) string {
+	return strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(s), "0x"), "0X"))
+}
+
 func filterRefsByHeaders(r *http.Request, refs []Ref) []Ref {
 	if r == nil || len(refs) == 0 {
 		return refs
 	}
-	taskFilter := strings.TrimSpace(r.Header.Get(TaskIDHeader))
+	taskFilter := normalizeTaskIDFilter(r.Header.Get(dispatch.HeaderCASTaskID))
+	if taskFilter == "" {
+		taskFilter = normalizeTaskIDFilter(r.Header.Get(TaskIDHeader))
+	}
 	sessFilter := strings.TrimSpace(r.Header.Get(SessionIDHeader))
 	if taskFilter == "" && sessFilter == "" {
 		return refs
 	}
 	out := make([]Ref, 0, len(refs))
 	for _, ref := range refs {
-		if taskFilter != "" && !strings.EqualFold(ref.TaskID, taskFilter) {
+		if taskFilter != "" && normalizeTaskIDFilter(ref.TaskID) != taskFilter {
 			continue
 		}
-		if sessFilter != "" && ref.SessionID != sessFilter {
+		if sessFilter != "" && ref.SessionID != "*" && ref.SessionID != sessFilter {
 			continue
 		}
 		out = append(out, ref)
@@ -67,6 +76,20 @@ type DirectSecp256k1KeyBook struct {
 	BuilderAddr   string
 	OperatorPubs  map[string][]byte // operator bech32 -> 33-byte compressed secp256k1 pubkey
 	Registrations map[string]string // "modelID@version" -> 64-hex registration hash
+}
+
+// PubKeyOperatorResolver optionally resolves a 33-byte compressed secp256k1 pubkey to its registered operator address.
+type PubKeyOperatorResolver interface {
+	OperatorByPubKey(pubCompressed []byte) (string, bool)
+}
+
+func (b *DirectSecp256k1KeyBook) OperatorByPubKey(pubCompressed []byte) (string, bool) {
+	for op, pub := range b.OperatorPubs {
+		if bytes.Equal(pub, pubCompressed) {
+			return op, true
+		}
+	}
+	return "", false
 }
 
 func (b *DirectSecp256k1KeyBook) VerifyServiceSignature(_ context.Context, req DownloadRequest) (string, error) {
@@ -117,8 +140,8 @@ func SigningDigestForRequestAuth(auth RequestAuthJSON) [32]byte {
 	)
 }
 
-// StrictTaskParticipantAuthorizer enforces ADR-0047 v4.0 Least-Privilege Capability Auth for both
-// user private LoRAs (/v1/loras/{sha256}) and biometric voice prompts (/v1/cas/voice/{sha256}).
+// StrictTaskParticipantAuthorizer enforces ADR-0047 v4.0 Least-Privilege Capability Auth for private
+// MediaCAS assets (/v1/loras/{sha256}, /v1/cas/{kind}/{sha256}, /cas/{kind}/{sha256}).
 //
 // Broad ModelSupport-based read access is COMPLETELY ABOLISHED: even a registered, staked miner
 // supporting the exact model receives 403 Forbidden unless verified as:
@@ -130,14 +153,27 @@ type StrictTaskParticipantAuthorizer struct {
 	PreDispatchTickets PreDispatchTicketChecker
 	DispatchTickets    DispatchTicketChecker
 	Panel              HPlus2PanelChecker
+	Bech32Prefix       string
 }
 
-// AuthorizeDownload implements DownloadAuthorizer with strict task-participant enforcement.
+// StrictParticipantVerified signals Handlers that AuthorizeDownload already enforced task participation.
+func (a *StrictTaskParticipantAuthorizer) StrictParticipantVerified() bool { return true }
+
+// AuthorizeDownload implements DownloadAuthorizer with strict task-participant enforcement
+// for both standard TRUEOPEN_CAS_AUTH_V1 headers and legacy X-Trueopen-Request-Auth headers.
 func (a *StrictTaskParticipantAuthorizer) AuthorizeDownload(r *http.Request, req DownloadRequest, meta Meta) (string, error) {
-	if a.Store == nil || a.Verifier == nil {
+	if a.Store == nil {
 		return "", errors.New("private asset authorizer not configured")
 	}
 	ctx := r.Context()
+
+	if req.CASAuth != nil {
+		return a.authorizeCASParticipant(ctx, r, req)
+	}
+
+	if a.Verifier == nil {
+		return "", errors.New("private asset service verifier not configured")
+	}
 	requester, err := a.Verifier.VerifyServiceSignature(ctx, req)
 	if err != nil {
 		return "", err
@@ -180,5 +216,62 @@ func (a *StrictTaskParticipantAuthorizer) AuthorizeDownload(r *http.Request, req
 		}
 	}
 
+	return "", ErrNotTaskParticipant
+}
+
+func (a *StrictTaskParticipantAuthorizer) authorizeCASParticipant(ctx context.Context, r *http.Request, req DownloadRequest) (string, error) {
+	var requester string
+	if resolver, ok := a.Verifier.(PubKeyOperatorResolver); ok {
+		if op, found := resolver.OperatorByPubKey(req.CASAuth.PubKey); found {
+			requester = op
+		}
+	}
+	if requester == "" {
+		prefix := strings.TrimSpace(a.Bech32Prefix)
+		if prefix == "" {
+			prefix = "trueopen"
+		}
+		addr, err := signer.AddressFromPubKey(prefix, req.CASAuth.PubKey)
+		if err != nil {
+			return "", ErrNotTaskParticipant
+		}
+		requester = addr
+	}
+
+	refs, err := a.Store.Refs(req.SHA256)
+	if err != nil {
+		return "", ErrNotTaskParticipant
+	}
+	refs = filterRefsByHeaders(r, refs)
+	if len(refs) == 0 {
+		return "", ErrNotTaskParticipant
+	}
+
+	for i := len(refs) - 1; i >= 0; i-- {
+		ref := refs[i]
+		if normalizeTaskIDFilter(ref.TaskID) != req.CASAuth.TaskIDHex {
+			continue
+		}
+		switch req.CASAuth.Role {
+		case dispatch.CASRoleWinnerWorker:
+			if a.PreDispatchTickets != nil && a.PreDispatchTickets.HasActivePreDispatchTicket(ref.TaskID, requester) {
+				return requester, nil
+			}
+			if a.DispatchTickets != nil && (a.DispatchTickets.IsWinningDispatchWorker(ref.SessionID, ref.TaskID, requester) ||
+				(ref.SessionID == "*" && a.DispatchTickets.IsWinningDispatchWorker("", ref.TaskID, requester))) {
+				return requester, nil
+			}
+		case dispatch.CASRolePanelVerifier:
+			if a.Panel != nil {
+				ok, pErr := a.Panel.IsTaskParticipant(ctx, ref.SessionID, ref.TaskID, requester)
+				if pErr != nil {
+					return "", pErr
+				}
+				if ok {
+					return requester, nil
+				}
+			}
+		}
+	}
 	return "", ErrNotTaskParticipant
 }

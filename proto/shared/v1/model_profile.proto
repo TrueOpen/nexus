@@ -36,6 +36,8 @@ enum TaskType {
   TASK_TYPE_SPEECH_GENERATION = 8;
   // TASK_TYPE_AUDIO_GENERATION is reserved for music and sound generation.
   TASK_TYPE_AUDIO_GENERATION = 9;
+  // TASK_TYPE_SPEECH_TRANSCRIPTION accepts deterministic speech-to-text and translation tasks (SPEECH_TRANSCRIBE_V1).
+  TASK_TYPE_SPEECH_TRANSCRIPTION = 10;
 }
 
 // GenerationType defines whether output generation uses deterministic or sampled decoding.

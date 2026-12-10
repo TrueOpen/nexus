@@ -39,7 +39,7 @@ const (
 
 	// Commercial headers mirrored byte-for-byte from real Edge Nexus traffic.
 	HeaderFastRequestID     = "X-TrueOpen-Fast-Request-Id"
-	HeaderPreDispatchTicket = "X-TrueOpen-Pre-Dispatch-Ticket"
+	HeaderPreDispatchTicket = "X-TrueOpen-PreDispatch-Ticket"
 
 	// DomainCanaryChallengeV1 domain-separates signed High-Priority Challenge Reports.
 	DomainCanaryChallengeV1 = "TRUEOPEN_CANARY_HIGH_PRIORITY_CHALLENGE_V1"
@@ -150,6 +150,8 @@ type Config struct {
 	ChainID              string
 	NexusOperator        string
 	NexusPrivKey         *secp256k1.PrivateKey
+	NexusPubCompressed   []byte
+	SignDigestFn         func(digest [32]byte) ([]byte, error)
 	UpstreamAPIKey       string
 	ProbeRatePPM         uint64 // defaults to DefaultProbeRatePPM (500 = 0.05%)
 	RequestTimeout       time.Duration
@@ -180,8 +182,8 @@ type ProbeOutcome struct {
 type BlindShadowCanary struct {
 	chainID        string
 	nexusOperator  string
-	nexusPriv      *secp256k1.PrivateKey
 	nexusPub       []byte
+	signFn         func([32]byte) ([]byte, error)
 	upstreamAPIKey string
 	ratePPM        uint64
 	timeout        time.Duration
@@ -197,8 +199,8 @@ type BlindShadowCanary struct {
 	subLeaseDigest [32]byte
 	sem            chan struct{}
 
-	mu     sync.RWMutex
-	specs  map[string][]GoldenProbeSpec // model -> golden probe bank
+	mu    sync.RWMutex
+	specs map[string][]GoldenProbeSpec // model -> golden probe bank
 
 	sampledRequests atomic.Uint64
 	probesTriggered atomic.Uint64
@@ -210,11 +212,26 @@ type BlindShadowCanary struct {
 func NewBlindShadowCanary(cfg Config) (*BlindShadowCanary, error) {
 	chainID := strings.TrimSpace(cfg.ChainID)
 	nexusOp := strings.TrimSpace(cfg.NexusOperator)
-	if chainID == "" || nexusOp == "" || cfg.NexusPrivKey == nil {
-		return nil, errors.New("canary: chain_id, nexus_operator, and nexus_priv_key are required")
+	if chainID == "" || nexusOp == "" {
+		return nil, errors.New("canary: chain_id and nexus_operator are required")
 	}
 	if _, err := dispatch.AddressBytes(nexusOp); err != nil {
 		return nil, fmt.Errorf("canary: invalid nexus_operator address: %w", err)
+	}
+	var pub []byte
+	signFn := cfg.SignDigestFn
+	if cfg.NexusPrivKey != nil {
+		priv := cfg.NexusPrivKey
+		pub = priv.PubKey().SerializeCompressed()
+		if signFn == nil {
+			signFn = func(d [32]byte) ([]byte, error) {
+				return dispatch.SignDigest(priv, d), nil
+			}
+		}
+	} else if len(cfg.NexusPubCompressed) == 33 && signFn != nil {
+		pub = append([]byte(nil), cfg.NexusPubCompressed...)
+	} else {
+		return nil, errors.New("canary: nexus_priv_key or (nexus_pub_compressed + sign_digest_fn) required")
 	}
 
 	rate := cfg.ProbeRatePPM
@@ -268,8 +285,8 @@ func NewBlindShadowCanary(cfg Config) (*BlindShadowCanary, error) {
 	return &BlindShadowCanary{
 		chainID:        chainID,
 		nexusOperator:  nexusOp,
-		nexusPriv:      cfg.NexusPrivKey,
-		nexusPub:       cfg.NexusPrivKey.PubKey().SerializeCompressed(),
+		nexusPub:       pub,
+		signFn:         signFn,
 		upstreamAPIKey: strings.TrimSpace(cfg.UpstreamAPIKey),
 		ratePPM:        rate,
 		timeout:        timeout,
@@ -383,13 +400,15 @@ func (c *BlindShadowCanary) BuildCommercialProbeRequest(
 		ExpiryHeight:       curHeight + 40,
 		InputPromptHash:    sha256.Sum256(bodyBytes),
 	}
-	if err := ticket.Sign(c.nexusPriv); err != nil {
-		return nil, dispatch.PreDispatchTicket{}, [32]byte{}, err
-	}
 	td, err := ticket.Digest()
 	if err != nil {
 		return nil, dispatch.PreDispatchTicket{}, [32]byte{}, err
 	}
+	tSig, err := c.signFn(td)
+	if err != nil {
+		return nil, dispatch.PreDispatchTicket{}, [32]byte{}, err
+	}
+	ticket.NexusSig = tSig
 	ticketJSON, err := json.Marshal(ticket)
 	if err != nil {
 		return nil, dispatch.PreDispatchTicket{}, [32]byte{}, err
@@ -494,7 +513,11 @@ func (c *BlindShadowCanary) ProbeWorkerNow(ctx context.Context, target WorkerTar
 		TicketDigest:       ticketDigest,
 		DetectedUnixMs:     uint64(time.Now().UnixMilli()),
 	}
-	report.NexusSig = dispatch.SignDigest(c.nexusPriv, report.Digest())
+	rSig, err := c.signFn(report.Digest())
+	if err != nil {
+		return ProbeOutcome{}, err
+	}
+	report.NexusSig = rSig
 
 	if c.challenges != nil {
 		_ = c.challenges.ReportHighPriorityChallenge(ctx, report)

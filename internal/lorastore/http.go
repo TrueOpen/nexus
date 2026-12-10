@@ -10,13 +10,22 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/TrueOpen/wire/dispatch"
 )
 
-// The store's HTTP routes (http.ServeMux patterns), section 5.1 + ADR-0047 cas/voice/<sha256>.
+// The store's HTTP routes (http.ServeMux patterns), section 5.1 + ADR-0047 MediaCAS (/v1/cas/{kind}/{sha256} & /cas/{kind}/{sha256}).
 const (
-	RoutePut            = "PUT /v1/loras/{sha256}"
-	RouteGet            = "GET /v1/loras/{sha256}"
-	RouteMeta           = "GET /v1/loras/{sha256}/meta"
+	RoutePut          = "PUT /v1/loras/{sha256}"
+	RouteGet          = "GET /v1/loras/{sha256}"
+	RouteMeta         = "GET /v1/loras/{sha256}/meta"
+	RouteCASPut       = "PUT /v1/cas/{kind}/{sha256}"
+	RouteCASGet       = "GET /v1/cas/{kind}/{sha256}"
+	RouteCASMeta      = "GET /v1/cas/{kind}/{sha256}/meta"
+	RouteCASAliasPut  = "PUT /cas/{kind}/{sha256}"
+	RouteCASAliasGet  = "GET /cas/{kind}/{sha256}"
+	RouteCASAliasMeta = "GET /cas/{kind}/{sha256}/meta"
+
 	RouteVoicePut       = "PUT /v1/cas/voice/{sha256}"
 	RouteVoiceGet       = "GET /v1/cas/voice/{sha256}"
 	RouteVoiceMeta      = "GET /v1/cas/voice/{sha256}/meta"
@@ -131,7 +140,7 @@ type Handlers struct {
 	// Biometric cas/voice routes ALWAYS enforce strict participant auth whenever Participant is set.
 	RequireParticipant bool
 	Limits             Limits
-	Log         *slog.Logger
+	Log                *slog.Logger
 
 	once      sync.Once
 	limits    Limits
@@ -161,20 +170,56 @@ func (h *Handlers) init() {
 	})
 }
 
-// Routes is every route of the store, pattern to handler (covering private LoRAs and cas/voice).
+// Routes is every route of the store, pattern to handler (covering /v1/loras/{sha256} and
+// unified MediaCAS /v1/cas/{kind}/{sha256} + /cas/{kind}/{sha256} for voice, lora, and audio-in).
 func (h *Handlers) Routes() map[string]http.Handler {
 	h.init()
 	return map[string]http.Handler{
-		RoutePut:            http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.putKind(w, r, AssetKindLoRA) }),
-		RouteGet:            http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.getKind(w, r, AssetKindLoRA, RPCMethodGetLoraFile) }),
-		RouteMeta:           http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.metaKind(w, r, AssetKindLoRA, RPCMethodGetLoraMeta) }),
-		RouteVoicePut:       http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.putKind(w, r, AssetKindVoice) }),
-		RouteVoiceGet:       http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.getKind(w, r, AssetKindVoice, RPCMethodGetVoiceFile) }),
-		RouteVoiceMeta:      http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.metaKind(w, r, AssetKindVoice, RPCMethodGetVoiceMeta) }),
-		RouteVoiceAliasPut:  http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.putKind(w, r, AssetKindVoice) }),
-		RouteVoiceAliasGet:  http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.getKind(w, r, AssetKindVoice, RPCMethodGetVoiceFile) }),
-		RouteVoiceAliasMeta: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.metaKind(w, r, AssetKindVoice, RPCMethodGetVoiceMeta) }),
+		RoutePut:          http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.putKind(w, r, AssetKindLoRA, true) }),
+		RouteGet:          http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.getKind(w, r, AssetKindLoRA, RPCMethodGetLoraFile) }),
+		RouteMeta:         http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h.metaKind(w, r, AssetKindLoRA, RPCMethodGetLoraMeta) }),
+		RouteCASPut:       http.HandlerFunc(h.handleCASPut),
+		RouteCASGet:       http.HandlerFunc(h.handleCASGet),
+		RouteCASMeta:      http.HandlerFunc(h.handleCASMeta),
+		RouteCASAliasPut:  http.HandlerFunc(h.handleCASPut),
+		RouteCASAliasGet:  http.HandlerFunc(h.handleCASGet),
+		RouteCASAliasMeta: http.HandlerFunc(h.handleCASMeta),
 	}
+}
+
+func (h *Handlers) resolvePathKind(w http.ResponseWriter, r *http.Request) (string, bool) {
+	kind := strings.ToLower(strings.TrimSpace(r.PathValue("kind")))
+	if !IsSupportedCASKind(kind) {
+		httpError(w, http.StatusNotFound, "unsupported CAS kind")
+		return "", false
+	}
+	return kind, true
+}
+
+func (h *Handlers) handleCASPut(w http.ResponseWriter, r *http.Request) {
+	kind, ok := h.resolvePathKind(w, r)
+	if !ok {
+		return
+	}
+	h.putKind(w, r, kind, false)
+}
+
+func (h *Handlers) handleCASGet(w http.ResponseWriter, r *http.Request) {
+	kind, ok := h.resolvePathKind(w, r)
+	if !ok {
+		return
+	}
+	fileRPC, _ := RPCMethodsForKind(kind)
+	h.getKind(w, r, kind, fileRPC)
+}
+
+func (h *Handlers) handleCASMeta(w http.ResponseWriter, r *http.Request) {
+	kind, ok := h.resolvePathKind(w, r)
+	if !ok {
+		return
+	}
+	_, metaRPC := RPCMethodsForKind(kind)
+	h.metaKind(w, r, kind, metaRPC)
 }
 
 // takeUploadSlot reserves an upload of uploader within the hourly rate; false when over it.
@@ -286,7 +331,7 @@ func (h *Handlers) takeDownloadSlot(participant bool) func() {
 	}
 }
 
-func (h *Handlers) putKind(w http.ResponseWriter, r *http.Request, kind string) {
+func (h *Handlers) putKind(w http.ResponseWriter, r *http.Request, kind string, requireChecked bool) {
 	h.init()
 	if !h.authorized(r) {
 		w.Header().Set("WWW-Authenticate", "Bearer")
@@ -348,7 +393,7 @@ func (h *Handlers) putKind(w http.ResponseWriter, r *http.Request, kind string) 
 			}
 		}
 	}
-	if len(checked) == 0 {
+	if requireChecked && len(checked) == 0 {
 		httpError(w, http.StatusBadRequest, CheckedRegistrationsHeader+" must name at least one registration hash")
 		return
 	}
@@ -366,6 +411,9 @@ func (h *Handlers) putKind(w http.ResponseWriter, r *http.Request, kind string) 
 	case errors.Is(err, ErrBadHash):
 		httpError(w, http.StatusBadRequest, "the body's SHA-256 is not the path")
 		return
+	case errors.Is(err, ErrKindConflict):
+		httpError(w, http.StatusConflict, err.Error())
+		return
 	case errors.Is(err, ErrBadRegistration):
 		httpError(w, http.StatusBadRequest, err.Error())
 		return
@@ -374,15 +422,34 @@ func (h *Handlers) putKind(w http.ResponseWriter, r *http.Request, kind string) 
 		httpError(w, http.StatusInternalServerError, "store failed")
 		return
 	}
-	h.logger().Info("lora stored", "sha256", sha, "size", meta.Size, "checked", meta.Checked)
+	// If the gateway included a task binding header on upload, bind the task ref immediately.
+	taskHdr := normalizeTaskIDFilter(r.Header.Get(dispatch.HeaderCASTaskID))
+	if taskHdr == "" {
+		taskHdr = normalizeTaskIDFilter(r.Header.Get(TaskIDHeader))
+	}
+	if taskHdr != "" {
+		sessHdr := strings.TrimSpace(r.Header.Get(SessionIDHeader))
+		if sessHdr == "" {
+			sessHdr = "*"
+		}
+		_ = h.Store.AddRef(sha, sessHdr, taskHdr)
+	}
+	h.logger().Info("lora stored", "sha256", sha, "kind", EffectiveKind(meta), "size", meta.Size, "tvp1", meta.TVP1, "checked", meta.Checked)
 	writeJSON(w, meta)
+}
+
+func (h *Handlers) authAlreadyVerifiedParticipant() bool {
+	if sv, ok := h.DownloadAuth.(interface{ StrictParticipantVerified() bool }); ok && sv.StrictParticipantVerified() {
+		return true
+	}
+	return false
 }
 
 func (h *Handlers) getKind(w http.ResponseWriter, r *http.Request, kind, rpcMethod string) {
 	h.init()
 	sha := r.PathValue("sha256")
 	meta, err := h.Store.Meta(sha)
-	if errors.Is(err, ErrNotFound) || (kind == AssetKindVoice && meta.Kind != AssetKindVoice) || (kind == AssetKindLoRA && meta.Kind == AssetKindVoice) {
+	if errors.Is(err, ErrNotFound) || EffectiveKind(meta) != kind {
 		httpError(w, http.StatusNotFound, "no such file")
 		return
 	}
@@ -391,23 +458,24 @@ func (h *Handlers) getKind(w http.ResponseWriter, r *http.Request, kind, rpcMeth
 		httpError(w, http.StatusInternalServerError, "read failed")
 		return
 	}
-	requester, ok := h.authorizeRead(w, r, sha, rpcMethod, meta)
+	requester, casVerified, ok := h.authorizeRead(w, r, sha, kind, rpcMethod, meta)
 	if !ok {
 		return
 	}
 	// The bearer token is this Builder's own operator (the API); a Cortex is a participant when it
 	// works on a task the file is named by.
-	participant := requester == ""
+	strictVerified := casVerified || h.authAlreadyVerifiedParticipant()
+	participant := requester == "" || strictVerified
 	if !participant {
 		if h.Participant != nil {
 			if refs, err := h.Store.Refs(sha); err == nil {
 				participant = h.Participant(requester, filterRefsByHeaders(r, refs))
 			}
-		} else if !h.RequireParticipant && kind != AssetKindVoice {
+		} else if !h.RequireParticipant && kind == AssetKindLoRA {
 			participant = true
 		}
 	}
-	if requester != "" && (h.RequireParticipant || kind == AssetKindVoice) && h.Participant != nil && !participant {
+	if requester != "" && !strictVerified && (h.RequireParticipant || kind != AssetKindLoRA) && h.Participant != nil && !participant {
 		httpError(w, http.StatusForbidden, ErrNotTaskParticipant.Error())
 		return
 	}
@@ -470,20 +538,20 @@ func (w *idleWriter) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
-// authorizeRead admits the bearer token or a signed request of a Cortex that serves a profile the
-// file was checked against, and writes the refusal otherwise. requester is "" for the token.
-func (h *Handlers) authorizeRead(w http.ResponseWriter, r *http.Request, sha, rpcMethod string, meta Meta) (string, bool) {
+// authorizeRead admits the bearer token or a signed request (either standard TRUEOPEN_CAS_AUTH_V1
+// or legacy X-Trueopen-Request-Auth), and writes the refusal otherwise. requester is "" for the token.
+func (h *Handlers) authorizeRead(w http.ResponseWriter, r *http.Request, sha, kind, rpcMethod string, meta Meta) (string, bool, bool) {
 	if h.authorized(r) {
-		return "", true
+		return "", false, true
 	}
 	if h.DownloadAuth == nil {
-		httpError(w, http.StatusUnauthorized, "LoRA files are served only to the Workers and Auditors of a profile they were checked against")
-		return "", false
+		httpError(w, http.StatusUnauthorized, "private MediaCAS files are served only to authorized task participants")
+		return "", false, false
 	}
-	req, err := ParseDownloadRequest(sha, rpcMethod, r.Header.Get)
+	req, err := ParseCASOrLegacyDownloadRequest(sha, kind, rpcMethod, r.Header.Get)
 	if err != nil {
 		httpError(w, http.StatusUnauthorized, err.Error())
-		return "", false
+		return "", false, false
 	}
 	requester, err := h.DownloadAuth.AuthorizeDownload(r, req, meta)
 	if err != nil {
@@ -491,19 +559,19 @@ func (h *Handlers) authorizeRead(w http.ResponseWriter, r *http.Request, sha, rp
 		if errors.As(err, &unavailable) && unavailable.Temporary() {
 			w.Header().Set("Retry-After", "5")
 			httpError(w, http.StatusServiceUnavailable, err.Error())
-			return "", false
+			return "", false, false
 		}
 		httpError(w, http.StatusForbidden, err.Error())
-		return "", false
+		return "", false, false
 	}
-	return requester, true
+	return requester, req.CASAuth != nil, true
 }
 
 func (h *Handlers) metaKind(w http.ResponseWriter, r *http.Request, kind, rpcMethod string) {
 	h.init()
 	sha := r.PathValue("sha256")
 	meta, err := h.Store.Meta(sha)
-	if errors.Is(err, ErrNotFound) || (kind == AssetKindVoice && meta.Kind != AssetKindVoice) || (kind == AssetKindLoRA && meta.Kind == AssetKindVoice) {
+	if errors.Is(err, ErrNotFound) || EffectiveKind(meta) != kind {
 		httpError(w, http.StatusNotFound, "no such file")
 		return
 	}
@@ -512,11 +580,12 @@ func (h *Handlers) metaKind(w http.ResponseWriter, r *http.Request, kind, rpcMet
 		httpError(w, http.StatusInternalServerError, "read failed")
 		return
 	}
-	requester, ok := h.authorizeRead(w, r, sha, rpcMethod, meta)
+	requester, casVerified, ok := h.authorizeRead(w, r, sha, kind, rpcMethod, meta)
 	if !ok {
 		return
 	}
-	if requester != "" && (h.RequireParticipant || kind == AssetKindVoice) && h.Participant != nil {
+	strictVerified := casVerified || h.authAlreadyVerifiedParticipant()
+	if requester != "" && !strictVerified && (h.RequireParticipant || kind != AssetKindLoRA) && h.Participant != nil {
 		var participant bool
 		if refs, rErr := h.Store.Refs(sha); rErr == nil {
 			participant = h.Participant(requester, filterRefsByHeaders(r, refs))

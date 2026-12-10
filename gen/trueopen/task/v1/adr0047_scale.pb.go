@@ -1369,6 +1369,1546 @@ func (x *MalformedOpeningReportV1) GetFaultExitCode() uint32 {
 	return 0
 }
 
+// MsgRegisterSubLeaseCert registers a 2-Epoch rolling SubLeaseCert for a custodial or x/shield session.
+type MsgRegisterSubLeaseCert struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	SubmitterAddress string                 `protobuf:"bytes,1,opt,name=submitter_address,json=submitterAddress,proto3" json:"submitter_address,omitempty"`
+	Cert             *SubLeaseCertV1        `protobuf:"bytes,2,opt,name=cert,proto3" json:"cert,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *MsgRegisterSubLeaseCert) Reset() {
+	*x = MsgRegisterSubLeaseCert{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgRegisterSubLeaseCert) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgRegisterSubLeaseCert) ProtoMessage() {}
+
+func (x *MsgRegisterSubLeaseCert) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgRegisterSubLeaseCert.ProtoReflect.Descriptor instead.
+func (*MsgRegisterSubLeaseCert) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *MsgRegisterSubLeaseCert) GetSubmitterAddress() string {
+	if x != nil {
+		return x.SubmitterAddress
+	}
+	return ""
+}
+
+func (x *MsgRegisterSubLeaseCert) GetCert() *SubLeaseCertV1 {
+	if x != nil {
+		return x.Cert
+	}
+	return nil
+}
+
+// MsgRegisterSubLeaseCertResponse confirms SubLeaseCert registration.
+type MsgRegisterSubLeaseCertResponse struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	SubLeaseDigest []byte                 `protobuf:"bytes,1,opt,name=sub_lease_digest,json=subLeaseDigest,proto3" json:"sub_lease_digest,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *MsgRegisterSubLeaseCertResponse) Reset() {
+	*x = MsgRegisterSubLeaseCertResponse{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgRegisterSubLeaseCertResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgRegisterSubLeaseCertResponse) ProtoMessage() {}
+
+func (x *MsgRegisterSubLeaseCertResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgRegisterSubLeaseCertResponse.ProtoReflect.Descriptor instead.
+func (*MsgRegisterSubLeaseCertResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *MsgRegisterSubLeaseCertResponse) GetSubLeaseDigest() []byte {
+	if x != nil {
+		return x.SubLeaseDigest
+	}
+	return nil
+}
+
+// MsgTriggerSubLeaseTakeover places an active SubLeaseCert into a 30-block DRAINING freeze.
+type MsgTriggerSubLeaseTakeover struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	SubmitterAddress string                 `protobuf:"bytes,1,opt,name=submitter_address,json=submitterAddress,proto3" json:"submitter_address,omitempty"`
+	SessionId        []byte                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	SubLeaseDigest   []byte                 `protobuf:"bytes,3,opt,name=sub_lease_digest,json=subLeaseDigest,proto3" json:"sub_lease_digest,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *MsgTriggerSubLeaseTakeover) Reset() {
+	*x = MsgTriggerSubLeaseTakeover{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgTriggerSubLeaseTakeover) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgTriggerSubLeaseTakeover) ProtoMessage() {}
+
+func (x *MsgTriggerSubLeaseTakeover) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgTriggerSubLeaseTakeover.ProtoReflect.Descriptor instead.
+func (*MsgTriggerSubLeaseTakeover) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *MsgTriggerSubLeaseTakeover) GetSubmitterAddress() string {
+	if x != nil {
+		return x.SubmitterAddress
+	}
+	return ""
+}
+
+func (x *MsgTriggerSubLeaseTakeover) GetSessionId() []byte {
+	if x != nil {
+		return x.SessionId
+	}
+	return nil
+}
+
+func (x *MsgTriggerSubLeaseTakeover) GetSubLeaseDigest() []byte {
+	if x != nil {
+		return x.SubLeaseDigest
+	}
+	return nil
+}
+
+// MsgTriggerSubLeaseTakeoverResponse returns the height at which DRAINING started.
+type MsgTriggerSubLeaseTakeoverResponse struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	TakeoverHeight uint64                 `protobuf:"varint,1,opt,name=takeover_height,json=takeoverHeight,proto3" json:"takeover_height,omitempty"`
+	UnlockHeight   uint64                 `protobuf:"varint,2,opt,name=unlock_height,json=unlockHeight,proto3" json:"unlock_height,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *MsgTriggerSubLeaseTakeoverResponse) Reset() {
+	*x = MsgTriggerSubLeaseTakeoverResponse{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgTriggerSubLeaseTakeoverResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgTriggerSubLeaseTakeoverResponse) ProtoMessage() {}
+
+func (x *MsgTriggerSubLeaseTakeoverResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgTriggerSubLeaseTakeoverResponse.ProtoReflect.Descriptor instead.
+func (*MsgTriggerSubLeaseTakeoverResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *MsgTriggerSubLeaseTakeoverResponse) GetTakeoverHeight() uint64 {
+	if x != nil {
+		return x.TakeoverHeight
+	}
+	return 0
+}
+
+func (x *MsgTriggerSubLeaseTakeoverResponse) GetUnlockHeight() uint64 {
+	if x != nil {
+		return x.UnlockHeight
+	}
+	return 0
+}
+
+// MsgClaimPreDispatchTicket claims Worker compensation for an in-flight PreDispatchTicket during DRAINING.
+type MsgClaimPreDispatchTicket struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	WorkerOperatorAddress string                 `protobuf:"bytes,1,opt,name=worker_operator_address,json=workerOperatorAddress,proto3" json:"worker_operator_address,omitempty"`
+	Ticket                *PreDispatchTicketV1   `protobuf:"bytes,2,opt,name=ticket,proto3" json:"ticket,omitempty"`
+	ActualFeeMicro        uint64                 `protobuf:"varint,3,opt,name=actual_fee_micro,json=actualFeeMicro,proto3" json:"actual_fee_micro,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *MsgClaimPreDispatchTicket) Reset() {
+	*x = MsgClaimPreDispatchTicket{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgClaimPreDispatchTicket) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgClaimPreDispatchTicket) ProtoMessage() {}
+
+func (x *MsgClaimPreDispatchTicket) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgClaimPreDispatchTicket.ProtoReflect.Descriptor instead.
+func (*MsgClaimPreDispatchTicket) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *MsgClaimPreDispatchTicket) GetWorkerOperatorAddress() string {
+	if x != nil {
+		return x.WorkerOperatorAddress
+	}
+	return ""
+}
+
+func (x *MsgClaimPreDispatchTicket) GetTicket() *PreDispatchTicketV1 {
+	if x != nil {
+		return x.Ticket
+	}
+	return nil
+}
+
+func (x *MsgClaimPreDispatchTicket) GetActualFeeMicro() uint64 {
+	if x != nil {
+		return x.ActualFeeMicro
+	}
+	return 0
+}
+
+// MsgClaimPreDispatchTicketResponse confirms ticket compensation settlement.
+type MsgClaimPreDispatchTicketResponse struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	SettledFeeMicro uint64                 `protobuf:"varint,1,opt,name=settled_fee_micro,json=settledFeeMicro,proto3" json:"settled_fee_micro,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *MsgClaimPreDispatchTicketResponse) Reset() {
+	*x = MsgClaimPreDispatchTicketResponse{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgClaimPreDispatchTicketResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgClaimPreDispatchTicketResponse) ProtoMessage() {}
+
+func (x *MsgClaimPreDispatchTicketResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgClaimPreDispatchTicketResponse.ProtoReflect.Descriptor instead.
+func (*MsgClaimPreDispatchTicketResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *MsgClaimPreDispatchTicketResponse) GetSettledFeeMicro() uint64 {
+	if x != nil {
+		return x.SettledFeeMicro
+	}
+	return 0
+}
+
+// MsgSettleCumulativeVoucher settles a DualSignedCumulativeVoucherV1 bound 1:1 to a 2D MST root.
+type MsgSettleCumulativeVoucher struct {
+	state            protoimpl.MessageState         `protogen:"open.v1"`
+	SubmitterAddress string                         `protobuf:"bytes,1,opt,name=submitter_address,json=submitterAddress,proto3" json:"submitter_address,omitempty"`
+	Voucher          *DualSignedCumulativeVoucherV1 `protobuf:"bytes,2,opt,name=voucher,proto3" json:"voucher,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *MsgSettleCumulativeVoucher) Reset() {
+	*x = MsgSettleCumulativeVoucher{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSettleCumulativeVoucher) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSettleCumulativeVoucher) ProtoMessage() {}
+
+func (x *MsgSettleCumulativeVoucher) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSettleCumulativeVoucher.ProtoReflect.Descriptor instead.
+func (*MsgSettleCumulativeVoucher) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *MsgSettleCumulativeVoucher) GetSubmitterAddress() string {
+	if x != nil {
+		return x.SubmitterAddress
+	}
+	return ""
+}
+
+func (x *MsgSettleCumulativeVoucher) GetVoucher() *DualSignedCumulativeVoucherV1 {
+	if x != nil {
+		return x.Voucher
+	}
+	return nil
+}
+
+// MsgSettleCumulativeVoucherResponse returns the settled fee delta for this voucher.
+type MsgSettleCumulativeVoucherResponse struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	DeltaFeeMicro        uint64                 `protobuf:"varint,1,opt,name=delta_fee_micro,json=deltaFeeMicro,proto3" json:"delta_fee_micro,omitempty"`
+	DeltaAuditWorkTokens uint64                 `protobuf:"varint,2,opt,name=delta_audit_work_tokens,json=deltaAuditWorkTokens,proto3" json:"delta_audit_work_tokens,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *MsgSettleCumulativeVoucherResponse) Reset() {
+	*x = MsgSettleCumulativeVoucherResponse{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSettleCumulativeVoucherResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSettleCumulativeVoucherResponse) ProtoMessage() {}
+
+func (x *MsgSettleCumulativeVoucherResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSettleCumulativeVoucherResponse.ProtoReflect.Descriptor instead.
+func (*MsgSettleCumulativeVoucherResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *MsgSettleCumulativeVoucherResponse) GetDeltaFeeMicro() uint64 {
+	if x != nil {
+		return x.DeltaFeeMicro
+	}
+	return 0
+}
+
+func (x *MsgSettleCumulativeVoucherResponse) GetDeltaAuditWorkTokens() uint64 {
+	if x != nil {
+		return x.DeltaAuditWorkTokens
+	}
+	return 0
+}
+
+// MsgSubmitEpochWorkOffsetProof submits the 2D MST work-offset inclusion proof for a sampled Worker-Epoch position.
+type MsgSubmitEpochWorkOffsetProof struct {
+	state                 protoimpl.MessageState      `protogen:"open.v1"`
+	WorkerOperatorAddress string                      `protobuf:"bytes,1,opt,name=worker_operator_address,json=workerOperatorAddress,proto3" json:"worker_operator_address,omitempty"`
+	Epoch                 uint64                      `protobuf:"varint,2,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	SampleIndex           uint32                      `protobuf:"varint,3,opt,name=sample_index,json=sampleIndex,proto3" json:"sample_index,omitempty"`
+	VoucherMstRootHash    []byte                      `protobuf:"bytes,4,opt,name=voucher_mst_root_hash,json=voucherMstRootHash,proto3" json:"voucher_mst_root_hash,omitempty"`
+	LeafIndex             uint64                      `protobuf:"varint,5,opt,name=leaf_index,json=leafIndex,proto3" json:"leaf_index,omitempty"`
+	LeafCount             uint64                      `protobuf:"varint,6,opt,name=leaf_count,json=leafCount,proto3" json:"leaf_count,omitempty"`
+	SegmentChain          []*SubStreamSegmentHeaderV1 `protobuf:"bytes,7,rep,name=segment_chain,json=segmentChain,proto3" json:"segment_chain,omitempty"`
+	SelectedSegmentPos    uint32                      `protobuf:"varint,8,opt,name=selected_segment_pos,json=selectedSegmentPos,proto3" json:"selected_segment_pos,omitempty"`
+	MstProof              []*MSTProofStep2DV1         `protobuf:"bytes,9,rep,name=mst_proof,json=mstProof,proto3" json:"mst_proof,omitempty"`
+	ForestProof           []*MSTProofStep2DV1         `protobuf:"bytes,10,rep,name=forest_proof,json=forestProof,proto3" json:"forest_proof,omitempty"`
+	ForestIndex           uint64                      `protobuf:"varint,11,opt,name=forest_index,json=forestIndex,proto3" json:"forest_index,omitempty"`
+	ForestCount           uint64                      `protobuf:"varint,12,opt,name=forest_count,json=forestCount,proto3" json:"forest_count,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *MsgSubmitEpochWorkOffsetProof) Reset() {
+	*x = MsgSubmitEpochWorkOffsetProof{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSubmitEpochWorkOffsetProof) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSubmitEpochWorkOffsetProof) ProtoMessage() {}
+
+func (x *MsgSubmitEpochWorkOffsetProof) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSubmitEpochWorkOffsetProof.ProtoReflect.Descriptor instead.
+func (*MsgSubmitEpochWorkOffsetProof) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *MsgSubmitEpochWorkOffsetProof) GetWorkerOperatorAddress() string {
+	if x != nil {
+		return x.WorkerOperatorAddress
+	}
+	return ""
+}
+
+func (x *MsgSubmitEpochWorkOffsetProof) GetEpoch() uint64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *MsgSubmitEpochWorkOffsetProof) GetSampleIndex() uint32 {
+	if x != nil {
+		return x.SampleIndex
+	}
+	return 0
+}
+
+func (x *MsgSubmitEpochWorkOffsetProof) GetVoucherMstRootHash() []byte {
+	if x != nil {
+		return x.VoucherMstRootHash
+	}
+	return nil
+}
+
+func (x *MsgSubmitEpochWorkOffsetProof) GetLeafIndex() uint64 {
+	if x != nil {
+		return x.LeafIndex
+	}
+	return 0
+}
+
+func (x *MsgSubmitEpochWorkOffsetProof) GetLeafCount() uint64 {
+	if x != nil {
+		return x.LeafCount
+	}
+	return 0
+}
+
+func (x *MsgSubmitEpochWorkOffsetProof) GetSegmentChain() []*SubStreamSegmentHeaderV1 {
+	if x != nil {
+		return x.SegmentChain
+	}
+	return nil
+}
+
+func (x *MsgSubmitEpochWorkOffsetProof) GetSelectedSegmentPos() uint32 {
+	if x != nil {
+		return x.SelectedSegmentPos
+	}
+	return 0
+}
+
+func (x *MsgSubmitEpochWorkOffsetProof) GetMstProof() []*MSTProofStep2DV1 {
+	if x != nil {
+		return x.MstProof
+	}
+	return nil
+}
+
+func (x *MsgSubmitEpochWorkOffsetProof) GetForestProof() []*MSTProofStep2DV1 {
+	if x != nil {
+		return x.ForestProof
+	}
+	return nil
+}
+
+func (x *MsgSubmitEpochWorkOffsetProof) GetForestIndex() uint64 {
+	if x != nil {
+		return x.ForestIndex
+	}
+	return 0
+}
+
+func (x *MsgSubmitEpochWorkOffsetProof) GetForestCount() uint64 {
+	if x != nil {
+		return x.ForestCount
+	}
+	return 0
+}
+
+// MsgSubmitEpochWorkOffsetProofResponse confirms work-offset proof verification.
+type MsgSubmitEpochWorkOffsetProofResponse struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	LocalWorkOffset uint64                 `protobuf:"varint,1,opt,name=local_work_offset,json=localWorkOffset,proto3" json:"local_work_offset,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *MsgSubmitEpochWorkOffsetProofResponse) Reset() {
+	*x = MsgSubmitEpochWorkOffsetProofResponse{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSubmitEpochWorkOffsetProofResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSubmitEpochWorkOffsetProofResponse) ProtoMessage() {}
+
+func (x *MsgSubmitEpochWorkOffsetProofResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSubmitEpochWorkOffsetProofResponse.ProtoReflect.Descriptor instead.
+func (*MsgSubmitEpochWorkOffsetProofResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *MsgSubmitEpochWorkOffsetProofResponse) GetLocalWorkOffset() uint64 {
+	if x != nil {
+		return x.LocalWorkOffset
+	}
+	return 0
+}
+
+// MsgAnchorGlobalMicrobatch submits a 2s global microbatch root from the rotating M=5 committee.
+type MsgAnchorGlobalMicrobatch struct {
+	state                     protoimpl.MessageState    `protogen:"open.v1"`
+	AggregatorOperatorAddress string                    `protobuf:"bytes,1,opt,name=aggregator_operator_address,json=aggregatorOperatorAddress,proto3" json:"aggregator_operator_address,omitempty"`
+	Anchor                    *GlobalMicrobatchAnchorV1 `protobuf:"bytes,2,opt,name=anchor,proto3" json:"anchor,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
+}
+
+func (x *MsgAnchorGlobalMicrobatch) Reset() {
+	*x = MsgAnchorGlobalMicrobatch{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgAnchorGlobalMicrobatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgAnchorGlobalMicrobatch) ProtoMessage() {}
+
+func (x *MsgAnchorGlobalMicrobatch) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgAnchorGlobalMicrobatch.ProtoReflect.Descriptor instead.
+func (*MsgAnchorGlobalMicrobatch) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *MsgAnchorGlobalMicrobatch) GetAggregatorOperatorAddress() string {
+	if x != nil {
+		return x.AggregatorOperatorAddress
+	}
+	return ""
+}
+
+func (x *MsgAnchorGlobalMicrobatch) GetAnchor() *GlobalMicrobatchAnchorV1 {
+	if x != nil {
+		return x.Anchor
+	}
+	return nil
+}
+
+// MsgAnchorGlobalMicrobatchResponse confirms global microbatch anchoring.
+type MsgAnchorGlobalMicrobatchResponse struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	AnchoredShardCount uint64                 `protobuf:"varint,1,opt,name=anchored_shard_count,json=anchoredShardCount,proto3" json:"anchored_shard_count,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *MsgAnchorGlobalMicrobatchResponse) Reset() {
+	*x = MsgAnchorGlobalMicrobatchResponse{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgAnchorGlobalMicrobatchResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgAnchorGlobalMicrobatchResponse) ProtoMessage() {}
+
+func (x *MsgAnchorGlobalMicrobatchResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgAnchorGlobalMicrobatchResponse.ProtoReflect.Descriptor instead.
+func (*MsgAnchorGlobalMicrobatchResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *MsgAnchorGlobalMicrobatchResponse) GetAnchoredShardCount() uint64 {
+	if x != nil {
+		return x.AnchoredShardCount
+	}
+	return 0
+}
+
+// MsgAnchorShardMicrobatchRange submits 1..4 consecutive shard microbatches via the 3s direct escape hatch.
+type MsgAnchorShardMicrobatchRange struct {
+	state                protoimpl.MessageState     `protogen:"open.v1"`
+	NexusOperatorAddress string                     `protobuf:"bytes,1,opt,name=nexus_operator_address,json=nexusOperatorAddress,proto3" json:"nexus_operator_address,omitempty"`
+	Headers              []*ShardMicrobatchHeaderV1 `protobuf:"bytes,2,rep,name=headers,proto3" json:"headers,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *MsgAnchorShardMicrobatchRange) Reset() {
+	*x = MsgAnchorShardMicrobatchRange{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgAnchorShardMicrobatchRange) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgAnchorShardMicrobatchRange) ProtoMessage() {}
+
+func (x *MsgAnchorShardMicrobatchRange) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgAnchorShardMicrobatchRange.ProtoReflect.Descriptor instead.
+func (*MsgAnchorShardMicrobatchRange) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *MsgAnchorShardMicrobatchRange) GetNexusOperatorAddress() string {
+	if x != nil {
+		return x.NexusOperatorAddress
+	}
+	return ""
+}
+
+func (x *MsgAnchorShardMicrobatchRange) GetHeaders() []*ShardMicrobatchHeaderV1 {
+	if x != nil {
+		return x.Headers
+	}
+	return nil
+}
+
+// MsgAnchorShardMicrobatchRangeResponse returns the count of newly anchored microbatches after dedup.
+type MsgAnchorShardMicrobatchRangeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AppliedCount  uint64                 `protobuf:"varint,1,opt,name=applied_count,json=appliedCount,proto3" json:"applied_count,omitempty"`
+	FinalChainAcc []byte                 `protobuf:"bytes,2,opt,name=final_chain_acc,json=finalChainAcc,proto3" json:"final_chain_acc,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgAnchorShardMicrobatchRangeResponse) Reset() {
+	*x = MsgAnchorShardMicrobatchRangeResponse{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgAnchorShardMicrobatchRangeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgAnchorShardMicrobatchRangeResponse) ProtoMessage() {}
+
+func (x *MsgAnchorShardMicrobatchRangeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgAnchorShardMicrobatchRangeResponse.ProtoReflect.Descriptor instead.
+func (*MsgAnchorShardMicrobatchRangeResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *MsgAnchorShardMicrobatchRangeResponse) GetAppliedCount() uint64 {
+	if x != nil {
+		return x.AppliedCount
+	}
+	return 0
+}
+
+func (x *MsgAnchorShardMicrobatchRangeResponse) GetFinalChainAcc() []byte {
+	if x != nil {
+		return x.FinalChainAcc
+	}
+	return nil
+}
+
+// MsgExpireTaskOnChainHalt triggers a zero-fault bidirectional refund strictly when CometBFT halted >20s.
+type MsgExpireTaskOnChainHalt struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	SubmitterAddress string                 `protobuf:"bytes,1,opt,name=submitter_address,json=submitterAddress,proto3" json:"submitter_address,omitempty"`
+	TaskId           []byte                 `protobuf:"bytes,2,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *MsgExpireTaskOnChainHalt) Reset() {
+	*x = MsgExpireTaskOnChainHalt{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgExpireTaskOnChainHalt) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgExpireTaskOnChainHalt) ProtoMessage() {}
+
+func (x *MsgExpireTaskOnChainHalt) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgExpireTaskOnChainHalt.ProtoReflect.Descriptor instead.
+func (*MsgExpireTaskOnChainHalt) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *MsgExpireTaskOnChainHalt) GetSubmitterAddress() string {
+	if x != nil {
+		return x.SubmitterAddress
+	}
+	return ""
+}
+
+func (x *MsgExpireTaskOnChainHalt) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+// MsgExpireTaskOnChainHaltResponse confirms bidirectional zero-loss refund.
+type MsgExpireTaskOnChainHaltResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RefundedMicro uint64                 `protobuf:"varint,1,opt,name=refunded_micro,json=refundedMicro,proto3" json:"refunded_micro,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgExpireTaskOnChainHaltResponse) Reset() {
+	*x = MsgExpireTaskOnChainHaltResponse{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgExpireTaskOnChainHaltResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgExpireTaskOnChainHaltResponse) ProtoMessage() {}
+
+func (x *MsgExpireTaskOnChainHaltResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgExpireTaskOnChainHaltResponse.ProtoReflect.Descriptor instead.
+func (*MsgExpireTaskOnChainHaltResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *MsgExpireTaskOnChainHaltResponse) GetRefundedMicro() uint64 {
+	if x != nil {
+		return x.RefundedMicro
+	}
+	return 0
+}
+
+// MsgCommitKeyCommittingOpening records the Worker's KC_tag and 5-party wraps for an H+2 sampled segment.
+type MsgCommitKeyCommittingOpening struct {
+	state                 protoimpl.MessageState        `protogen:"open.v1"`
+	WorkerOperatorAddress string                        `protobuf:"bytes,1,opt,name=worker_operator_address,json=workerOperatorAddress,proto3" json:"worker_operator_address,omitempty"`
+	Header                *KeyCommittingOpeningHeaderV1 `protobuf:"bytes,2,opt,name=header,proto3" json:"header,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *MsgCommitKeyCommittingOpening) Reset() {
+	*x = MsgCommitKeyCommittingOpening{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgCommitKeyCommittingOpening) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgCommitKeyCommittingOpening) ProtoMessage() {}
+
+func (x *MsgCommitKeyCommittingOpening) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgCommitKeyCommittingOpening.ProtoReflect.Descriptor instead.
+func (*MsgCommitKeyCommittingOpening) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *MsgCommitKeyCommittingOpening) GetWorkerOperatorAddress() string {
+	if x != nil {
+		return x.WorkerOperatorAddress
+	}
+	return ""
+}
+
+func (x *MsgCommitKeyCommittingOpening) GetHeader() *KeyCommittingOpeningHeaderV1 {
+	if x != nil {
+		return x.Header
+	}
+	return nil
+}
+
+// MsgCommitKeyCommittingOpeningResponse confirms opening header commitment.
+type MsgCommitKeyCommittingOpeningResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgCommitKeyCommittingOpeningResponse) Reset() {
+	*x = MsgCommitKeyCommittingOpeningResponse{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgCommitKeyCommittingOpeningResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgCommitKeyCommittingOpeningResponse) ProtoMessage() {}
+
+func (x *MsgCommitKeyCommittingOpeningResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgCommitKeyCommittingOpeningResponse.ProtoReflect.Descriptor instead.
+func (*MsgCommitKeyCommittingOpeningResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{32}
+}
+
+// MsgSubmitOpeningDAReceipt submits >= 2/3 staked Panel custody signatures discharging Worker timeout liability.
+type MsgSubmitOpeningDAReceipt struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	SubmitterAddress string                 `protobuf:"bytes,1,opt,name=submitter_address,json=submitterAddress,proto3" json:"submitter_address,omitempty"`
+	Receipt          *OpeningDAReceiptV1    `protobuf:"bytes,2,opt,name=receipt,proto3" json:"receipt,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *MsgSubmitOpeningDAReceipt) Reset() {
+	*x = MsgSubmitOpeningDAReceipt{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSubmitOpeningDAReceipt) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSubmitOpeningDAReceipt) ProtoMessage() {}
+
+func (x *MsgSubmitOpeningDAReceipt) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSubmitOpeningDAReceipt.ProtoReflect.Descriptor instead.
+func (*MsgSubmitOpeningDAReceipt) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *MsgSubmitOpeningDAReceipt) GetSubmitterAddress() string {
+	if x != nil {
+		return x.SubmitterAddress
+	}
+	return ""
+}
+
+func (x *MsgSubmitOpeningDAReceipt) GetReceipt() *OpeningDAReceiptV1 {
+	if x != nil {
+		return x.Receipt
+	}
+	return nil
+}
+
+// MsgSubmitOpeningDAReceiptResponse confirms Worker timeout liability discharge.
+type MsgSubmitOpeningDAReceiptResponse struct {
+	state                     protoimpl.MessageState `protogen:"open.v1"`
+	WorkerLiabilityDischarged bool                   `protobuf:"varint,1,opt,name=worker_liability_discharged,json=workerLiabilityDischarged,proto3" json:"worker_liability_discharged,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
+}
+
+func (x *MsgSubmitOpeningDAReceiptResponse) Reset() {
+	*x = MsgSubmitOpeningDAReceiptResponse{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSubmitOpeningDAReceiptResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSubmitOpeningDAReceiptResponse) ProtoMessage() {}
+
+func (x *MsgSubmitOpeningDAReceiptResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSubmitOpeningDAReceiptResponse.ProtoReflect.Descriptor instead.
+func (*MsgSubmitOpeningDAReceiptResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *MsgSubmitOpeningDAReceiptResponse) GetWorkerLiabilityDischarged() bool {
+	if x != nil {
+		return x.WorkerLiabilityDischarged
+	}
+	return false
+}
+
+// MsgSubmitProverCustodyAck records an explicit Prover custody receipt over an encrypted opening blob.
+type MsgSubmitProverCustodyAck struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	ProverOperatorAddress string                 `protobuf:"bytes,1,opt,name=prover_operator_address,json=proverOperatorAddress,proto3" json:"prover_operator_address,omitempty"`
+	TaskId                []byte                 `protobuf:"bytes,2,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	SegmentDigest         []byte                 `protobuf:"bytes,3,opt,name=segment_digest,json=segmentDigest,proto3" json:"segment_digest,omitempty"`
+	CiphertextSha256      []byte                 `protobuf:"bytes,4,opt,name=ciphertext_sha256,json=ciphertextSha256,proto3" json:"ciphertext_sha256,omitempty"`
+	KcTag                 []byte                 `protobuf:"bytes,5,opt,name=kc_tag,json=kcTag,proto3" json:"kc_tag,omitempty"`
+	IsBackupProver        bool                   `protobuf:"varint,6,opt,name=is_backup_prover,json=isBackupProver,proto3" json:"is_backup_prover,omitempty"`
+	ProverSignature       []byte                 `protobuf:"bytes,7,opt,name=prover_signature,json=proverSignature,proto3" json:"prover_signature,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *MsgSubmitProverCustodyAck) Reset() {
+	*x = MsgSubmitProverCustodyAck{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSubmitProverCustodyAck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSubmitProverCustodyAck) ProtoMessage() {}
+
+func (x *MsgSubmitProverCustodyAck) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSubmitProverCustodyAck.ProtoReflect.Descriptor instead.
+func (*MsgSubmitProverCustodyAck) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *MsgSubmitProverCustodyAck) GetProverOperatorAddress() string {
+	if x != nil {
+		return x.ProverOperatorAddress
+	}
+	return ""
+}
+
+func (x *MsgSubmitProverCustodyAck) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *MsgSubmitProverCustodyAck) GetSegmentDigest() []byte {
+	if x != nil {
+		return x.SegmentDigest
+	}
+	return nil
+}
+
+func (x *MsgSubmitProverCustodyAck) GetCiphertextSha256() []byte {
+	if x != nil {
+		return x.CiphertextSha256
+	}
+	return nil
+}
+
+func (x *MsgSubmitProverCustodyAck) GetKcTag() []byte {
+	if x != nil {
+		return x.KcTag
+	}
+	return nil
+}
+
+func (x *MsgSubmitProverCustodyAck) GetIsBackupProver() bool {
+	if x != nil {
+		return x.IsBackupProver
+	}
+	return false
+}
+
+func (x *MsgSubmitProverCustodyAck) GetProverSignature() []byte {
+	if x != nil {
+		return x.ProverSignature
+	}
+	return nil
+}
+
+// MsgSubmitProverCustodyAckResponse confirms Prover custody acknowledgment.
+type MsgSubmitProverCustodyAckResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgSubmitProverCustodyAckResponse) Reset() {
+	*x = MsgSubmitProverCustodyAckResponse{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSubmitProverCustodyAckResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSubmitProverCustodyAckResponse) ProtoMessage() {}
+
+func (x *MsgSubmitProverCustodyAckResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSubmitProverCustodyAckResponse.ProtoReflect.Descriptor instead.
+func (*MsgSubmitProverCustodyAckResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{36}
+}
+
+// MsgSubmitDLEQFaultProof submits a 96-byte Chaum-Pedersen DLEQ decryption fault proof against a Worker.
+type MsgSubmitDLEQFaultProof struct {
+	state                   protoimpl.MessageState  `protogen:"open.v1"`
+	ReporterOperatorAddress string                  `protobuf:"bytes,1,opt,name=reporter_operator_address,json=reporterOperatorAddress,proto3" json:"reporter_operator_address,omitempty"`
+	Report                  *DLEQFaultProofReportV1 `protobuf:"bytes,2,opt,name=report,proto3" json:"report,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *MsgSubmitDLEQFaultProof) Reset() {
+	*x = MsgSubmitDLEQFaultProof{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSubmitDLEQFaultProof) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSubmitDLEQFaultProof) ProtoMessage() {}
+
+func (x *MsgSubmitDLEQFaultProof) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSubmitDLEQFaultProof.ProtoReflect.Descriptor instead.
+func (*MsgSubmitDLEQFaultProof) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *MsgSubmitDLEQFaultProof) GetReporterOperatorAddress() string {
+	if x != nil {
+		return x.ReporterOperatorAddress
+	}
+	return ""
+}
+
+func (x *MsgSubmitDLEQFaultProof) GetReport() *DLEQFaultProofReportV1 {
+	if x != nil {
+		return x.Report
+	}
+	return nil
+}
+
+// MsgSubmitDLEQFaultProofResponse returns the deterministic slash amount applied to the framing Worker.
+type MsgSubmitDLEQFaultProofResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SlashedMicro  uint64                 `protobuf:"varint,1,opt,name=slashed_micro,json=slashedMicro,proto3" json:"slashed_micro,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgSubmitDLEQFaultProofResponse) Reset() {
+	*x = MsgSubmitDLEQFaultProofResponse{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSubmitDLEQFaultProofResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSubmitDLEQFaultProofResponse) ProtoMessage() {}
+
+func (x *MsgSubmitDLEQFaultProofResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSubmitDLEQFaultProofResponse.ProtoReflect.Descriptor instead.
+func (*MsgSubmitDLEQFaultProofResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *MsgSubmitDLEQFaultProofResponse) GetSlashedMicro() uint64 {
+	if x != nil {
+		return x.SlashedMicro
+	}
+	return 0
+}
+
+// MsgReportMalformedOpening wakes the H+2 Panel to adjudicate a malformed SLPOPN blob via <0.5s CPU check.
+type MsgReportMalformedOpening struct {
+	state                 protoimpl.MessageState    `protogen:"open.v1"`
+	ProverOperatorAddress string                    `protobuf:"bytes,1,opt,name=prover_operator_address,json=proverOperatorAddress,proto3" json:"prover_operator_address,omitempty"`
+	Report                *MalformedOpeningReportV1 `protobuf:"bytes,2,opt,name=report,proto3" json:"report,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *MsgReportMalformedOpening) Reset() {
+	*x = MsgReportMalformedOpening{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgReportMalformedOpening) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgReportMalformedOpening) ProtoMessage() {}
+
+func (x *MsgReportMalformedOpening) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgReportMalformedOpening.ProtoReflect.Descriptor instead.
+func (*MsgReportMalformedOpening) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *MsgReportMalformedOpening) GetProverOperatorAddress() string {
+	if x != nil {
+		return x.ProverOperatorAddress
+	}
+	return ""
+}
+
+func (x *MsgReportMalformedOpening) GetReport() *MalformedOpeningReportV1 {
+	if x != nil {
+		return x.Report
+	}
+	return nil
+}
+
+// MsgReportMalformedOpeningResponse confirms Panel wakeup for malformed opening adjudication.
+type MsgReportMalformedOpeningResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgReportMalformedOpeningResponse) Reset() {
+	*x = MsgReportMalformedOpeningResponse{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgReportMalformedOpeningResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgReportMalformedOpeningResponse) ProtoMessage() {}
+
+func (x *MsgReportMalformedOpeningResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgReportMalformedOpeningResponse.ProtoReflect.Descriptor instead.
+func (*MsgReportMalformedOpeningResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{40}
+}
+
+// MsgSubmitMalformedOpeningVote records one H+2 Panel member's <0.5s --check-opening-only verdict.
+type MsgSubmitMalformedOpeningVote struct {
+	state                   protoimpl.MessageState `protogen:"open.v1"`
+	VerifierOperatorAddress string                 `protobuf:"bytes,1,opt,name=verifier_operator_address,json=verifierOperatorAddress,proto3" json:"verifier_operator_address,omitempty"`
+	TaskId                  []byte                 `protobuf:"bytes,2,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	SegmentDigest           []byte                 `protobuf:"bytes,3,opt,name=segment_digest,json=segmentDigest,proto3" json:"segment_digest,omitempty"`
+	IsMalformed             bool                   `protobuf:"varint,4,opt,name=is_malformed,json=isMalformed,proto3" json:"is_malformed,omitempty"`
+	FaultOffset             uint64                 `protobuf:"varint,5,opt,name=fault_offset,json=faultOffset,proto3" json:"fault_offset,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *MsgSubmitMalformedOpeningVote) Reset() {
+	*x = MsgSubmitMalformedOpeningVote{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSubmitMalformedOpeningVote) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSubmitMalformedOpeningVote) ProtoMessage() {}
+
+func (x *MsgSubmitMalformedOpeningVote) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSubmitMalformedOpeningVote.ProtoReflect.Descriptor instead.
+func (*MsgSubmitMalformedOpeningVote) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *MsgSubmitMalformedOpeningVote) GetVerifierOperatorAddress() string {
+	if x != nil {
+		return x.VerifierOperatorAddress
+	}
+	return ""
+}
+
+func (x *MsgSubmitMalformedOpeningVote) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *MsgSubmitMalformedOpeningVote) GetSegmentDigest() []byte {
+	if x != nil {
+		return x.SegmentDigest
+	}
+	return nil
+}
+
+func (x *MsgSubmitMalformedOpeningVote) GetIsMalformed() bool {
+	if x != nil {
+		return x.IsMalformed
+	}
+	return false
+}
+
+func (x *MsgSubmitMalformedOpeningVote) GetFaultOffset() uint64 {
+	if x != nil {
+		return x.FaultOffset
+	}
+	return 0
+}
+
+// MsgSubmitMalformedOpeningVoteResponse returns whether >= 2/3 consensus finalized the verdict.
+type MsgSubmitMalformedOpeningVoteResponse struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Finalized          bool                   `protobuf:"varint,1,opt,name=finalized,proto3" json:"finalized,omitempty"`
+	ConfirmedMalformed bool                   `protobuf:"varint,2,opt,name=confirmed_malformed,json=confirmedMalformed,proto3" json:"confirmed_malformed,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *MsgSubmitMalformedOpeningVoteResponse) Reset() {
+	*x = MsgSubmitMalformedOpeningVoteResponse{}
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSubmitMalformedOpeningVoteResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSubmitMalformedOpeningVoteResponse) ProtoMessage() {}
+
+func (x *MsgSubmitMalformedOpeningVoteResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_adr0047_scale_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSubmitMalformedOpeningVoteResponse.ProtoReflect.Descriptor instead.
+func (*MsgSubmitMalformedOpeningVoteResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_adr0047_scale_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *MsgSubmitMalformedOpeningVoteResponse) GetFinalized() bool {
+	if x != nil {
+		return x.Finalized
+	}
+	return false
+}
+
+func (x *MsgSubmitMalformedOpeningVoteResponse) GetConfirmedMalformed() bool {
+	if x != nil {
+		return x.ConfirmedMalformed
+	}
+	return false
+}
+
 var File_task_v1_adr0047_scale_proto protoreflect.FileDescriptor
 
 const file_task_v1_adr0047_scale_proto_rawDesc = "" +
@@ -1498,7 +3038,102 @@ const file_task_v1_adr0047_scale_proto_rawDesc = "" +
 	"\atask_id\x18\x02 \x01(\fR\x06taskId\x12%\n" +
 	"\x0esegment_digest\x18\x03 \x01(\fR\rsegmentDigest\x12!\n" +
 	"\ffault_offset\x18\x04 \x01(\x04R\vfaultOffset\x12&\n" +
-	"\x0ffault_exit_code\x18\x05 \x01(\rR\rfaultExitCode*\x9b\x01\n" +
+	"\x0ffault_exit_code\x18\x05 \x01(\rR\rfaultExitCode\"s\n" +
+	"\x17MsgRegisterSubLeaseCert\x12+\n" +
+	"\x11submitter_address\x18\x01 \x01(\tR\x10submitterAddress\x12+\n" +
+	"\x04cert\x18\x02 \x01(\v2\x17.task.v1.SubLeaseCertV1R\x04cert\"K\n" +
+	"\x1fMsgRegisterSubLeaseCertResponse\x12(\n" +
+	"\x10sub_lease_digest\x18\x01 \x01(\fR\x0esubLeaseDigest\"\x92\x01\n" +
+	"\x1aMsgTriggerSubLeaseTakeover\x12+\n" +
+	"\x11submitter_address\x18\x01 \x01(\tR\x10submitterAddress\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\fR\tsessionId\x12(\n" +
+	"\x10sub_lease_digest\x18\x03 \x01(\fR\x0esubLeaseDigest\"r\n" +
+	"\"MsgTriggerSubLeaseTakeoverResponse\x12'\n" +
+	"\x0ftakeover_height\x18\x01 \x01(\x04R\x0etakeoverHeight\x12#\n" +
+	"\runlock_height\x18\x02 \x01(\x04R\funlockHeight\"\xb3\x01\n" +
+	"\x19MsgClaimPreDispatchTicket\x126\n" +
+	"\x17worker_operator_address\x18\x01 \x01(\tR\x15workerOperatorAddress\x124\n" +
+	"\x06ticket\x18\x02 \x01(\v2\x1c.task.v1.PreDispatchTicketV1R\x06ticket\x12(\n" +
+	"\x10actual_fee_micro\x18\x03 \x01(\x04R\x0eactualFeeMicro\"O\n" +
+	"!MsgClaimPreDispatchTicketResponse\x12*\n" +
+	"\x11settled_fee_micro\x18\x01 \x01(\x04R\x0fsettledFeeMicro\"\x8b\x01\n" +
+	"\x1aMsgSettleCumulativeVoucher\x12+\n" +
+	"\x11submitter_address\x18\x01 \x01(\tR\x10submitterAddress\x12@\n" +
+	"\avoucher\x18\x02 \x01(\v2&.task.v1.DualSignedCumulativeVoucherV1R\avoucher\"\x83\x01\n" +
+	"\"MsgSettleCumulativeVoucherResponse\x12&\n" +
+	"\x0fdelta_fee_micro\x18\x01 \x01(\x04R\rdeltaFeeMicro\x125\n" +
+	"\x17delta_audit_work_tokens\x18\x02 \x01(\x04R\x14deltaAuditWorkTokens\"\xb7\x04\n" +
+	"\x1dMsgSubmitEpochWorkOffsetProof\x126\n" +
+	"\x17worker_operator_address\x18\x01 \x01(\tR\x15workerOperatorAddress\x12\x14\n" +
+	"\x05epoch\x18\x02 \x01(\x04R\x05epoch\x12!\n" +
+	"\fsample_index\x18\x03 \x01(\rR\vsampleIndex\x121\n" +
+	"\x15voucher_mst_root_hash\x18\x04 \x01(\fR\x12voucherMstRootHash\x12\x1d\n" +
+	"\n" +
+	"leaf_index\x18\x05 \x01(\x04R\tleafIndex\x12\x1d\n" +
+	"\n" +
+	"leaf_count\x18\x06 \x01(\x04R\tleafCount\x12F\n" +
+	"\rsegment_chain\x18\a \x03(\v2!.task.v1.SubStreamSegmentHeaderV1R\fsegmentChain\x120\n" +
+	"\x14selected_segment_pos\x18\b \x01(\rR\x12selectedSegmentPos\x126\n" +
+	"\tmst_proof\x18\t \x03(\v2\x19.task.v1.MSTProofStep2DV1R\bmstProof\x12<\n" +
+	"\fforest_proof\x18\n" +
+	" \x03(\v2\x19.task.v1.MSTProofStep2DV1R\vforestProof\x12!\n" +
+	"\fforest_index\x18\v \x01(\x04R\vforestIndex\x12!\n" +
+	"\fforest_count\x18\f \x01(\x04R\vforestCount\"S\n" +
+	"%MsgSubmitEpochWorkOffsetProofResponse\x12*\n" +
+	"\x11local_work_offset\x18\x01 \x01(\x04R\x0flocalWorkOffset\"\x96\x01\n" +
+	"\x19MsgAnchorGlobalMicrobatch\x12>\n" +
+	"\x1baggregator_operator_address\x18\x01 \x01(\tR\x19aggregatorOperatorAddress\x129\n" +
+	"\x06anchor\x18\x02 \x01(\v2!.task.v1.GlobalMicrobatchAnchorV1R\x06anchor\"U\n" +
+	"!MsgAnchorGlobalMicrobatchResponse\x120\n" +
+	"\x14anchored_shard_count\x18\x01 \x01(\x04R\x12anchoredShardCount\"\x91\x01\n" +
+	"\x1dMsgAnchorShardMicrobatchRange\x124\n" +
+	"\x16nexus_operator_address\x18\x01 \x01(\tR\x14nexusOperatorAddress\x12:\n" +
+	"\aheaders\x18\x02 \x03(\v2 .task.v1.ShardMicrobatchHeaderV1R\aheaders\"t\n" +
+	"%MsgAnchorShardMicrobatchRangeResponse\x12#\n" +
+	"\rapplied_count\x18\x01 \x01(\x04R\fappliedCount\x12&\n" +
+	"\x0ffinal_chain_acc\x18\x02 \x01(\fR\rfinalChainAcc\"`\n" +
+	"\x18MsgExpireTaskOnChainHalt\x12+\n" +
+	"\x11submitter_address\x18\x01 \x01(\tR\x10submitterAddress\x12\x17\n" +
+	"\atask_id\x18\x02 \x01(\fR\x06taskId\"I\n" +
+	" MsgExpireTaskOnChainHaltResponse\x12%\n" +
+	"\x0erefunded_micro\x18\x01 \x01(\x04R\rrefundedMicro\"\x96\x01\n" +
+	"\x1dMsgCommitKeyCommittingOpening\x126\n" +
+	"\x17worker_operator_address\x18\x01 \x01(\tR\x15workerOperatorAddress\x12=\n" +
+	"\x06header\x18\x02 \x01(\v2%.task.v1.KeyCommittingOpeningHeaderV1R\x06header\"'\n" +
+	"%MsgCommitKeyCommittingOpeningResponse\"\x7f\n" +
+	"\x19MsgSubmitOpeningDAReceipt\x12+\n" +
+	"\x11submitter_address\x18\x01 \x01(\tR\x10submitterAddress\x125\n" +
+	"\areceipt\x18\x02 \x01(\v2\x1b.task.v1.OpeningDAReceiptV1R\areceipt\"c\n" +
+	"!MsgSubmitOpeningDAReceiptResponse\x12>\n" +
+	"\x1bworker_liability_discharged\x18\x01 \x01(\bR\x19workerLiabilityDischarged\"\xac\x02\n" +
+	"\x19MsgSubmitProverCustodyAck\x126\n" +
+	"\x17prover_operator_address\x18\x01 \x01(\tR\x15proverOperatorAddress\x12\x17\n" +
+	"\atask_id\x18\x02 \x01(\fR\x06taskId\x12%\n" +
+	"\x0esegment_digest\x18\x03 \x01(\fR\rsegmentDigest\x12+\n" +
+	"\x11ciphertext_sha256\x18\x04 \x01(\fR\x10ciphertextSha256\x12\x15\n" +
+	"\x06kc_tag\x18\x05 \x01(\fR\x05kcTag\x12(\n" +
+	"\x10is_backup_prover\x18\x06 \x01(\bR\x0eisBackupProver\x12)\n" +
+	"\x10prover_signature\x18\a \x01(\fR\x0fproverSignature\"#\n" +
+	"!MsgSubmitProverCustodyAckResponse\"\x8e\x01\n" +
+	"\x17MsgSubmitDLEQFaultProof\x12:\n" +
+	"\x19reporter_operator_address\x18\x01 \x01(\tR\x17reporterOperatorAddress\x127\n" +
+	"\x06report\x18\x02 \x01(\v2\x1f.task.v1.DLEQFaultProofReportV1R\x06report\"F\n" +
+	"\x1fMsgSubmitDLEQFaultProofResponse\x12#\n" +
+	"\rslashed_micro\x18\x01 \x01(\x04R\fslashedMicro\"\x8e\x01\n" +
+	"\x19MsgReportMalformedOpening\x126\n" +
+	"\x17prover_operator_address\x18\x01 \x01(\tR\x15proverOperatorAddress\x129\n" +
+	"\x06report\x18\x02 \x01(\v2!.task.v1.MalformedOpeningReportV1R\x06report\"#\n" +
+	"!MsgReportMalformedOpeningResponse\"\xe1\x01\n" +
+	"\x1dMsgSubmitMalformedOpeningVote\x12:\n" +
+	"\x19verifier_operator_address\x18\x01 \x01(\tR\x17verifierOperatorAddress\x12\x17\n" +
+	"\atask_id\x18\x02 \x01(\fR\x06taskId\x12%\n" +
+	"\x0esegment_digest\x18\x03 \x01(\fR\rsegmentDigest\x12!\n" +
+	"\fis_malformed\x18\x04 \x01(\bR\visMalformed\x12!\n" +
+	"\ffault_offset\x18\x05 \x01(\x04R\vfaultOffset\"v\n" +
+	"%MsgSubmitMalformedOpeningVoteResponse\x12\x1c\n" +
+	"\tfinalized\x18\x01 \x01(\bR\tfinalized\x12/\n" +
+	"\x13confirmed_malformed\x18\x02 \x01(\bR\x12confirmedMalformed*\x9b\x01\n" +
 	"\x10SubLeaseStatusV1\x12#\n" +
 	"\x1fSUB_LEASE_STATUS_V1_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aSUB_LEASE_STATUS_V1_ACTIVE\x10\x01\x12 \n" +
@@ -1518,24 +3153,52 @@ func file_task_v1_adr0047_scale_proto_rawDescGZIP() []byte {
 }
 
 var file_task_v1_adr0047_scale_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_task_v1_adr0047_scale_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_task_v1_adr0047_scale_proto_msgTypes = make([]protoimpl.MessageInfo, 43)
 var file_task_v1_adr0047_scale_proto_goTypes = []any{
-	(SubLeaseStatusV1)(0),                 // 0: task.v1.SubLeaseStatusV1
-	(*SubLeaseCertV1)(nil),                // 1: task.v1.SubLeaseCertV1
-	(*PreDispatchTicketV1)(nil),           // 2: task.v1.PreDispatchTicketV1
-	(*MSTNode2DV1)(nil),                   // 3: task.v1.MSTNode2DV1
-	(*MSTProofStep2DV1)(nil),              // 4: task.v1.MSTProofStep2DV1
-	(*DualSignedCumulativeVoucherV1)(nil), // 5: task.v1.DualSignedCumulativeVoucherV1
-	(*SubStreamSegmentHeaderV1)(nil),      // 6: task.v1.SubStreamSegmentHeaderV1
-	(*ShardMicrobatchHeaderV1)(nil),       // 7: task.v1.ShardMicrobatchHeaderV1
-	(*GlobalMicrobatchAnchorV1)(nil),      // 8: task.v1.GlobalMicrobatchAnchorV1
-	(*ShardMicrobatchRangeBundleV1)(nil),  // 9: task.v1.ShardMicrobatchRangeBundleV1
-	(*RecipientWrappedKeyV1)(nil),         // 10: task.v1.RecipientWrappedKeyV1
-	(*KeyCommittingOpeningHeaderV1)(nil),  // 11: task.v1.KeyCommittingOpeningHeaderV1
-	(*PanelCustodyVoteV1)(nil),            // 12: task.v1.PanelCustodyVoteV1
-	(*OpeningDAReceiptV1)(nil),            // 13: task.v1.OpeningDAReceiptV1
-	(*DLEQFaultProofReportV1)(nil),        // 14: task.v1.DLEQFaultProofReportV1
-	(*MalformedOpeningReportV1)(nil),      // 15: task.v1.MalformedOpeningReportV1
+	(SubLeaseStatusV1)(0),                         // 0: task.v1.SubLeaseStatusV1
+	(*SubLeaseCertV1)(nil),                        // 1: task.v1.SubLeaseCertV1
+	(*PreDispatchTicketV1)(nil),                   // 2: task.v1.PreDispatchTicketV1
+	(*MSTNode2DV1)(nil),                           // 3: task.v1.MSTNode2DV1
+	(*MSTProofStep2DV1)(nil),                      // 4: task.v1.MSTProofStep2DV1
+	(*DualSignedCumulativeVoucherV1)(nil),         // 5: task.v1.DualSignedCumulativeVoucherV1
+	(*SubStreamSegmentHeaderV1)(nil),              // 6: task.v1.SubStreamSegmentHeaderV1
+	(*ShardMicrobatchHeaderV1)(nil),               // 7: task.v1.ShardMicrobatchHeaderV1
+	(*GlobalMicrobatchAnchorV1)(nil),              // 8: task.v1.GlobalMicrobatchAnchorV1
+	(*ShardMicrobatchRangeBundleV1)(nil),          // 9: task.v1.ShardMicrobatchRangeBundleV1
+	(*RecipientWrappedKeyV1)(nil),                 // 10: task.v1.RecipientWrappedKeyV1
+	(*KeyCommittingOpeningHeaderV1)(nil),          // 11: task.v1.KeyCommittingOpeningHeaderV1
+	(*PanelCustodyVoteV1)(nil),                    // 12: task.v1.PanelCustodyVoteV1
+	(*OpeningDAReceiptV1)(nil),                    // 13: task.v1.OpeningDAReceiptV1
+	(*DLEQFaultProofReportV1)(nil),                // 14: task.v1.DLEQFaultProofReportV1
+	(*MalformedOpeningReportV1)(nil),              // 15: task.v1.MalformedOpeningReportV1
+	(*MsgRegisterSubLeaseCert)(nil),               // 16: task.v1.MsgRegisterSubLeaseCert
+	(*MsgRegisterSubLeaseCertResponse)(nil),       // 17: task.v1.MsgRegisterSubLeaseCertResponse
+	(*MsgTriggerSubLeaseTakeover)(nil),            // 18: task.v1.MsgTriggerSubLeaseTakeover
+	(*MsgTriggerSubLeaseTakeoverResponse)(nil),    // 19: task.v1.MsgTriggerSubLeaseTakeoverResponse
+	(*MsgClaimPreDispatchTicket)(nil),             // 20: task.v1.MsgClaimPreDispatchTicket
+	(*MsgClaimPreDispatchTicketResponse)(nil),     // 21: task.v1.MsgClaimPreDispatchTicketResponse
+	(*MsgSettleCumulativeVoucher)(nil),            // 22: task.v1.MsgSettleCumulativeVoucher
+	(*MsgSettleCumulativeVoucherResponse)(nil),    // 23: task.v1.MsgSettleCumulativeVoucherResponse
+	(*MsgSubmitEpochWorkOffsetProof)(nil),         // 24: task.v1.MsgSubmitEpochWorkOffsetProof
+	(*MsgSubmitEpochWorkOffsetProofResponse)(nil), // 25: task.v1.MsgSubmitEpochWorkOffsetProofResponse
+	(*MsgAnchorGlobalMicrobatch)(nil),             // 26: task.v1.MsgAnchorGlobalMicrobatch
+	(*MsgAnchorGlobalMicrobatchResponse)(nil),     // 27: task.v1.MsgAnchorGlobalMicrobatchResponse
+	(*MsgAnchorShardMicrobatchRange)(nil),         // 28: task.v1.MsgAnchorShardMicrobatchRange
+	(*MsgAnchorShardMicrobatchRangeResponse)(nil), // 29: task.v1.MsgAnchorShardMicrobatchRangeResponse
+	(*MsgExpireTaskOnChainHalt)(nil),              // 30: task.v1.MsgExpireTaskOnChainHalt
+	(*MsgExpireTaskOnChainHaltResponse)(nil),      // 31: task.v1.MsgExpireTaskOnChainHaltResponse
+	(*MsgCommitKeyCommittingOpening)(nil),         // 32: task.v1.MsgCommitKeyCommittingOpening
+	(*MsgCommitKeyCommittingOpeningResponse)(nil), // 33: task.v1.MsgCommitKeyCommittingOpeningResponse
+	(*MsgSubmitOpeningDAReceipt)(nil),             // 34: task.v1.MsgSubmitOpeningDAReceipt
+	(*MsgSubmitOpeningDAReceiptResponse)(nil),     // 35: task.v1.MsgSubmitOpeningDAReceiptResponse
+	(*MsgSubmitProverCustodyAck)(nil),             // 36: task.v1.MsgSubmitProverCustodyAck
+	(*MsgSubmitProverCustodyAckResponse)(nil),     // 37: task.v1.MsgSubmitProverCustodyAckResponse
+	(*MsgSubmitDLEQFaultProof)(nil),               // 38: task.v1.MsgSubmitDLEQFaultProof
+	(*MsgSubmitDLEQFaultProofResponse)(nil),       // 39: task.v1.MsgSubmitDLEQFaultProofResponse
+	(*MsgReportMalformedOpening)(nil),             // 40: task.v1.MsgReportMalformedOpening
+	(*MsgReportMalformedOpeningResponse)(nil),     // 41: task.v1.MsgReportMalformedOpeningResponse
+	(*MsgSubmitMalformedOpeningVote)(nil),         // 42: task.v1.MsgSubmitMalformedOpeningVote
+	(*MsgSubmitMalformedOpeningVoteResponse)(nil), // 43: task.v1.MsgSubmitMalformedOpeningVoteResponse
 }
 var file_task_v1_adr0047_scale_proto_depIdxs = []int32{
 	3,  // 0: task.v1.MSTProofStep2DV1.sibling:type_name -> task.v1.MSTNode2DV1
@@ -1546,11 +3209,23 @@ var file_task_v1_adr0047_scale_proto_depIdxs = []int32{
 	7,  // 5: task.v1.ShardMicrobatchRangeBundleV1.headers:type_name -> task.v1.ShardMicrobatchHeaderV1
 	10, // 6: task.v1.KeyCommittingOpeningHeaderV1.recipients:type_name -> task.v1.RecipientWrappedKeyV1
 	12, // 7: task.v1.OpeningDAReceiptV1.votes:type_name -> task.v1.PanelCustodyVoteV1
-	8,  // [8:8] is the sub-list for method output_type
-	8,  // [8:8] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	1,  // 8: task.v1.MsgRegisterSubLeaseCert.cert:type_name -> task.v1.SubLeaseCertV1
+	2,  // 9: task.v1.MsgClaimPreDispatchTicket.ticket:type_name -> task.v1.PreDispatchTicketV1
+	5,  // 10: task.v1.MsgSettleCumulativeVoucher.voucher:type_name -> task.v1.DualSignedCumulativeVoucherV1
+	6,  // 11: task.v1.MsgSubmitEpochWorkOffsetProof.segment_chain:type_name -> task.v1.SubStreamSegmentHeaderV1
+	4,  // 12: task.v1.MsgSubmitEpochWorkOffsetProof.mst_proof:type_name -> task.v1.MSTProofStep2DV1
+	4,  // 13: task.v1.MsgSubmitEpochWorkOffsetProof.forest_proof:type_name -> task.v1.MSTProofStep2DV1
+	8,  // 14: task.v1.MsgAnchorGlobalMicrobatch.anchor:type_name -> task.v1.GlobalMicrobatchAnchorV1
+	7,  // 15: task.v1.MsgAnchorShardMicrobatchRange.headers:type_name -> task.v1.ShardMicrobatchHeaderV1
+	11, // 16: task.v1.MsgCommitKeyCommittingOpening.header:type_name -> task.v1.KeyCommittingOpeningHeaderV1
+	13, // 17: task.v1.MsgSubmitOpeningDAReceipt.receipt:type_name -> task.v1.OpeningDAReceiptV1
+	14, // 18: task.v1.MsgSubmitDLEQFaultProof.report:type_name -> task.v1.DLEQFaultProofReportV1
+	15, // 19: task.v1.MsgReportMalformedOpening.report:type_name -> task.v1.MalformedOpeningReportV1
+	20, // [20:20] is the sub-list for method output_type
+	20, // [20:20] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_adr0047_scale_proto_init() }
@@ -1564,7 +3239,7 @@ func file_task_v1_adr0047_scale_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_adr0047_scale_proto_rawDesc), len(file_task_v1_adr0047_scale_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   15,
+			NumMessages:   43,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

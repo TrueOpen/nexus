@@ -94,6 +94,14 @@ func (c *simulatedL5Chain) SubmitGlobalMicrobatchAnchor(_ context.Context, ancho
 		return fmt.Errorf("slot %d already anchored", anchor.Slot)
 	}
 
+	expectedRoot, _, err := dispatch.BuildGlobalMicrobatchMST2D(anchor.ShardHeaders)
+	if err != nil {
+		return fmt.Errorf("build expected global mst2d: %w", err)
+	}
+	if anchor.GlobalMSTRoot != expectedRoot {
+		return fmt.Errorf("global MST2D root mismatch: got %+v, want %+v", anchor.GlobalMSTRoot, expectedRoot)
+	}
+
 	for _, sh := range anchor.ShardHeaders {
 		pub, ok := c.nexusKeys.LookupNexusPubKey(sh.NexusAddr20)
 		if !ok {
@@ -378,5 +386,115 @@ func TestM5RotatingAggregatorBackupTakeoverAnd6BlockEscapeHatch(t *testing.T) {
 	}
 	if refunds[0].Status != "EXPIRED_CHAIN_HALT" || refunds[0].CustomerChargeMicro != 0 || refunds[0].VoucherDeltaMicro != 0 || refunds[0].WorkerSlashBps != 0 {
 		t.Fatalf("expected bidirectional zero-loss refund, got %+v", refunds[0])
+	}
+}
+
+func TestGlobalMicrobatchMST2DRootUsesToGlobalMSTLeafChainAccParity(t *testing.T) {
+	const chainID = "trueopen-devnet-1"
+	ctx := context.Background()
+
+	nexusReg := NewStaticNexusRegistry()
+	nexusAPriv := testPriv(51)
+	nexusAAddr := testOperatorAddr(t, 51)
+	nexusBPriv := testPriv(52)
+	nexusBAddr := testOperatorAddr(t, 52)
+
+	var aggPubs [5][]byte
+	aggPriv0 := testPriv(70)
+	aggPubs[0] = aggPriv0.PubKey().SerializeCompressed()
+	aggAddr0 := testOperatorAddr(t, 70)
+
+	chain := newSimulatedL5Chain(chainID, nexusReg, aggPubs)
+	svc, err := NewService(Config{
+		ChainID:          chainID,
+		CommitteeSize:    5,
+		SelfIndex:        0,
+		OperatorAddress:  aggAddr0,
+		PubKeyCompressed: aggPubs[0],
+		SignDigestFn: func(d [32]byte) ([]byte, error) {
+			return dispatch.SignDigest(aggPriv0, d), nil
+		},
+		NexusKeys:   nexusReg,
+		ChainBridge: chain,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	peers := []microbatch.MulticastPeer{svc}
+	prodA, err := microbatch.NewProducer(microbatch.ProducerConfig{
+		ChainID:       chainID,
+		NexusOperator: nexusAAddr,
+		NexusPrivKey:  nexusAPriv,
+		Peers:         peers,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prodB, err := microbatch.NewProducer(microbatch.ProducerConfig{
+		ChainID:       chainID,
+		NexusOperator: nexusBAddr,
+		NexusPrivKey:  nexusBPriv,
+		Peers:         peers,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nexusReg.Register(nexusAAddr, prodA.NexusPubKeyCompressed()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nexusReg.Register(nexusBAddr, prodB.NexusPubKeyCompressed()); err != nil {
+		t.Fatal(err)
+	}
+
+	prodA.EnqueueLeaf(dispatch.MSTLeaf2D{PayloadHash: sha256.Sum256([]byte("leaf-a")), FeeMicro: 1200, AuditWorkTokens: 256})
+	prodB.EnqueueLeaf(dispatch.MSTLeaf2D{PayloadHash: sha256.Sum256([]byte("leaf-b")), FeeMicro: 3400, AuditWorkTokens: 512})
+	stA, _, err := prodA.SealAndMulticast(ctx, 1, 1_700_000_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stB, _, err := prodB.SealAndMulticast(ctx, 1, 1_700_000_000_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Height 0 -> slot 0 -> primary leader = (0/4) mod 5 = 0.
+	anchor, err := svc.OnBlock(ctx, 0)
+	if err != nil || anchor == nil {
+		t.Fatalf("OnBlock failed: anchor=%v err=%v", anchor, err)
+	}
+
+	// Must match dispatch.BuildGlobalMicrobatchMST2D byte-for-byte regardless of input shard order.
+	wantRoot, wantSorted, err := dispatch.BuildGlobalMicrobatchMST2D([]dispatch.ShardMicrobatchHeader{stB.Header, stA.Header})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if anchor.GlobalMSTRoot != wantRoot {
+		t.Fatalf("GlobalMSTRoot = %+v, want %+v", anchor.GlobalMSTRoot, wantRoot)
+	}
+	for i, sh := range wantSorted {
+		leaf := sh.ToGlobalMSTLeaf()
+		if leaf.PayloadHash != sh.ChainAcc {
+			t.Fatalf("ToGlobalMSTLeaf PayloadHash = %x, want ChainAcc %x", leaf.PayloadHash, sh.ChainAcc)
+		}
+		proof, pErr := dispatch.ProveMST2D(dispatch.DomainGlobalMicrobatchV1, []dispatch.MSTLeaf2D{
+			wantSorted[0].ToGlobalMSTLeaf(),
+			wantSorted[1].ToGlobalMSTLeaf(),
+		}, uint64(i))
+		if pErr != nil {
+			t.Fatal(pErr)
+		}
+		if ok, _ := dispatch.VerifyMST2DProof(dispatch.DomainGlobalMicrobatchV1, anchor.GlobalMSTRoot, leaf, uint64(i), 2, proof); !ok {
+			t.Fatalf("global MST2D inclusion proof failed for shard %d", i)
+		}
+	}
+
+	// Explicitly verify it differs from the retired SigningDigest leaf payload hash.
+	retiredRoot, _ := dispatch.BuildMST2D(dispatch.DomainGlobalMicrobatchV1, []dispatch.MSTLeaf2D{
+		{PayloadHash: wantSorted[0].SigningDigest(chainID), FeeMicro: wantSorted[0].MSTRoot.FeeMicro, AuditWorkTokens: wantSorted[0].MSTRoot.AuditWorkTokens},
+		{PayloadHash: wantSorted[1].SigningDigest(chainID), FeeMicro: wantSorted[1].MSTRoot.FeeMicro, AuditWorkTokens: wantSorted[1].MSTRoot.AuditWorkTokens},
+	})
+	if anchor.GlobalMSTRoot.Hash == retiredRoot.Hash {
+		t.Fatal("GlobalMSTRoot unexpectedly matched retired SigningDigest payload hash")
 	}
 }

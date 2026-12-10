@@ -129,6 +129,8 @@ type ProducerConfig struct {
 	ChainID              string
 	NexusOperator        string
 	NexusPrivKey         *secp256k1.PrivateKey
+	NexusPubCompressed   []byte
+	SignDigestFn         func(digest [32]byte) ([]byte, error)
 	InitialAnchoredMBSeq uint64
 	InitialChainAcc      [32]byte
 	MulticastInterval    time.Duration
@@ -139,14 +141,25 @@ type ProducerConfig struct {
 	NowUnixMsFn          func() uint64
 }
 
+// Batcher aliases Producer for daemon composition and ADR-0047 naming parity.
+type Batcher = Producer
+
+// BatcherConfig aliases ProducerConfig.
+type BatcherConfig = ProducerConfig
+
+// NewBatcher constructs a Regional Edge Nexus 2s microbatcher & 6-block escape hatch controller.
+func NewBatcher(cfg BatcherConfig) (*Batcher, error) {
+	return NewProducer(cfg)
+}
+
 // Producer seals 2s 220-byte ShardMicrobatchHeaders, multicasts them concurrently to M=5 L4
 // Aggregators, and monitors the 6-block (~3.0s) direct-shard escape hatch.
 type Producer struct {
 	chainID       string
 	nexusOperator string
 	nexusAddr20   [20]byte
-	nexusPriv     *secp256k1.PrivateKey
 	nexusPub      []byte
+	signFn        func([32]byte) ([]byte, error)
 	interval      time.Duration
 	peerTimeout   time.Duration
 	chainBridge   ShardChainBridge
@@ -171,8 +184,23 @@ type Producer struct {
 func NewProducer(cfg ProducerConfig) (*Producer, error) {
 	chainID := strings.TrimSpace(cfg.ChainID)
 	nexusOp := strings.TrimSpace(cfg.NexusOperator)
-	if chainID == "" || nexusOp == "" || cfg.NexusPrivKey == nil {
-		return nil, errors.New("microbatch: chain_id, nexus_operator, and nexus_priv_key are required")
+	if chainID == "" || nexusOp == "" {
+		return nil, errors.New("microbatch: chain_id and nexus_operator are required")
+	}
+	var pub []byte
+	signFn := cfg.SignDigestFn
+	if cfg.NexusPrivKey != nil {
+		priv := cfg.NexusPrivKey
+		pub = priv.PubKey().SerializeCompressed()
+		if signFn == nil {
+			signFn = func(d [32]byte) ([]byte, error) {
+				return dispatch.SignDigest(priv, d), nil
+			}
+		}
+	} else if len(cfg.NexusPubCompressed) == 33 && signFn != nil {
+		pub = append([]byte(nil), cfg.NexusPubCompressed...)
+	} else {
+		return nil, errors.New("microbatch: nexus_priv_key or (nexus_pub_compressed + sign_digest_fn) required")
 	}
 	rawAddr, err := dispatch.AddressBytes(nexusOp)
 	if err != nil || len(rawAddr) != 20 {
@@ -202,8 +230,8 @@ func NewProducer(cfg ProducerConfig) (*Producer, error) {
 		chainID:       chainID,
 		nexusOperator: nexusOp,
 		nexusAddr20:   addr20,
-		nexusPriv:     cfg.NexusPrivKey,
-		nexusPub:      cfg.NexusPrivKey.PubKey().SerializeCompressed(),
+		nexusPub:      pub,
+		signFn:        signFn,
 		interval:      interval,
 		peerTimeout:   peerTimeout,
 		chainBridge:   cfg.ChainBridge,
@@ -277,7 +305,12 @@ func (p *Producer) SealAndMulticast(ctx context.Context, currentHeight uint64, w
 		PrevChainAcc: prevAcc,
 		ChainAcc:     nextAcc,
 	}
-	sig := dispatch.SignDigest(p.nexusPriv, hdr.SigningDigest(p.chainID))
+	sig, err := p.signFn(hdr.SigningDigest(p.chainID))
+	if err != nil {
+		p.pendingLeaves = append(leaves, p.pendingLeaves...)
+		p.mu.Unlock()
+		return nil, 0, err
+	}
 	copy(hdr.NexusSig[:], sig)
 	wire220 := hdr.MarshalCompact220()
 
@@ -466,7 +499,11 @@ func (p *Producer) Start() {
 			case <-p.stopCh:
 				return
 			case <-ticker.C:
-				ctx, cancel := context.WithTimeout(context.Background(), p.interval)
+				tickTimeout := p.interval
+				if minT := p.peerTimeout + time.Second; tickTimeout < minT {
+					tickTimeout = minT
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), tickTimeout)
 				h := p.heightFn()
 				_, _, _ = p.SealAndMulticast(ctx, h, p.nowMsFn())
 				_, _ = p.EvaluateEscapeHatch(ctx, h)

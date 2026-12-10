@@ -48,6 +48,7 @@ func IsCanonicalMicroArchEnvClass(envClassID string) bool {
 // WorkerSpec configures or updates a worker node in the L2 affinity router.
 type WorkerSpec struct {
 	ID             string
+	OperatorAddr   string
 	Endpoint       string
 	EnvClassID     string
 	Models         []string
@@ -61,6 +62,7 @@ type WorkerSpec struct {
 // WorkerSnapshot is an immutable point-in-time view of a routed worker node.
 type WorkerSnapshot struct {
 	ID             string
+	OperatorAddr   string
 	Endpoint       string
 	EnvClassID     string
 	InflightTokens uint64
@@ -79,11 +81,12 @@ func (w WorkerSnapshot) LoadRatio() float64 {
 }
 
 type workerState struct {
-	id         string
-	endpoint   string
-	envClassID string
-	models     map[string]struct{}
-	warmLoRAs  map[string]struct{}
+	id           string
+	operatorAddr string
+	endpoint     string
+	envClassID   string
+	models       map[string]struct{}
+	warmLoRAs    map[string]struct{}
 
 	inflightTokens atomic.Uint64
 	capacityTokens atomic.Uint64
@@ -108,6 +111,7 @@ func (w *workerState) snapshot(loras []LoRAItem) WorkerSnapshot {
 	}
 	return WorkerSnapshot{
 		ID:             w.id,
+		OperatorAddr:   w.operatorAddr,
 		Endpoint:       w.endpoint,
 		EnvClassID:     w.envClassID,
 		InflightTokens: w.inflightTokens.Load(),
@@ -188,12 +192,12 @@ func (s *anchorShard) put(k2 [32]byte, workerID string) {
 // RouterConfig configures the L2 two-level salted HMAC affinity + CMS + P2C router.
 type RouterConfig struct {
 	// Salt is K_nexus; when all-zero, a fresh 256-bit cryptographic random salt is generated.
-	Salt                   [32]byte
-	CMS                    CMSConfig
-	VirtualNodesPerWorker  int
-	QueueDepthThreshold    uint32
-	AnchorMaxLoadRatio     float64
-	MaxAnchorsPerShard     int
+	Salt                  [32]byte
+	CMS                   CMSConfig
+	VirtualNodesPerWorker int
+	QueueDepthThreshold   uint32
+	AnchorMaxLoadRatio    float64
+	MaxAnchorsPerShard    int
 }
 
 // TextRouteRequest carries routing attributes for /v1/chat/completions and /v1/responses.
@@ -337,11 +341,12 @@ func (r *Router) UpsertWorkers(specs ...WorkerSpec) {
 		}
 
 		ws := &workerState{
-			id:         id,
-			endpoint:   strings.TrimSpace(sp.Endpoint),
-			envClassID: strings.TrimSpace(sp.EnvClassID),
-			models:     models,
-			warmLoRAs:  loras,
+			id:           id,
+			operatorAddr: strings.TrimSpace(sp.OperatorAddr),
+			endpoint:     strings.TrimSpace(sp.Endpoint),
+			envClassID:   strings.TrimSpace(sp.EnvClassID),
+			models:       models,
+			warmLoRAs:    loras,
 		}
 		ws.inflightTokens.Store(sp.InflightTokens)
 		ws.capacityTokens.Store(capTok)
@@ -368,6 +373,29 @@ func (r *Router) RemoveWorker(workerID string) {
 		}
 	}
 	r.storeTopologyLocked(nextMap)
+}
+
+// HealthyWorkersForModel returns all healthy, non-blacklisted workers supporting model.
+func (r *Router) HealthyWorkersForModel(model string) []WorkerSnapshot {
+	topo := r.topo.Load()
+	if topo == nil || len(topo.workersByID) == 0 {
+		return nil
+	}
+	r.blacklistMu.RLock()
+	defer r.blacklistMu.RUnlock()
+
+	out := make([]WorkerSnapshot, 0, len(topo.workersByID))
+	for id, ws := range topo.workersByID {
+		if _, banned := r.blacklist[id]; banned {
+			continue
+		}
+		if !ws.healthy.Load() || !ws.supportsModel(model) {
+			continue
+		}
+		out = append(out, ws.snapshot(nil))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 func (r *Router) storeTopologyLocked(workersByID map[string]*workerState) {

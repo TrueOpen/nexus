@@ -17,7 +17,9 @@ import (
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/ingress"
 	"github.com/TrueOpen/nexus/internal/lorastore"
+	"github.com/TrueOpen/nexus/internal/signer"
 	"github.com/TrueOpen/nexus/internal/taskdata"
+	"github.com/TrueOpen/wire/dispatch"
 )
 
 // newLoraStore opens the LoRA store (wire docs/ANCHOR_DIFFUSION_LORA_V1.md section 5.1) and its
@@ -55,10 +57,10 @@ func newLoraStore(log *slog.Logger, cfg config.LoraStoreConfig) ([]ingress.Optio
 
 // loraParticipantSource determines whether an operator is a strict task participant on at least one
 // active task referencing a private LoRA or biometric cas/voice asset:
-//   1. WinnerWorker holding a live PreDispatchTicket (ADR-0047), OR
-//   2. WinnerWorker holding a live DispatchTicket / winning attempt in attempt.Book, OR
-//   3. Recorded WinnerWorker or drawn H+2 3-Verifier Panel member in Coordinator memory, OR
-//   4. Recorded WinnerWorker or drawn H+2 3-Verifier Panel member on L5 chain.
+//  1. WinnerWorker holding a live PreDispatchTicket (ADR-0047), OR
+//  2. WinnerWorker holding a live DispatchTicket / winning attempt in attempt.Book, OR
+//  3. Recorded WinnerWorker or drawn H+2 3-Verifier Panel member in Coordinator memory, OR
+//  4. Recorded WinnerWorker or drawn H+2 3-Verifier Panel member on L5 chain.
 type loraParticipantSource struct {
 	tasks interface {
 		TaskParticipant(sessionID, taskID, operator string) bool
@@ -71,6 +73,14 @@ type loraParticipantSource struct {
 	chainTasks  interface {
 		Task(ctx context.Context, key chaincli.TaskKey) (chaincli.OnChainTask, error)
 	}
+	serviceKeys interface {
+		QueryCurrentServiceKey(ctx context.Context, participantType, operator string) (chaincli.ServiceKeyState, error)
+	}
+	bech32Prefix string
+}
+
+func matchRefSession(refSession, actualSession string) bool {
+	return refSession == "*" || refSession == actualSession
 }
 
 // participant implements lorastore Handlers.Participant from local Builder state (no chain RPC).
@@ -83,11 +93,11 @@ func (p loraParticipantSource) participant(requester string, refs []lorastore.Re
 		if p.preDispatch != nil && p.preDispatch.HasActivePreDispatchTicket(ref.TaskID, requester) {
 			return true
 		}
-		if p.tasks != nil && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
+		if p.tasks != nil && ref.SessionID != "*" && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
 			return true
 		}
 		if p.attempts != nil {
-			if a, ok := p.attempts.Current(ref.TaskID); ok && a.SessionID == ref.SessionID && a.Worker == requester && a.Status != attempt.Rejected {
+			if a, ok := p.attempts.Current(ref.TaskID); ok && matchRefSession(ref.SessionID, a.SessionID) && a.Worker == requester && a.Status != attempt.Rejected {
 				return true
 			}
 		}
@@ -95,29 +105,44 @@ func (p loraParticipantSource) participant(requester string, refs []lorastore.Re
 	return false
 }
 
-// authorizeParticipant verifies task participation using fast in-memory checks first, falling back
-// to L5 chain Winner / drawn H+2 3-Verifier Panel queries if needed.
-func (p loraParticipantSource) authorizeParticipant(ctx context.Context, requester string, refs []lorastore.Ref) (bool, error) {
+// authorizeRoleParticipant checks role-pinned task participation ("winner_worker", "panel_verifier", or "" for any).
+func (p loraParticipantSource) authorizeRoleParticipant(ctx context.Context, requester, role string, refs []lorastore.Ref) (bool, error) {
 	if len(refs) == 0 || requester == "" {
 		return false, nil
 	}
-	if p.participant(requester, refs) {
-		return true, nil
-	}
+	allowWinner := role == "" || role == dispatch.CASRoleWinnerWorker
+	allowVerifier := role == "" || role == dispatch.CASRolePanelVerifier
+
 	for i := len(refs) - 1; i >= 0; i-- {
 		ref := refs[i]
-		if p.chainTasks != nil {
+		if allowWinner {
+			if p.preDispatch != nil && p.preDispatch.HasActivePreDispatchTicket(ref.TaskID, requester) {
+				return true, nil
+			}
+			if p.attempts != nil {
+				if a, ok := p.attempts.Current(ref.TaskID); ok && matchRefSession(ref.SessionID, a.SessionID) && a.Worker == requester && a.Status != attempt.Rejected {
+					return true, nil
+				}
+			}
+		}
+		if role == "" && p.tasks != nil && ref.SessionID != "*" && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
+			return true, nil
+		}
+		if p.chainTasks != nil && ref.SessionID != "*" {
 			t, err := p.chainTasks.Task(ctx, chaincli.TaskKey{SessionID: ref.SessionID, TaskID: ref.TaskID})
 			if err != nil && !errors.Is(err, chaincli.ErrNotFound) {
 				return false, err
 			}
 			if err == nil && !t.Compacted && !strings.EqualFold(t.Settlement.FinalityStatus, "FINAL") {
-				if t.Winner == requester || slices.Contains(t.Verifiers, requester) {
+				if allowWinner && t.Winner == requester {
+					return true, nil
+				}
+				if allowVerifier && slices.Contains(t.Verifiers, requester) {
 					return true, nil
 				}
 			}
 		}
-		if p.panels != nil {
+		if allowVerifier && p.panels != nil {
 			panel, err := p.panels.QueryAnchorPanel(ctx, ref.TaskID)
 			if err != nil && !errors.Is(err, chaincli.ErrNotFound) && !errors.Is(err, chaincli.ErrAnchorPanelUnsupported) {
 				return false, err
@@ -130,8 +155,112 @@ func (p loraParticipantSource) authorizeParticipant(ctx context.Context, request
 				}
 			}
 		}
+		if allowVerifier && p.tasks != nil && ref.SessionID != "*" && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
+			// Local coordinator participant fallback when not mismatched against a known distinct winner.
+			isOnlyWinner := false
+			if p.attempts != nil {
+				if a, ok := p.attempts.Current(ref.TaskID); ok && a.Worker == requester {
+					isOnlyWinner = true
+				}
+			}
+			if !isOnlyWinner {
+				return true, nil
+			}
+		}
 	}
 	return false, nil
+}
+
+// authorizeParticipant verifies task participation using fast in-memory checks first, falling back
+// to L5 chain Winner / drawn H+2 3-Verifier Panel queries if needed.
+func (p loraParticipantSource) authorizeParticipant(ctx context.Context, requester string, refs []lorastore.Ref) (bool, error) {
+	return p.authorizeRoleParticipant(ctx, requester, "", refs)
+}
+
+func (p loraParticipantSource) authorizeCASPubKey(ctx context.Context, pubCompressed []byte, role string, refs []lorastore.Ref) (string, error) {
+	prefix := strings.TrimSpace(p.bech32Prefix)
+	if prefix == "" {
+		prefix = "trueopen"
+	}
+	if derivedAddr, err := signer.AddressFromPubKey(prefix, pubCompressed); err == nil && derivedAddr != "" {
+		ok, pErr := p.authorizeRoleParticipant(ctx, derivedAddr, role, refs)
+		if pErr != nil {
+			return "", pErr
+		}
+		if ok {
+			return derivedAddr, nil
+		}
+	}
+	if p.serviceKeys == nil {
+		return "", lorastore.ErrNotTaskParticipant
+	}
+
+	// Check whether pubCompressed matches the registered Cortex service key of an eligible participant on refs.
+	candidates := make([]string, 0, 4)
+	addCandidate := func(op string) {
+		op = strings.TrimSpace(op)
+		if op != "" && !slices.Contains(candidates, op) {
+			candidates = append(candidates, op)
+		}
+	}
+	for i := len(refs) - 1; i >= 0; i-- {
+		ref := refs[i]
+		if role == dispatch.CASRoleWinnerWorker {
+			if resolver, ok := p.preDispatch.(interface {
+				ResolveTaskSubLease(taskID [32]byte) ([32]byte, string, bool)
+			}); ok {
+				if rawTask, err := hex.DecodeString(strings.TrimPrefix(strings.ToLower(ref.TaskID), "0x")); err == nil && len(rawTask) == 32 {
+					var tid [32]byte
+					copy(tid[:], rawTask)
+					if _, wop, found := resolver.ResolveTaskSubLease(tid); found {
+						addCandidate(wop)
+					}
+				}
+			}
+			if p.attempts != nil {
+				if a, ok := p.attempts.Current(ref.TaskID); ok && matchRefSession(ref.SessionID, a.SessionID) && a.Status != attempt.Rejected {
+					addCandidate(a.Worker)
+				}
+			}
+			if p.chainTasks != nil && ref.SessionID != "*" {
+				if t, err := p.chainTasks.Task(ctx, chaincli.TaskKey{SessionID: ref.SessionID, TaskID: ref.TaskID}); err == nil && !t.Compacted && !strings.EqualFold(t.Settlement.FinalityStatus, "FINAL") {
+					addCandidate(t.Winner)
+				}
+			}
+		} else if role == dispatch.CASRolePanelVerifier {
+			if p.chainTasks != nil && ref.SessionID != "*" {
+				if t, err := p.chainTasks.Task(ctx, chaincli.TaskKey{SessionID: ref.SessionID, TaskID: ref.TaskID}); err == nil && !t.Compacted && !strings.EqualFold(t.Settlement.FinalityStatus, "FINAL") {
+					for _, v := range t.Verifiers {
+						addCandidate(v)
+					}
+				}
+			}
+			if p.panels != nil {
+				if panel, err := p.panels.QueryAnchorPanel(ctx, ref.TaskID); err == nil {
+					for _, round := range panel.Rounds {
+						if round.Drawn() && round.ClosedHeight == 0 {
+							for _, m := range round.Members {
+								addCandidate(m)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	pubHex := hex.EncodeToString(pubCompressed)
+	derivedAddr, _ := signer.AddressFromPubKey(prefix, pubCompressed)
+	for _, op := range candidates {
+		sk, err := p.serviceKeys.QueryCurrentServiceKey(ctx, "CORTEX", op)
+		if err != nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimPrefix(sk.ServicePubKey, "0x"), pubHex) || (derivedAddr != "" && sk.ServiceAddress == derivedAddr) {
+			return op, nil
+		}
+	}
+	return "", lorastore.ErrNotTaskParticipant
 }
 
 // loraCortexVerifier is the part of the task-data authorizer a LoRA/voice download is checked with.
@@ -160,9 +289,50 @@ type temporaryError struct{ error }
 
 func (temporaryError) Temporary() bool { return true }
 
+func (loraDownloadAuth) StrictParticipantVerified() bool { return true }
+
 func (a loraDownloadAuth) AuthorizeDownload(r *http.Request, req lorastore.DownloadRequest, meta lorastore.Meta) (string, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
+
+	if req.CASAuth != nil {
+		if a.refs == nil {
+			return "", lorastore.ErrNotTaskParticipant
+		}
+		refs, err := a.refs.Refs(req.SHA256)
+		if err != nil {
+			if errors.Is(err, lorastore.ErrNotFound) {
+				return "", lorastore.ErrNotTaskParticipant
+			}
+			return "", temporaryError{fmt.Errorf("read asset task refs: %w", err)}
+		}
+		filtered := make([]lorastore.Ref, 0, len(refs))
+		for _, ref := range refs {
+			cleanRefTask := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ref.TaskID), "0x"))
+			if cleanRefTask != req.CASAuth.TaskIDHex {
+				continue
+			}
+			if req.SessionID != "" && !matchRefSession(ref.SessionID, req.SessionID) {
+				continue
+			}
+			filtered = append(filtered, ref)
+		}
+		if len(filtered) == 0 {
+			return "", lorastore.ErrNotTaskParticipant
+		}
+		who, err := a.participants.authorizeCASPubKey(ctx, req.CASAuth.PubKey, req.CASAuth.Role, filtered)
+		if err != nil {
+			if errors.Is(err, lorastore.ErrNotTaskParticipant) {
+				return "", lorastore.ErrNotTaskParticipant
+			}
+			return "", temporaryError{fmt.Errorf("check cas task participant: %w", err)}
+		}
+		return who, nil
+	}
+
+	if a.verifier == nil {
+		return "", errors.New("cortex service request verifier not configured")
+	}
 	nonce, err := hex.DecodeString(req.Auth.RequestNonce)
 	if err != nil {
 		return "", errors.New("request_nonce is not hex")

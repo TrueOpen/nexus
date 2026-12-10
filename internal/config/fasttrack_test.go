@@ -296,3 +296,74 @@ func TestFastTrackEnvironmentOverrides(t *testing.T) {
 		t.Fatalf("expected invalid NEXUS_FAST_TRACK_MAX_CONCURRENT to fail Validate()")
 	}
 }
+
+func TestFastTrackValidateRejectsDishonestQuantizationAndParameterDowngrades(t *testing.T) {
+	base := FastTrackConfig{
+		Enabled:     true,
+		UpstreamURL: "https://127.0.0.1:18443/v1",
+	}
+
+	dishonestCases := []struct {
+		name         string
+		defaultModel string
+		allowed      []string
+		aliases      map[string]string
+		wantSubstr   string
+	}{
+		{
+			name:       "FP8 public alias mapped to nvfp4 backend",
+			aliases:    map[string]string{"Qwen/Qwen3.8-27B-FP8": "qwen3.8-27b-nvfp4-mtp"},
+			wantSubstr: "dishonest precision downgrade",
+		},
+		{
+			name:       "9B-FP8 public alias mapped to 9b-nvfp4 backend",
+			aliases:    map[string]string{"Qwen3.5-9B-FP8": "qwen3.5-9b-nvfp4"},
+			wantSubstr: "dishonest precision downgrade",
+		},
+		{
+			name:       "BF16 public alias mapped to int4/awq backend",
+			aliases:    map[string]string{"Qwen/Qwen3.8-27B-BF16": "Qwen/Qwen3.8-27B-AWQ-INT4"},
+			wantSubstr: "dishonest precision downgrade",
+		},
+		{
+			name:       "27B public alias mapped to 9B backend",
+			aliases:    map[string]string{"Qwen/Qwen3.8-27B-FP8": "Qwen3.5-9B-FP8"},
+			wantSubstr: "dishonest parameter downgrade",
+		},
+		{
+			name:       "27B-FP8 mapped to 9b-nvfp4 double downgrade",
+			aliases:    map[string]string{"Qwen3.5-27B-FP8": "qwen3.5-9b-nvfp4"},
+			wantSubstr: "dishonest",
+		},
+		{
+			name:         "DefaultModel FP8 mapped via wildcard to nvfp4",
+			defaultModel: "Qwen3.5-9B-FP8",
+			allowed:      []string{"Qwen3.5-9B-FP8"},
+			aliases:      map[string]string{"*": "qwen3.5-9b-nvfp4"},
+			wantSubstr:   "dishonest precision downgrade",
+		},
+		{
+			name:         "AllowedModels 27B mapped via wildcard to 9B",
+			defaultModel: "Qwen3.5-9B-FP8",
+			allowed:      []string{"Qwen3.5-9B-FP8", "Qwen/Qwen3.8-27B-FP8"},
+			aliases:      map[string]string{"*": "Qwen3.5-9B-FP8"},
+			wantSubstr:   "dishonest parameter downgrade",
+		},
+	}
+
+	for _, tc := range dishonestCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := base
+			cfg.DefaultModel = tc.defaultModel
+			cfg.AllowedModels = tc.allowed
+			cfg.ModelAliases = tc.aliases
+			err := cfg.Validate()
+			if err == nil {
+				t.Fatalf("case %q: expected Validate() to reject dishonest mapping %+v", tc.name, tc.aliases)
+			}
+			if !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("case %q: got error %q, expected substring %q", tc.name, err.Error(), tc.wantSubstr)
+			}
+		})
+	}
+}

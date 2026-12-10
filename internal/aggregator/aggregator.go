@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/TrueOpen/nexus/internal/microbatch"
 	"github.com/TrueOpen/wire/dispatch"
@@ -28,9 +29,9 @@ const (
 )
 
 var (
-	ErrUnknownNexusShard   = errors.New("aggregator: unregistered regional edge nexus shard")
-	ErrInvalidShardSig     = errors.New("aggregator: invalid shard microbatch signature")
-	ErrShardContinuity     = errors.New("aggregator: non-contiguous shard mb_seq or chain_acc mismatch")
+	ErrUnknownNexusShard = errors.New("aggregator: unregistered regional edge nexus shard")
+	ErrInvalidShardSig   = errors.New("aggregator: invalid shard microbatch signature")
+	ErrShardContinuity   = errors.New("aggregator: non-contiguous shard mb_seq or chain_acc mismatch")
 )
 
 // ShardChainCursor tracks the latest confirmed mb_seq and chain_acc_k for one Edge Nexus shard on L5.
@@ -141,13 +142,17 @@ func (r *StaticNexusRegistry) LookupNexusPubKey(addr20 [20]byte) ([]byte, bool) 
 
 // Config configures one L4 Rotating Aggregator committee member (out of M=5).
 type Config struct {
-	ChainID         string
-	CommitteeSize   int // defaults to dispatch.AggregatorCommitteeSize (5)
-	SelfIndex       int // 0 .. CommitteeSize-1
-	OperatorAddress string
-	PrivKey         *secp256k1.PrivateKey
-	NexusKeys       NexusKeyResolver
-	ChainBridge     GlobalChainBridge
+	ChainID          string
+	CommitteeSize    int // defaults to dispatch.AggregatorCommitteeSize (5)
+	SelfIndex        int // 0 .. CommitteeSize-1
+	OperatorAddress  string
+	PrivKey          *secp256k1.PrivateKey
+	PubKeyCompressed []byte
+	SignDigestFn     func(digest [32]byte) ([]byte, error)
+	NexusKeys        NexusKeyResolver
+	ChainBridge      GlobalChainBridge
+	HeightFn         func(context.Context) (uint64, error)
+	PollInterval     time.Duration
 }
 
 // Service is one L4 Rotating Aggregator node (implementing both HTTP POST /v1/aggregator/microbatch
@@ -157,14 +162,21 @@ type Service struct {
 	committeeSize int
 	selfIndex     int
 	operatorAddr  string
-	privKey       *secp256k1.PrivateKey
 	pubCompressed []byte
+	signFn        func([32]byte) ([]byte, error)
 	nexusKeys     NexusKeyResolver
 	chainBridge   GlobalChainBridge
+	heightFn      func(context.Context) (uint64, error)
+	pollInterval  time.Duration
 
-	mu           sync.Mutex
-	stagedByAddr map[[20]byte]map[uint64]dispatch.ShardMicrobatchHeader
-	lastSlotSent map[uint64]bool
+	mu               sync.Mutex
+	stagedByAddr     map[[20]byte]map[uint64]dispatch.ShardMicrobatchHeader
+	lastSlotSent     map[uint64]bool
+	submittedAnchors []GlobalMicrobatchAnchor
+
+	lifecycleMu sync.Mutex
+	cancelLoop  context.CancelFunc
+	loopDone    chan struct{}
 }
 
 // NewService creates an M=5 height-rotated L4 Global Microbatch Aggregator node.
@@ -175,21 +187,42 @@ func NewService(cfg Config) (*Service, error) {
 	if cSize <= 0 {
 		cSize = dispatch.AggregatorCommitteeSize
 	}
-	if chainID == "" || opAddr == "" || cfg.PrivKey == nil || cfg.NexusKeys == nil {
-		return nil, errors.New("aggregator: chain_id, operator_address, priv_key, and nexus_keys are required")
+	if chainID == "" || opAddr == "" || cfg.NexusKeys == nil {
+		return nil, errors.New("aggregator: chain_id, operator_address, and nexus_keys are required")
+	}
+	var pub []byte
+	signFn := cfg.SignDigestFn
+	if cfg.PrivKey != nil {
+		priv := cfg.PrivKey
+		pub = priv.PubKey().SerializeCompressed()
+		if signFn == nil {
+			signFn = func(d [32]byte) ([]byte, error) {
+				return dispatch.SignDigest(priv, d), nil
+			}
+		}
+	} else if len(cfg.PubKeyCompressed) == 33 && signFn != nil {
+		pub = append([]byte(nil), cfg.PubKeyCompressed...)
+	} else {
+		return nil, errors.New("aggregator: priv_key or (pub_key_compressed + sign_digest_fn) required")
 	}
 	if cfg.SelfIndex < 0 || cfg.SelfIndex >= cSize {
 		return nil, fmt.Errorf("aggregator: self_index %d outside [0, %d)", cfg.SelfIndex, cSize)
+	}
+	pollInterval := cfg.PollInterval
+	if pollInterval <= 0 {
+		pollInterval = 500 * time.Millisecond
 	}
 	return &Service{
 		chainID:       chainID,
 		committeeSize: cSize,
 		selfIndex:     cfg.SelfIndex,
 		operatorAddr:  opAddr,
-		privKey:       cfg.PrivKey,
-		pubCompressed: cfg.PrivKey.PubKey().SerializeCompressed(),
+		pubCompressed: pub,
+		signFn:        signFn,
 		nexusKeys:     cfg.NexusKeys,
 		chainBridge:   cfg.ChainBridge,
+		heightFn:      cfg.HeightFn,
+		pollInterval:  pollInterval,
 		stagedByAddr:  make(map[[20]byte]map[uint64]dispatch.ShardMicrobatchHeader),
 		lastSlotSent:  make(map[uint64]bool),
 	}, nil
@@ -326,16 +359,10 @@ func (s *Service) OnBlock(ctx context.Context, height uint64) (*GlobalMicrobatch
 	}
 	s.mu.Unlock()
 
-	// Build canonical Global 2D (fee_micro, audit_work_tokens) Merkle-Sum Tree.
-	leaves := make([]dispatch.MSTLeaf2D, len(headers))
-	for i, sh := range headers {
-		leaves[i] = dispatch.MSTLeaf2D{
-			PayloadHash:     sh.SigningDigest(s.chainID),
-			FeeMicro:        sh.MSTRoot.FeeMicro,
-			AuditWorkTokens: sh.MSTRoot.AuditWorkTokens,
-		}
-	}
-	globalRoot, err := dispatch.BuildMST2D(dispatch.DomainGlobalMicrobatchV1, leaves)
+	// Build canonical Global 2D (fee_micro, audit_work_tokens) Merkle-Sum Tree via
+	// dispatch.BuildGlobalMicrobatchMST2D (mapping each shard header via sh.ToGlobalMSTLeaf(),
+	// PayloadHash = sh.ChainAcc) for 100% byte-for-byte parity with L5 AnchorGlobalMicrobatch.
+	globalRoot, sortedHeaders, err := dispatch.BuildGlobalMicrobatchMST2D(headers)
 	if err != nil {
 		return nil, err
 	}
@@ -348,9 +375,13 @@ func (s *Service) OnBlock(ctx context.Context, height uint64) (*GlobalMicrobatch
 		AggregatorOperator: s.operatorAddr,
 		IsBackupTakeover:   !isPrimary && isActiveBackup,
 		GlobalMSTRoot:      globalRoot,
-		ShardHeaders:       headers,
+		ShardHeaders:       sortedHeaders,
 	}
-	anchor.AggregatorSig = dispatch.SignDigest(s.privKey, anchor.Digest())
+	sig, err := s.signFn(anchor.Digest())
+	if err != nil {
+		return nil, err
+	}
+	anchor.AggregatorSig = sig
 
 	if err := s.chainBridge.SubmitGlobalMicrobatchAnchor(ctx, anchor); err != nil {
 		return nil, err
@@ -358,8 +389,83 @@ func (s *Service) OnBlock(ctx context.Context, height uint64) (*GlobalMicrobatch
 
 	s.mu.Lock()
 	s.lastSlotSent[slot] = true
+	s.submittedAnchors = append(s.submittedAnchors, anchor)
 	s.mu.Unlock()
 	return &anchor, nil
+}
+
+// SubmittedAnchors returns a snapshot of GlobalMicrobatchAnchors submitted by this Aggregator node.
+func (s *Service) SubmittedAnchors() []GlobalMicrobatchAnchor {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]GlobalMicrobatchAnchor, len(s.submittedAnchors))
+	copy(out, s.submittedAnchors)
+	return out
+}
+
+// Start launches the background M=5 height-rotated primary/backup block monitor loop.
+func (s *Service) Start(_ context.Context) error {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if s.cancelLoop != nil {
+		return nil
+	}
+	loopCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.cancelLoop = cancel
+	s.loopDone = done
+
+	go func() {
+		defer close(done)
+		if s.heightFn == nil {
+			<-loopCtx.Done()
+			return
+		}
+		ticker := time.NewTicker(s.pollInterval)
+		defer ticker.Stop()
+		rpcTimeout := 2 * time.Second
+		if s.pollInterval > rpcTimeout {
+			rpcTimeout = 2 * s.pollInterval
+		}
+		for {
+			select {
+			case <-loopCtx.Done():
+				return
+			case <-ticker.C:
+				qCtx, qCancel := context.WithTimeout(loopCtx, rpcTimeout)
+				h, err := s.heightFn(qCtx)
+				qCancel()
+				if err != nil || h == 0 {
+					continue
+				}
+				bCtx, bCancel := context.WithTimeout(loopCtx, rpcTimeout)
+				_, _ = s.OnBlock(bCtx, h)
+				bCancel()
+			}
+		}
+	}()
+	return nil
+}
+
+// Stop terminates the background M=5 height-rotated block monitor loop gracefully.
+func (s *Service) Stop(ctx context.Context) error {
+	s.lifecycleMu.Lock()
+	cancel := s.cancelLoop
+	done := s.loopDone
+	s.cancelLoop = nil
+	s.loopDone = nil
+	s.lifecycleMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }
 
 func (s *Service) pruneConfirmed(chainState GlobalChainState) {

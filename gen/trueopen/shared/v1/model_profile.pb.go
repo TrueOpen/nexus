@@ -54,33 +54,37 @@ const (
 	TaskType_TASK_TYPE_SPEECH_GENERATION TaskType = 8
 	// TASK_TYPE_AUDIO_GENERATION is reserved for music and sound generation.
 	TaskType_TASK_TYPE_AUDIO_GENERATION TaskType = 9
+	// TASK_TYPE_SPEECH_TRANSCRIPTION accepts deterministic speech-to-text and translation tasks (SPEECH_TRANSCRIBE_V1).
+	TaskType_TASK_TYPE_SPEECH_TRANSCRIPTION TaskType = 10
 )
 
 // Enum value maps for TaskType.
 var (
 	TaskType_name = map[int32]string{
-		0: "TASK_TYPE_UNSPECIFIED",
-		1: "TASK_TYPE_TEXT_GENERATION",
-		2: "TASK_TYPE_CHAT",
-		3: "TASK_TYPE_EMBEDDING",
-		4: "TASK_TYPE_CLASSIFICATION",
-		5: "TASK_TYPE_IMAGE_GENERATION",
-		6: "TASK_TYPE_MULTIMODAL",
-		7: "TASK_TYPE_VIDEO_GENERATION",
-		8: "TASK_TYPE_SPEECH_GENERATION",
-		9: "TASK_TYPE_AUDIO_GENERATION",
+		0:  "TASK_TYPE_UNSPECIFIED",
+		1:  "TASK_TYPE_TEXT_GENERATION",
+		2:  "TASK_TYPE_CHAT",
+		3:  "TASK_TYPE_EMBEDDING",
+		4:  "TASK_TYPE_CLASSIFICATION",
+		5:  "TASK_TYPE_IMAGE_GENERATION",
+		6:  "TASK_TYPE_MULTIMODAL",
+		7:  "TASK_TYPE_VIDEO_GENERATION",
+		8:  "TASK_TYPE_SPEECH_GENERATION",
+		9:  "TASK_TYPE_AUDIO_GENERATION",
+		10: "TASK_TYPE_SPEECH_TRANSCRIPTION",
 	}
 	TaskType_value = map[string]int32{
-		"TASK_TYPE_UNSPECIFIED":       0,
-		"TASK_TYPE_TEXT_GENERATION":   1,
-		"TASK_TYPE_CHAT":              2,
-		"TASK_TYPE_EMBEDDING":         3,
-		"TASK_TYPE_CLASSIFICATION":    4,
-		"TASK_TYPE_IMAGE_GENERATION":  5,
-		"TASK_TYPE_MULTIMODAL":        6,
-		"TASK_TYPE_VIDEO_GENERATION":  7,
-		"TASK_TYPE_SPEECH_GENERATION": 8,
-		"TASK_TYPE_AUDIO_GENERATION":  9,
+		"TASK_TYPE_UNSPECIFIED":          0,
+		"TASK_TYPE_TEXT_GENERATION":      1,
+		"TASK_TYPE_CHAT":                 2,
+		"TASK_TYPE_EMBEDDING":            3,
+		"TASK_TYPE_CLASSIFICATION":       4,
+		"TASK_TYPE_IMAGE_GENERATION":     5,
+		"TASK_TYPE_MULTIMODAL":           6,
+		"TASK_TYPE_VIDEO_GENERATION":     7,
+		"TASK_TYPE_SPEECH_GENERATION":    8,
+		"TASK_TYPE_AUDIO_GENERATION":     9,
+		"TASK_TYPE_SPEECH_TRANSCRIPTION": 10,
 	}
 )
 
@@ -1596,7 +1600,7 @@ const file_shared_v1_model_profile_proto_rawDesc = "" +
 	"\x17verification_thresholds\x18\a \x01(\v2!.shared.v1.VerificationThresholdsR\x16verificationThresholds\x12K\n" +
 	"\x12batch_verification\x18\b \x01(\v2\x1c.shared.v1.BatchVerificationR\x11batchVerification\x12\x1f\n" +
 	"\vschema_hash\x18\t \x01(\fR\n" +
-	"schemaHash*\xaa\x02\n" +
+	"schemaHash*\xce\x02\n" +
 	"\bTaskType\x12\x19\n" +
 	"\x15TASK_TYPE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19TASK_TYPE_TEXT_GENERATION\x10\x01\x12\x12\n" +
@@ -1607,7 +1611,9 @@ const file_shared_v1_model_profile_proto_rawDesc = "" +
 	"\x14TASK_TYPE_MULTIMODAL\x10\x06\x12\x1e\n" +
 	"\x1aTASK_TYPE_VIDEO_GENERATION\x10\a\x12\x1f\n" +
 	"\x1bTASK_TYPE_SPEECH_GENERATION\x10\b\x12\x1e\n" +
-	"\x1aTASK_TYPE_AUDIO_GENERATION\x10\t*q\n" +
+	"\x1aTASK_TYPE_AUDIO_GENERATION\x10\t\x12\"\n" +
+	"\x1eTASK_TYPE_SPEECH_TRANSCRIPTION\x10\n" +
+	"*q\n" +
 	"\x0eGenerationType\x12\x1f\n" +
 	"\x1bGENERATION_TYPE_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dGENERATION_TYPE_DETERMINISTIC\x10\x01\x12\x1b\n" +

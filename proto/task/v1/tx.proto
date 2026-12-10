@@ -3,6 +3,7 @@ syntax = "proto3";
 package task.v1;
 
 import "shared/v1/evidence_responsibility.proto";
+import "task/v1/adr0047_scale.proto";
 import "task/v1/anchor.proto";
 import "task/v1/anchor_panel.proto";
 import "task/v1/builder_evidence.proto";
@@ -116,4 +117,33 @@ service Msg {
 
   // CreateIsolatedSession opens a session with a fresh one-time owner separated from its funder.
   rpc CreateIsolatedSession(MsgCreateIsolatedSession) returns (MsgCreateIsolatedSessionResponse);
+
+  // RegisterSubLeaseCert registers a 2-Epoch rolling SubLeaseCert (ADR-0047 v4.0).
+  rpc RegisterSubLeaseCert(MsgRegisterSubLeaseCert) returns (MsgRegisterSubLeaseCertResponse);
+  // TriggerSubLeaseTakeover places an active SubLeaseCert into a 30-block DRAINING freeze.
+  rpc TriggerSubLeaseTakeover(MsgTriggerSubLeaseTakeover) returns (MsgTriggerSubLeaseTakeoverResponse);
+  // ClaimPreDispatchTicket claims Worker compensation for an in-flight ticket during DRAINING.
+  rpc ClaimPreDispatchTicket(MsgClaimPreDispatchTicket) returns (MsgClaimPreDispatchTicketResponse);
+  // SettleCumulativeVoucher settles a DualSignedCumulativeVoucherV1 bound 1:1 to a 2D MST root.
+  rpc SettleCumulativeVoucher(MsgSettleCumulativeVoucher) returns (MsgSettleCumulativeVoucherResponse);
+  // SubmitEpochWorkOffsetProof submits a 2D MST work-offset proof for a sampled Worker-Epoch position.
+  rpc SubmitEpochWorkOffsetProof(MsgSubmitEpochWorkOffsetProof) returns (MsgSubmitEpochWorkOffsetProofResponse);
+  // AnchorGlobalMicrobatch anchors a 2s global microbatch root from the rotating M=5 committee.
+  rpc AnchorGlobalMicrobatch(MsgAnchorGlobalMicrobatch) returns (MsgAnchorGlobalMicrobatchResponse);
+  // AnchorShardMicrobatchRange delivers 1..4 consecutive shard microbatches via the 3s escape hatch.
+  rpc AnchorShardMicrobatchRange(MsgAnchorShardMicrobatchRange) returns (MsgAnchorShardMicrobatchRangeResponse);
+  // ExpireTaskOnChainHalt executes a bidirectional zero-loss refund strictly when CometBFT halted >20s.
+  rpc ExpireTaskOnChainHalt(MsgExpireTaskOnChainHalt) returns (MsgExpireTaskOnChainHaltResponse);
+  // CommitKeyCommittingOpening commits the Worker's KC_tag and 5-party HPKE wraps at H+2.
+  rpc CommitKeyCommittingOpening(MsgCommitKeyCommittingOpening) returns (MsgCommitKeyCommittingOpeningResponse);
+  // SubmitOpeningDAReceipt submits >= 2/3 staked Panel custody votes discharging Worker timeout liability.
+  rpc SubmitOpeningDAReceipt(MsgSubmitOpeningDAReceipt) returns (MsgSubmitOpeningDAReceiptResponse);
+  // SubmitProverCustodyAck records an explicit Prover custody receipt over an opening blob.
+  rpc SubmitProverCustodyAck(MsgSubmitProverCustodyAck) returns (MsgSubmitProverCustodyAckResponse);
+  // SubmitDLEQFaultProof adjudicates a 96-byte Chaum-Pedersen DLEQ decryption fault proof.
+  rpc SubmitDLEQFaultProof(MsgSubmitDLEQFaultProof) returns (MsgSubmitDLEQFaultProofResponse);
+  // ReportMalformedOpening wakes the H+2 Panel for <0.5s CPU --check-opening-only adjudication.
+  rpc ReportMalformedOpening(MsgReportMalformedOpening) returns (MsgReportMalformedOpeningResponse);
+  // SubmitMalformedOpeningVote submits one H+2 Panel member's <0.5s --check-opening-only verdict.
+  rpc SubmitMalformedOpeningVote(MsgSubmitMalformedOpeningVote) returns (MsgSubmitMalformedOpeningVoteResponse);
 }

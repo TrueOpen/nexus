@@ -1,10 +1,14 @@
 package sublease
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -355,5 +359,344 @@ func TestSubLeaseConcurrentCapReservationAndVoucherRace(t *testing.T) {
 	snap, _ := mgr.SnapshotSubLease(certDigest, 56)
 	if snap.SettledMicro != 750_000 || snap.RemainingCapMicro != 250_000 || snap.ReservedMicro != 0 {
 		t.Fatalf("unexpected sublease balance conservation: %+v", snap)
+	}
+}
+
+func TestSameEpochIncrementalAndCrossEpochRollingVoucherConservation(t *testing.T) {
+	const chainID = "trueopen-devnet-1"
+	sessionPriv := testKey(21)
+	nexusPriv := testKey(22)
+	workerPriv := testKey(23)
+	nexusAddr := testAddr(t, 22)
+	workerAddr := testAddr(t, 23)
+	workerPub := workerPriv.PubKey().SerializeCompressed()
+
+	sink := &sinkRecorder{}
+	mgr, err := NewManager(Config{
+		ChainID:       chainID,
+		NexusOperator: nexusAddr,
+		NexusPrivKey:  nexusPriv,
+		SegmentSink:   sink,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cert := dispatch.SubLeaseCert{
+		ChainID:       chainID,
+		SessionID:     sha256.Sum256([]byte("session-cross-epoch")),
+		NexusOperator: nexusAddr,
+		EpochStart:    10,
+		EpochEnd:      12,
+		SubLeaseSeq:   1,
+		MaxCapMicro:   250, // Total spending across Epoch 10 & 11 will be 200 <= 250
+	}
+	if err := cert.Sign(sessionPriv); err != nil {
+		t.Fatal(err)
+	}
+	certDigest, err := mgr.AdmitSubLeaseCert(cert, sessionPriv.PubKey().SerializeCompressed(), 10, 100, nil, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulated L5 chain per-(SubLeaseDigest, Worker, Epoch) settlement cursor & lease cap tracker.
+	type chainEpochKey struct {
+		cert   [32]byte
+		worker string
+		epoch  uint64
+	}
+	chainEpochFeeCursor := map[chainEpochKey]uint64{}
+	chainEpochSeqCursor := map[chainEpochKey]uint64{}
+	var chainTotalSettled uint64
+
+	settleOnSimulatedChain := func(v dispatch.DualSignedCumulativeVoucher) uint64 {
+		t.Helper()
+		if err := v.VerifyDual(mgr.NexusPubKeyCompressed(), workerPub); err != nil {
+			t.Fatalf("VerifyDual failed: %v", err)
+		}
+		// Exact per-Epoch MST conservation invariant required by L5 SettleCumulativeVoucher:
+		if v.CumulativeFeeMicro != v.EpochMSTRoot.FeeMicro {
+			t.Fatalf("epoch %d seq %d: CumulativeFeeMicro=%d != EpochMSTRoot.FeeMicro=%d",
+				v.Epoch, v.VoucherSeq, v.CumulativeFeeMicro, v.EpochMSTRoot.FeeMicro)
+		}
+		if v.CumulativeAuditWorkTokens != v.EpochMSTRoot.AuditWorkTokens {
+			t.Fatalf("epoch %d seq %d: CumulativeAuditWorkTokens=%d != EpochMSTRoot.AuditWorkTokens=%d",
+				v.Epoch, v.VoucherSeq, v.CumulativeAuditWorkTokens, v.EpochMSTRoot.AuditWorkTokens)
+		}
+		if err := dispatch.AssertVoucherMSTConservation(0, v.CumulativeFeeMicro, v.EpochMSTRoot.FeeMicro); err != nil {
+			t.Fatalf("AssertVoucherMSTConservation failed: %v", err)
+		}
+		k := chainEpochKey{cert: v.SubLeaseDigest, worker: v.WorkerOperator, epoch: v.Epoch}
+		if v.VoucherSeq <= chainEpochSeqCursor[k] {
+			t.Fatalf("stale voucher_seq %d <= %d", v.VoucherSeq, chainEpochSeqCursor[k])
+		}
+		prevFee := chainEpochFeeCursor[k]
+		if v.CumulativeFeeMicro < prevFee {
+			t.Fatalf("non-monotonic epoch fee %d < %d", v.CumulativeFeeMicro, prevFee)
+		}
+		delta := v.CumulativeFeeMicro - prevFee
+		if chainTotalSettled+delta > cert.MaxCapMicro {
+			t.Fatalf("exceeded cert.MaxCapMicro: %d + %d > %d", chainTotalSettled, delta, cert.MaxCapMicro)
+		}
+		chainEpochSeqCursor[k] = v.VoucherSeq
+		chainEpochFeeCursor[k] = v.CumulativeFeeMicro
+		chainTotalSettled += delta
+		return delta
+	}
+
+	workerSigner := func(d [32]byte) ([]byte, error) {
+		return dispatch.SignDigest(workerPriv, d), nil
+	}
+
+	// Issue task in Epoch 10 reserving 150 micro (two segments: 100 + 50).
+	taskEp10 := sha256.Sum256([]byte("task-epoch-10"))
+	if _, _, err := mgr.IssuePreDispatchTicket(IssueTicketRequest{
+		CertDigest:         certDigest,
+		TaskID:             taskEp10,
+		WorkerOperator:     workerAddr,
+		MaxFeeMicro:        150,
+		MaxAuditWorkTokens: 512,
+		CurrentEpoch:       10,
+		CurrentHeight:      100,
+		ExpiryHeight:       140,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	gdn1 := sha256.Sum256([]byte("ep10-gdn-1"))
+	conv1 := sha256.Sum256([]byte("ep10-conv-1"))
+	segEp10A := dispatch.SubStreamSegmentHeader{
+		TaskID:            taskEp10,
+		SegmentIndex:      0,
+		IsPrefill:         true,
+		StartTokenPos:     0,
+		EndTokenPos:       256,
+		FeeMicro:          100,
+		AuditWorkTokens:   256,
+		StartGDNCkptHash:  dispatch.ZeroGDNStateHash,
+		EndGDNCkptHash:    gdn1,
+		StartConvTailHash: dispatch.ZeroConvTailHash,
+		EndConvTailHash:   conv1,
+	}
+	vEp10Seq1, _, err := mgr.IngestSegmentAndCoSignVoucher(10, segEp10A, workerPub, workerSigner)
+	if err != nil {
+		t.Fatalf("epoch 10 seq=1 failed: %v", err)
+	}
+	if vEp10Seq1.Epoch != 10 || vEp10Seq1.VoucherSeq != 1 || vEp10Seq1.CumulativeFeeMicro != 100 || vEp10Seq1.EpochMSTRoot.FeeMicro != 100 {
+		t.Fatalf("unexpected epoch 10 seq=1 voucher: %+v", vEp10Seq1)
+	}
+	if delta := settleOnSimulatedChain(vEp10Seq1); delta != 100 {
+		t.Fatalf("epoch 10 seq=1 chain delta = %d, want 100", delta)
+	}
+
+	segEp10B := dispatch.SubStreamSegmentHeader{
+		TaskID:            taskEp10,
+		SegmentIndex:      1,
+		IsPrefill:         false,
+		StartTokenPos:     256,
+		EndTokenPos:       384,
+		FeeMicro:          50,
+		AuditWorkTokens:   128,
+		PrevSegHash:       segEp10A.Digest(),
+		StartGDNCkptHash:  gdn1,
+		EndGDNCkptHash:    sha256.Sum256([]byte("ep10-gdn-2")),
+		StartConvTailHash: conv1,
+		EndConvTailHash:   sha256.Sum256([]byte("ep10-conv-2")),
+		HasEOS:            true,
+	}
+	vEp10Seq2, _, err := mgr.IngestSegmentAndCoSignVoucher(10, segEp10B, workerPub, workerSigner)
+	if err != nil {
+		t.Fatalf("epoch 10 seq=2 failed: %v", err)
+	}
+	if vEp10Seq2.Epoch != 10 || vEp10Seq2.VoucherSeq != 2 || vEp10Seq2.CumulativeFeeMicro != 150 || vEp10Seq2.EpochMSTRoot.FeeMicro != 150 {
+		t.Fatalf("unexpected epoch 10 seq=2 voucher: %+v", vEp10Seq2)
+	}
+	if delta := settleOnSimulatedChain(vEp10Seq2); delta != 50 {
+		t.Fatalf("epoch 10 seq=2 chain delta = %d, want 50 (150-100)", delta)
+	}
+
+	// Roll into Epoch 11 under the same (SubLeaseDigest, Worker): issue ticket & ingest fee=50 segment!
+	taskEp11 := sha256.Sum256([]byte("task-epoch-11"))
+	if _, _, err := mgr.IssuePreDispatchTicket(IssueTicketRequest{
+		CertDigest:         certDigest,
+		TaskID:             taskEp11,
+		WorkerOperator:     workerAddr,
+		MaxFeeMicro:        50,
+		MaxAuditWorkTokens: 256,
+		CurrentEpoch:       11,
+		CurrentHeight:      160,
+		ExpiryHeight:       200,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	segEp11A := dispatch.SubStreamSegmentHeader{
+		TaskID:            taskEp11,
+		SegmentIndex:      0,
+		IsPrefill:         false,
+		StartTokenPos:     0,
+		EndTokenPos:       128,
+		FeeMicro:          50,
+		AuditWorkTokens:   128,
+		StartGDNCkptHash:  dispatch.ZeroGDNStateHash,
+		EndGDNCkptHash:    sha256.Sum256([]byte("ep11-gdn-1")),
+		StartConvTailHash: dispatch.ZeroConvTailHash,
+		EndConvTailHash:   sha256.Sum256([]byte("ep11-conv-1")),
+		HasEOS:            true,
+	}
+	vEp11Seq1, _, err := mgr.IngestSegmentAndCoSignVoucher(11, segEp11A, workerPub, workerSigner)
+	if err != nil {
+		t.Fatalf("epoch 11 seq=1 failed: %v", err)
+	}
+	if vEp11Seq1.Epoch != 11 || vEp11Seq1.VoucherSeq != 1 || vEp11Seq1.CumulativeFeeMicro != 50 || vEp11Seq1.EpochMSTRoot.FeeMicro != 50 {
+		t.Fatalf("unexpected epoch 11 seq=1 voucher: %+v", vEp11Seq1)
+	}
+	if delta := settleOnSimulatedChain(vEp11Seq1); delta != 50 {
+		t.Fatalf("epoch 11 seq=1 chain delta = %d, want 50 (50-0)", delta)
+	}
+
+	// Verify total spending across Epoch 10 + Epoch 11 is 200 <= MaxCapMicro (250) and remaining cap is 50!
+	if chainTotalSettled != 200 {
+		t.Fatalf("chainTotalSettled = %d, want 200", chainTotalSettled)
+	}
+	snap, err := mgr.SnapshotSubLease(certDigest, 165)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.LeaseTotalUsedMicro != 200 || snap.SettledMicro != 200 || snap.RemainingCapMicro != 50 || snap.ReservedMicro != 0 {
+		t.Fatalf("unexpected cross-epoch SubLeaseSnapshot: %+v", snap)
+	}
+	// Attempting to reserve 60 micro (> remaining 50) in Epoch 11 MUST fail with ErrInsufficientSubLeaseCap!
+	if _, _, err := mgr.IssuePreDispatchTicket(IssueTicketRequest{
+		CertDigest:         certDigest,
+		TaskID:             sha256.Sum256([]byte("task-epoch-11-overcap")),
+		WorkerOperator:     workerAddr,
+		MaxFeeMicro:        60,
+		MaxAuditWorkTokens: 256,
+		CurrentEpoch:       11,
+		CurrentHeight:      166,
+		ExpiryHeight:       200,
+	}); !errors.Is(err, ErrInsufficientSubLeaseCap) {
+		t.Fatalf("expected ErrInsufficientSubLeaseCap when exceeding cross-epoch MaxCapMicro, got %v", err)
+	}
+}
+
+func TestSubLeaseSegmentAndVoucherHTTPEndpoints(t *testing.T) {
+	const chainID = "trueopen-devnet-1"
+	sessionPriv := testKey(31)
+	nexusPriv := testKey(32)
+	workerPriv := testKey(33)
+	nexusAddr := testAddr(t, 32)
+	workerAddr := testAddr(t, 33)
+	workerPub := workerPriv.PubKey().SerializeCompressed()
+
+	sink := &sinkRecorder{}
+	mgr, err := NewManager(Config{
+		ChainID:       chainID,
+		NexusOperator: nexusAddr,
+		NexusPrivKey:  nexusPriv,
+		SegmentSink:   sink,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cert := dispatch.SubLeaseCert{
+		ChainID:       chainID,
+		SessionID:     sha256.Sum256([]byte("session-http")),
+		NexusOperator: nexusAddr,
+		EpochStart:    10,
+		EpochEnd:      12,
+		SubLeaseSeq:   1,
+		MaxCapMicro:   10_000,
+	}
+	if err := cert.Sign(sessionPriv); err != nil {
+		t.Fatal(err)
+	}
+	encodedHdr, err := EncodeSubLeaseCertHeader(cert, sessionPriv.PubKey().SerializeCompressed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	decodedCert, decodedPub, err := DecodeSubLeaseCertHeader(encodedHdr, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	certDigest, err := mgr.AdmitSubLeaseCert(decodedCert, decodedPub, 10, 100, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	taskID := sha256.Sum256([]byte("task-http-1"))
+	if _, _, err := mgr.IssuePreDispatchTicket(IssueTicketRequest{
+		CertDigest:         certDigest,
+		TaskID:             taskID,
+		WorkerOperator:     workerAddr,
+		MaxFeeMicro:        1_000,
+		MaxAuditWorkTokens: 512,
+		CurrentEpoch:       10,
+		CurrentHeight:      100,
+		ExpiryHeight:       150,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(mgr.Handler(func() uint64 { return 10 }))
+	defer srv.Close()
+
+	seg := dispatch.SubStreamSegmentHeader{
+		TaskID:            taskID,
+		SegmentIndex:      0,
+		IsPrefill:         false,
+		StartTokenPos:     0,
+		EndTokenPos:       256,
+		FeeMicro:          250,
+		AuditWorkTokens:   256,
+		StartGDNCkptHash:  dispatch.ZeroGDNStateHash,
+		EndGDNCkptHash:    sha256.Sum256([]byte("gdn-http")),
+		StartConvTailHash: dispatch.ZeroConvTailHash,
+		EndConvTailHash:   sha256.Sum256([]byte("conv-http")),
+		HasEOS:            true,
+	}
+	segPayload, _ := json.Marshal(SegmentHTTPRequest{
+		Epoch:         10,
+		Segment:       seg,
+		WorkerPubKey:  workerPub,
+		SegmentSigHex: hex.EncodeToString(dispatch.SignDigest(workerPriv, seg.Digest())),
+	})
+	resp, err := http.Post(srv.URL+RouteSubLeaseSegment, "application/json", bytes.NewReader(segPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var segResp SegmentHTTPResponse
+	if err := json.NewDecoder(resp.Body).Decode(&segResp); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || segResp.Voucher.CumulativeFeeMicro != 250 {
+		t.Fatalf("POST /v1/sublease/segment status=%d resp=%+v", resp.StatusCode, segResp)
+	}
+
+	// Step 2: Worker co-signs voucher digest via POST /v1/sublease/voucher.
+	vd, _ := segResp.Voucher.Digest()
+	finPayload, _ := json.Marshal(VoucherFinalizeHTTPRequest{
+		Epoch:        10,
+		VoucherSeq:   1,
+		TaskIDHex:    hex.EncodeToString(taskID[:]),
+		WorkerPubKey: workerPub,
+		WorkerSig:    dispatch.SignDigest(workerPriv, vd),
+	})
+	vResp, err := http.Post(srv.URL+RouteSubLeaseVoucher, "application/json", bytes.NewReader(finPayload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var finOut SegmentHTTPResponse
+	if err := json.NewDecoder(vResp.Body).Decode(&finOut); err != nil {
+		t.Fatal(err)
+	}
+	_ = vResp.Body.Close()
+	if vResp.StatusCode != http.StatusOK || !finOut.DualSigned {
+		t.Fatalf("POST /v1/sublease/voucher status=%d out=%+v", vResp.StatusCode, finOut)
+	}
+	if err := finOut.Voucher.VerifyDual(mgr.NexusPubKeyCompressed(), workerPub); err != nil {
+		t.Fatalf("HTTP dual-signed voucher failed VerifyDual: %v", err)
 	}
 }

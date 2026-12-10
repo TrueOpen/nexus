@@ -84,6 +84,9 @@ type yamlPathFields struct {
 		UpstreamAPIKeyFile *string `yaml:"upstream_api_key_file"`
 		ClientAPIKeyFile   *string `yaml:"client_api_key_file"`
 	} `yaml:"fast_track"`
+	SubLease struct {
+		PrivateKeyFile *string `yaml:"private_key_file"`
+	} `yaml:"sublease"`
 }
 
 func resolveYAMLPaths(path string, data []byte, cfg *Config) error {
@@ -148,6 +151,9 @@ func resolveYAMLPaths(path string, data []byte, cfg *Config) error {
 	}
 	if fields.FastTrack.ClientAPIKeyFile != nil {
 		cfg.FastTrack.ClientAPIKeyFile = resolveRelativePath(baseDir, cfg.FastTrack.ClientAPIKeyFile)
+	}
+	if fields.SubLease.PrivateKeyFile != nil {
+		cfg.SubLease.PrivateKeyFile = resolveRelativePath(baseDir, cfg.SubLease.PrivateKeyFile)
 	}
 	return nil
 }

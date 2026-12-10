@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/TrueOpen/wire/dispatch"
 )
 
 // A GET of a stored file is authorized by a request signed with the caller's Cortex service key:
@@ -34,6 +37,13 @@ const (
 	RPCMethodGetVoiceFile = "/nexus.v1.LoraStore/GetVoiceFile"
 	// RPCMethodGetVoiceMeta is the rpc_method a private biometric cas/voice meta read signs.
 	RPCMethodGetVoiceMeta = "/nexus.v1.LoraStore/GetVoiceMeta"
+	// RPCMethodGetAudioInFile is the rpc_method a private cas/audio-in download signs.
+	RPCMethodGetAudioInFile = "/nexus.v1.LoraStore/GetAudioInFile"
+	// RPCMethodGetAudioInMeta is the rpc_method a private cas/audio-in meta read signs.
+	RPCMethodGetAudioInMeta = "/nexus.v1.LoraStore/GetAudioInMeta"
+
+	// MaxCASAuthClockSkew bounds timestamp replay for TRUEOPEN_CAS_AUTH_V1 headers.
+	MaxCASAuthClockSkew = 15 * time.Minute
 )
 
 // RequestAuthJSON is the signed request a download carries.
@@ -84,16 +94,150 @@ func DownloadBodyDigest(rpcMethod, sha, modelID string, profileVersion uint32) (
 		strconv.FormatUint(uint64(profileVersion), 10))), nil
 }
 
+// CASParticipantAuth holds cryptographically verified standard TRUEOPEN_CAS_AUTH_V1 header material.
+type CASParticipantAuth struct {
+	PubKey    []byte
+	TaskID    [32]byte
+	TaskIDHex string
+	Role      string
+	Timestamp uint64
+	Signature []byte
+}
+
 // DownloadRequest is what a download names and signs.
 type DownloadRequest struct {
 	SHA256         string
-	Kind           string // "" / "lora" or "voice"
+	Kind           string // "lora", "voice", or "audio-in"
 	TaskID         string
 	SessionID      string
 	ModelID        string
 	ProfileVersion uint32
 	RPCMethod      string
 	Auth           RequestAuthJSON
+	CASAuth        *CASParticipantAuth
+}
+
+// RPCMethodsForKind returns the canonical file and meta RPC method names for a MediaCAS kind.
+func RPCMethodsForKind(kind string) (fileRPC, metaRPC string) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case AssetKindVoice:
+		return RPCMethodGetVoiceFile, RPCMethodGetVoiceMeta
+	case AssetKindAudioIn:
+		return RPCMethodGetAudioInFile, RPCMethodGetAudioInMeta
+	default:
+		return RPCMethodGetLoraFile, RPCMethodGetLoraMeta
+	}
+}
+
+// HasCASParticipantAuthHeaders reports whether standard TRUEOPEN_CAS_AUTH_V1 headers are present.
+func HasCASParticipantAuthHeaders(header func(string) string) bool {
+	return strings.TrimSpace(header(dispatch.HeaderCASSignature)) != "" ||
+		strings.TrimSpace(header(dispatch.HeaderCASPubKey)) != ""
+}
+
+// ParseCASOrLegacyDownloadRequest parses and verifies standard TRUEOPEN_CAS_AUTH_V1 headers
+// (via dispatch.VerifyCASParticipantAuth) when present, falling back to legacy X-Trueopen-Request-Auth.
+func ParseCASOrLegacyDownloadRequest(sha, kind, rpcMethod string, header func(string) string) (DownloadRequest, error) {
+	if HasCASParticipantAuthHeaders(header) {
+		return parseStandardCASAuthRequest(sha, kind, rpcMethod, header, time.Now())
+	}
+	req, err := ParseDownloadRequest(sha, rpcMethod, header)
+	if err != nil {
+		return DownloadRequest{}, err
+	}
+	if kind != "" {
+		req.Kind = kind
+	}
+	return req, nil
+}
+
+func parseStandardCASAuthRequest(sha, kind, rpcMethod string, header func(string) string, now time.Time) (DownloadRequest, error) {
+	if !ValidName(sha) {
+		return DownloadRequest{}, errors.New("cas download path must be 64 lowercase hex sha256")
+	}
+	normKind := strings.ToLower(strings.TrimSpace(kind))
+	if normKind == "" {
+		normKind = AssetKindLoRA
+	}
+	if !IsSupportedCASKind(normKind) {
+		return DownloadRequest{}, fmt.Errorf("unsupported cas kind %q", kind)
+	}
+	var plainSHA [32]byte
+	rawSHA, _ := hex.DecodeString(sha)
+	copy(plainSHA[:], rawSHA)
+
+	pubBytes, err := decodeCASBytes(header(dispatch.HeaderCASPubKey))
+	if err != nil || len(pubBytes) != 33 {
+		return DownloadRequest{}, fmt.Errorf("invalid %s: expected 33-byte compressed secp256k1 pubkey", dispatch.HeaderCASPubKey)
+	}
+	cleanTaskHex := strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(header(dispatch.HeaderCASTaskID)), "0x"), "0X"))
+	rawTask, err := hex.DecodeString(cleanTaskHex)
+	if err != nil || len(rawTask) != 32 {
+		return DownloadRequest{}, fmt.Errorf("invalid %s: expected 32-byte hex task_id", dispatch.HeaderCASTaskID)
+	}
+	var taskID [32]byte
+	copy(taskID[:], rawTask)
+
+	role := strings.TrimSpace(header(dispatch.HeaderCASRole))
+	tsStr := strings.TrimSpace(header(dispatch.HeaderCASTimestamp))
+	unixSec, err := strconv.ParseUint(tsStr, 10, 64)
+	if err != nil || unixSec == 0 {
+		return DownloadRequest{}, fmt.Errorf("invalid %s: expected unix seconds", dispatch.HeaderCASTimestamp)
+	}
+	if MaxCASAuthClockSkew > 0 && !now.IsZero() {
+		reqTime := time.Unix(int64(unixSec), 0)
+		skew := now.Sub(reqTime)
+		if skew < 0 {
+			skew = -skew
+		}
+		if skew > MaxCASAuthClockSkew {
+			return DownloadRequest{}, fmt.Errorf("%s outside allowed clock skew", dispatch.HeaderCASTimestamp)
+		}
+	}
+
+	sigBytes, err := decodeCASBytes(header(dispatch.HeaderCASSignature))
+	if err != nil || len(sigBytes) != 64 {
+		return DownloadRequest{}, fmt.Errorf("invalid %s: expected 64-byte compact secp256k1 signature", dispatch.HeaderCASSignature)
+	}
+
+	if err := dispatch.VerifyCASParticipantAuth(pubBytes, normKind, plainSHA, taskID, role, unixSec, sigBytes); err != nil {
+		return DownloadRequest{}, fmt.Errorf("TRUEOPEN_CAS_AUTH_V1 signature verification failed: %w", err)
+	}
+
+	return DownloadRequest{
+		SHA256:    sha,
+		Kind:      normKind,
+		TaskID:    cleanTaskHex,
+		SessionID: strings.TrimSpace(header(SessionIDHeader)),
+		RPCMethod: rpcMethod,
+		CASAuth: &CASParticipantAuth{
+			PubKey:    pubBytes,
+			TaskID:    taskID,
+			TaskIDHex: cleanTaskHex,
+			Role:      role,
+			Timestamp: unixSec,
+			Signature: sigBytes,
+		},
+	}, nil
+}
+
+func decodeCASBytes(raw string) ([]byte, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("empty header")
+	}
+	cleanHex := strings.TrimPrefix(strings.TrimPrefix(trimmed, "0x"), "0X")
+	if len(cleanHex)%2 == 0 {
+		if b, err := hex.DecodeString(cleanHex); err == nil {
+			return b, nil
+		}
+	}
+	for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.RawStdEncoding, base64.StdEncoding} {
+		if b, err := enc.DecodeString(trimmed); err == nil {
+			return b, nil
+		}
+	}
+	return nil, errors.New("neither hex nor base64")
 }
 
 // ParseDownloadRequest reads the signed request and the profile headers of a GET.
@@ -119,8 +263,11 @@ func ParseDownloadRequest(sha, rpcMethod string, header func(string) string) (Do
 		return DownloadRequest{}, errors.New("the signed request is not for this file and profile")
 	}
 	kind := AssetKindLoRA
-	if rpcMethod == RPCMethodGetVoiceFile || rpcMethod == RPCMethodGetVoiceMeta {
+	switch rpcMethod {
+	case RPCMethodGetVoiceFile, RPCMethodGetVoiceMeta:
 		kind = AssetKindVoice
+	case RPCMethodGetAudioInFile, RPCMethodGetAudioInMeta:
+		kind = AssetKindAudioIn
 	}
 	return DownloadRequest{
 		SHA256:         sha,

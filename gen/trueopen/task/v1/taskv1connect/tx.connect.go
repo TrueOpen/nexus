@@ -126,6 +126,48 @@ const (
 	// MsgCreateIsolatedSessionProcedure is the fully-qualified name of the Msg's CreateIsolatedSession
 	// RPC.
 	MsgCreateIsolatedSessionProcedure = "/task.v1.Msg/CreateIsolatedSession"
+	// MsgRegisterSubLeaseCertProcedure is the fully-qualified name of the Msg's RegisterSubLeaseCert
+	// RPC.
+	MsgRegisterSubLeaseCertProcedure = "/task.v1.Msg/RegisterSubLeaseCert"
+	// MsgTriggerSubLeaseTakeoverProcedure is the fully-qualified name of the Msg's
+	// TriggerSubLeaseTakeover RPC.
+	MsgTriggerSubLeaseTakeoverProcedure = "/task.v1.Msg/TriggerSubLeaseTakeover"
+	// MsgClaimPreDispatchTicketProcedure is the fully-qualified name of the Msg's
+	// ClaimPreDispatchTicket RPC.
+	MsgClaimPreDispatchTicketProcedure = "/task.v1.Msg/ClaimPreDispatchTicket"
+	// MsgSettleCumulativeVoucherProcedure is the fully-qualified name of the Msg's
+	// SettleCumulativeVoucher RPC.
+	MsgSettleCumulativeVoucherProcedure = "/task.v1.Msg/SettleCumulativeVoucher"
+	// MsgSubmitEpochWorkOffsetProofProcedure is the fully-qualified name of the Msg's
+	// SubmitEpochWorkOffsetProof RPC.
+	MsgSubmitEpochWorkOffsetProofProcedure = "/task.v1.Msg/SubmitEpochWorkOffsetProof"
+	// MsgAnchorGlobalMicrobatchProcedure is the fully-qualified name of the Msg's
+	// AnchorGlobalMicrobatch RPC.
+	MsgAnchorGlobalMicrobatchProcedure = "/task.v1.Msg/AnchorGlobalMicrobatch"
+	// MsgAnchorShardMicrobatchRangeProcedure is the fully-qualified name of the Msg's
+	// AnchorShardMicrobatchRange RPC.
+	MsgAnchorShardMicrobatchRangeProcedure = "/task.v1.Msg/AnchorShardMicrobatchRange"
+	// MsgExpireTaskOnChainHaltProcedure is the fully-qualified name of the Msg's ExpireTaskOnChainHalt
+	// RPC.
+	MsgExpireTaskOnChainHaltProcedure = "/task.v1.Msg/ExpireTaskOnChainHalt"
+	// MsgCommitKeyCommittingOpeningProcedure is the fully-qualified name of the Msg's
+	// CommitKeyCommittingOpening RPC.
+	MsgCommitKeyCommittingOpeningProcedure = "/task.v1.Msg/CommitKeyCommittingOpening"
+	// MsgSubmitOpeningDAReceiptProcedure is the fully-qualified name of the Msg's
+	// SubmitOpeningDAReceipt RPC.
+	MsgSubmitOpeningDAReceiptProcedure = "/task.v1.Msg/SubmitOpeningDAReceipt"
+	// MsgSubmitProverCustodyAckProcedure is the fully-qualified name of the Msg's
+	// SubmitProverCustodyAck RPC.
+	MsgSubmitProverCustodyAckProcedure = "/task.v1.Msg/SubmitProverCustodyAck"
+	// MsgSubmitDLEQFaultProofProcedure is the fully-qualified name of the Msg's SubmitDLEQFaultProof
+	// RPC.
+	MsgSubmitDLEQFaultProofProcedure = "/task.v1.Msg/SubmitDLEQFaultProof"
+	// MsgReportMalformedOpeningProcedure is the fully-qualified name of the Msg's
+	// ReportMalformedOpening RPC.
+	MsgReportMalformedOpeningProcedure = "/task.v1.Msg/ReportMalformedOpening"
+	// MsgSubmitMalformedOpeningVoteProcedure is the fully-qualified name of the Msg's
+	// SubmitMalformedOpeningVote RPC.
+	MsgSubmitMalformedOpeningVoteProcedure = "/task.v1.Msg/SubmitMalformedOpeningVote"
 )
 
 // MsgClient is a client for the task.v1.Msg service.
@@ -212,6 +254,34 @@ type MsgClient interface {
 	WithdrawSession(context.Context, *connect.Request[v1.MsgWithdrawSession]) (*connect.Response[v1.MsgWithdrawSessionResponse], error)
 	// CreateIsolatedSession opens a session with a fresh one-time owner separated from its funder.
 	CreateIsolatedSession(context.Context, *connect.Request[v1.MsgCreateIsolatedSession]) (*connect.Response[v1.MsgCreateIsolatedSessionResponse], error)
+	// RegisterSubLeaseCert registers a 2-Epoch rolling SubLeaseCert (ADR-0047 v4.0).
+	RegisterSubLeaseCert(context.Context, *connect.Request[v1.MsgRegisterSubLeaseCert]) (*connect.Response[v1.MsgRegisterSubLeaseCertResponse], error)
+	// TriggerSubLeaseTakeover places an active SubLeaseCert into a 30-block DRAINING freeze.
+	TriggerSubLeaseTakeover(context.Context, *connect.Request[v1.MsgTriggerSubLeaseTakeover]) (*connect.Response[v1.MsgTriggerSubLeaseTakeoverResponse], error)
+	// ClaimPreDispatchTicket claims Worker compensation for an in-flight ticket during DRAINING.
+	ClaimPreDispatchTicket(context.Context, *connect.Request[v1.MsgClaimPreDispatchTicket]) (*connect.Response[v1.MsgClaimPreDispatchTicketResponse], error)
+	// SettleCumulativeVoucher settles a DualSignedCumulativeVoucherV1 bound 1:1 to a 2D MST root.
+	SettleCumulativeVoucher(context.Context, *connect.Request[v1.MsgSettleCumulativeVoucher]) (*connect.Response[v1.MsgSettleCumulativeVoucherResponse], error)
+	// SubmitEpochWorkOffsetProof submits a 2D MST work-offset proof for a sampled Worker-Epoch position.
+	SubmitEpochWorkOffsetProof(context.Context, *connect.Request[v1.MsgSubmitEpochWorkOffsetProof]) (*connect.Response[v1.MsgSubmitEpochWorkOffsetProofResponse], error)
+	// AnchorGlobalMicrobatch anchors a 2s global microbatch root from the rotating M=5 committee.
+	AnchorGlobalMicrobatch(context.Context, *connect.Request[v1.MsgAnchorGlobalMicrobatch]) (*connect.Response[v1.MsgAnchorGlobalMicrobatchResponse], error)
+	// AnchorShardMicrobatchRange delivers 1..4 consecutive shard microbatches via the 3s escape hatch.
+	AnchorShardMicrobatchRange(context.Context, *connect.Request[v1.MsgAnchorShardMicrobatchRange]) (*connect.Response[v1.MsgAnchorShardMicrobatchRangeResponse], error)
+	// ExpireTaskOnChainHalt executes a bidirectional zero-loss refund strictly when CometBFT halted >20s.
+	ExpireTaskOnChainHalt(context.Context, *connect.Request[v1.MsgExpireTaskOnChainHalt]) (*connect.Response[v1.MsgExpireTaskOnChainHaltResponse], error)
+	// CommitKeyCommittingOpening commits the Worker's KC_tag and 5-party HPKE wraps at H+2.
+	CommitKeyCommittingOpening(context.Context, *connect.Request[v1.MsgCommitKeyCommittingOpening]) (*connect.Response[v1.MsgCommitKeyCommittingOpeningResponse], error)
+	// SubmitOpeningDAReceipt submits >= 2/3 staked Panel custody votes discharging Worker timeout liability.
+	SubmitOpeningDAReceipt(context.Context, *connect.Request[v1.MsgSubmitOpeningDAReceipt]) (*connect.Response[v1.MsgSubmitOpeningDAReceiptResponse], error)
+	// SubmitProverCustodyAck records an explicit Prover custody receipt over an opening blob.
+	SubmitProverCustodyAck(context.Context, *connect.Request[v1.MsgSubmitProverCustodyAck]) (*connect.Response[v1.MsgSubmitProverCustodyAckResponse], error)
+	// SubmitDLEQFaultProof adjudicates a 96-byte Chaum-Pedersen DLEQ decryption fault proof.
+	SubmitDLEQFaultProof(context.Context, *connect.Request[v1.MsgSubmitDLEQFaultProof]) (*connect.Response[v1.MsgSubmitDLEQFaultProofResponse], error)
+	// ReportMalformedOpening wakes the H+2 Panel for <0.5s CPU --check-opening-only adjudication.
+	ReportMalformedOpening(context.Context, *connect.Request[v1.MsgReportMalformedOpening]) (*connect.Response[v1.MsgReportMalformedOpeningResponse], error)
+	// SubmitMalformedOpeningVote submits one H+2 Panel member's <0.5s --check-opening-only verdict.
+	SubmitMalformedOpeningVote(context.Context, *connect.Request[v1.MsgSubmitMalformedOpeningVote]) (*connect.Response[v1.MsgSubmitMalformedOpeningVoteResponse], error)
 }
 
 // NewMsgClient constructs a client for the task.v1.Msg service. By default, it uses the Connect
@@ -441,6 +511,90 @@ func NewMsgClient(httpClient connect.HTTPClient, baseURL string, opts ...connect
 			connect.WithSchema(msgMethods.ByName("CreateIsolatedSession")),
 			connect.WithClientOptions(opts...),
 		),
+		registerSubLeaseCert: connect.NewClient[v1.MsgRegisterSubLeaseCert, v1.MsgRegisterSubLeaseCertResponse](
+			httpClient,
+			baseURL+MsgRegisterSubLeaseCertProcedure,
+			connect.WithSchema(msgMethods.ByName("RegisterSubLeaseCert")),
+			connect.WithClientOptions(opts...),
+		),
+		triggerSubLeaseTakeover: connect.NewClient[v1.MsgTriggerSubLeaseTakeover, v1.MsgTriggerSubLeaseTakeoverResponse](
+			httpClient,
+			baseURL+MsgTriggerSubLeaseTakeoverProcedure,
+			connect.WithSchema(msgMethods.ByName("TriggerSubLeaseTakeover")),
+			connect.WithClientOptions(opts...),
+		),
+		claimPreDispatchTicket: connect.NewClient[v1.MsgClaimPreDispatchTicket, v1.MsgClaimPreDispatchTicketResponse](
+			httpClient,
+			baseURL+MsgClaimPreDispatchTicketProcedure,
+			connect.WithSchema(msgMethods.ByName("ClaimPreDispatchTicket")),
+			connect.WithClientOptions(opts...),
+		),
+		settleCumulativeVoucher: connect.NewClient[v1.MsgSettleCumulativeVoucher, v1.MsgSettleCumulativeVoucherResponse](
+			httpClient,
+			baseURL+MsgSettleCumulativeVoucherProcedure,
+			connect.WithSchema(msgMethods.ByName("SettleCumulativeVoucher")),
+			connect.WithClientOptions(opts...),
+		),
+		submitEpochWorkOffsetProof: connect.NewClient[v1.MsgSubmitEpochWorkOffsetProof, v1.MsgSubmitEpochWorkOffsetProofResponse](
+			httpClient,
+			baseURL+MsgSubmitEpochWorkOffsetProofProcedure,
+			connect.WithSchema(msgMethods.ByName("SubmitEpochWorkOffsetProof")),
+			connect.WithClientOptions(opts...),
+		),
+		anchorGlobalMicrobatch: connect.NewClient[v1.MsgAnchorGlobalMicrobatch, v1.MsgAnchorGlobalMicrobatchResponse](
+			httpClient,
+			baseURL+MsgAnchorGlobalMicrobatchProcedure,
+			connect.WithSchema(msgMethods.ByName("AnchorGlobalMicrobatch")),
+			connect.WithClientOptions(opts...),
+		),
+		anchorShardMicrobatchRange: connect.NewClient[v1.MsgAnchorShardMicrobatchRange, v1.MsgAnchorShardMicrobatchRangeResponse](
+			httpClient,
+			baseURL+MsgAnchorShardMicrobatchRangeProcedure,
+			connect.WithSchema(msgMethods.ByName("AnchorShardMicrobatchRange")),
+			connect.WithClientOptions(opts...),
+		),
+		expireTaskOnChainHalt: connect.NewClient[v1.MsgExpireTaskOnChainHalt, v1.MsgExpireTaskOnChainHaltResponse](
+			httpClient,
+			baseURL+MsgExpireTaskOnChainHaltProcedure,
+			connect.WithSchema(msgMethods.ByName("ExpireTaskOnChainHalt")),
+			connect.WithClientOptions(opts...),
+		),
+		commitKeyCommittingOpening: connect.NewClient[v1.MsgCommitKeyCommittingOpening, v1.MsgCommitKeyCommittingOpeningResponse](
+			httpClient,
+			baseURL+MsgCommitKeyCommittingOpeningProcedure,
+			connect.WithSchema(msgMethods.ByName("CommitKeyCommittingOpening")),
+			connect.WithClientOptions(opts...),
+		),
+		submitOpeningDAReceipt: connect.NewClient[v1.MsgSubmitOpeningDAReceipt, v1.MsgSubmitOpeningDAReceiptResponse](
+			httpClient,
+			baseURL+MsgSubmitOpeningDAReceiptProcedure,
+			connect.WithSchema(msgMethods.ByName("SubmitOpeningDAReceipt")),
+			connect.WithClientOptions(opts...),
+		),
+		submitProverCustodyAck: connect.NewClient[v1.MsgSubmitProverCustodyAck, v1.MsgSubmitProverCustodyAckResponse](
+			httpClient,
+			baseURL+MsgSubmitProverCustodyAckProcedure,
+			connect.WithSchema(msgMethods.ByName("SubmitProverCustodyAck")),
+			connect.WithClientOptions(opts...),
+		),
+		submitDLEQFaultProof: connect.NewClient[v1.MsgSubmitDLEQFaultProof, v1.MsgSubmitDLEQFaultProofResponse](
+			httpClient,
+			baseURL+MsgSubmitDLEQFaultProofProcedure,
+			connect.WithSchema(msgMethods.ByName("SubmitDLEQFaultProof")),
+			connect.WithClientOptions(opts...),
+		),
+		reportMalformedOpening: connect.NewClient[v1.MsgReportMalformedOpening, v1.MsgReportMalformedOpeningResponse](
+			httpClient,
+			baseURL+MsgReportMalformedOpeningProcedure,
+			connect.WithSchema(msgMethods.ByName("ReportMalformedOpening")),
+			connect.WithClientOptions(opts...),
+		),
+		submitMalformedOpeningVote: connect.NewClient[v1.MsgSubmitMalformedOpeningVote, v1.MsgSubmitMalformedOpeningVoteResponse](
+			httpClient,
+			baseURL+MsgSubmitMalformedOpeningVoteProcedure,
+			connect.WithSchema(msgMethods.ByName("SubmitMalformedOpeningVote")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -482,6 +636,20 @@ type msgClient struct {
 	depositSession                  *connect.Client[v1.MsgDepositSession, v1.MsgDepositSessionResponse]
 	withdrawSession                 *connect.Client[v1.MsgWithdrawSession, v1.MsgWithdrawSessionResponse]
 	createIsolatedSession           *connect.Client[v1.MsgCreateIsolatedSession, v1.MsgCreateIsolatedSessionResponse]
+	registerSubLeaseCert            *connect.Client[v1.MsgRegisterSubLeaseCert, v1.MsgRegisterSubLeaseCertResponse]
+	triggerSubLeaseTakeover         *connect.Client[v1.MsgTriggerSubLeaseTakeover, v1.MsgTriggerSubLeaseTakeoverResponse]
+	claimPreDispatchTicket          *connect.Client[v1.MsgClaimPreDispatchTicket, v1.MsgClaimPreDispatchTicketResponse]
+	settleCumulativeVoucher         *connect.Client[v1.MsgSettleCumulativeVoucher, v1.MsgSettleCumulativeVoucherResponse]
+	submitEpochWorkOffsetProof      *connect.Client[v1.MsgSubmitEpochWorkOffsetProof, v1.MsgSubmitEpochWorkOffsetProofResponse]
+	anchorGlobalMicrobatch          *connect.Client[v1.MsgAnchorGlobalMicrobatch, v1.MsgAnchorGlobalMicrobatchResponse]
+	anchorShardMicrobatchRange      *connect.Client[v1.MsgAnchorShardMicrobatchRange, v1.MsgAnchorShardMicrobatchRangeResponse]
+	expireTaskOnChainHalt           *connect.Client[v1.MsgExpireTaskOnChainHalt, v1.MsgExpireTaskOnChainHaltResponse]
+	commitKeyCommittingOpening      *connect.Client[v1.MsgCommitKeyCommittingOpening, v1.MsgCommitKeyCommittingOpeningResponse]
+	submitOpeningDAReceipt          *connect.Client[v1.MsgSubmitOpeningDAReceipt, v1.MsgSubmitOpeningDAReceiptResponse]
+	submitProverCustodyAck          *connect.Client[v1.MsgSubmitProverCustodyAck, v1.MsgSubmitProverCustodyAckResponse]
+	submitDLEQFaultProof            *connect.Client[v1.MsgSubmitDLEQFaultProof, v1.MsgSubmitDLEQFaultProofResponse]
+	reportMalformedOpening          *connect.Client[v1.MsgReportMalformedOpening, v1.MsgReportMalformedOpeningResponse]
+	submitMalformedOpeningVote      *connect.Client[v1.MsgSubmitMalformedOpeningVote, v1.MsgSubmitMalformedOpeningVoteResponse]
 }
 
 // UpdateTaskParams calls task.v1.Msg.UpdateTaskParams.
@@ -664,6 +832,76 @@ func (c *msgClient) CreateIsolatedSession(ctx context.Context, req *connect.Requ
 	return c.createIsolatedSession.CallUnary(ctx, req)
 }
 
+// RegisterSubLeaseCert calls task.v1.Msg.RegisterSubLeaseCert.
+func (c *msgClient) RegisterSubLeaseCert(ctx context.Context, req *connect.Request[v1.MsgRegisterSubLeaseCert]) (*connect.Response[v1.MsgRegisterSubLeaseCertResponse], error) {
+	return c.registerSubLeaseCert.CallUnary(ctx, req)
+}
+
+// TriggerSubLeaseTakeover calls task.v1.Msg.TriggerSubLeaseTakeover.
+func (c *msgClient) TriggerSubLeaseTakeover(ctx context.Context, req *connect.Request[v1.MsgTriggerSubLeaseTakeover]) (*connect.Response[v1.MsgTriggerSubLeaseTakeoverResponse], error) {
+	return c.triggerSubLeaseTakeover.CallUnary(ctx, req)
+}
+
+// ClaimPreDispatchTicket calls task.v1.Msg.ClaimPreDispatchTicket.
+func (c *msgClient) ClaimPreDispatchTicket(ctx context.Context, req *connect.Request[v1.MsgClaimPreDispatchTicket]) (*connect.Response[v1.MsgClaimPreDispatchTicketResponse], error) {
+	return c.claimPreDispatchTicket.CallUnary(ctx, req)
+}
+
+// SettleCumulativeVoucher calls task.v1.Msg.SettleCumulativeVoucher.
+func (c *msgClient) SettleCumulativeVoucher(ctx context.Context, req *connect.Request[v1.MsgSettleCumulativeVoucher]) (*connect.Response[v1.MsgSettleCumulativeVoucherResponse], error) {
+	return c.settleCumulativeVoucher.CallUnary(ctx, req)
+}
+
+// SubmitEpochWorkOffsetProof calls task.v1.Msg.SubmitEpochWorkOffsetProof.
+func (c *msgClient) SubmitEpochWorkOffsetProof(ctx context.Context, req *connect.Request[v1.MsgSubmitEpochWorkOffsetProof]) (*connect.Response[v1.MsgSubmitEpochWorkOffsetProofResponse], error) {
+	return c.submitEpochWorkOffsetProof.CallUnary(ctx, req)
+}
+
+// AnchorGlobalMicrobatch calls task.v1.Msg.AnchorGlobalMicrobatch.
+func (c *msgClient) AnchorGlobalMicrobatch(ctx context.Context, req *connect.Request[v1.MsgAnchorGlobalMicrobatch]) (*connect.Response[v1.MsgAnchorGlobalMicrobatchResponse], error) {
+	return c.anchorGlobalMicrobatch.CallUnary(ctx, req)
+}
+
+// AnchorShardMicrobatchRange calls task.v1.Msg.AnchorShardMicrobatchRange.
+func (c *msgClient) AnchorShardMicrobatchRange(ctx context.Context, req *connect.Request[v1.MsgAnchorShardMicrobatchRange]) (*connect.Response[v1.MsgAnchorShardMicrobatchRangeResponse], error) {
+	return c.anchorShardMicrobatchRange.CallUnary(ctx, req)
+}
+
+// ExpireTaskOnChainHalt calls task.v1.Msg.ExpireTaskOnChainHalt.
+func (c *msgClient) ExpireTaskOnChainHalt(ctx context.Context, req *connect.Request[v1.MsgExpireTaskOnChainHalt]) (*connect.Response[v1.MsgExpireTaskOnChainHaltResponse], error) {
+	return c.expireTaskOnChainHalt.CallUnary(ctx, req)
+}
+
+// CommitKeyCommittingOpening calls task.v1.Msg.CommitKeyCommittingOpening.
+func (c *msgClient) CommitKeyCommittingOpening(ctx context.Context, req *connect.Request[v1.MsgCommitKeyCommittingOpening]) (*connect.Response[v1.MsgCommitKeyCommittingOpeningResponse], error) {
+	return c.commitKeyCommittingOpening.CallUnary(ctx, req)
+}
+
+// SubmitOpeningDAReceipt calls task.v1.Msg.SubmitOpeningDAReceipt.
+func (c *msgClient) SubmitOpeningDAReceipt(ctx context.Context, req *connect.Request[v1.MsgSubmitOpeningDAReceipt]) (*connect.Response[v1.MsgSubmitOpeningDAReceiptResponse], error) {
+	return c.submitOpeningDAReceipt.CallUnary(ctx, req)
+}
+
+// SubmitProverCustodyAck calls task.v1.Msg.SubmitProverCustodyAck.
+func (c *msgClient) SubmitProverCustodyAck(ctx context.Context, req *connect.Request[v1.MsgSubmitProverCustodyAck]) (*connect.Response[v1.MsgSubmitProverCustodyAckResponse], error) {
+	return c.submitProverCustodyAck.CallUnary(ctx, req)
+}
+
+// SubmitDLEQFaultProof calls task.v1.Msg.SubmitDLEQFaultProof.
+func (c *msgClient) SubmitDLEQFaultProof(ctx context.Context, req *connect.Request[v1.MsgSubmitDLEQFaultProof]) (*connect.Response[v1.MsgSubmitDLEQFaultProofResponse], error) {
+	return c.submitDLEQFaultProof.CallUnary(ctx, req)
+}
+
+// ReportMalformedOpening calls task.v1.Msg.ReportMalformedOpening.
+func (c *msgClient) ReportMalformedOpening(ctx context.Context, req *connect.Request[v1.MsgReportMalformedOpening]) (*connect.Response[v1.MsgReportMalformedOpeningResponse], error) {
+	return c.reportMalformedOpening.CallUnary(ctx, req)
+}
+
+// SubmitMalformedOpeningVote calls task.v1.Msg.SubmitMalformedOpeningVote.
+func (c *msgClient) SubmitMalformedOpeningVote(ctx context.Context, req *connect.Request[v1.MsgSubmitMalformedOpeningVote]) (*connect.Response[v1.MsgSubmitMalformedOpeningVoteResponse], error) {
+	return c.submitMalformedOpeningVote.CallUnary(ctx, req)
+}
+
 // MsgHandler is an implementation of the task.v1.Msg service.
 type MsgHandler interface {
 	// UpdateTaskParams applies one governance Task params version.
@@ -748,6 +986,34 @@ type MsgHandler interface {
 	WithdrawSession(context.Context, *connect.Request[v1.MsgWithdrawSession]) (*connect.Response[v1.MsgWithdrawSessionResponse], error)
 	// CreateIsolatedSession opens a session with a fresh one-time owner separated from its funder.
 	CreateIsolatedSession(context.Context, *connect.Request[v1.MsgCreateIsolatedSession]) (*connect.Response[v1.MsgCreateIsolatedSessionResponse], error)
+	// RegisterSubLeaseCert registers a 2-Epoch rolling SubLeaseCert (ADR-0047 v4.0).
+	RegisterSubLeaseCert(context.Context, *connect.Request[v1.MsgRegisterSubLeaseCert]) (*connect.Response[v1.MsgRegisterSubLeaseCertResponse], error)
+	// TriggerSubLeaseTakeover places an active SubLeaseCert into a 30-block DRAINING freeze.
+	TriggerSubLeaseTakeover(context.Context, *connect.Request[v1.MsgTriggerSubLeaseTakeover]) (*connect.Response[v1.MsgTriggerSubLeaseTakeoverResponse], error)
+	// ClaimPreDispatchTicket claims Worker compensation for an in-flight ticket during DRAINING.
+	ClaimPreDispatchTicket(context.Context, *connect.Request[v1.MsgClaimPreDispatchTicket]) (*connect.Response[v1.MsgClaimPreDispatchTicketResponse], error)
+	// SettleCumulativeVoucher settles a DualSignedCumulativeVoucherV1 bound 1:1 to a 2D MST root.
+	SettleCumulativeVoucher(context.Context, *connect.Request[v1.MsgSettleCumulativeVoucher]) (*connect.Response[v1.MsgSettleCumulativeVoucherResponse], error)
+	// SubmitEpochWorkOffsetProof submits a 2D MST work-offset proof for a sampled Worker-Epoch position.
+	SubmitEpochWorkOffsetProof(context.Context, *connect.Request[v1.MsgSubmitEpochWorkOffsetProof]) (*connect.Response[v1.MsgSubmitEpochWorkOffsetProofResponse], error)
+	// AnchorGlobalMicrobatch anchors a 2s global microbatch root from the rotating M=5 committee.
+	AnchorGlobalMicrobatch(context.Context, *connect.Request[v1.MsgAnchorGlobalMicrobatch]) (*connect.Response[v1.MsgAnchorGlobalMicrobatchResponse], error)
+	// AnchorShardMicrobatchRange delivers 1..4 consecutive shard microbatches via the 3s escape hatch.
+	AnchorShardMicrobatchRange(context.Context, *connect.Request[v1.MsgAnchorShardMicrobatchRange]) (*connect.Response[v1.MsgAnchorShardMicrobatchRangeResponse], error)
+	// ExpireTaskOnChainHalt executes a bidirectional zero-loss refund strictly when CometBFT halted >20s.
+	ExpireTaskOnChainHalt(context.Context, *connect.Request[v1.MsgExpireTaskOnChainHalt]) (*connect.Response[v1.MsgExpireTaskOnChainHaltResponse], error)
+	// CommitKeyCommittingOpening commits the Worker's KC_tag and 5-party HPKE wraps at H+2.
+	CommitKeyCommittingOpening(context.Context, *connect.Request[v1.MsgCommitKeyCommittingOpening]) (*connect.Response[v1.MsgCommitKeyCommittingOpeningResponse], error)
+	// SubmitOpeningDAReceipt submits >= 2/3 staked Panel custody votes discharging Worker timeout liability.
+	SubmitOpeningDAReceipt(context.Context, *connect.Request[v1.MsgSubmitOpeningDAReceipt]) (*connect.Response[v1.MsgSubmitOpeningDAReceiptResponse], error)
+	// SubmitProverCustodyAck records an explicit Prover custody receipt over an opening blob.
+	SubmitProverCustodyAck(context.Context, *connect.Request[v1.MsgSubmitProverCustodyAck]) (*connect.Response[v1.MsgSubmitProverCustodyAckResponse], error)
+	// SubmitDLEQFaultProof adjudicates a 96-byte Chaum-Pedersen DLEQ decryption fault proof.
+	SubmitDLEQFaultProof(context.Context, *connect.Request[v1.MsgSubmitDLEQFaultProof]) (*connect.Response[v1.MsgSubmitDLEQFaultProofResponse], error)
+	// ReportMalformedOpening wakes the H+2 Panel for <0.5s CPU --check-opening-only adjudication.
+	ReportMalformedOpening(context.Context, *connect.Request[v1.MsgReportMalformedOpening]) (*connect.Response[v1.MsgReportMalformedOpeningResponse], error)
+	// SubmitMalformedOpeningVote submits one H+2 Panel member's <0.5s --check-opening-only verdict.
+	SubmitMalformedOpeningVote(context.Context, *connect.Request[v1.MsgSubmitMalformedOpeningVote]) (*connect.Response[v1.MsgSubmitMalformedOpeningVoteResponse], error)
 }
 
 // NewMsgHandler builds an HTTP handler from the service implementation. It returns the path on
@@ -973,6 +1239,90 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 		connect.WithSchema(msgMethods.ByName("CreateIsolatedSession")),
 		connect.WithHandlerOptions(opts...),
 	)
+	msgRegisterSubLeaseCertHandler := connect.NewUnaryHandler(
+		MsgRegisterSubLeaseCertProcedure,
+		svc.RegisterSubLeaseCert,
+		connect.WithSchema(msgMethods.ByName("RegisterSubLeaseCert")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgTriggerSubLeaseTakeoverHandler := connect.NewUnaryHandler(
+		MsgTriggerSubLeaseTakeoverProcedure,
+		svc.TriggerSubLeaseTakeover,
+		connect.WithSchema(msgMethods.ByName("TriggerSubLeaseTakeover")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgClaimPreDispatchTicketHandler := connect.NewUnaryHandler(
+		MsgClaimPreDispatchTicketProcedure,
+		svc.ClaimPreDispatchTicket,
+		connect.WithSchema(msgMethods.ByName("ClaimPreDispatchTicket")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSettleCumulativeVoucherHandler := connect.NewUnaryHandler(
+		MsgSettleCumulativeVoucherProcedure,
+		svc.SettleCumulativeVoucher,
+		connect.WithSchema(msgMethods.ByName("SettleCumulativeVoucher")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSubmitEpochWorkOffsetProofHandler := connect.NewUnaryHandler(
+		MsgSubmitEpochWorkOffsetProofProcedure,
+		svc.SubmitEpochWorkOffsetProof,
+		connect.WithSchema(msgMethods.ByName("SubmitEpochWorkOffsetProof")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgAnchorGlobalMicrobatchHandler := connect.NewUnaryHandler(
+		MsgAnchorGlobalMicrobatchProcedure,
+		svc.AnchorGlobalMicrobatch,
+		connect.WithSchema(msgMethods.ByName("AnchorGlobalMicrobatch")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgAnchorShardMicrobatchRangeHandler := connect.NewUnaryHandler(
+		MsgAnchorShardMicrobatchRangeProcedure,
+		svc.AnchorShardMicrobatchRange,
+		connect.WithSchema(msgMethods.ByName("AnchorShardMicrobatchRange")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgExpireTaskOnChainHaltHandler := connect.NewUnaryHandler(
+		MsgExpireTaskOnChainHaltProcedure,
+		svc.ExpireTaskOnChainHalt,
+		connect.WithSchema(msgMethods.ByName("ExpireTaskOnChainHalt")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgCommitKeyCommittingOpeningHandler := connect.NewUnaryHandler(
+		MsgCommitKeyCommittingOpeningProcedure,
+		svc.CommitKeyCommittingOpening,
+		connect.WithSchema(msgMethods.ByName("CommitKeyCommittingOpening")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSubmitOpeningDAReceiptHandler := connect.NewUnaryHandler(
+		MsgSubmitOpeningDAReceiptProcedure,
+		svc.SubmitOpeningDAReceipt,
+		connect.WithSchema(msgMethods.ByName("SubmitOpeningDAReceipt")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSubmitProverCustodyAckHandler := connect.NewUnaryHandler(
+		MsgSubmitProverCustodyAckProcedure,
+		svc.SubmitProverCustodyAck,
+		connect.WithSchema(msgMethods.ByName("SubmitProverCustodyAck")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSubmitDLEQFaultProofHandler := connect.NewUnaryHandler(
+		MsgSubmitDLEQFaultProofProcedure,
+		svc.SubmitDLEQFaultProof,
+		connect.WithSchema(msgMethods.ByName("SubmitDLEQFaultProof")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgReportMalformedOpeningHandler := connect.NewUnaryHandler(
+		MsgReportMalformedOpeningProcedure,
+		svc.ReportMalformedOpening,
+		connect.WithSchema(msgMethods.ByName("ReportMalformedOpening")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSubmitMalformedOpeningVoteHandler := connect.NewUnaryHandler(
+		MsgSubmitMalformedOpeningVoteProcedure,
+		svc.SubmitMalformedOpeningVote,
+		connect.WithSchema(msgMethods.ByName("SubmitMalformedOpeningVote")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/task.v1.Msg/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case MsgUpdateTaskParamsProcedure:
@@ -1047,6 +1397,34 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 			msgWithdrawSessionHandler.ServeHTTP(w, r)
 		case MsgCreateIsolatedSessionProcedure:
 			msgCreateIsolatedSessionHandler.ServeHTTP(w, r)
+		case MsgRegisterSubLeaseCertProcedure:
+			msgRegisterSubLeaseCertHandler.ServeHTTP(w, r)
+		case MsgTriggerSubLeaseTakeoverProcedure:
+			msgTriggerSubLeaseTakeoverHandler.ServeHTTP(w, r)
+		case MsgClaimPreDispatchTicketProcedure:
+			msgClaimPreDispatchTicketHandler.ServeHTTP(w, r)
+		case MsgSettleCumulativeVoucherProcedure:
+			msgSettleCumulativeVoucherHandler.ServeHTTP(w, r)
+		case MsgSubmitEpochWorkOffsetProofProcedure:
+			msgSubmitEpochWorkOffsetProofHandler.ServeHTTP(w, r)
+		case MsgAnchorGlobalMicrobatchProcedure:
+			msgAnchorGlobalMicrobatchHandler.ServeHTTP(w, r)
+		case MsgAnchorShardMicrobatchRangeProcedure:
+			msgAnchorShardMicrobatchRangeHandler.ServeHTTP(w, r)
+		case MsgExpireTaskOnChainHaltProcedure:
+			msgExpireTaskOnChainHaltHandler.ServeHTTP(w, r)
+		case MsgCommitKeyCommittingOpeningProcedure:
+			msgCommitKeyCommittingOpeningHandler.ServeHTTP(w, r)
+		case MsgSubmitOpeningDAReceiptProcedure:
+			msgSubmitOpeningDAReceiptHandler.ServeHTTP(w, r)
+		case MsgSubmitProverCustodyAckProcedure:
+			msgSubmitProverCustodyAckHandler.ServeHTTP(w, r)
+		case MsgSubmitDLEQFaultProofProcedure:
+			msgSubmitDLEQFaultProofHandler.ServeHTTP(w, r)
+		case MsgReportMalformedOpeningProcedure:
+			msgReportMalformedOpeningHandler.ServeHTTP(w, r)
+		case MsgSubmitMalformedOpeningVoteProcedure:
+			msgSubmitMalformedOpeningVoteHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1198,4 +1576,60 @@ func (UnimplementedMsgHandler) WithdrawSession(context.Context, *connect.Request
 
 func (UnimplementedMsgHandler) CreateIsolatedSession(context.Context, *connect.Request[v1.MsgCreateIsolatedSession]) (*connect.Response[v1.MsgCreateIsolatedSessionResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.CreateIsolatedSession is not implemented"))
+}
+
+func (UnimplementedMsgHandler) RegisterSubLeaseCert(context.Context, *connect.Request[v1.MsgRegisterSubLeaseCert]) (*connect.Response[v1.MsgRegisterSubLeaseCertResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.RegisterSubLeaseCert is not implemented"))
+}
+
+func (UnimplementedMsgHandler) TriggerSubLeaseTakeover(context.Context, *connect.Request[v1.MsgTriggerSubLeaseTakeover]) (*connect.Response[v1.MsgTriggerSubLeaseTakeoverResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.TriggerSubLeaseTakeover is not implemented"))
+}
+
+func (UnimplementedMsgHandler) ClaimPreDispatchTicket(context.Context, *connect.Request[v1.MsgClaimPreDispatchTicket]) (*connect.Response[v1.MsgClaimPreDispatchTicketResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.ClaimPreDispatchTicket is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SettleCumulativeVoucher(context.Context, *connect.Request[v1.MsgSettleCumulativeVoucher]) (*connect.Response[v1.MsgSettleCumulativeVoucherResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SettleCumulativeVoucher is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SubmitEpochWorkOffsetProof(context.Context, *connect.Request[v1.MsgSubmitEpochWorkOffsetProof]) (*connect.Response[v1.MsgSubmitEpochWorkOffsetProofResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitEpochWorkOffsetProof is not implemented"))
+}
+
+func (UnimplementedMsgHandler) AnchorGlobalMicrobatch(context.Context, *connect.Request[v1.MsgAnchorGlobalMicrobatch]) (*connect.Response[v1.MsgAnchorGlobalMicrobatchResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.AnchorGlobalMicrobatch is not implemented"))
+}
+
+func (UnimplementedMsgHandler) AnchorShardMicrobatchRange(context.Context, *connect.Request[v1.MsgAnchorShardMicrobatchRange]) (*connect.Response[v1.MsgAnchorShardMicrobatchRangeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.AnchorShardMicrobatchRange is not implemented"))
+}
+
+func (UnimplementedMsgHandler) ExpireTaskOnChainHalt(context.Context, *connect.Request[v1.MsgExpireTaskOnChainHalt]) (*connect.Response[v1.MsgExpireTaskOnChainHaltResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.ExpireTaskOnChainHalt is not implemented"))
+}
+
+func (UnimplementedMsgHandler) CommitKeyCommittingOpening(context.Context, *connect.Request[v1.MsgCommitKeyCommittingOpening]) (*connect.Response[v1.MsgCommitKeyCommittingOpeningResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.CommitKeyCommittingOpening is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SubmitOpeningDAReceipt(context.Context, *connect.Request[v1.MsgSubmitOpeningDAReceipt]) (*connect.Response[v1.MsgSubmitOpeningDAReceiptResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitOpeningDAReceipt is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SubmitProverCustodyAck(context.Context, *connect.Request[v1.MsgSubmitProverCustodyAck]) (*connect.Response[v1.MsgSubmitProverCustodyAckResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitProverCustodyAck is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SubmitDLEQFaultProof(context.Context, *connect.Request[v1.MsgSubmitDLEQFaultProof]) (*connect.Response[v1.MsgSubmitDLEQFaultProofResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitDLEQFaultProof is not implemented"))
+}
+
+func (UnimplementedMsgHandler) ReportMalformedOpening(context.Context, *connect.Request[v1.MsgReportMalformedOpening]) (*connect.Response[v1.MsgReportMalformedOpeningResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.ReportMalformedOpening is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SubmitMalformedOpeningVote(context.Context, *connect.Request[v1.MsgSubmitMalformedOpeningVote]) (*connect.Response[v1.MsgSubmitMalformedOpeningVoteResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitMalformedOpeningVote is not implemented"))
 }

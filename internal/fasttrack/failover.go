@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TrueOpen/nexus/internal/affinity"
+	"github.com/TrueOpen/nexus/internal/sublease"
 )
 
 const (
@@ -22,6 +23,15 @@ const (
 	HeaderRoutedWorker = "X-TrueOpen-Routed-Worker"
 	// HeaderFailoverUsed indicates that 150ms Stream-Accepted failover switched to the P2C secondary worker.
 	HeaderFailoverUsed = "X-TrueOpen-Failover"
+
+	// ADR-0047 SubLeaseCert -> PreDispatchTicket wire headers.
+	HeaderSubLeaseCert      = sublease.HeaderSubLeaseCert
+	HeaderSessionPubKey     = sublease.HeaderSessionPubKey
+	HeaderPreDispatchTicket = sublease.HeaderPreDispatchTicket
+	HeaderTaskID            = "X-TrueOpen-Task-Id"
+	HeaderTicketDigest      = "X-TrueOpen-Ticket-Digest"
+	HeaderMaxFeeMicro       = "X-TrueOpen-Max-Fee-Micro"
+	HeaderWorkerOperator    = "X-TrueOpen-Worker-Operator"
 
 	// Inbound optional affinity headers supplied by :3110 Regional API Gateway or SDK clients.
 	HeaderTenantID       = "X-TrueOpen-Tenant-Id"
@@ -137,8 +147,9 @@ type primaryAttemptOutcome struct {
 	nonRetry4x bool
 }
 
-// buildInferenceUpstreamRequest constructs a POST upstream HTTP request with standard fast-track headers.
-func (h *Handler) buildInferenceUpstreamRequest(ctx context.Context, url string, body []byte, isStream bool, reqID string) (*http.Request, error) {
+// buildInferenceUpstreamRequest constructs a POST upstream HTTP request with standard fast-track headers
+// and optional signed PreDispatchTicket headers.
+func (h *Handler) buildInferenceUpstreamRequest(ctx context.Context, url string, body []byte, isStream bool, reqID string, extraHeaders map[string]string) (*http.Request, error) {
 	upReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -153,6 +164,11 @@ func (h *Handler) buildInferenceUpstreamRequest(ctx context.Context, url string,
 		upReq.Header.Set("Authorization", "Bearer "+h.upstreamAPIKey)
 	}
 	upReq.Header.Set(HeaderFastRequestID, reqID)
+	for k, v := range extraHeaders {
+		if k != "" && v != "" {
+			upReq.Header.Set(k, v)
+		}
+	}
 	return upReq, nil
 }
 
@@ -171,9 +187,10 @@ func (h *Handler) attemptPrimaryWithStreamAccepted(
 	isStream bool,
 	reqID string,
 	acceptTimeout time.Duration,
+	extraHeaders map[string]string,
 ) (resp *http.Response, cancelPrimary context.CancelFunc, accepted bool, nonRetry4xx bool, err error) {
 	primaryCtx, cancel := context.WithCancel(parentCtx)
-	upReq, buildErr := h.buildInferenceUpstreamRequest(primaryCtx, primaryURL, body, isStream, reqID)
+	upReq, buildErr := h.buildInferenceUpstreamRequest(primaryCtx, primaryURL, body, isStream, reqID, extraHeaders)
 	if buildErr != nil {
 		cancel()
 		return nil, nil, false, false, buildErr

@@ -167,3 +167,179 @@ message MalformedOpeningReportV1 {
   uint64 fault_offset = 4;
   uint32 fault_exit_code = 5;
 }
+
+// ============================================================================
+// ADR-0047 v4.0 Cosmos Msg Request / Response Wire Types
+// ============================================================================
+
+// MsgRegisterSubLeaseCert registers a 2-Epoch rolling SubLeaseCert for a custodial or x/shield session.
+message MsgRegisterSubLeaseCert {
+  string submitter_address = 1;
+  SubLeaseCertV1 cert = 2;
+}
+
+// MsgRegisterSubLeaseCertResponse confirms SubLeaseCert registration.
+message MsgRegisterSubLeaseCertResponse {
+  bytes sub_lease_digest = 1;
+}
+
+// MsgTriggerSubLeaseTakeover places an active SubLeaseCert into a 30-block DRAINING freeze.
+message MsgTriggerSubLeaseTakeover {
+  string submitter_address = 1;
+  bytes session_id = 2;
+  bytes sub_lease_digest = 3;
+}
+
+// MsgTriggerSubLeaseTakeoverResponse returns the height at which DRAINING started.
+message MsgTriggerSubLeaseTakeoverResponse {
+  uint64 takeover_height = 1;
+  uint64 unlock_height = 2;
+}
+
+// MsgClaimPreDispatchTicket claims Worker compensation for an in-flight PreDispatchTicket during DRAINING.
+message MsgClaimPreDispatchTicket {
+  string worker_operator_address = 1;
+  PreDispatchTicketV1 ticket = 2;
+  uint64 actual_fee_micro = 3;
+}
+
+// MsgClaimPreDispatchTicketResponse confirms ticket compensation settlement.
+message MsgClaimPreDispatchTicketResponse {
+  uint64 settled_fee_micro = 1;
+}
+
+// MsgSettleCumulativeVoucher settles a DualSignedCumulativeVoucherV1 bound 1:1 to a 2D MST root.
+message MsgSettleCumulativeVoucher {
+  string submitter_address = 1;
+  DualSignedCumulativeVoucherV1 voucher = 2;
+}
+
+// MsgSettleCumulativeVoucherResponse returns the settled fee delta for this voucher.
+message MsgSettleCumulativeVoucherResponse {
+  uint64 delta_fee_micro = 1;
+  uint64 delta_audit_work_tokens = 2;
+}
+
+// MsgSubmitEpochWorkOffsetProof submits the 2D MST work-offset inclusion proof for a sampled Worker-Epoch position.
+message MsgSubmitEpochWorkOffsetProof {
+  string worker_operator_address = 1;
+  uint64 epoch = 2;
+  uint32 sample_index = 3;
+  bytes voucher_mst_root_hash = 4;
+  uint64 leaf_index = 5;
+  uint64 leaf_count = 6;
+  repeated SubStreamSegmentHeaderV1 segment_chain = 7;
+  uint32 selected_segment_pos = 8;
+  repeated MSTProofStep2DV1 mst_proof = 9;
+  repeated MSTProofStep2DV1 forest_proof = 10;
+  uint64 forest_index = 11;
+  uint64 forest_count = 12;
+}
+
+// MsgSubmitEpochWorkOffsetProofResponse confirms work-offset proof verification.
+message MsgSubmitEpochWorkOffsetProofResponse {
+  uint64 local_work_offset = 1;
+}
+
+// MsgAnchorGlobalMicrobatch submits a 2s global microbatch root from the rotating M=5 committee.
+message MsgAnchorGlobalMicrobatch {
+  string aggregator_operator_address = 1;
+  GlobalMicrobatchAnchorV1 anchor = 2;
+}
+
+// MsgAnchorGlobalMicrobatchResponse confirms global microbatch anchoring.
+message MsgAnchorGlobalMicrobatchResponse {
+  uint64 anchored_shard_count = 1;
+}
+
+// MsgAnchorShardMicrobatchRange submits 1..4 consecutive shard microbatches via the 3s direct escape hatch.
+message MsgAnchorShardMicrobatchRange {
+  string nexus_operator_address = 1;
+  repeated ShardMicrobatchHeaderV1 headers = 2;
+}
+
+// MsgAnchorShardMicrobatchRangeResponse returns the count of newly anchored microbatches after dedup.
+message MsgAnchorShardMicrobatchRangeResponse {
+  uint64 applied_count = 1;
+  bytes final_chain_acc = 2;
+}
+
+// MsgExpireTaskOnChainHalt triggers a zero-fault bidirectional refund strictly when CometBFT halted >20s.
+message MsgExpireTaskOnChainHalt {
+  string submitter_address = 1;
+  bytes task_id = 2;
+}
+
+// MsgExpireTaskOnChainHaltResponse confirms bidirectional zero-loss refund.
+message MsgExpireTaskOnChainHaltResponse {
+  uint64 refunded_micro = 1;
+}
+
+// MsgCommitKeyCommittingOpening records the Worker's KC_tag and 5-party wraps for an H+2 sampled segment.
+message MsgCommitKeyCommittingOpening {
+  string worker_operator_address = 1;
+  KeyCommittingOpeningHeaderV1 header = 2;
+}
+
+// MsgCommitKeyCommittingOpeningResponse confirms opening header commitment.
+message MsgCommitKeyCommittingOpeningResponse {}
+
+// MsgSubmitOpeningDAReceipt submits >= 2/3 staked Panel custody signatures discharging Worker timeout liability.
+message MsgSubmitOpeningDAReceipt {
+  string submitter_address = 1;
+  OpeningDAReceiptV1 receipt = 2;
+}
+
+// MsgSubmitOpeningDAReceiptResponse confirms Worker timeout liability discharge.
+message MsgSubmitOpeningDAReceiptResponse {
+  bool worker_liability_discharged = 1;
+}
+
+// MsgSubmitProverCustodyAck records an explicit Prover custody receipt over an encrypted opening blob.
+message MsgSubmitProverCustodyAck {
+  string prover_operator_address = 1;
+  bytes task_id = 2;
+  bytes segment_digest = 3;
+  bytes ciphertext_sha256 = 4;
+  bytes kc_tag = 5;
+  bool is_backup_prover = 6;
+  bytes prover_signature = 7;
+}
+
+// MsgSubmitProverCustodyAckResponse confirms Prover custody acknowledgment.
+message MsgSubmitProverCustodyAckResponse {}
+
+// MsgSubmitDLEQFaultProof submits a 96-byte Chaum-Pedersen DLEQ decryption fault proof against a Worker.
+message MsgSubmitDLEQFaultProof {
+  string reporter_operator_address = 1;
+  DLEQFaultProofReportV1 report = 2;
+}
+
+// MsgSubmitDLEQFaultProofResponse returns the deterministic slash amount applied to the framing Worker.
+message MsgSubmitDLEQFaultProofResponse {
+  uint64 slashed_micro = 1;
+}
+
+// MsgReportMalformedOpening wakes the H+2 Panel to adjudicate a malformed SLPOPN blob via <0.5s CPU check.
+message MsgReportMalformedOpening {
+  string prover_operator_address = 1;
+  MalformedOpeningReportV1 report = 2;
+}
+
+// MsgReportMalformedOpeningResponse confirms Panel wakeup for malformed opening adjudication.
+message MsgReportMalformedOpeningResponse {}
+
+// MsgSubmitMalformedOpeningVote records one H+2 Panel member's <0.5s --check-opening-only verdict.
+message MsgSubmitMalformedOpeningVote {
+  string verifier_operator_address = 1;
+  bytes task_id = 2;
+  bytes segment_digest = 3;
+  bool is_malformed = 4;
+  uint64 fault_offset = 5;
+}
+
+// MsgSubmitMalformedOpeningVoteResponse returns whether >= 2/3 consensus finalized the verdict.
+message MsgSubmitMalformedOpeningVoteResponse {
+  bool finalized = 1;
+  bool confirmed_malformed = 2;
+}

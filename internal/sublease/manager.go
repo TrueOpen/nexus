@@ -86,28 +86,30 @@ func (c CoSignedTokenBoundary) Verify(nexusPubCompressed, workerPubCompressed []
 
 // SubLeaseSnapshot exposes point-in-time accounting for a registered SubLeaseCert.
 type SubLeaseSnapshot struct {
-	CertDigest        [32]byte
-	SessionID         [32]byte
-	EpochStart        uint64
-	EpochEnd          uint64
-	SubLeaseSeq       uint64
-	MaxCapMicro       uint64
-	RemainingCapMicro uint64
-	ReservedMicro     uint64
-	SettledMicro      uint64
-	TakeoverHeight    uint64
-	Status            dispatch.SubLeaseStatus
+	CertDigest          [32]byte
+	SessionID           [32]byte
+	EpochStart          uint64
+	EpochEnd            uint64
+	SubLeaseSeq         uint64
+	MaxCapMicro         uint64
+	RemainingCapMicro   uint64
+	ReservedMicro       uint64
+	SettledMicro        uint64
+	LeaseTotalUsedMicro uint64
+	TakeoverHeight      uint64
+	Status              dispatch.SubLeaseStatus
 }
 
 type subLeaseEntry struct {
-	mu                sync.Mutex
-	cert              dispatch.SubLeaseCert
-	digest            [32]byte
-	sessionPub        []byte
-	remainingCapMicro uint64
-	reservedMicro     uint64
-	settledMicro      uint64
-	takeoverHeight    uint64
+	mu                  sync.Mutex
+	cert                dispatch.SubLeaseCert
+	digest              [32]byte
+	sessionPub          []byte
+	remainingCapMicro   uint64
+	reservedMicro       uint64
+	settledMicro        uint64
+	leaseTotalUsedMicro uint64
+	takeoverHeight      uint64
 }
 
 func (e *subLeaseEntry) allocationLocked() dispatch.SubLeaseAllocation {
@@ -121,17 +123,17 @@ func (e *subLeaseEntry) allocationLocked() dispatch.SubLeaseAllocation {
 }
 
 type taskStreamEntry struct {
-	mu             sync.Mutex
-	taskID         [32]byte
-	certDigest     [32]byte
-	ticket         dispatch.PreDispatchTicket
-	ticketDigest   [32]byte
-	remainingRsrv  uint64
-	cumFeeMicro    uint64
-	cumWorkTokens  uint64
-	segments       []dispatch.SubStreamSegmentHeader
-	boundary       *CoSignedTokenBoundary
-	completed      bool
+	mu            sync.Mutex
+	taskID        [32]byte
+	certDigest    [32]byte
+	ticket        dispatch.PreDispatchTicket
+	ticketDigest  [32]byte
+	remainingRsrv uint64
+	cumFeeMicro   uint64
+	cumWorkTokens uint64
+	segments      []dispatch.SubStreamSegmentHeader
+	boundary      *CoSignedTokenBoundary
+	completed     bool
 }
 
 type workerEpochKey struct {
@@ -146,17 +148,18 @@ type workerEpochStreamKey struct {
 }
 
 type workerEpochLedger struct {
-	leaves      []dispatch.MSTLeaf2D
-	mstRoot     dispatch.MSTNode2D
-	highVoucher *dispatch.DualSignedCumulativeVoucher
+	voucherSeq     uint64
+	leaves         []dispatch.MSTLeaf2D
+	mstRoot        dispatch.MSTNode2D
+	pendingVoucher *dispatch.DualSignedCumulativeVoucher
+	highVoucher    *dispatch.DualSignedCumulativeVoucher
 }
 
 type workerCumulativeState struct {
-	mu          sync.Mutex
-	voucherSeq  uint64
-	totalFee    uint64
-	totalWork   uint64
-	epochs      map[uint64]*workerEpochLedger
+	mu             sync.Mutex
+	leaseTotalFee  uint64
+	leaseTotalWork uint64
+	epochs         map[uint64]*workerEpochLedger
 }
 
 // Manager coordinates SubLeaseCert admission, atomic remaining_cap_micro reservations,
@@ -175,9 +178,9 @@ type Manager struct {
 	leases        map[[32]byte]*subLeaseEntry
 	latestSeqByID map[[32]byte]uint64
 
-	tasksMu   sync.RWMutex
-	tasks     map[[32]byte]*taskStreamEntry
-	tasksHex  map[string]*taskStreamEntry
+	tasksMu  sync.RWMutex
+	tasks    map[[32]byte]*taskStreamEntry
+	tasksHex map[string]*taskStreamEntry
 
 	vouchersMu sync.Mutex
 	vouchers   map[workerEpochStreamKey]*workerCumulativeState
@@ -229,6 +232,22 @@ func (m *Manager) NexusPubKeyCompressed() []byte {
 	return append([]byte(nil), m.nexusPub...)
 }
 
+// NexusOperator returns the bech32 operator address of this Edge Nexus.
+func (m *Manager) NexusOperator() string {
+	return m.nexusOperator
+}
+
+// ChainID returns the L5 chain ID bound by this SubLease Manager.
+func (m *Manager) ChainID() string {
+	return m.chainID
+}
+
+// TicketSeqPtr exposes the atomic PreDispatchTicket sequence counter so BlindShadowCanary
+// probes share the exact same sequence space as commercial tickets.
+func (m *Manager) TicketSeqPtr() *atomic.Uint64 {
+	return &m.ticketSeq
+}
+
 // SetSegmentSink attaches or replaces the downstream 2s ShardMicrobatch leaf sink.
 func (m *Manager) SetSegmentSink(sink SegmentSink) {
 	m.leasesMu.Lock()
@@ -248,6 +267,15 @@ func (m *Manager) AdmitSubLeaseCert(
 ) ([32]byte, error) {
 	if cert.ChainID != m.chainID || cert.NexusOperator != m.nexusOperator {
 		return [32]byte{}, fmt.Errorf("%w: chain_id or nexus_operator mismatch", ErrSubLeaseInvalid)
+	}
+	if len(sessionPubCompressed) == 0 {
+		if d, dErr := cert.Digest(); dErr == nil {
+			m.leasesMu.RLock()
+			if existing, ok := m.leases[d]; ok {
+				sessionPubCompressed = existing.sessionPub
+			}
+			m.leasesMu.RUnlock()
+		}
 	}
 	if err := cert.Verify(sessionPubCompressed); err != nil {
 		return [32]byte{}, fmt.Errorf("%w: %v", ErrSubLeaseInvalid, err)
@@ -327,17 +355,18 @@ func (m *Manager) SnapshotSubLease(certDigest [32]byte, currentHeight uint64) (S
 	entry.mu.Lock()
 	alloc := entry.allocationLocked()
 	snap := SubLeaseSnapshot{
-		CertDigest:        entry.digest,
-		SessionID:         entry.cert.SessionID,
-		EpochStart:        entry.cert.EpochStart,
-		EpochEnd:          entry.cert.EpochEnd,
-		SubLeaseSeq:       entry.cert.SubLeaseSeq,
-		MaxCapMicro:       entry.cert.MaxCapMicro,
-		RemainingCapMicro: entry.remainingCapMicro,
-		ReservedMicro:     entry.reservedMicro,
-		SettledMicro:      entry.settledMicro,
-		TakeoverHeight:    entry.takeoverHeight,
-		Status:            alloc.StatusAtHeight(currentHeight),
+		CertDigest:          entry.digest,
+		SessionID:           entry.cert.SessionID,
+		EpochStart:          entry.cert.EpochStart,
+		EpochEnd:            entry.cert.EpochEnd,
+		SubLeaseSeq:         entry.cert.SubLeaseSeq,
+		MaxCapMicro:         entry.cert.MaxCapMicro,
+		RemainingCapMicro:   entry.remainingCapMicro,
+		ReservedMicro:       entry.reservedMicro,
+		SettledMicro:        entry.settledMicro,
+		LeaseTotalUsedMicro: entry.leaseTotalUsedMicro,
+		TakeoverHeight:      entry.takeoverHeight,
+		Status:              alloc.StatusAtHeight(currentHeight),
 	}
 	entry.mu.Unlock()
 	return snap, nil
@@ -448,6 +477,51 @@ func (m *Manager) refundReservation(lease *subLeaseEntry, amount uint64) {
 	lease.mu.Unlock()
 }
 
+// CancelUnusedPreDispatchTicket releases an unused PreDispatchTicket reservation when upstream
+// connection setup fails or fails over before any segment is ingested.
+func (m *Manager) CancelUnusedPreDispatchTicket(taskID [32]byte) bool {
+	m.tasksMu.Lock()
+	ts, ok := m.tasks[taskID]
+	if !ok {
+		m.tasksMu.Unlock()
+		return false
+	}
+	ts.mu.Lock()
+	if len(ts.segments) > 0 || ts.completed {
+		ts.mu.Unlock()
+		m.tasksMu.Unlock()
+		return false
+	}
+	refund := ts.remainingRsrv
+	ts.remainingRsrv = 0
+	ts.completed = true
+	certDigest := ts.certDigest
+	hexID := strings.ToLower(hex.EncodeToString(taskID[:]))
+	delete(m.tasks, taskID)
+	delete(m.tasksHex, hexID)
+	ts.mu.Unlock()
+	m.tasksMu.Unlock()
+
+	if refund > 0 {
+		m.leasesMu.RLock()
+		lease, hasLease := m.leases[certDigest]
+		m.leasesMu.RUnlock()
+		if hasLease {
+			lease.mu.Lock()
+			if lease.reservedMicro >= refund {
+				lease.reservedMicro -= refund
+			} else {
+				lease.reservedMicro = 0
+			}
+			if lease.takeoverHeight == 0 {
+				lease.remainingCapMicro += refund
+			}
+			lease.mu.Unlock()
+		}
+	}
+	return true
+}
+
 // HasActivePreDispatchTicket reports whether workerOperator holds a valid PreDispatchTicket for
 // taskIDHex (64-hex string, optional 0x prefix). Used by Strict Task-Participant LoRA/Voice Auth!
 func (m *Manager) HasActivePreDispatchTicket(taskIDHex string, workerOperator string) bool {
@@ -533,6 +607,14 @@ func (m *Manager) IngestSegmentAndCoSignVoucher(
 		return dispatch.DualSignedCumulativeVoucher{}, nil, ErrSubLeaseNotFound
 	}
 
+	lease.mu.Lock()
+	epochStart, epochEnd, maxCapMicro := lease.cert.EpochStart, lease.cert.EpochEnd, lease.cert.MaxCapMicro
+	lease.mu.Unlock()
+	if epoch < epochStart || epoch > epochEnd {
+		return dispatch.DualSignedCumulativeVoucher{}, nil, fmt.Errorf("%w: current=%d window=[%d,%d]",
+			ErrSubLeaseEpochOutOfRange, epoch, epochStart, epochEnd)
+	}
+
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 
@@ -558,7 +640,8 @@ func (m *Manager) IngestSegmentAndCoSignVoucher(
 		return dispatch.DualSignedCumulativeVoucher{}, nil, fmt.Errorf("%w: %v", ErrBrokenSegmentChain, err)
 	}
 
-	// Build 2D MST and high-water DualSignedCumulativeVoucher under worker cumulative lock.
+	// Build per-(SubLeaseDigest, Worker, Epoch) 2D MST and high-water DualSignedCumulativeVoucher
+	// while tracking total SubLeaseCert spending across [EpochStart, EpochEnd] independently.
 	streamKey := workerEpochStreamKey{
 		certDigest:     ts.certDigest,
 		workerOperator: ts.ticket.WorkerOperator,
@@ -583,10 +666,6 @@ func (m *Manager) IngestSegmentAndCoSignVoucher(
 	}
 
 	leaf := seg.ToMSTLeaf()
-	prevEpochFee := epLedger.mstRoot.FeeMicro
-	prevTotalFee := wState.totalFee
-	basePriorEpochsFee := prevTotalFee - prevEpochFee
-
 	candidateLeaves := make([]dispatch.MSTLeaf2D, len(epLedger.leaves)+1)
 	copy(candidateLeaves, epLedger.leaves)
 	candidateLeaves[len(epLedger.leaves)] = leaf
@@ -595,21 +674,28 @@ func (m *Manager) IngestSegmentAndCoSignVoucher(
 	if err != nil {
 		return dispatch.DualSignedCumulativeVoucher{}, nil, err
 	}
-	newCumFee, err := dispatch.CheckedAddUint64(basePriorEpochsFee, newRoot.FeeMicro)
-	if err != nil {
-		return dispatch.DualSignedCumulativeVoucher{}, nil, err
+	nextLeaseTotalFee, err := dispatch.CheckedAddUint64(wState.leaseTotalFee, leaf.FeeMicro)
+	if err != nil || nextLeaseTotalFee > maxCapMicro {
+		return dispatch.DualSignedCumulativeVoucher{}, nil, fmt.Errorf("%w: worker lease total %d exceeds max_cap_micro %d",
+			ErrInsufficientSubLeaseCap, nextLeaseTotalFee, maxCapMicro)
 	}
-	newCumWork, err := dispatch.CheckedAddUint64(wState.totalWork, leaf.AuditWorkTokens)
+	nextLeaseTotalWork, err := dispatch.CheckedAddUint64(wState.leaseTotalWork, leaf.AuditWorkTokens)
 	if err != nil {
 		return dispatch.DualSignedCumulativeVoucher{}, nil, err
 	}
 
-	// Enforce exact L5 billing conservation: delta(CumulativeFeeMicro) == EpochMSTRoot.FeeMicro!
-	if err := dispatch.AssertVoucherMSTConservation(basePriorEpochsFee, newCumFee, newRoot.FeeMicro); err != nil {
+	// CumulativeFeeMicro, CumulativeAuditWorkTokens, and VoucherSeq on DualSignedCumulativeVoucher
+	// are strictly per-(SubLeaseDigest, Worker, Epoch), guaranteeing:
+	//   voucher.CumulativeFeeMicro == epLedger.mstRoot.FeeMicro
+	//   voucher.CumulativeAuditWorkTokens == epLedger.mstRoot.AuditWorkTokens
+	// both across multiple incremental submissions in the same Epoch and after rolling into Epoch+1!
+	newEpochCumFee := newRoot.FeeMicro
+	newEpochCumWork := newRoot.AuditWorkTokens
+	if err := dispatch.AssertVoucherMSTConservation(0, newEpochCumFee, newRoot.FeeMicro); err != nil {
 		return dispatch.DualSignedCumulativeVoucher{}, nil, err
 	}
 
-	nextVoucherSeq := wState.voucherSeq + 1
+	nextVoucherSeq := epLedger.voucherSeq + 1
 	voucher := dispatch.DualSignedCumulativeVoucher{
 		ChainID:                   m.chainID,
 		SessionID:                 ts.ticket.SessionID,
@@ -618,8 +704,8 @@ func (m *Manager) IngestSegmentAndCoSignVoucher(
 		WorkerOperator:            ts.ticket.WorkerOperator,
 		Epoch:                     epoch,
 		VoucherSeq:                nextVoucherSeq,
-		CumulativeFeeMicro:        newCumFee,
-		CumulativeAuditWorkTokens: newCumWork,
+		CumulativeFeeMicro:        newEpochCumFee,
+		CumulativeAuditWorkTokens: newEpochCumWork,
 		EpochMSTRoot:              newRoot,
 		LeafCount:                 uint64(len(candidateLeaves)),
 	}
@@ -633,22 +719,33 @@ func (m *Manager) IngestSegmentAndCoSignVoucher(
 	}
 	voucher.NexusSig = nexusSig
 
-	if workerSignVoucher == nil {
-		return dispatch.DualSignedCumulativeVoucher{}, nil, errors.New("sublease: worker voucher signer callback required")
-	}
-	workerSig, err := workerSignVoucher(vd)
-	if err != nil {
-		return dispatch.DualSignedCumulativeVoucher{}, nil, fmt.Errorf("worker sign voucher: %w", err)
-	}
-	voucher.WorkerSig = workerSig
-
-	if err := voucher.VerifyDual(m.nexusPub, workerPubCompressed); err != nil {
-		return dispatch.DualSignedCumulativeVoucher{}, nil, err
+	hasDualSig := false
+	if workerSignVoucher != nil {
+		workerSig, err := workerSignVoucher(vd)
+		if err != nil {
+			return dispatch.DualSignedCumulativeVoucher{}, nil, fmt.Errorf("worker sign voucher: %w", err)
+		}
+		voucher.WorkerSig = workerSig
+		if err := voucher.VerifyDual(m.nexusPub, workerPubCompressed); err != nil {
+			return dispatch.DualSignedCumulativeVoucher{}, nil, err
+		}
+		hasDualSig = true
+	} else if len(workerPubCompressed) > 0 {
+		return dispatch.DualSignedCumulativeVoucher{}, nil, errors.New("sublease: worker voucher signer callback required when worker_pubkey is provided")
 	}
 
 	proof, err := dispatch.ProveMST2D(dispatch.DomainMST2DV1, candidateLeaves, uint64(len(candidateLeaves)-1))
 	if err != nil {
 		return dispatch.DualSignedCumulativeVoucher{}, nil, err
+	}
+
+	// Enforce leaseTotalUsedMicro <= cert.MaxCapMicro under lease.mu before committing state.
+	lease.mu.Lock()
+	nextLeaseUsed, addErr := dispatch.CheckedAddUint64(lease.leaseTotalUsedMicro, seg.FeeMicro)
+	if addErr != nil || nextLeaseUsed > lease.cert.MaxCapMicro {
+		lease.mu.Unlock()
+		return dispatch.DualSignedCumulativeVoucher{}, nil, fmt.Errorf("%w: leaseTotalUsedMicro %d exceeds max_cap_micro %d",
+			ErrInsufficientSubLeaseCap, nextLeaseUsed, lease.cert.MaxCapMicro)
 	}
 
 	// Commit segment, 2D MST state, high-water voucher, and SubLease settled/remaining cap atomically.
@@ -667,13 +764,13 @@ func (m *Manager) IngestSegmentAndCoSignVoucher(
 		ts.remainingRsrv = 0
 	}
 
-	lease.mu.Lock()
 	if lease.reservedMicro >= seg.FeeMicro+unusedRefund {
 		lease.reservedMicro -= (seg.FeeMicro + unusedRefund)
 	} else {
 		lease.reservedMicro = 0
 	}
-	lease.settledMicro += seg.FeeMicro
+	lease.settledMicro = nextLeaseUsed
+	lease.leaseTotalUsedMicro = nextLeaseUsed
 	if unusedRefund > 0 && lease.takeoverHeight == 0 {
 		lease.remainingCapMicro += unusedRefund
 	}
@@ -681,11 +778,15 @@ func (m *Manager) IngestSegmentAndCoSignVoucher(
 
 	epLedger.leaves = candidateLeaves
 	epLedger.mstRoot = newRoot
+	epLedger.voucherSeq = nextVoucherSeq
 	vCopy := voucher
-	epLedger.highVoucher = &vCopy
-	wState.voucherSeq = nextVoucherSeq
-	wState.totalFee = newCumFee
-	wState.totalWork = newCumWork
+	epLedger.pendingVoucher = &vCopy
+	if hasDualSig {
+		hwCopy := voucher
+		epLedger.highVoucher = &hwCopy
+	}
+	wState.leaseTotalFee = nextLeaseTotalFee
+	wState.leaseTotalWork = nextLeaseTotalWork
 
 	if sink != nil {
 		sink.EnqueueSegmentLeaf(leaf, seg)

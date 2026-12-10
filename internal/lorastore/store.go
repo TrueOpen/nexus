@@ -28,6 +28,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/TrueOpen/wire/dispatch"
 )
 
 // MaxFileBytes is the largest LoRA file the store accepts (section 5.1).
@@ -42,21 +44,45 @@ var (
 	ErrTooLarge = errors.New("lora file too large")
 	// ErrBadRegistration: a checked registration is not 64 hex digits.
 	ErrBadRegistration = errors.New("checked registration hash must be 64 hex digits")
+	// ErrKindConflict: a stored asset under sha already belongs to a different CAS kind.
+	ErrKindConflict = errors.New("cas asset kind conflict for sha256")
 )
 
-// Asset kinds stored in the private content-addressed store.
+// Asset kinds stored in the private content-addressed MediaCAS store.
 const (
-	AssetKindLoRA  = "lora"
-	AssetKindVoice = "voice"
+	AssetKindLoRA    = "lora"
+	AssetKindVoice   = "voice"
+	AssetKindAudioIn = "audio-in"
 )
+
+// IsSupportedCASKind reports whether kind is one of the canonical MediaCAS kinds ("voice", "lora", "audio-in").
+func IsSupportedCASKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case AssetKindLoRA, AssetKindVoice, AssetKindAudioIn:
+		return true
+	default:
+		return false
+	}
+}
+
+// EffectiveKind returns m.Kind, defaulting legacy "" records to AssetKindLoRA ("lora").
+func EffectiveKind(m Meta) string {
+	if m.Kind == "" {
+		return AssetKindLoRA
+	}
+	return m.Kind
+}
 
 // Meta is the record kept next to each file.
 type Meta struct {
 	SHA256  string   `json:"sha256"`
 	Size    int64    `json:"size"`
 	Checked []string `json:"checked"`
-	// Kind distinguishes biometric cas/voice ("voice") from default LoRA files ("" / "lora").
+	// Kind distinguishes MediaCAS kinds ("voice", "audio-in") from default LoRA files ("" / "lora").
 	Kind string `json:"kind,omitempty"`
+	// TVP1 records that the stored bytes are a canonical TVP1 ciphertext envelope addressed by plain SHA-256.
+	TVP1           bool   `json:"tvp1,omitempty"`
+	EnvelopeSHA256 string `json:"envelope_sha256,omitempty"`
 	// Uploader is who first uploaded the file (the uploader the API names), "" when unnamed; the
 	// file counts against that uploader's quota until it is deleted.
 	Uploader string `json:"uploader,omitempty"`
@@ -533,10 +559,43 @@ func (s *Store) PutVoiceAs(sha string, body io.Reader, checked []string, uploade
 	return s.PutKindAs(sha, AssetKindVoice, body, checked, uploader)
 }
 
-// PutKindAs stores body under sha with explicit asset kind ("lora" or "voice").
+type headSniffer struct {
+	buf [5]byte
+	n   int
+}
+
+func (s *headSniffer) Write(p []byte) (int, error) {
+	if s.n < len(s.buf) {
+		copied := copy(s.buf[s.n:], p)
+		s.n += copied
+	}
+	return len(p), nil
+}
+
+func isCanonicalTVP1Envelope(head [5]byte, headLen int, totalBytes int64) bool {
+	const minTVP1Bytes = 4 + 1 + 12 + 16 // "TVP1" + alg + 12B nonce + >=16B AEAD tag
+	if headLen < 5 || totalBytes < minTVP1Bytes {
+		return false
+	}
+	if string(head[:4]) != dispatch.TVP1EnvelopeMagic {
+		return false
+	}
+	return head[4] == dispatch.TVP1AlgChaCha20Poly1305 || head[4] == dispatch.TVP1AlgAES256GCM
+}
+
+// PutKindAs stores body under sha with explicit asset kind ("lora", "voice", or "audio-in").
+// Accepts either raw content whose SHA-256 equals sha OR a canonical TVP1 ciphertext envelope
+// addressed by its plaintext SHA-256 (stored and served verbatim).
 func (s *Store) PutKindAs(sha, kind string, body io.Reader, checked []string, uploader string) (Meta, error) {
 	if !ValidName(sha) {
 		return Meta{}, ErrBadHash
+	}
+	normKind := strings.ToLower(strings.TrimSpace(kind))
+	if normKind == "" {
+		normKind = AssetKindLoRA
+	}
+	if !IsSupportedCASKind(normKind) {
+		return Meta{}, fmt.Errorf("unsupported cas kind %q", kind)
 	}
 	regs := make([]string, 0, len(checked))
 	for _, c := range checked {
@@ -560,14 +619,17 @@ func (s *Store) PutKindAs(sha, kind string, body io.Reader, checked []string, up
 		}
 	}()
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(body, MaxFileBytes+1))
+	var sniffer headSniffer
+	n, err := io.Copy(io.MultiWriter(tmp, h, &sniffer), io.LimitReader(body, MaxFileBytes+1))
 	if err != nil {
 		return Meta{}, fmt.Errorf("read lora body: %w", err)
 	}
 	if n > MaxFileBytes {
 		return Meta{}, ErrTooLarge
 	}
-	if hex.EncodeToString(h.Sum(nil)) != sha {
+	wireDigestHex := hex.EncodeToString(h.Sum(nil))
+	tvp1 := isCanonicalTVP1Envelope(sniffer.buf, sniffer.n, n)
+	if !tvp1 && wireDigestHex != sha {
 		return Meta{}, ErrBadHash
 	}
 	if err := tmp.Sync(); err != nil {
@@ -585,28 +647,42 @@ func (s *Store) PutKindAs(sha, kind string, body io.Reader, checked []string, up
 		return Meta{}, err
 	}
 	defer unlock()
-	// Same bytes as any file already there, so replacing it is harmless and repairs a missing one.
-	if err := os.Rename(tmpName, s.filePath(sha)); err != nil {
-		return Meta{}, err
-	}
-	renamed = true
+
 	meta, err := s.readMeta(sha)
 	created := false
 	switch {
 	case errors.Is(err, ErrNotFound):
-		// No meta yet: a new file (the bytes were just verified).
 		storedKind := ""
-		if kind == AssetKindVoice {
-			storedKind = AssetKindVoice
+		if normKind != AssetKindLoRA {
+			storedKind = normKind
 		}
-		meta = Meta{SHA256: sha, Kind: storedKind, Checked: []string{}, Uploader: uploader, UploadedUnix: s.now().Unix()}
+		meta = Meta{
+			SHA256:       sha,
+			Kind:         storedKind,
+			Checked:      []string{},
+			Uploader:     uploader,
+			UploadedUnix: s.now().Unix(),
+		}
 		created = true
 	case err != nil:
 		// An unreadable meta (a transient read error, or a damaged file) is not replaced: that
 		// would drop every registration and ref recorded before this upload.
 		return Meta{}, fmt.Errorf("read lora meta %s: %w", sha, err)
+	default:
+		if EffectiveKind(meta) != normKind {
+			return Meta{}, ErrKindConflict
+		}
 	}
+
+	if err := os.Rename(tmpName, s.filePath(sha)); err != nil {
+		return Meta{}, err
+	}
+	renamed = true
 	meta.Size = n
+	if tvp1 {
+		meta.TVP1 = true
+		meta.EnvelopeSHA256 = wireDigestHex
+	}
 	for _, r := range regs {
 		if !slices.Contains(meta.Checked, r) {
 			meta.Checked = append(meta.Checked, r)

@@ -12,20 +12,24 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/TrueOpen/nexus/internal/aggregator"
 	"github.com/TrueOpen/nexus/internal/attempt"
 	"github.com/TrueOpen/nexus/internal/builderreg"
+	"github.com/TrueOpen/nexus/internal/canary"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/chainreset"
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/coordinator"
 	"github.com/TrueOpen/nexus/internal/diffusion"
 	"github.com/TrueOpen/nexus/internal/dispatchstream"
+	"github.com/TrueOpen/nexus/internal/fasttrack"
 	"github.com/TrueOpen/nexus/internal/handraise"
 	"github.com/TrueOpen/nexus/internal/identity"
 	"github.com/TrueOpen/nexus/internal/ingress"
 	"github.com/TrueOpen/nexus/internal/ingresstls"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/lorastore"
+	"github.com/TrueOpen/nexus/internal/microbatch"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/nodeinventory"
 	"github.com/TrueOpen/nexus/internal/ops"
@@ -36,6 +40,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/sdkauth"
 	"github.com/TrueOpen/nexus/internal/servicekey"
 	"github.com/TrueOpen/nexus/internal/signer"
+	"github.com/TrueOpen/nexus/internal/sublease"
 	"github.com/TrueOpen/nexus/internal/takeover"
 	"github.com/TrueOpen/nexus/internal/taskdata"
 )
@@ -190,8 +195,41 @@ type App struct {
 	modules          []module
 	beginIngressStop func(context.Context) error
 	// dispatch is nil when direct dispatch is not configured.
-	dispatch *directDispatch
+	dispatch      *directDispatch
+	ingress       *ingress.Server
+	fastTrack     *fasttrack.Handler
+	loraStore     *lorastore.Store
+	subleaseMgr   *sublease.Manager
+	microbatcher  *microbatch.Batcher
+	aggregatorSvc *aggregator.Service
+	canarySched   *canary.BlindShadowCanary
 }
+
+// IngressAddr returns the bound ingress TCP address once Start has completed.
+func (a *App) IngressAddr() string {
+	if a.ingress == nil {
+		return ""
+	}
+	return a.ingress.Addr()
+}
+
+// SubLeaseManager returns the active L2 SubLease & 2D MST Voucher Manager, or nil if unconfigured.
+func (a *App) SubLeaseManager() *sublease.Manager { return a.subleaseMgr }
+
+// Microbatcher returns the active L2 2s ShardMicrobatch Batcher, or nil if unconfigured.
+func (a *App) Microbatcher() *microbatch.Batcher { return a.microbatcher }
+
+// Aggregator returns the active L4 M=5 Global Microbatch Aggregator service, or nil if unconfigured.
+func (a *App) Aggregator() *aggregator.Service { return a.aggregatorSvc }
+
+// Canary returns the active 0.05% BlindShadowCanary scheduler, or nil if unconfigured.
+func (a *App) Canary() *canary.BlindShadowCanary { return a.canarySched }
+
+// FastTrack returns the active fast-track direct streaming handler, or nil if disabled.
+func (a *App) FastTrack() *fasttrack.Handler { return a.fastTrack }
+
+// LoraStore returns the active private MediaCAS / LoRA store, or nil if disabled.
+func (a *App) LoraStore() *lorastore.Store { return a.loraStore }
 
 type chainEventOptions struct {
 	task          []chaincli.Option
@@ -244,6 +282,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		return nil, err
 	}
 	if err := cfg.FastTrack.Validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.ValidateADR0047(); err != nil {
 		return nil, err
 	}
 	// The ingress terminates TLS itself: the certificate is created by `nexus tls init` and the operator puts the
@@ -615,9 +656,11 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			// Private LoRA and biometric cas/voice downloads enforce ADR-0047 Strict Task-Participant
 			// Capability Auth: only the task's WinnerWorker or drawn H+2 3-Verifier Panel members are admitted.
 			parts := loraParticipantSource{
-				tasks:      coord,
-				panels:     anchorPanels,
-				chainTasks: taskAuthorizer,
+				tasks:        coord,
+				panels:       anchorPanels,
+				chainTasks:   taskAuthorizer,
+				serviceKeys:  keyCache,
+				bech32Prefix: cfg.Identity.Bech32Prefix,
 			}
 			if attempts != nil {
 				parts.attempts = attempts
@@ -756,7 +799,11 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			"supported_circuit_versions", cfg.ShieldRelay.SupportedCircuitVersions,
 			"max_concurrent", cfg.ShieldRelay.MaxConcurrent)
 	}
-	fastTrackOpts, fastTrackHandler, err := newFastTrack(log, cfg.FastTrack, selfAddr)
+	fastTrackBuilderAddr := selfAddr
+	if fastTrackBuilderAddr == "" {
+		fastTrackBuilderAddr = strings.TrimSpace(cfg.SubLease.OperatorAddress)
+	}
+	fastTrackOpts, fastTrackHandler, err := newFastTrack(log, cfg.FastTrack, fastTrackBuilderAddr)
 	if err != nil {
 		if closeShieldRelay != nil {
 			closeShieldRelay()
@@ -765,6 +812,54 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		return nil, fmt.Errorf("fast track: %w", err)
 	}
 	ingressOpts = append(ingressOpts, fastTrackOpts...)
+
+	var ingPtr *ingress.Server
+	adrRuntime, err := newADR0047Runtime(
+		log,
+		cfg,
+		sg,
+		taskChain.LatestHeight,
+		fastTrackHandler,
+		func() string {
+			if ingPtr == nil {
+				return ""
+			}
+			return ingPtr.Addr()
+		},
+		tlsMaterial.Enabled(),
+	)
+	if err != nil {
+		if fastTrackHandler != nil {
+			fastTrackHandler.Close()
+		}
+		if closeShieldRelay != nil {
+			closeShieldRelay()
+		}
+		_ = store.Close()
+		return nil, fmt.Errorf("adr0047 runtime: %w", err)
+	}
+	ingressOpts = append(ingressOpts, adrRuntime.ingressOpts...)
+	if loraHandlers != nil && loraStore != nil {
+		if existingAuth, ok := loraHandlers.DownloadAuth.(loraDownloadAuth); ok {
+			existingAuth.participants.preDispatch = adrRuntime.sublease
+			loraHandlers.DownloadAuth = existingAuth
+			loraHandlers.Participant = existingAuth.participants.participant
+		} else if loraHandlers.DownloadAuth == nil {
+			parts := loraParticipantSource{
+				tasks:        coord,
+				preDispatch:  adrRuntime.sublease,
+				panels:       anchorPanels,
+				serviceKeys:  keyCache,
+				bech32Prefix: cfg.Identity.Bech32Prefix,
+			}
+			loraHandlers.DownloadAuth = loraDownloadAuth{
+				refs:         loraStore,
+				participants: parts,
+			}
+			loraHandlers.Participant = parts.participant
+			loraHandlers.RequireParticipant = true
+		}
+	}
 	// Node inventory reports are display data Cortex nodes sign with their service key; they are
 	// checked against the registration chain's keys and judged at the task chain's height, like
 	// standing handraises.
@@ -801,6 +896,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("ingress: %w", err)
 	}
+	ingPtr = ing
 
 	modules := []module{
 		{"task-chaincli", taskChain.Start, taskChain.Stop},
@@ -845,6 +941,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			stop:  func(context.Context) error { closeShieldRelay(); return nil },
 		})
 	}
+	for _, m := range adrRuntime.modules {
+		modules = insertBefore(modules, "ingress", m)
+	}
 	beginIngressStop := ing.BeginStop
 	if fastTrackHandler != nil {
 		beginIngressStop = func(ctx context.Context) error {
@@ -866,9 +965,19 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	modules = insertBefore(modules, opsBefore, module{"ops", monitor.Start, monitor.Stop})
 
 	app := &App{
-		cfg: cfg, log: log, kv: store, modules: modules,
+		cfg:              cfg,
+		log:              log,
+		kv:               store,
+		modules:          modules,
 		beginIngressStop: beginIngressStop,
 		chainReset:       chainResetMonitor,
+		ingress:          ing,
+		fastTrack:        fastTrackHandler,
+		loraStore:        loraStore,
+		subleaseMgr:      adrRuntime.sublease,
+		microbatcher:     adrRuntime.batcher,
+		aggregatorSvc:    adrRuntime.aggregator,
+		canarySched:      adrRuntime.canary,
 	}
 	if dispatchModule != nil {
 		app.dispatch = dispatch
