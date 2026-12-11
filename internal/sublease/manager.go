@@ -689,8 +689,16 @@ func (m *Manager) IngestSegmentAndCoSignVoucher(
 	//   voucher.CumulativeFeeMicro == epLedger.mstRoot.FeeMicro
 	//   voucher.CumulativeAuditWorkTokens == epLedger.mstRoot.AuditWorkTokens
 	// both across multiple incremental submissions in the same Epoch and after rolling into Epoch+1!
-	newEpochCumFee := newRoot.FeeMicro
+	prevEpochFee := epLedger.mstRoot.FeeMicro
+	expectedNextEpochFee, err := dispatch.CheckedAddUint64(prevEpochFee, leaf.FeeMicro)
+	if err != nil {
+		return dispatch.DualSignedCumulativeVoucher{}, nil, err
+	}
+	newEpochCumFee := expectedNextEpochFee
 	newEpochCumWork := newRoot.AuditWorkTokens
+	if err := dispatch.AssertVoucherMSTConservation(prevEpochFee, newEpochCumFee, leaf.FeeMicro); err != nil {
+		return dispatch.DualSignedCumulativeVoucher{}, nil, err
+	}
 	if err := dispatch.AssertVoucherMSTConservation(0, newEpochCumFee, newRoot.FeeMicro); err != nil {
 		return dispatch.DualSignedCumulativeVoucher{}, nil, err
 	}

@@ -1,10 +1,13 @@
 package aggregator
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
@@ -182,7 +185,8 @@ func TestM5RotatingAggregatorBackupTakeoverAnd6BlockEscapeHatch(t *testing.T) {
 
 	chain := newSimulatedL5Chain(chainID, nexusReg, aggPubs)
 
-	// Spin up all M=5 L4 Rotating Aggregators over real HTTP endpoints!
+	// Spin up all M=5 L4 Rotating Aggregators using direct in-process MulticastPeer while
+	// verifying that every HTTP /v1/aggregator/* endpoint is hard-disabled (503 adr0047_sublease_disabled).
 	var aggServices [5]*Service
 	var aggServers [5]*httptest.Server
 	peers := make([]microbatch.MulticastPeer, 5)
@@ -203,7 +207,22 @@ func TestM5RotatingAggregatorBackupTakeoverAnd6BlockEscapeHatch(t *testing.T) {
 		srv := httptest.NewServer(svc.Handler())
 		t.Cleanup(srv.Close)
 		aggServers[i] = srv
-		peers[i] = microbatch.NewHTTPMulticastPeer(fmt.Sprintf("agg-%d", i), srv.URL, srv.Client())
+		peers[i] = svc
+
+		for _, path := range []string{microbatch.RouteAggregatorMicrobatch, "/v1/aggregator/status"} {
+			resp, hErr := http.Post(srv.URL+path, "application/octet-stream", bytes.NewReader(make([]byte, 220)))
+			if hErr != nil {
+				t.Fatal(hErr)
+			}
+			var errOut map[string]string
+			if decErr := json.NewDecoder(resp.Body).Decode(&errOut); decErr != nil {
+				t.Fatal(decErr)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusServiceUnavailable || errOut["error"] != DisabledErrorCode {
+				t.Fatalf("HTTP POST %s status=%d out=%v, want 503 %s", path, resp.StatusCode, errOut, DisabledErrorCode)
+			}
+		}
 	}
 
 	prodA, err := microbatch.NewProducer(microbatch.ProducerConfig{

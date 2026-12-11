@@ -143,7 +143,10 @@ func TestStrictTaskParticipantAuthForPrivateLoRAAndBiometricVoiceCAS(t *testing.
 		Store:              st,
 		Verifier:           keyBook,
 		PreDispatchTickets: mockPreDispatch{taskLoRA: preDispatchWinner},
-		DispatchTickets:    mockDispatchTickets{"sess-voice/" + taskVoice: dispatchWinner},
+		DispatchTickets: mockDispatchTickets{
+			"sess-lora/" + taskLoRA:   dispatchWinner,
+			"sess-voice/" + taskVoice: dispatchWinner,
+		},
 		Panel: mockHPlus2Panel{
 			"sess-lora/" + taskLoRA:   {panelV1, panelV2, panelV3},
 			"sess-voice/" + taskVoice: {panelV1, panelV2, panelV3},
@@ -155,6 +158,7 @@ func TestStrictTaskParticipantAuthForPrivateLoRAAndBiometricVoiceCAS(t *testing.
 		Token:              "gateway-upload-token",
 		DownloadAuth:       strictAuth,
 		RequireParticipant: true,
+		Limits:             Limits{MaxDownloadsPerRequester: 16},
 	}
 	srv := serve(t, h)
 
@@ -175,7 +179,7 @@ func TestStrictTaskParticipantAuthForPrivateLoRAAndBiometricVoiceCAS(t *testing.
 	if err := st.AddRef(loraSHA, "sess-lora", taskLoRA); err != nil {
 		t.Fatal(err)
 	}
-	if code := status(t, makeRealSignedGet(t, srv.URL+"/v1/cas/voice/"+loraSHA, loraSHA, modelLoRA, 1, RPCMethodGetVoiceFile, chainID, builderAddr, preDispatchWinner, preDispatchPriv)); code != http.StatusNotFound {
+	if code := status(t, makeRealSignedGet(t, srv.URL+"/v1/cas/voice/"+loraSHA, loraSHA, modelLoRA, 1, RPCMethodGetVoiceFile, chainID, builderAddr, dispatchWinner, dispatchPriv)); code != http.StatusNotFound {
 		t.Fatalf("LoRA SHA accessed through cas/voice route returned %d, want 404", code)
 	}
 
@@ -204,18 +208,21 @@ func TestStrictTaskParticipantAuthForPrivateLoRAAndBiometricVoiceCAS(t *testing.
 		}
 	}
 
-	// 3. WinnerWorker with PreDispatchTicket reads private LoRA (200 OK), but gets 403 Forbidden on another task's voice_prompt!
-	resp, err := http.DefaultClient.Do(makeRealSignedGet(t, srv.URL+"/v1/loras/"+loraSHA, loraSHA, modelLoRA, 1, RPCMethodGetLoraFile, chainID, builderAddr, preDispatchWinner, preDispatchPriv))
+	// 3. N-S4: PreDispatchTicket holder MUST NEVER gain download access (403 Forbidden), whereas genuine DispatchTicket WinnerWorker succeeds!
+	if code := status(t, makeRealSignedGet(t, srv.URL+"/v1/loras/"+loraSHA, loraSHA, modelLoRA, 1, RPCMethodGetLoraFile, chainID, builderAddr, preDispatchWinner, preDispatchPriv)); code != http.StatusForbidden {
+		t.Fatalf("PreDispatchTicket holder reading private LoRA got %d, want 403 Forbidden (N-S4)", code)
+	}
+	resp, err := http.DefaultClient.Do(makeRealSignedGet(t, srv.URL+"/v1/loras/"+loraSHA, loraSHA, modelLoRA, 1, RPCMethodGetLoraFile, chainID, builderAddr, dispatchWinner, dispatchPriv))
 	if err != nil {
 		t.Fatal(err)
 	}
 	gotLoRA, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !bytes.Equal(gotLoRA, loraBytes) {
-		t.Fatalf("PreDispatchTicket WinnerWorker failed LoRA read: status=%d", resp.StatusCode)
+		t.Fatalf("DispatchTicket WinnerWorker failed LoRA read: status=%d", resp.StatusCode)
 	}
 	if code := status(t, makeRealSignedGet(t, srv.URL+"/v1/cas/voice/"+voiceSHA, voiceSHA, modelVoice, 1, RPCMethodGetVoiceFile, chainID, builderAddr, preDispatchWinner, preDispatchPriv)); code != http.StatusForbidden {
-		t.Fatalf("LoRA WinnerWorker reading unrelated voice_prompt got %d, want 403", code)
+		t.Fatalf("PreDispatchTicket holder reading voice_prompt got %d, want 403", code)
 	}
 
 	// 4. WinnerWorker with DispatchTicket reads biometric cas/voice (200 OK)!
@@ -302,7 +309,8 @@ func TestUnifiedMediaCASTVP1EnvelopeAndStandardCASAuthV1AcrossVoiceLoraAudioIn(t
 	strictAuth := &StrictTaskParticipantAuthorizer{
 		Store:              st,
 		Verifier:           keyBook,
-		PreDispatchTickets: mockPreDispatch{taskHex: winnerAddr},
+		PreDispatchTickets: mockPreDispatch{taskHex: outsiderAddr},
+		DispatchTickets:    mockDispatchTickets{"/" + taskHex: winnerAddr, "*/" + taskHex: winnerAddr},
 		Panel: mockHPlus2Panel{
 			"*/" + taskHex: {panelV1Addr, panelV2Addr, panelV3Addr},
 		},

@@ -56,11 +56,12 @@ func newLoraStore(log *slog.Logger, cfg config.LoraStoreConfig) ([]ingress.Optio
 }
 
 // loraParticipantSource determines whether an operator is a strict task participant on at least one
-// active task referencing a private LoRA or biometric cas/voice asset:
-//  1. WinnerWorker holding a live PreDispatchTicket (ADR-0047), OR
-//  2. WinnerWorker holding a live DispatchTicket / winning attempt in attempt.Book, OR
-//  3. Recorded WinnerWorker or drawn H+2 3-Verifier Panel member in Coordinator memory, OR
-//  4. Recorded WinnerWorker or drawn H+2 3-Verifier Panel member on L5 chain.
+// active task referencing a private LoRA, biometric cas/voice, or cas/audio-in asset:
+//  1. WinnerWorker holding a live DispatchTicket / winning attempt in attempt.Book, OR
+//  2. Recorded WinnerWorker or active unclosed drawn H+2 3-Verifier Panel member in Coordinator memory, OR
+//  3. Recorded WinnerWorker or active unclosed drawn H+2 3-Verifier Panel member on L5 chain.
+//
+// Fast-track PreDispatchTickets NEVER grant download access to private MediaCAS/LoRA assets (N-S4).
 type loraParticipantSource struct {
 	tasks interface {
 		TaskParticipant(sessionID, taskID, operator string) bool
@@ -68,9 +69,8 @@ type loraParticipantSource struct {
 	attempts interface {
 		Current(taskID string) (attempt.Attempt, bool)
 	}
-	preDispatch lorastore.PreDispatchTicketChecker
-	panels      chaincli.AnchorPanelQuerier
-	chainTasks  interface {
+	panels     chaincli.AnchorPanelQuerier
+	chainTasks interface {
 		Task(ctx context.Context, key chaincli.TaskKey) (chaincli.OnChainTask, error)
 	}
 	serviceKeys interface {
@@ -104,9 +104,6 @@ func (p loraParticipantSource) participant(requester string, refs []lorastore.Re
 	}
 	for i := len(refs) - 1; i >= 0; i-- {
 		ref := refs[i]
-		if p.preDispatch != nil && p.preDispatch.HasActivePreDispatchTicket(ref.TaskID, requester) {
-			return true
-		}
 		if p.tasks != nil && ref.SessionID != "*" && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
 			return true
 		}
@@ -129,14 +126,9 @@ func (p loraParticipantSource) authorizeRoleParticipant(ctx context.Context, req
 
 	for i := len(refs) - 1; i >= 0; i-- {
 		ref := refs[i]
-		if allowWinner {
-			if p.preDispatch != nil && p.preDispatch.HasActivePreDispatchTicket(ref.TaskID, requester) {
+		if allowWinner && p.attempts != nil {
+			if a, ok := p.attempts.Current(ref.TaskID); ok && matchRefSession(ref.SessionID, a.SessionID) && a.Worker == requester && a.Status != attempt.Rejected {
 				return true, nil
-			}
-			if p.attempts != nil {
-				if a, ok := p.attempts.Current(ref.TaskID); ok && matchRefSession(ref.SessionID, a.SessionID) && a.Worker == requester && a.Status != attempt.Rejected {
-					return true, nil
-				}
 			}
 		}
 		if role == "" && p.tasks != nil && ref.SessionID != "*" && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
@@ -220,17 +212,6 @@ func (p loraParticipantSource) authorizeCASPubKey(ctx context.Context, pubCompre
 	for i := len(refs) - 1; i >= 0; i-- {
 		ref := refs[i]
 		if role == dispatch.CASRoleWinnerWorker {
-			if resolver, ok := p.preDispatch.(interface {
-				ResolveTaskSubLease(taskID [32]byte) ([32]byte, string, bool)
-			}); ok {
-				if rawTask, err := hex.DecodeString(strings.TrimPrefix(strings.ToLower(ref.TaskID), "0x")); err == nil && len(rawTask) == 32 {
-					var tid [32]byte
-					copy(tid[:], rawTask)
-					if _, wop, found := resolver.ResolveTaskSubLease(tid); found {
-						addCandidate(wop)
-					}
-				}
-			}
 			if p.attempts != nil {
 				if a, ok := p.attempts.Current(ref.TaskID); ok && matchRefSession(ref.SessionID, a.SessionID) && a.Status != attempt.Rejected {
 					addCandidate(a.Worker)

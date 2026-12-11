@@ -26,6 +26,10 @@ const (
 	RouteSubLeaseSegment = "/v1/sublease/segment"
 	// RouteSubLeaseVoucher co-signs or queries high-water DualSignedCumulativeVouchers.
 	RouteSubLeaseVoucher = "/v1/sublease/voucher"
+	// RouteSubLeaseVerify is the SubLease verification path (hard-disabled under ADR-0047 Option (a)).
+	RouteSubLeaseVerify = "/v1/sublease/verify"
+	// DisabledErrorCode is returned with HTTP 503 on all unfinalized ADR-0047 SubLease/Aggregator endpoints.
+	DisabledErrorCode = "adr0047_sublease_disabled"
 
 	maxSubLeaseHTTPBodyBytes = 1 << 20 // 1 MiB
 )
@@ -253,24 +257,34 @@ type VoucherFinalizeHTTPRequest struct {
 	VoucherSigHex  string                           `json:"voucher_sig_hex,omitempty"`
 }
 
-// Routes returns the HTTP ServeMux patterns for /v1/sublease/segment and /v1/sublease/voucher.
-func (m *Manager) Routes(defaultEpochFn func() uint64) []Route {
-	epFn := defaultEpochFn
-	if epFn == nil {
-		epFn = func() uint64 { return 1 }
-	}
+// DisabledHandler unconditionally returns HTTP 503 {"error":"adr0047_sublease_disabled"}
+// BEFORE reading or parsing any caller request body or headers.
+func DisabledHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"` + DisabledErrorCode + `"}` + "\n"))
+	})
+}
+
+// DisabledRoutes returns ServeMux patterns hard-disabling all /v1/sublease/* endpoints.
+func DisabledRoutes() []Route {
+	h := DisabledHandler()
 	return []Route{
-		{Pattern: "POST " + RouteSubLeaseSegment, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			m.handlePostSegment(w, r, epFn)
-		})},
-		{Pattern: "POST " + RouteSubLeaseVoucher, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			m.handlePostVoucher(w, r, epFn)
-		})},
-		{Pattern: "GET " + RouteSubLeaseVoucher, Handler: http.HandlerFunc(m.handleGetVoucher)},
+		{Pattern: "/v1/sublease", Handler: h},
+		{Pattern: RouteSubLeaseSegment, Handler: h},
+		{Pattern: RouteSubLeaseVoucher, Handler: h},
+		{Pattern: RouteSubLeaseVerify, Handler: h},
+		{Pattern: "/v1/sublease/{rest...}", Handler: h},
 	}
 }
 
-// Handler returns a standalone *http.ServeMux serving the SubLease segment and voucher HTTP endpoints.
+// Routes returns the hard-disabled HTTP ServeMux patterns for /v1/sublease/* (ADR-0047 Option (a)).
+func (m *Manager) Routes(_ func() uint64) []Route {
+	return DisabledRoutes()
+}
+
+// Handler returns a standalone *http.ServeMux rejecting all /v1/sublease/* requests with HTTP 503.
 func (m *Manager) Handler(defaultEpochFn func() uint64) http.Handler {
 	mux := http.NewServeMux()
 	for _, rt := range m.Routes(defaultEpochFn) {

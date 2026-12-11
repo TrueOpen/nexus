@@ -839,29 +839,22 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		return nil, fmt.Errorf("adr0047 runtime: %w", err)
 	}
 	ingressOpts = append(ingressOpts, adrRuntime.ingressOpts...)
-	if loraHandlers != nil && loraStore != nil {
-		if existingAuth, ok := loraHandlers.DownloadAuth.(loraDownloadAuth); ok {
-			existingAuth.participants.preDispatch = adrRuntime.sublease
-			loraHandlers.DownloadAuth = existingAuth
-			loraHandlers.Participant = existingAuth.participants.participant
-		} else if loraHandlers.DownloadAuth == nil {
-			parts := loraParticipantSource{
-				tasks:        coord,
-				preDispatch:  adrRuntime.sublease,
-				panels:       anchorPanels,
-				serviceKeys:  keyCache,
-				bech32Prefix: cfg.Identity.Bech32Prefix,
-			}
-			if attempts != nil {
-				parts.attempts = attempts
-			}
-			loraHandlers.DownloadAuth = loraDownloadAuth{
-				refs:         loraStore,
-				participants: parts,
-			}
-			loraHandlers.Participant = parts.participant
-			loraHandlers.RequireParticipant = true
+	if loraHandlers != nil && loraStore != nil && loraHandlers.DownloadAuth == nil {
+		parts := loraParticipantSource{
+			tasks:        coord,
+			panels:       anchorPanels,
+			serviceKeys:  keyCache,
+			bech32Prefix: cfg.Identity.Bech32Prefix,
 		}
+		if attempts != nil {
+			parts.attempts = attempts
+		}
+		loraHandlers.DownloadAuth = loraDownloadAuth{
+			refs:         loraStore,
+			participants: parts,
+		}
+		loraHandlers.Participant = parts.participant
+		loraHandlers.RequireParticipant = true
 	}
 	// Node inventory reports are display data Cortex nodes sign with their service key; they are
 	// checked against the registration chain's keys and judged at the task chain's height, like

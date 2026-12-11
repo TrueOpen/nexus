@@ -26,7 +26,6 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -578,9 +577,10 @@ func (h *Handler) AffinityRouter() *affinity.Router {
 	return h.affinityRouter.Load()
 }
 
-// SetSubLeaseManager attaches the Regional Edge Nexus SubLease & 2D MST Voucher Manager.
-func (h *Handler) SetSubLeaseManager(mgr *sublease.Manager) {
-	h.subleaseMgr.Store(mgr)
+// SetSubLeaseManager is a hard-disabled no-op under ADR-0047 Option (a); fast-track never
+// verifies self-certified SubLeaseCerts or issues PreDispatchTickets while ADR-0047 is disabled.
+func (h *Handler) SetSubLeaseManager(_ *sublease.Manager) {
+	h.subleaseMgr.Store(nil)
 }
 
 // SubLeaseManager returns the active SubLease Manager, or nil when unconfigured.
@@ -1039,8 +1039,6 @@ func (h *Handler) serveInferencePOST(
 		secondaryURL string
 		primaryID    string
 		secondaryID  string
-		primaryOp    string
-		secondaryOp  string
 		releaseLoad  = func() {}
 	)
 	if router := h.affinityRouter.Load(); router != nil {
@@ -1051,122 +1049,24 @@ func (h *Handler) serveInferencePOST(
 			return
 		}
 		primaryID = dec.Primary.ID
-		primaryOp = dec.Primary.OperatorAddr
 		primaryURL = endpointURLForBase(dec.Primary.Endpoint, kind)
 		releaseLoad = router.AcquireLoad(primaryID, 256)
 		if dec.Secondary != nil && dec.Secondary.ID != primaryID {
 			secondaryID = dec.Secondary.ID
-			secondaryOp = dec.Secondary.OperatorAddr
 			secondaryURL = endpointURLForBase(dec.Secondary.Endpoint, kind)
 		}
 	}
 	defer func() { releaseLoad() }()
 
-	// SubLeaseCert -> PreDispatchTicket admission when X-TrueOpen-SubLease-Cert is present or required.
-	var (
-		hasSubLeaseTicket bool
-		subLeaseCertDig   [32]byte
-		taskID            [32]byte
-		taskIDHex         string
-		ticketDigestHex   string
-		orderMaxFeeMicro  uint64
-		orderCurEpoch     uint64
-		orderCurHeight    uint64
-		orderExpiryHeight uint64
-		promptHash        [32]byte
-		upstreamHeaders   map[string]string
-	)
+	// ADR-0047 Option (a): self-certified SubLeaseCert verification and PreDispatchTicket issuance
+	// are hard-disabled on fast-track (N-S2, N-S4, N-F2, N-F4).
 	certHdr := strings.TrimSpace(r.Header.Get(HeaderSubLeaseCert))
-	if certHdr == "" && h.requireSubLease {
+	if h.requireSubLease || certHdr != "" {
 		h.requestsFailed.Add(1)
-		h.writeOpenAIError(w, reqID, http.StatusUnauthorized, "invalid_request_error", "sublease_required", "Missing required X-TrueOpen-SubLease-Cert header")
+		h.writeOpenAIError(w, reqID, http.StatusServiceUnavailable, "server_error", sublease.DisabledErrorCode, "ADR-0047 sublease is disabled")
 		return
 	}
-	if certHdr != "" {
-		mgr := h.subleaseMgr.Load()
-		if mgr == nil {
-			h.requestsFailed.Add(1)
-			h.writeOpenAIError(w, reqID, http.StatusServiceUnavailable, "server_error", "sublease_unavailable", "SubLease manager is not active on this Edge Nexus")
-			return
-		}
-		cert, sessionPub, decErr := sublease.DecodeSubLeaseCertHeader(certHdr, r.Header.Get(HeaderSessionPubKey))
-		if decErr != nil {
-			h.requestsFailed.Add(1)
-			h.writeOpenAIError(w, reqID, http.StatusUnauthorized, "invalid_request_error", "invalid_sublease_cert", decErr.Error())
-			return
-		}
-		orderCurEpoch, orderCurHeight = h.currentEpochAndHeight(cert)
-		var admitErr error
-		subLeaseCertDig, admitErr = mgr.AdmitSubLeaseCert(cert, sessionPub, orderCurEpoch, orderCurHeight, nil, 0)
-		if admitErr != nil {
-			h.requestsFailed.Add(1)
-			h.writeOpenAIError(w, reqID, http.StatusForbidden, "permission_error", "sublease_rejected", admitErr.Error())
-			return
-		}
-
-		if rawTaskHdr := strings.TrimSpace(r.Header.Get(HeaderTaskID)); rawTaskHdr != "" {
-			cleanHex := strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(rawTaskHdr, "0x"), "0X"))
-			tb, tErr := hex.DecodeString(cleanHex)
-			if tErr != nil || len(tb) != 32 {
-				h.requestsFailed.Add(1)
-				h.writeOpenAIError(w, reqID, http.StatusBadRequest, "invalid_request_error", "invalid_task_id", "X-TrueOpen-Task-Id must be 64 hex digits")
-				return
-			}
-			copy(taskID[:], tb)
-			taskIDHex = cleanHex
-		} else {
-			taskID = sha256.Sum256([]byte("TRUEOPEN_FASTTRACK_TASK_V1:" + reqID))
-			taskIDHex = hex.EncodeToString(taskID[:])
-		}
-
-		orderMaxFeeMicro = h.defaultOrderMaxFeeMicro
-		if rawFee := strings.TrimSpace(r.Header.Get(HeaderMaxFeeMicro)); rawFee != "" {
-			parsedFee, fErr := strconv.ParseUint(rawFee, 10, 64)
-			if fErr != nil || parsedFee == 0 {
-				h.requestsFailed.Add(1)
-				h.writeOpenAIError(w, reqID, http.StatusBadRequest, "invalid_request_error", "invalid_max_fee_micro", "X-TrueOpen-Max-Fee-Micro must be a positive integer")
-				return
-			}
-			orderMaxFeeMicro = parsedFee
-		}
-		ttl := h.ticketTTLBlocks.Load()
-		if ttl == 0 {
-			ttl = config.DefaultSubLeaseTicketTTLBlocks
-		}
-		orderExpiryHeight = orderCurHeight + ttl
-		promptHash = sha256.Sum256(mutatedBody)
-
-		workerOp := h.resolveWorkerOperator(primaryID, primaryURL, primaryOp, r.Header.Get(HeaderWorkerOperator))
-		ticket, tDigest, issueErr := mgr.IssuePreDispatchTicket(sublease.IssueTicketRequest{
-			CertDigest:         subLeaseCertDig,
-			TaskID:             taskID,
-			WorkerOperator:     workerOp,
-			MaxFeeMicro:        orderMaxFeeMicro,
-			MaxAuditWorkTokens: 8192,
-			CurrentEpoch:       orderCurEpoch,
-			CurrentHeight:      orderCurHeight,
-			ExpiryHeight:       orderExpiryHeight,
-			InputPromptHash:    promptHash,
-		})
-		if issueErr != nil {
-			h.requestsFailed.Add(1)
-			h.writeOpenAIError(w, reqID, http.StatusForbidden, "permission_error", "predispatch_ticket_rejected", issueErr.Error())
-			return
-		}
-		encTicket, encErr := sublease.EncodePreDispatchTicketHeader(ticket)
-		if encErr != nil {
-			mgr.CancelUnusedPreDispatchTicket(taskID)
-			h.requestsFailed.Add(1)
-			h.writeOpenAIError(w, reqID, http.StatusInternalServerError, "server_error", "predispatch_ticket_encode_failed", encErr.Error())
-			return
-		}
-		hasSubLeaseTicket = true
-		ticketDigestHex = hex.EncodeToString(tDigest[:])
-		upstreamHeaders = map[string]string{
-			HeaderPreDispatchTicket: encTicket,
-			HeaderTaskID:            taskIDHex,
-		}
-	}
+	var upstreamHeaders map[string]string
 
 	var (
 		upResp       *http.Response
@@ -1198,43 +1098,8 @@ func (h *Handler) serveInferencePOST(
 				usedFailover = true
 				activeWorker = secondaryID
 
-				if hasSubLeaseTicket {
-					if mgr := h.subleaseMgr.Load(); mgr != nil {
-						secOp := h.resolveWorkerOperator(secondaryID, secondaryURL, secondaryOp, r.Header.Get(HeaderWorkerOperator))
-						mgr.CancelUnusedPreDispatchTicket(taskID)
-						secTicket, secDigest, secIssueErr := mgr.IssuePreDispatchTicket(sublease.IssueTicketRequest{
-							CertDigest:         subLeaseCertDig,
-							TaskID:             taskID,
-							WorkerOperator:     secOp,
-							MaxFeeMicro:        orderMaxFeeMicro,
-							MaxAuditWorkTokens: 8192,
-							CurrentEpoch:       orderCurEpoch,
-							CurrentHeight:      orderCurHeight,
-							ExpiryHeight:       orderExpiryHeight,
-							InputPromptHash:    promptHash,
-						})
-						if secIssueErr != nil {
-							h.requestsFailed.Add(1)
-							h.writeOpenAIError(w, reqID, http.StatusForbidden, "permission_error", "predispatch_ticket_rejected", secIssueErr.Error())
-							return
-						}
-						if encSec, encErr := sublease.EncodePreDispatchTicketHeader(secTicket); encErr == nil {
-							ticketDigestHex = hex.EncodeToString(secDigest[:])
-							upstreamHeaders = map[string]string{
-								HeaderPreDispatchTicket: encSec,
-								HeaderTaskID:            taskIDHex,
-							}
-						}
-					}
-				}
-
 				secReq, buildErr := h.buildInferenceUpstreamRequest(ctx, secondaryURL, mutatedBody, isStream, reqID, upstreamHeaders)
 				if buildErr != nil {
-					if hasSubLeaseTicket {
-						if mgr := h.subleaseMgr.Load(); mgr != nil {
-							mgr.CancelUnusedPreDispatchTicket(taskID)
-						}
-					}
 					h.requestsFailed.Add(1)
 					h.writeOpenAIError(w, reqID, http.StatusInternalServerError, "server_error", "upstream_request_build_failed", "Failed to construct secondary upstream request")
 					return
@@ -1252,11 +1117,6 @@ func (h *Handler) serveInferencePOST(
 		var upReq *http.Request
 		upReq, err = h.buildInferenceUpstreamRequest(ctx, primaryURL, mutatedBody, isStream, reqID, upstreamHeaders)
 		if err != nil {
-			if hasSubLeaseTicket {
-				if mgr := h.subleaseMgr.Load(); mgr != nil {
-					mgr.CancelUnusedPreDispatchTicket(taskID)
-				}
-			}
 			h.requestsFailed.Add(1)
 			h.writeOpenAIError(w, reqID, http.StatusInternalServerError, "server_error", "upstream_request_build_failed", "Failed to construct upstream request")
 			return
@@ -1265,11 +1125,6 @@ func (h *Handler) serveInferencePOST(
 	}
 
 	if err != nil {
-		if hasSubLeaseTicket {
-			if mgr := h.subleaseMgr.Load(); mgr != nil {
-				mgr.CancelUnusedPreDispatchTicket(taskID)
-			}
-		}
 		h.requestsFailed.Add(1)
 		if errors.Is(err, context.DeadlineExceeded) {
 			h.writeOpenAIError(w, reqID, http.StatusGatewayTimeout, "upstream_error", "upstream_timeout", "Upstream inference timed out")
@@ -1280,15 +1135,8 @@ func (h *Handler) serveInferencePOST(
 	}
 	defer upResp.Body.Close()
 
-	if hasSubLeaseTicket {
-		h.subleaseTicketsIssued.Add(1)
-	}
 	h.observeUpstreamResp(upResp)
 	h.setCommonHeaders(w, reqID)
-	if hasSubLeaseTicket {
-		w.Header().Set(HeaderTaskID, taskIDHex)
-		w.Header().Set(HeaderTicketDigest, ticketDigestHex)
-	}
 	if activeWorker != "" {
 		w.Header().Set(HeaderRoutedWorker, activeWorker)
 	}
@@ -1935,13 +1783,12 @@ func (h *Handler) currentEpochAndHeight(cert dispatch.SubLeaseCert) (epoch uint6
 	return epoch, height
 }
 
-func (h *Handler) resolveWorkerOperator(workerID, endpointURL, routedOperator, headerOperator string) string {
+func (h *Handler) resolveWorkerOperator(workerID, endpointURL, routedOperator, _ string) string {
 	for _, candidate := range []string{
 		strings.TrimSpace(routedOperator),
 		h.workerOperators[workerID],
 		h.workerOperators[endpointURL],
 		h.defaultWorkerOperator,
-		strings.TrimSpace(headerOperator),
 		h.builderAddress,
 	} {
 		if candidate == "" {

@@ -11,7 +11,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
@@ -26,6 +25,8 @@ import (
 const (
 	// DomainGlobalAnchorSignV1 domain-separates L4 Aggregator signatures on MsgAnchorGlobalMicrobatch.
 	DomainGlobalAnchorSignV1 = "TRUEOPEN_GLOBAL_MICROBATCH_ANCHOR_TX_V1"
+	// DisabledErrorCode is returned with HTTP 503 on all unfinalized ADR-0047 SubLease/Aggregator endpoints.
+	DisabledErrorCode = "adr0047_sublease_disabled"
 )
 
 var (
@@ -296,26 +297,23 @@ func (s *Service) IngestCompact220(raw []byte) (dispatch.ShardMicrobatchHeader, 
 	return hdr, nil
 }
 
-// Handler mounts POST /v1/aggregator/microbatch accepting 220-byte compact microbatch headers.
+// DisabledHandler unconditionally returns HTTP 503 {"error":"adr0047_sublease_disabled"}
+// BEFORE reading or parsing any caller request body or headers.
+func DisabledHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"` + DisabledErrorCode + `"}` + "\n"))
+	})
+}
+
+// Handler mounts hard-disabled /v1/aggregator/* routes returning HTTP 503 (ADR-0047 Option (a)).
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+microbatch.RouteAggregatorMicrobatch, func(w http.ResponseWriter, r *http.Request) {
-		raw, err := io.ReadAll(io.LimitReader(r.Body, int64(dispatch.ShardMicrobatchWireBytes)+1))
-		_ = r.Body.Close()
-		if err != nil || len(raw) != dispatch.ShardMicrobatchWireBytes {
-			http.Error(w, "expected exact 220-byte ShardMicrobatchHeader", http.StatusBadRequest)
-			return
-		}
-		if _, err := s.IngestCompact220(raw); err != nil {
-			status := http.StatusBadRequest
-			if errors.Is(err, ErrUnknownNexusShard) || errors.Is(err, ErrInvalidShardSig) {
-				status = http.StatusForbidden
-			}
-			http.Error(w, err.Error(), status)
-			return
-		}
-		w.WriteHeader(http.StatusAccepted)
-	})
+	h := DisabledHandler()
+	mux.Handle("/v1/aggregator", h)
+	mux.Handle(microbatch.RouteAggregatorMicrobatch, h)
+	mux.Handle("/v1/aggregator/{rest...}", h)
 	return mux
 }
 

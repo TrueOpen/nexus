@@ -296,6 +296,9 @@ func (c FastTrackConfig) Validate() error {
 	if err := c.validateHonestModelMappings(); err != nil {
 		return err
 	}
+	if c.RequireSubLease {
+		return fmt.Errorf("fast_track.require_sublease cannot be enabled while ADR-0047 sublease is disabled")
+	}
 	if !c.Enabled {
 		return nil
 	}
