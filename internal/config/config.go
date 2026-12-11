@@ -593,6 +593,9 @@ func (c Config) ValidateSecurity() error {
 	if !c.Ingress.TLS.Enabled {
 		problems = append(problems, "ingress.tls.enabled must be true in production")
 	}
+	if c.FastTrack.Enabled && c.FastTrack.AllowAnonymousDevOnly {
+		problems = append(problems, "fast_track.allow_anonymous_dev_only is not allowed in production")
+	}
 	if strings.TrimSpace(c.Diffusion.LoraStore.Dir) != "" &&
 		strings.TrimSpace(c.Diffusion.LoraStore.MasterKeyHex) == "" &&
 		strings.TrimSpace(c.Diffusion.LoraStore.MasterKeyFile) == "" {

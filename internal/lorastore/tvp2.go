@@ -481,8 +481,8 @@ func inspectWAVPlaintext(raw []byte) (isWAV bool, durationMs uint64, chunks30s u
 				return true, 0, 0, fmt.Errorf("%w: invalid WAV fmt parameters", ErrBadAudioFormat)
 			}
 			expectedAlign := channels * (bitsPerSamp / 8)
-			if blockAlign == 0 {
-				blockAlign = expectedAlign
+			if blockAlign != expectedAlign {
+				return true, 0, 0, fmt.Errorf("%w: WAV blockAlign %d does not match channels*bitsPerSample/8 (%d)", ErrBadAudioFormat, blockAlign, expectedAlign)
 			}
 			sawFmt = true
 		case "data":

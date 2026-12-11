@@ -69,6 +69,7 @@ type WorkerSnapshot struct {
 	CapacityTokens uint64
 	QueueDepth     uint32
 	WarmLoRAHit    bool
+	Healthy        bool
 }
 
 // LoadRatio returns inflight_tokens / capacity (lower is less loaded).
@@ -118,6 +119,7 @@ func (w *workerState) snapshot(loras []LoRAItem) WorkerSnapshot {
 		CapacityTokens: capTok,
 		QueueDepth:     w.queueDepth.Load(),
 		WarmLoRAHit:    warmHit,
+		Healthy:        w.healthy.Load(),
 	}
 }
 
@@ -519,6 +521,17 @@ func (r *Router) IsBlacklisted(workerID string) (bool, string) {
 	reason, ok := r.blacklist[strings.TrimSpace(workerID)]
 	r.blacklistMu.RUnlock()
 	return ok, reason
+}
+
+// AllWorkers returns snapshots of every registered worker in deterministic order regardless of
+// current Healthy or Blacklist state so background health probers can detect recovery (N-P1).
+func (r *Router) AllWorkers() []WorkerSnapshot {
+	snap := r.topo.Load()
+	out := make([]WorkerSnapshot, len(snap.ordered))
+	for i, w := range snap.ordered {
+		out[i] = w.snapshot(nil)
+	}
+	return out
 }
 
 func (r *Router) isEligible(w *workerState, model, reqEnvClass string) bool {

@@ -813,21 +813,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	}
 	ingressOpts = append(ingressOpts, fastTrackOpts...)
 
-	var ingPtr *ingress.Server
-	adrRuntime, err := newADR0047Runtime(
-		log,
-		cfg,
-		sg,
-		taskChain.LatestHeight,
-		fastTrackHandler,
-		func() string {
-			if ingPtr == nil {
-				return ""
-			}
-			return ingPtr.Addr()
-		},
-		tlsMaterial.Enabled(),
-	)
+	adrRuntime, err := newADR0047Runtime(log, cfg, sg)
 	if err != nil {
 		if fastTrackHandler != nil {
 			fastTrackHandler.Close()
@@ -893,7 +879,6 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("ingress: %w", err)
 	}
-	ingPtr = ing
 
 	modules := []module{
 		{"task-chaincli", taskChain.Start, taskChain.Stop},

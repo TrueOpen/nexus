@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -10,7 +9,6 @@ import (
 	"github.com/TrueOpen/nexus/internal/aggregator"
 	"github.com/TrueOpen/nexus/internal/canary"
 	"github.com/TrueOpen/nexus/internal/config"
-	"github.com/TrueOpen/nexus/internal/fasttrack"
 	"github.com/TrueOpen/nexus/internal/ingress"
 	"github.com/TrueOpen/nexus/internal/microbatch"
 	"github.com/TrueOpen/nexus/internal/signer"
@@ -24,19 +22,6 @@ type adr0047Runtime struct {
 	canary      *canary.BlindShadowCanary
 	ingressOpts []ingress.Option
 	modules     []module
-}
-
-type dynamicFastTrackQuarantine struct {
-	ft *fasttrack.Handler
-}
-
-func (q dynamicFastTrackQuarantine) BlacklistWorker(workerID, reason string) {
-	if q.ft == nil {
-		return
-	}
-	if r := q.ft.AffinityRouter(); r != nil {
-		r.BlacklistWorker(workerID, reason)
-	}
 }
 
 func resolveADR0047Signer(cfg config.Config, accountSigner signer.Signer) (signer.Signer, error) {
@@ -73,7 +58,6 @@ func resolveADR0047Signer(cfg config.Config, accountSigner signer.Signer) (signe
 }
 
 func disabledADR0047IngressOptions() []ingress.Option {
-	subH := sublease.DisabledHandler()
 	aggH := aggregator.DisabledHandler()
 	opts := make([]ingress.Option, 0, 8)
 	for _, r := range sublease.DisabledRoutes() {
@@ -84,7 +68,6 @@ func disabledADR0047IngressOptions() []ingress.Option {
 		ingress.WithRoute(microbatch.RouteAggregatorMicrobatch, aggH),
 		ingress.WithRoute("/v1/aggregator/{rest...}", aggH),
 	)
-	_ = subH
 	return opts
 }
 
@@ -92,10 +75,6 @@ func newADR0047Runtime(
 	log *slog.Logger,
 	cfg config.Config,
 	accountSigner signer.Signer,
-	latestHeightFn func(context.Context) (uint64, error),
-	fastTrackHandler *fasttrack.Handler,
-	_ func() string,
-	_ bool,
 ) (*adr0047Runtime, error) {
 	// ADR-0047 Round-01 Option (a): SubLease, 2D-MST cumulative voucher issuance, 2s shard
 	// microbatcher, and M=5 global aggregator endpoints are hard-disabled until on-chain
@@ -113,8 +92,7 @@ func newADR0047Runtime(
 		}
 	}
 
-	adrSigner, err := resolveADR0047Signer(cfg, accountSigner)
-	if err != nil {
+	if _, err := resolveADR0047Signer(cfg, accountSigner); err != nil {
 		return nil, err
 	}
 	// N-S3: BlindShadowCanary is disabled by default while ADR-0047 is disabled (the static
@@ -124,9 +102,6 @@ func newADR0047Runtime(
 	if cfg.Canary.Enabled != nil && *cfg.Canary.Enabled {
 		return nil, fmt.Errorf("canary: live 0.05%% blind shadow canary cannot be started without a configured golden verifier callback while ADR-0047 is disabled")
 	}
-	_ = adrSigner
-	_ = fastTrackHandler
-	_ = latestHeightFn
 
 	return rt, nil
 }

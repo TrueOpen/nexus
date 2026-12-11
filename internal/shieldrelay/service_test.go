@@ -44,6 +44,8 @@ func newFakeBackend() *fakeBackend {
 			SchemaVersion: 1,
 			ShieldPaused:  false,
 			ShieldDenominations: []*sharedv1.Amount{
+				{AtomicUnits: "100000"},
+				{AtomicUnits: "500000"},
 				{AtomicUnits: "1000000"},
 			},
 			ShieldRelayFeeMax:     &sharedv1.Amount{AtomicUnits: "100000"},
@@ -376,5 +378,63 @@ func TestGRPCOnlyMiddlewareStrictNativeGRPC(t *testing.T) {
 	}
 	if called != 3 {
 		t.Fatalf("expected 3 accepted calls, got %d", called)
+	}
+}
+
+func TestR2Node02ShieldRelayPolicyQuotesQuantizedFeeFloor(t *testing.T) {
+	relayer := "trueopen1relayerquantized"
+	backend := newFakeBackend() // min_denomination = 100,000 -> step = 100,000 / 200 = 500
+
+	for _, tc := range []struct {
+		minCfg  uint64
+		maxCfg  uint64
+		wantMin string
+		wantMax string
+	}{
+		{750, 2000, "1000", "2000"},
+		{1234, 0, "1500", "1500"},
+		{1000, 5000, "1000", "5000"},
+	} {
+		svc := New(nil, Config{
+			Enabled:                  true,
+			RelayerAddress:           relayer,
+			MinRelayFee:              tc.minCfg,
+			MaxRelayFee:              tc.maxCfg,
+			SupportedCircuitVersions: []uint32{1},
+			GasLimit:                 500_000,
+			MaxConcurrent:            4,
+			RequestsPerSecond:        10,
+			Burst:                    10,
+		}, backend)
+		pol, err := svc.GetShieldRelayPolicy(context.Background(), connect.NewRequest(&nexusv1.GetShieldRelayPolicyRequest{}))
+		if err != nil {
+			t.Fatalf("GetShieldRelayPolicy(%d,%d): %v", tc.minCfg, tc.maxCfg, err)
+		}
+		if gotMin, gotMax := pol.Msg.GetMinRelayFee().GetAtomicUnits(), pol.Msg.GetMaxRelayFee().GetAtomicUnits(); gotMin != tc.wantMin || gotMax != tc.wantMax {
+			t.Fatalf("GetShieldRelayPolicy(%d,%d) quoted [%s, %s], want [%s, %s] (R2-node-02)",
+				tc.minCfg, tc.maxCfg, gotMin, gotMax, tc.wantMin, tc.wantMax)
+		}
+	}
+
+	// Governance-adjusted min_denomination = 1,000,000 -> dynamic step = 5,000.
+	govBackend := newFakeBackend()
+	govBackend.params.ShieldDenominations = []*sharedv1.Amount{{AtomicUnits: "1000000"}}
+	govSvc := New(nil, Config{
+		Enabled:                  true,
+		RelayerAddress:           relayer,
+		MinRelayFee:              1200,
+		MaxRelayFee:              20000,
+		SupportedCircuitVersions: []uint32{1},
+		GasLimit:                 500_000,
+		MaxConcurrent:            4,
+		RequestsPerSecond:        10,
+		Burst:                    10,
+	}, govBackend)
+	govPol, err := govSvc.GetShieldRelayPolicy(context.Background(), connect.NewRequest(&nexusv1.GetShieldRelayPolicyRequest{}))
+	if err != nil {
+		t.Fatalf("GetShieldRelayPolicy(gov): %v", err)
+	}
+	if got := govPol.Msg.GetMinRelayFee().GetAtomicUnits(); got != "5000" {
+		t.Fatalf("GetShieldRelayPolicy(gov min_denom=1_000_000) quoted %s, want 5000", got)
 	}
 }

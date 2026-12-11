@@ -774,3 +774,115 @@ func TestNS6FastTrackAuthAndNL5UpstreamBodyLimit(t *testing.T) {
 		t.Fatalf("expected 502 upstream_response_too_large on oversized upstream body (N-L5), got %d %s", chatResp.StatusCode, string(chatBody))
 	}
 }
+
+func TestNP1ActiveUpstreamHealthProbingAndAutoRecovery(t *testing.T) {
+	var w0Down atomic.Bool
+	var w0ChatHits atomic.Uint64
+	var w1ChatHits atomic.Uint64
+
+	makeWorkerSrv := func(downFlag *atomic.Bool, chatCounter *atomic.Uint64, label string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if downFlag != nil && downFlag.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			switch r.URL.Path {
+			case "/v1/models":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"Qwen/Qwen3.8-27B-FP8"}]}`)
+			case "/v1/chat/completions":
+				chatCounter.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, fmt.Sprintf(`{"id":"%s","choices":[{"index":0,"message":{"role":"assistant","content":"%s"}}]}`, label, label))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+	}
+
+	w0Srv := makeWorkerSrv(&w0Down, &w0ChatHits, "worker-0-ok")
+	defer w0Srv.Close()
+	w1Srv := makeWorkerSrv(nil, &w1ChatHits, "worker-1-ok")
+	defer w1Srv.Close()
+
+	const apiKey = "np1-health-key"
+	h, err := New(nil, config.FastTrackConfig{
+		Enabled:               true,
+		UpstreamURLs:          []string{w0Srv.URL + "/v1", w1Srv.URL + "/v1"},
+		ClientAPIKey:          apiKey,
+		WarmConnections:       -1,
+		KeepAliveIntervalMs:   -1,
+		HealthCheckIntervalMs: 35,
+	}, "trueopen1np1builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+
+	router := h.AffinityRouter()
+	if router == nil {
+		t.Fatal("expected AffinityRouter initialized for multi-upstream config")
+	}
+
+	proxy := httptest.NewServer(h.Mux())
+	defer proxy.Close()
+
+	// 1. Bring worker-000 down AND quarantine it -> background health prober marks worker-000 Healthy=false!
+	w0Down.Store(true)
+	router.BlacklistWorker("worker-000", "transient_timeout")
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		snaps := router.AllWorkers()
+		if len(snaps) == 2 && !snaps[0].Healthy && snaps[1].Healthy {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	snaps := router.AllWorkers()
+	if len(snaps) != 2 || snaps[0].Healthy {
+		t.Fatalf("expected worker-000 marked unhealthy by background prober (N-P1), got %+v", snaps)
+	}
+
+	// 2. While worker-000 is unhealthy, 10 commercial requests route 100% directly to worker-001 with ZERO failovers!
+	w0Before := w0ChatHits.Load()
+	failoversBefore := h.SnapshotStats().FailoversTotal
+	for i := 0; i < 10; i++ {
+		req, _ := http.NewRequest(http.MethodPost, proxy.URL+"/v1/chat/completions",
+			strings.NewReader(fmt.Sprintf(`{"model":"Qwen/Qwen3.8-27B-FP8","stream":false,"messages":[{"role":"user","content":"req-%d"}]}`, i)))
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(HeaderTenantID, fmt.Sprintf("tenant-%d", i))
+		resp, doErr := http.DefaultClient.Do(req)
+		if doErr != nil {
+			t.Fatal(doErr)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || resp.Header.Get(HeaderRoutedWorker) != "worker-001" {
+			t.Fatalf("req #%d status=%d worker=%q body=%s", i, resp.StatusCode, resp.Header.Get(HeaderRoutedWorker), string(raw))
+		}
+	}
+	if w0ChatHits.Load() != w0Before || h.SnapshotStats().FailoversTotal != failoversBefore {
+		t.Fatalf("unhealthy worker-000 should not receive primary traffic or consume retry budget: w0Hits=%d->%d failovers=%d->%d",
+			w0Before, w0ChatHits.Load(), failoversBefore, h.SnapshotStats().FailoversTotal)
+	}
+
+	// 3. Recover worker-000 -> after 2 consecutive healthy background probes (~70ms), worker-000 automatically
+	//    restores Healthy=true AND clears its blacklist entry!
+	w0Down.Store(false)
+	recDeadline := time.Now().Add(time.Second)
+	for time.Now().Before(recDeadline) {
+		cur := router.AllWorkers()
+		banned, _ := router.IsBlacklisted("worker-000")
+		if len(cur) == 2 && cur[0].Healthy && !banned {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cur := router.AllWorkers()
+	banned, _ := router.IsBlacklisted("worker-000")
+	if !cur[0].Healthy || banned {
+		t.Fatalf("expected worker-000 auto-recovered and unblacklisted (N-P1), got healthy=%v banned=%v", cur[0].Healthy, banned)
+	}
+}

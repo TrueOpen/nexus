@@ -78,6 +78,12 @@ const (
 	auditQueueSize = 1024
 	// ttftRingSize is the rolling sample window for ttft_p50_ms and ttft_p95_ms percentiles.
 	ttftRingSize = 256
+	// DefaultWorkerFailureThreshold trips passive worker quarantine after 3 consecutive dial/5xx failures (N-P1).
+	DefaultWorkerFailureThreshold = 3
+	// DefaultWorkerRecoveryProbes restores worker health & clears quarantine after 2 consecutive 2xx probes (N-P1).
+	DefaultWorkerRecoveryProbes = 2
+	// DefaultWorkerCooldownDuration bounds passive unhealthy quarantine before half-open retry (N-P1).
+	DefaultWorkerCooldownDuration = 10 * time.Second
 )
 
 const (
@@ -165,6 +171,12 @@ type auditEvent struct {
 	flushAck     chan struct{}
 }
 
+type workerHealthState struct {
+	consecutiveFailures      int
+	consecutiveHealthyProbes int
+	cooldownUntil            time.Time
+}
+
 // Handler serves the fast-track endpoints using a persistent HTTP/2-capable, zero-compression upstream transport.
 type Handler struct {
 	log            *slog.Logger
@@ -188,6 +200,7 @@ type Handler struct {
 	requestTimeout          time.Duration
 	warmConnections         int
 	keepAliveInterval       time.Duration
+	healthCheckInterval     time.Duration
 	modelsCacheTTL          time.Duration
 	streamAcceptedTimeout   time.Duration
 	downstreamRingBytes     int
@@ -241,10 +254,13 @@ type Handler struct {
 	partialSettlementsTotal    atomic.Uint64
 	subleaseTicketsIssued      atomic.Uint64
 
-	shutdownCtx    context.Context
-	shutdownCancel context.CancelFunc
-	warmerDone     chan struct{}
-	auditCh        chan auditEvent
+	shutdownCtx      context.Context
+	shutdownCancel   context.CancelFunc
+	warmerDone       chan struct{}
+	healthProberDone chan struct{}
+	workerHealthMu   sync.Mutex
+	workerHealth     map[string]*workerHealthState
+	auditCh          chan auditEvent
 	auditStop      chan struct{}
 	closeOnce      sync.Once
 	auditDone      chan struct{}
@@ -405,6 +421,7 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 		requestTimeout:          cfg.EffectiveRequestTimeout(),
 		warmConnections:         warmConns,
 		keepAliveInterval:       cfg.EffectiveKeepAliveInterval(),
+		healthCheckInterval:     cfg.EffectiveHealthCheckInterval(),
 		modelsCacheTTL:          cfg.EffectiveModelsCacheTTL(),
 		streamAcceptedTimeout:   cfg.EffectiveStreamAcceptedTimeout(),
 		downstreamRingBytes:     cfg.EffectiveDownstreamRingBytes(),
@@ -420,10 +437,12 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 		transport:      transport,
 		client:         &http.Client{Transport: transport},
 		reqIDPrefix:    prefix,
-		shutdownCtx:    shutdownCtx,
-		shutdownCancel: shutdownCancel,
-		warmerDone:     make(chan struct{}),
-		auditCh:        make(chan auditEvent, auditQueueSize),
+		shutdownCtx:      shutdownCtx,
+		shutdownCancel:   shutdownCancel,
+		warmerDone:       make(chan struct{}),
+		healthProberDone: make(chan struct{}),
+		workerHealth:     make(map[string]*workerHealthState),
+		auditCh:          make(chan auditEvent, auditQueueSize),
 		auditStop:      make(chan struct{}),
 		auditDone:      make(chan struct{}),
 	}
@@ -474,6 +493,11 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 		}
 	} else {
 		close(h.warmerDone)
+	}
+	if h.healthCheckInterval > 0 {
+		go h.runHealthProber()
+	} else {
+		close(h.healthProberDone)
 	}
 
 	return h, nil
@@ -669,10 +693,146 @@ func (h *Handler) Close() {
 	h.closeOnce.Do(func() {
 		h.shutdownCancel()
 		<-h.warmerDone
+		<-h.healthProberDone
 		close(h.auditStop)
 		<-h.auditDone
 		h.transport.CloseIdleConnections()
 	})
+}
+
+func (h *Handler) runHealthProber() {
+	defer close(h.healthProberDone)
+	ticker := time.NewTicker(h.healthCheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-h.shutdownCtx.Done():
+			return
+		case <-ticker.C:
+			if h.shutdownCtx.Err() != nil {
+				return
+			}
+			r := h.affinityRouter.Load()
+			if r == nil {
+				continue
+			}
+			workers := r.AllWorkers()
+			needsProbe := len(workers) > 1
+			if !needsProbe {
+				for _, w := range workers {
+					banned, _ := r.IsBlacklisted(w.ID)
+					if !w.Healthy || banned {
+						needsProbe = true
+						break
+					}
+				}
+			}
+			if needsProbe {
+				h.ProbeWorkersNow(h.shutdownCtx)
+			}
+		}
+	}
+}
+
+// ProbeWorkersNow actively probes GET {endpoint}/models on every worker registered in the affinity
+// router, marking unreachable/5xx workers unhealthy and automatically restoring Healthy + clearing
+// quarantine after DefaultWorkerRecoveryProbes consecutive healthy probes (N-P1).
+func (h *Handler) ProbeWorkersNow(ctx context.Context) int {
+	router := h.affinityRouter.Load()
+	if router == nil {
+		return 0
+	}
+	workers := router.AllWorkers()
+	if len(workers) == 0 {
+		return 0
+	}
+	healthyCount := 0
+	probeTimeout := minDuration(2*time.Second, h.requestTimeout)
+	for _, w := range workers {
+		_, _, modelsURL := buildUpstreamEndpoints(w.Endpoint)
+		pCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+		req, err := http.NewRequestWithContext(pCtx, http.MethodGet, modelsURL, nil)
+		var probeOK bool
+		if err == nil {
+			req.Header.Set("Accept", "application/json")
+			if h.upstreamAPIKey != "" {
+				req.Header.Set("Authorization", "Bearer "+h.upstreamAPIKey)
+			}
+			resp, doErr := h.client.Do(req)
+			if doErr == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+				_ = resp.Body.Close()
+				probeOK = resp.StatusCode >= 200 && resp.StatusCode < 500
+			}
+		}
+		cancel()
+
+		h.workerHealthMu.Lock()
+		st := h.workerHealth[w.ID]
+		if st == nil {
+			st = &workerHealthState{}
+			h.workerHealth[w.ID] = st
+		}
+		if probeOK {
+			healthyCount++
+			st.consecutiveFailures = 0
+			st.cooldownUntil = time.Time{}
+			st.consecutiveHealthyProbes++
+			if st.consecutiveHealthyProbes >= DefaultWorkerRecoveryProbes || (w.Healthy && st.consecutiveHealthyProbes >= 1) {
+				router.SetWorkerHealthy(w.ID, true)
+				router.UnblacklistWorker(w.ID)
+			}
+		} else {
+			st.consecutiveHealthyProbes = 0
+			st.consecutiveFailures++
+			st.cooldownUntil = time.Now().Add(DefaultWorkerCooldownDuration)
+			router.SetWorkerHealthy(w.ID, false)
+		}
+		h.workerHealthMu.Unlock()
+	}
+	return healthyCount
+}
+
+func (h *Handler) recordWorkerOutcome(workerID string, ok bool) {
+	if workerID == "" {
+		return
+	}
+	router := h.affinityRouter.Load()
+	if router == nil {
+		return
+	}
+	h.workerHealthMu.Lock()
+	defer h.workerHealthMu.Unlock()
+	st := h.workerHealth[workerID]
+	if st == nil {
+		st = &workerHealthState{}
+		h.workerHealth[workerID] = st
+	}
+	if ok {
+		st.consecutiveFailures = 0
+		st.cooldownUntil = time.Time{}
+		router.SetWorkerHealthy(workerID, true)
+		return
+	}
+	st.consecutiveHealthyProbes = 0
+	st.consecutiveFailures++
+	if st.consecutiveFailures >= DefaultWorkerFailureThreshold {
+		st.cooldownUntil = time.Now().Add(DefaultWorkerCooldownDuration)
+		router.SetWorkerHealthy(workerID, false)
+	}
+}
+
+func (h *Handler) maybeAdmitCooledDownWorkers(router *affinity.Router) {
+	now := time.Now()
+	h.workerHealthMu.Lock()
+	defer h.workerHealthMu.Unlock()
+	for wid, st := range h.workerHealth {
+		if !st.cooldownUntil.IsZero() && now.After(st.cooldownUntil) {
+			st.cooldownUntil = time.Time{}
+			st.consecutiveFailures = DefaultWorkerFailureThreshold - 1
+			router.SetWorkerHealthy(wid, true)
+		}
+	}
 }
 
 // FlushAudit waits for all queued async audit events up to this point to be processed (used by tests).
@@ -1051,6 +1211,7 @@ func (h *Handler) serveInferencePOST(
 		releaseLoad  = func() {}
 	)
 	if router := h.affinityRouter.Load(); router != nil {
+		h.maybeAdmitCooledDownWorkers(router)
 		dec, routeErr := router.RouteText(affReq)
 		if routeErr != nil {
 			h.requestsFailed.Add(1)
@@ -1091,6 +1252,10 @@ func (h *Handler) serveInferencePOST(
 		if !shouldFailover {
 			upResp = pResp
 			err = pErr
+			if primaryID != "" {
+				primaryFailed := (pErr != nil && ctx.Err() == nil) || (pResp != nil && isRetryableUpstreamStatus(pResp.StatusCode))
+				h.recordWorkerOutcome(primaryID, !primaryFailed)
+			}
 			if cancelPrimary != nil {
 				streamCancel = func() {
 					cancelPrimary()
@@ -1099,6 +1264,9 @@ func (h *Handler) serveInferencePOST(
 				defer cancelPrimary()
 			}
 		} else {
+			if primaryID != "" {
+				h.recordWorkerOutcome(primaryID, false)
+			}
 			releaseLoad()
 			releaseLoad = func() {}
 			if router := h.affinityRouter.Load(); router != nil && secondaryID != "" {
@@ -1115,6 +1283,10 @@ func (h *Handler) serveInferencePOST(
 				return
 			}
 			upResp, err = h.client.Do(secReq)
+			if secondaryID != "" {
+				secFailed := (err != nil && ctx.Err() == nil) || (upResp != nil && isRetryableUpstreamStatus(upResp.StatusCode))
+				h.recordWorkerOutcome(secondaryID, !secFailed)
+			}
 		}
 	} else {
 		var upReq *http.Request
@@ -1125,6 +1297,10 @@ func (h *Handler) serveInferencePOST(
 			return
 		}
 		upResp, err = h.client.Do(upReq)
+		if primaryID != "" {
+			priFailed := (err != nil && ctx.Err() == nil) || (upResp != nil && isRetryableUpstreamStatus(upResp.StatusCode))
+			h.recordWorkerOutcome(primaryID, !priFailed)
+		}
 	}
 
 	if err != nil {

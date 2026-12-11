@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -795,5 +796,53 @@ func TestR2NW03AndR2NW04MultiChunkStreamingAtRestWrappedDEKAndTVP2Stream(t *test
 	}
 	if _, _, err := st.OpenPlaintextReader(plainHex); !errors.Is(err, ErrUnwrappedDEK) {
 		t.Fatalf("unwrapped legacy dek_hex got err=%v, want ErrUnwrappedDEK (R2-NW-04)", err)
+	}
+}
+
+func TestR2NW05WAVBlockAlignSpoofingRejected(t *testing.T) {
+	ownerAddr, _ := makeTestOperator(t, 91)
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handlers{Store: st, Token: "wav-token"}
+	srv := serve(t, h)
+
+	makeWAV := func(channels uint16, bitsPerSample uint16, blockAlign uint16, pcmBytes int) []byte {
+		var buf bytes.Buffer
+		buf.WriteString("RIFF")
+		_ = binary.Write(&buf, binary.LittleEndian, uint32(36+pcmBytes))
+		buf.WriteString("WAVEfmt ")
+		_ = binary.Write(&buf, binary.LittleEndian, uint32(16))
+		_ = binary.Write(&buf, binary.LittleEndian, uint16(1)) // PCM
+		_ = binary.Write(&buf, binary.LittleEndian, channels)
+		_ = binary.Write(&buf, binary.LittleEndian, uint32(16000))
+		_ = binary.Write(&buf, binary.LittleEndian, uint32(16000*uint32(channels)*(uint32(bitsPerSample)/8)))
+		_ = binary.Write(&buf, binary.LittleEndian, blockAlign)
+		_ = binary.Write(&buf, binary.LittleEndian, bitsPerSample)
+		buf.WriteString("data")
+		_ = binary.Write(&buf, binary.LittleEndian, uint32(pcmBytes))
+		buf.Write(make([]byte, pcmBytes))
+		return buf.Bytes()
+	}
+
+	// Spoofed blockAlign = 65535 on 1ch 16-bit PCM (expected 2) and blockAlign = 0 MUST both fail 400 Bad Request!
+	for _, badAlign := range []uint16{65535, 0, 4} {
+		badWAV := makeWAV(1, 16, badAlign, 65536)
+		req, _ := http.NewRequest(http.MethodPut, srv.URL+"/v1/cas/audio-in/"+hashOf(badWAV), bytes.NewReader(badWAV))
+		req.Header.Set("Authorization", "Bearer wav-token")
+		req.Header.Set(CASOwnerHeader, ownerAddr)
+		if code := status(t, req); code != http.StatusBadRequest {
+			t.Fatalf("WAV with spoofed blockAlign=%d got %d, want 400 Bad Request (R2-NW-05)", badAlign, code)
+		}
+	}
+
+	// Exact blockAlign = 2 on 1ch 16-bit PCM succeeds!
+	goodWAV := makeWAV(1, 16, 2, 32000)
+	goodReq, _ := http.NewRequest(http.MethodPut, srv.URL+"/v1/cas/audio-in/"+hashOf(goodWAV), bytes.NewReader(goodWAV))
+	goodReq.Header.Set("Authorization", "Bearer wav-token")
+	goodReq.Header.Set(CASOwnerHeader, ownerAddr)
+	if code := status(t, goodReq); code != http.StatusOK {
+		t.Fatalf("valid WAV with matching blockAlign=2 got %d, want 200 OK", code)
 	}
 }

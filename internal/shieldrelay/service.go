@@ -42,6 +42,12 @@ const (
 	// recentNullifierTTL suppresses duplicate re-broadcasts while a SUBMITTED tx awaits block inclusion.
 	recentNullifierTTL = 15 * time.Second
 	maxRecentNullifier = 4096
+
+	// RelayFeeQuantizationBucketsPerMinDenom and DefaultRelayFeeQuantizationStep match node x/shield
+	// RelayFeeQuantizationStep (min_denomination / 200, default 500 atomic units) so quoted Builder
+	// relay fee floors never produce unquantized proofs rejected on-chain (R2-node-02).
+	RelayFeeQuantizationBucketsPerMinDenom uint64 = 200
+	DefaultRelayFeeQuantizationStep        uint64 = 500
 )
 
 var bn254FrModulus, _ = new(big.Int).SetString(
@@ -324,17 +330,63 @@ func (s *Service) selectPolicyRelayerAddress() string {
 	return best.address
 }
 
+// RelayFeeQuantizationStep computes the on-chain relay_fee bucket step (min_denomination / 200 when
+// divisible, matching node x/shield ShieldParamsV1.RelayFeeQuantizationStep), or
+// DefaultRelayFeeQuantizationStep (500) when chain params are unavailable.
+func RelayFeeQuantizationStep(params *shieldv1.ShieldParamsV1) uint64 {
+	if params == nil {
+		return DefaultRelayFeeQuantizationStep
+	}
+	minDenom, ok := minDenomination(params)
+	if !ok {
+		return DefaultRelayFeeQuantizationStep
+	}
+	if minDenom >= RelayFeeQuantizationBucketsPerMinDenom && minDenom%RelayFeeQuantizationBucketsPerMinDenom == 0 {
+		return minDenom / RelayFeeQuantizationBucketsPerMinDenom
+	}
+	return 1
+}
+
+// QuantizeRelayFeeFloor rounds fee up to the nearest multiple of step so policy quotes never fall
+// between quantization buckets (R2-node-02).
+func QuantizeRelayFeeFloor(fee, step uint64) uint64 {
+	if fee == 0 || step <= 1 {
+		return fee
+	}
+	rem := fee % step
+	if rem == 0 {
+		return fee
+	}
+	add := step - rem
+	if fee > math.MaxUint64-add {
+		return math.MaxUint64
+	}
+	return fee + add
+}
+
 func (s *Service) GetShieldRelayPolicy(
-	_ context.Context,
+	ctx context.Context,
 	_ *connect.Request[nexusv1.GetShieldRelayPolicyRequest],
 ) (*connect.Response[nexusv1.GetShieldRelayPolicyResponse], error) {
 	versions := make([]uint32, len(s.cfg.SupportedCircuitVersions))
 	copy(versions, s.cfg.SupportedCircuitVersions)
+
+	step := DefaultRelayFeeQuantizationStep
+	if s.backend != nil {
+		if params, err := s.getShieldParams(ctx); err == nil && params != nil {
+			step = RelayFeeQuantizationStep(params)
+		}
+	}
+	quotedMin := QuantizeRelayFeeFloor(s.cfg.MinRelayFee, step)
+	quotedMax := s.cfg.MaxRelayFee
+	if quotedMax > 0 && quotedMax < quotedMin {
+		quotedMax = quotedMin
+	}
 	return connect.NewResponse(&nexusv1.GetShieldRelayPolicyResponse{
 		RelayEnabled:             s.cfg.Enabled,
 		RelayerAddress:           s.selectPolicyRelayerAddress(),
-		MinRelayFee:              &sharedv1.Amount{AtomicUnits: strconv.FormatUint(s.cfg.MinRelayFee, 10)},
-		MaxRelayFee:              &sharedv1.Amount{AtomicUnits: strconv.FormatUint(s.cfg.MaxRelayFee, 10)},
+		MinRelayFee:              &sharedv1.Amount{AtomicUnits: strconv.FormatUint(quotedMin, 10)},
+		MaxRelayFee:              &sharedv1.Amount{AtomicUnits: strconv.FormatUint(quotedMax, 10)},
 		SupportedCircuitVersions: versions,
 	}), nil
 }

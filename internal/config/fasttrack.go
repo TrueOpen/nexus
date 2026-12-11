@@ -33,6 +33,7 @@ type FastTrackConfig struct {
 	PrewarmConnections      int               `yaml:"prewarm_connections"`
 	WarmConnections         int               `yaml:"warm_connections"`
 	KeepAliveIntervalMs     int               `yaml:"keepalive_interval_ms"`
+	HealthCheckIntervalMs   int               `yaml:"health_check_interval_ms"`
 	ModelsCacheTTLMs        int               `yaml:"models_cache_ttl_ms"`
 	DefaultModel            string            `yaml:"default_model"`
 	AllowedModels           []string          `yaml:"allowed_models"`
@@ -50,28 +51,31 @@ type FastTrackConfig struct {
 	badMaxConcurrent       bool
 	badRequestTimeoutMs    bool
 	badPrewarmConnections  bool
-	badWarmConnections     bool
-	badKeepAliveIntervalMs bool
-	badModelsCacheTTLMs    bool
+	badWarmConnections       bool
+	badKeepAliveIntervalMs   bool
+	badHealthCheckIntervalMs bool
+	badModelsCacheTTLMs      bool
 }
 
 const (
-	DefaultFastTrackMaxConcurrent       = 256
-	DefaultFastTrackRequestTimeoutMs    = 300_000
-	DefaultFastTrackWarmConnections     = 4
-	DefaultFastTrackKeepAliveIntervalMs = 25_000
-	DefaultFastTrackModelsCacheTTLMs    = 30_000
-	DefaultFastTrackStreamAcceptedMs    = 150
-	DefaultFastTrackRetryBudgetBps      = 300       // 3.00%
-	DefaultFastTrackDownstreamRingBytes = 256 << 10 // 256 KiB
-	DefaultFastTrackSlowClientTimeoutMs = 15_000    // 15s
-	DefaultFastTrackOrderMaxFeeMicro    = 1_000     // 0.001 USDC default per-order reserve cap
+	DefaultFastTrackMaxConcurrent         = 256
+	DefaultFastTrackRequestTimeoutMs      = 300_000
+	DefaultFastTrackWarmConnections       = 4
+	DefaultFastTrackKeepAliveIntervalMs   = 25_000
+	DefaultFastTrackHealthCheckIntervalMs = 10_000
+	DefaultFastTrackModelsCacheTTLMs      = 30_000
+	DefaultFastTrackStreamAcceptedMs      = 150
+	DefaultFastTrackRetryBudgetBps        = 300       // 3.00%
+	DefaultFastTrackDownstreamRingBytes   = 256 << 10 // 256 KiB
+	DefaultFastTrackSlowClientTimeoutMs   = 15_000    // 15s
+	DefaultFastTrackOrderMaxFeeMicro      = 1_000     // 0.001 USDC default per-order reserve cap
 
-	MaxFastTrackConcurrent          = 4_096
-	MaxFastTrackRequestTimeoutMs    = 3_600_000
-	MaxFastTrackWarmConnections     = 64
-	MaxFastTrackKeepAliveIntervalMs = 600_000
-	MaxFastTrackModelsCacheTTLMs    = 3_600_000
+	MaxFastTrackConcurrent            = 4_096
+	MaxFastTrackRequestTimeoutMs      = 3_600_000
+	MaxFastTrackWarmConnections       = 64
+	MaxFastTrackKeepAliveIntervalMs   = 600_000
+	MaxFastTrackHealthCheckIntervalMs = 600_000
+	MaxFastTrackModelsCacheTTLMs      = 3_600_000
 )
 
 func defaultFastTrack() FastTrackConfig {
@@ -130,6 +134,18 @@ func (c FastTrackConfig) EffectiveKeepAliveInterval() time.Duration {
 	ms := c.KeepAliveIntervalMs
 	if ms == 0 {
 		ms = DefaultFastTrackKeepAliveIntervalMs
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// EffectiveHealthCheckInterval returns the background upstream worker health probe interval (10s when 0; 0 when < 0).
+func (c FastTrackConfig) EffectiveHealthCheckInterval() time.Duration {
+	if c.HealthCheckIntervalMs < 0 {
+		return 0
+	}
+	ms := c.HealthCheckIntervalMs
+	if ms == 0 {
+		ms = DefaultFastTrackHealthCheckIntervalMs
 	}
 	return time.Duration(ms) * time.Millisecond
 }
@@ -316,6 +332,8 @@ func (c FastTrackConfig) Validate() error {
 		return fmt.Errorf("fast_track.warm_connections contains an invalid integer value")
 	case c.badKeepAliveIntervalMs:
 		return fmt.Errorf("fast_track.keepalive_interval_ms contains an invalid integer value")
+	case c.badHealthCheckIntervalMs:
+		return fmt.Errorf("fast_track.health_check_interval_ms contains an invalid integer value")
 	case c.badModelsCacheTTLMs:
 		return fmt.Errorf("fast_track.models_cache_ttl_ms contains an invalid integer value")
 	}
@@ -406,6 +424,9 @@ func (c FastTrackConfig) Validate() error {
 	}
 	if c.KeepAliveIntervalMs < -1 || c.KeepAliveIntervalMs > MaxFastTrackKeepAliveIntervalMs {
 		return fmt.Errorf("fast_track.keepalive_interval_ms must be -1 (disabled) or between 0 and %d (0 uses default %d)", MaxFastTrackKeepAliveIntervalMs, DefaultFastTrackKeepAliveIntervalMs)
+	}
+	if c.HealthCheckIntervalMs < -1 || c.HealthCheckIntervalMs > MaxFastTrackHealthCheckIntervalMs {
+		return fmt.Errorf("fast_track.health_check_interval_ms must be -1 (disabled) or between 0 and %d (0 uses default %d)", MaxFastTrackHealthCheckIntervalMs, DefaultFastTrackHealthCheckIntervalMs)
 	}
 	if c.ModelsCacheTTLMs < -1 || c.ModelsCacheTTLMs > MaxFastTrackModelsCacheTTLMs {
 		return fmt.Errorf("fast_track.models_cache_ttl_ms must be -1 (disabled) or between 0 and %d (0 uses default %d)", MaxFastTrackModelsCacheTTLMs, DefaultFastTrackModelsCacheTTLMs)
@@ -538,6 +559,13 @@ func applyFastTrackEnv(c *FastTrackConfig) {
 			c.KeepAliveIntervalMs = n
 		} else {
 			c.badKeepAliveIntervalMs = true
+		}
+	}
+	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_HEALTH_CHECK_INTERVAL_MS"); ok {
+		if n, ok := parseStrictInt(v); ok {
+			c.HealthCheckIntervalMs = n
+		} else {
+			c.badHealthCheckIntervalMs = true
 		}
 	}
 	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_MODELS_CACHE_TTL_MS"); ok {

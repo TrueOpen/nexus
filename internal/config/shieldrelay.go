@@ -43,6 +43,10 @@ const (
 	maxShieldRelayConcurrent  = 64
 	maxShieldRelayBatchWindow = 5_000
 	maxShieldRelayBatchSize   = 128
+
+	// DefaultShieldRelayFeeStep matches node x/shield RelayFeeQuantizationStep (100,000 / 200 = 500)
+	// so Builder relay fee quotes align safely with on-chain relay_fee quantization (R2-node-02).
+	DefaultShieldRelayFeeStep uint64 = 500
 )
 
 func defaultShieldRelay() ShieldRelayConfig {
@@ -65,6 +69,29 @@ func (c ShieldRelayConfig) EffectiveMaxRelayFee() uint64 {
 		return c.MaxRelayFee
 	}
 	return c.MinRelayFee
+}
+
+// QuantizedMinRelayFee rounds MinRelayFee up to the nearest multiple of step (default 500 when 0)
+// so policy fee quotes never instruct wallets to generate proofs at an unquantized floor (R2-node-02).
+func (c ShieldRelayConfig) QuantizedMinRelayFee(step uint64) uint64 {
+	if c.MinRelayFee == 0 {
+		return 0
+	}
+	if step == 0 {
+		step = DefaultShieldRelayFeeStep
+	}
+	if step <= 1 {
+		return c.MinRelayFee
+	}
+	rem := c.MinRelayFee % step
+	if rem == 0 {
+		return c.MinRelayFee
+	}
+	add := step - rem
+	if c.MinRelayFee > math.MaxUint64-add {
+		return math.MaxUint64
+	}
+	return c.MinRelayFee + add
 }
 
 // Validate checks an enabled shield_relay configuration fail-closed.
