@@ -35,7 +35,7 @@ github.com/DataDog/datadog-go v3.2.0+incompatible h1:qSG2N4FghB1He/r2mFrWKCaL7dX
 github.com/DataDog/datadog-go v3.2.0+incompatible/go.mod h1:LButxg5PwREeZtORoXG3tL4fMGNddJ+vMq1mwgfaqoQ=
 github.com/DataDog/zstd v1.5.7 h1:ybO8RBeh29qrxIhCA9E8gKY6xfONU9T6G6aP9DTKfLE=
 github.com/DataDog/zstd v1.5.7/go.mod h1:g4AWEaM3yOg3HYfnJ3YIawPnVdXJh9QME85blwSAmyw=
-github.com/TrueOpen/wire v0.6.4-0.20261210073641-df59314b7844 h1:6E+zKAsHLHz4fWCekFUKxeE1dZXHUoePtWJCOkvRC1M=
+github.com/TrueOpen/wire v0.6.4-0.20261210073641-df59314b7844 h1:MpHUrSArA6oitv/Qxm7BW66f0p584AkNsXIt+DnKRo0=
 github.com/TrueOpen/wire v0.6.4-0.20261210073641-df59314b7844/go.mod h1:7AeHSdIJzVcnnO1lJPic8Iu5Eq+ysPRMOXKwM6NWenk=
 github.com/VividCortex/gohistogram v1.0.0 h1:6+hBz+qvs0JOrrNhhmR7lFxo5sINxBCGXrdtl/UvroE=
 github.com/VividCortex/gohistogram v1.0.0/go.mod h1:Pf5mBqqDxYaXu3hDrrU+w6nw50o/4+TcAqDqk/vUH7g=
