@@ -23,7 +23,14 @@ ingress:
   #   allowance: 10s
   #   queue_wait: 0s
   #   work_factor: 1
+  # api_keys gates client/gateway SDK IngressAPI RPCs (OpenTask, SubscribeOutput, ResumeOutput,
+  # AckOutput, GetTaskStatus, GetTaskEvents, PrepareChallenge, and user task-data/roster reads) via
+  # X-API-Key; Cortex Worker/Verifier service-key RPCs (DispatchStream, result/evidence uploads,
+  # FetchTaskData, receipt/verify/support relays, ReportNodeInventory), public inventory reads,
+  # BuilderSyncService, and ShieldRelayService authenticate via their own keys/protocols and are exempt.
   api_keys: []
+  # ip_whitelist restricts peer source IPs/CIDRs across all non-public IngressAPI RPCs (both
+  # client/gateway AND Cortex Worker/Verifier connections; include Worker/Verifier CIDRs when set).
   ip_whitelist: []
   require_sdk_envelope: false
   # Longest session grant a user may sign, in blocks past the current height (17280 ≈ 24h at 5s blocks).
@@ -431,6 +438,14 @@ diffusion:
   lora_store:
     dir: ""
     upload_token_file: ""
+    # 32-byte hex master key file (0600) wrapping per-object at-rest DEKs (required when
+    # security.mode=production; non-production creates and persists <dir>/.master.key automatically).
+    # master_key_file: ""
+    # Optional Host allowlist for CASAuthV2 targetHost verification (defaults to hosts from
+    # identity.public_endpoint / identity.service_endpoints when configured).
+    # allowed_hosts: []
+    # Set true after all Cortex nodes upgrade to CASAuthV2 to reject legacy CASAuthV1 headers.
+    # disable_cas_auth_v1: false
     # Reads need the upload token or a request signed by a Cortex service key whose operator declared
     # support (Worker or Auditor) for a profile the file was checked against. The values below are
     # the defaults.

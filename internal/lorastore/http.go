@@ -176,10 +176,12 @@ func (l Limits) kindQuota(kind string) (maxFiles int, maxBytes int64, perHour in
 // every upload); a download or a meta read needs the bearer token or a request DownloadAuth
 // accepts (a nil DownloadAuth refuses every one without the token).
 type Handlers struct {
-	Store        *Store
-	Token        string
-	ChainID      string
-	DownloadAuth DownloadAuthorizer
+	Store            *Store
+	Token            string
+	ChainID          string
+	AllowedHosts     []string
+	DisableCASAuthV1 bool
+	DownloadAuth     DownloadAuthorizer
 	// Participant reports whether requester works on one of refs, the tasks naming the file (its
 	// Worker or a drawn panel member), as this Builder knows it; such a download may take a
 	// reserved slot. Nil: every requester may (one shared pool). It may be set after Routes.
@@ -776,11 +778,13 @@ func (h *Handlers) authorizeReadFirst(w http.ResponseWriter, r *http.Request, sh
 		return "", nil, Meta{}, false
 	}
 	req, err := ParseCASOrLegacyDownloadRequestWithContext(sha, kind, rpcMethod, r.Header.Get, CASRequestContext{
-		ExpectedChainID: h.ChainID,
-		TargetHost:      r.Host,
-		Method:          r.Method,
-		Path:            r.URL.Path,
-		Now:             time.Now(),
+		ExpectedChainID:  h.ChainID,
+		AllowedHosts:     h.AllowedHosts,
+		DisableCASAuthV1: h.DisableCASAuthV1,
+		TargetHost:       r.Host,
+		Method:           r.Method,
+		Path:             r.URL.Path,
+		Now:              time.Now(),
 	})
 	if err != nil {
 		httpError(w, http.StatusUnauthorized, err.Error())

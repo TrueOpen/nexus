@@ -293,31 +293,33 @@ func (s *Service) CommitUpload(ctx context.Context, upload *Upload) (Metadata, e
 
 // lookupTranscribeOrderInput reads the task's stored INPUT object and returns its parsed
 // SPEECH_TRANSCRIBE_V1 TranscribeInput so .transcript.json audio_sha256, language, and task are
-// strictly verified against the order's actual input values before commit. Missing, unreadable,
-// hash-mismatched, or unparseable INPUT objects strictly reject the upload (NX-F3).
+// strictly verified against the order's actual input values before commit. When the Builder itself
+// fails to locate, read, or parse the stored INPUT object, ErrNotReady is returned so ingress maps
+// the failure to connect.CodeUnavailable ("temporarily unavailable") rather than misleading the
+// Worker with CodeInvalidArgument (NX-F3).
 func (s *Service) lookupTranscribeOrderInput(ctx context.Context, outputKey ObjectKey) (*diffusion.TranscribeInput, error) {
 	if s.store == nil {
-		return nil, fmt.Errorf("%w: task store unavailable for ASR order input verification", ErrNotFound)
+		return nil, fmt.Errorf("%w: task store unavailable for ASR order input verification", ErrNotReady)
 	}
 	inputRef, err := s.store.ResolveObject(ctx, outputKey.SessionID, outputKey.TaskID, ObjectKindInput)
 	if err != nil {
-		return nil, fmt.Errorf("%w: resolve ASR order input: %v", ErrMalformed, err)
+		return nil, fmt.Errorf("%w: resolve ASR order input: %v", ErrNotReady, err)
 	}
 	if inputRef.TaskHash != outputKey.TaskHash {
 		return nil, fmt.Errorf("%w: ASR order input task_hash mismatch", ErrConflict)
 	}
 	rc, err := s.store.OpenStored(ctx, inputRef)
 	if err != nil {
-		return nil, fmt.Errorf("%w: open ASR order input: %v", ErrMalformed, err)
+		return nil, fmt.Errorf("%w: open ASR order input: %v", ErrNotReady, err)
 	}
 	defer rc.Close()
 	raw, err := io.ReadAll(io.LimitReader(rc, diffusion.MaxDiffusionInputBytes+1))
 	if err != nil || len(raw) > diffusion.MaxDiffusionInputBytes {
-		return nil, fmt.Errorf("%w: read ASR order input failed or exceeded max bytes", ErrMalformed)
+		return nil, fmt.Errorf("%w: read ASR order input failed or exceeded max bytes", ErrNotReady)
 	}
 	parsed, err := diffusion.ParseTranscribeOrderInput(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%w: parse ASR order input: %v", ErrMalformed, err)
+		return nil, fmt.Errorf("%w: parse ASR order input: %v", ErrNotReady, err)
 	}
 	return &parsed, nil
 }

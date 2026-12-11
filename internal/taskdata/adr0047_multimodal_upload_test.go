@@ -421,13 +421,13 @@ func TestSpeechTranscribeUploadRefusalsAndTamperInterception(t *testing.T) {
 			})
 		}
 
-		t.Run("missing stored order input rejected at BeginUpload (NX-F3)", func(t *testing.T) {
+		t.Run("missing stored order input rejected with ErrNotReady/Unavailable at BeginUpload (NX-F3)", func(t *testing.T) {
 			env := newTranscribeTestEnvWithoutInput(t, 4)
 			transcript := buildTranscribeJSON(t, 1)
 			root, path := buildASR1Tree(t, transcript, 1)
 			req, header := env.signedDiffusionUpload(t, transcript, diffusion.MediaTypeApplicationJSON, ticketHash, 1, root, path)
-			if _, err := env.service.BeginUpload(ctx, req, header); !errors.Is(err, ErrMalformed) {
-				t.Fatalf("BeginUpload without stored ASR order input = %v, want ErrMalformed (NX-F3)", err)
+			if _, err := env.service.BeginUpload(ctx, req, header); !errors.Is(err, ErrNotReady) {
+				t.Fatalf("BeginUpload without stored ASR order input = %v, want ErrNotReady / CodeUnavailable (NX-F3)", err)
 			}
 		})
 	})

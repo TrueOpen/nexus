@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -28,6 +29,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/diffusion"
+	"github.com/TrueOpen/nexus/internal/taskdata"
 	"github.com/TrueOpen/nexus/internal/inflight"
 	"github.com/TrueOpen/nexus/internal/lorastore"
 	"github.com/TrueOpen/nexus/internal/middleware"
@@ -995,5 +997,88 @@ func TestR2NW01AndR2NW07MediaCASOwnerBindingStreamingAuthAndTVP1Purge(t *testing
 	}
 	if _, err := reopened.Meta(legacyTVP1Hex); !errors.Is(err, lorastore.ErrNotFound) {
 		t.Fatalf("expected legacy TVP1 object purged on Open, got err=%v (R2-NW-07)", err)
+	}
+}
+
+func TestR3NW05WorkerProceduresBypassAPIKeysAndASRMissingInputMapsToUnavailable(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. NX-F3 error classification: Builder failure reading stored ASR order input maps to CodeUnavailable!
+	mappedErr := mapTaskDataError(fmt.Errorf("%w: resolve ASR order input", taskdata.ErrNotReady))
+	if connect.CodeOf(mappedErr) != connect.CodeUnavailable {
+		t.Fatalf("mapTaskDataError(ErrNotReady) = %v, want CodeUnavailable (NX-F3)", connect.CodeOf(mappedErr))
+	}
+
+	// 2. R3-NW-05: When ingress.api_keys is configured, client/gateway RPCs require X-API-Key,
+	//    while Cortex Worker/Verifier service-key RPCs pass through apiKeyInterceptor to their
+	//    own cryptographic handlers without needing X-API-Key!
+	srv, err := New(
+		slog.New(slog.DiscardHandler),
+		config.IngressConfig{ListenAddr: "127.0.0.1:0", APIKeys: []string{"gateway-only-key"}},
+		AuthParams{Chain: testUserChain},
+		&fakeHandler{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Stop(ctx) }()
+
+	client := nexusv1connect.NewIngressAPIClient(http.DefaultClient, "http://"+srv.Addr())
+
+	// Client/SDK unary GetTaskStatus without X-API-Key -> rejected by apiKeyInterceptor ("missing or invalid api key").
+	_, statusErr := client.GetTaskStatus(ctx, connect.NewRequest(&nexusv1.GetTaskStatusRequest{TaskId: "t1"}))
+	if connect.CodeOf(statusErr) != connect.CodeUnauthenticated || !strings.Contains(statusErr.Error(), "missing or invalid api key") {
+		t.Fatalf("GetTaskStatus without X-API-Key = %v, want Unauthenticated missing or invalid api key", statusErr)
+	}
+
+	// Dual-caller GetTaskDataMetadata: USER without X-API-Key is rejected by apiKeyInterceptor,
+	// whereas CORTEX_SERVICE bypasses apiKeyInterceptor (reaching taskData nil -> CodeUnavailable)!
+	_, userMetaErr := client.GetTaskDataMetadata(ctx, connect.NewRequest(&nexusv1.GetTaskDataMetadataRequest{
+		RequestAuth: &nexusv1.TaskDataRequestAuthV1{
+			RequesterKind: nexusv1.TaskDataRequesterKindV1_TASK_DATA_REQUESTER_KIND_V1_USER,
+		},
+	}))
+	if connect.CodeOf(userMetaErr) != connect.CodeUnauthenticated || !strings.Contains(userMetaErr.Error(), "missing or invalid api key") {
+		t.Fatalf("USER GetTaskDataMetadata without X-API-Key = %v, want Unauthenticated api key error", userMetaErr)
+	}
+	_, workerMetaErr := client.GetTaskDataMetadata(ctx, connect.NewRequest(&nexusv1.GetTaskDataMetadataRequest{
+		RequestAuth: &nexusv1.TaskDataRequestAuthV1{
+			RequesterKind: nexusv1.TaskDataRequesterKindV1_TASK_DATA_REQUESTER_KIND_V1_CORTEX_SERVICE,
+		},
+	}))
+	if strings.Contains(fmt.Sprint(workerMetaErr), "missing or invalid api key") {
+		t.Fatalf("CORTEX_SERVICE GetTaskDataMetadata blocked by apiKeyInterceptor: %v (R3-NW-05)", workerMetaErr)
+	}
+
+	// Dual-caller GetDispatchRoster: RequestEnvelope without X-API-Key is rejected by apiKeyInterceptor,
+	// whereas RosterRequest bypasses apiKeyInterceptor (reaching Unimplemented when rosters not configured)!
+	_, userRosterErr := client.GetDispatchRoster(ctx, connect.NewRequest(&nexusv1.GetDispatchRosterRequest{}))
+	if connect.CodeOf(userRosterErr) != connect.CodeUnauthenticated || !strings.Contains(userRosterErr.Error(), "missing or invalid api key") {
+		t.Fatalf("user GetDispatchRoster without X-API-Key = %v, want Unauthenticated api key error", userRosterErr)
+	}
+	_, workerRosterErr := client.GetDispatchRoster(ctx, connect.NewRequest(&nexusv1.GetDispatchRosterRequest{
+		Authentication: &nexusv1.GetDispatchRosterRequest_RosterRequest{
+			RosterRequest: &nexusv1.DispatchRosterRequestV1{},
+		},
+	}))
+	if connect.CodeOf(workerRosterErr) != connect.CodeUnimplemented {
+		t.Fatalf("worker RosterRequest GetDispatchRoster without X-API-Key = %v, want CodeUnimplemented (bypassed apiKeyInterceptor)", workerRosterErr)
+	}
+
+	// Pure Worker streaming DispatchStream without X-API-Key bypasses apiKeyInterceptor (reaches Unimplemented on bare server)!
+	ds := client.DispatchStream(ctx)
+	_ = ds.CloseRequest()
+	_, dsErr := ds.Receive()
+	if strings.Contains(fmt.Sprint(dsErr), "missing or invalid api key") {
+		t.Fatalf("Worker DispatchStream blocked by apiKeyInterceptor: %v (R3-NW-05)", dsErr)
+	}
+
+	// Pure Worker FinalizeTaskResult without X-API-Key bypasses apiKeyInterceptor!
+	_, finErr := client.FinalizeTaskResult(ctx, connect.NewRequest(&nexusv1.FinalizeTaskResultRequest{}))
+	if strings.Contains(fmt.Sprint(finErr), "missing or invalid api key") {
+		t.Fatalf("Worker FinalizeTaskResult blocked by apiKeyInterceptor: %v (R3-NW-05)", finErr)
 	}
 }

@@ -437,4 +437,63 @@ func TestR2Node02ShieldRelayPolicyQuotesQuantizedFeeFloor(t *testing.T) {
 	if got := govPol.Msg.GetMinRelayFee().GetAtomicUnits(); got != "5000" {
 		t.Fatalf("GetShieldRelayPolicy(gov min_denom=1_000_000) quoted %s, want 5000", got)
 	}
+
+	// Round-03 cross-repo check: when MinRelayFee=1234 and MaxRelayFee=0 (defaulting MaxRelayFee to
+	// MinRelayFee=1234 while GetShieldRelayPolicy quotes quantized 1500), RelayWithdrawShield MUST
+	// accept the quoted 1500 fee (and reject 1501)!
+	quantBackend := newFakeBackend()
+	quantBackend.submitData = mustTxMsgData(t, "/shield.v1.MsgWithdrawShieldResponse", &shieldv1.MsgWithdrawShieldResponse{
+		NewRoot: bytes.Repeat([]byte{0x22}, 32),
+	})
+	quantSvc := New(nil, Config{
+		Enabled:                  true,
+		RelayerAddress:           relayer,
+		MinRelayFee:              1234,
+		MaxRelayFee:              0,
+		SupportedCircuitVersions: []uint32{1, 4},
+		GasLimit:                 500_000,
+		MaxConcurrent:            4,
+		RequestsPerSecond:        10,
+		Burst:                    10,
+		WaitConfirm:              true,
+	}, quantBackend)
+	root := bytes.Repeat([]byte{0x11}, 32)
+	proof := bytes.Repeat([]byte{0x80}, 128)
+	change := bytes.Repeat([]byte{0x05}, 32) // non-zero change -> non-dust-sweep ceiling check!
+
+	acceptResp, err := quantSvc.RelayWithdrawShield(context.Background(), connect.NewRequest(&nexusv1.RelayWithdrawShieldRequest{
+		Msg: &shieldv1.MsgWithdrawShield{
+			SignerAddress:    relayer,
+			RecipientAddress: "trueopen1recipient",
+			CircuitVersion:   4,
+			Proof:            proof,
+			MerkleRoot:       root,
+			Nullifiers:       [][]byte{bytes.Repeat([]byte{0x07}, 32)},
+			ChangeCommitment: change,
+			WithdrawAmount:   &sharedv1.Amount{AtomicUnits: "1000000"},
+			RelayFee:         &sharedv1.Amount{AtomicUnits: "1500"},
+		},
+	}))
+	if err != nil || acceptResp.Msg.GetRelayStatus() != nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED {
+		t.Fatalf("quoted quantized relay_fee=1500 (with MinRelayFee=1234, MaxRelayFee=0) rejected: status=%v reason=%q err=%v",
+			acceptResp.Msg.GetRelayStatus(), acceptResp.Msg.GetReason(), err)
+	}
+
+	rejectResp, err := quantSvc.RelayWithdrawShield(context.Background(), connect.NewRequest(&nexusv1.RelayWithdrawShieldRequest{
+		Msg: &shieldv1.MsgWithdrawShield{
+			SignerAddress:    relayer,
+			RecipientAddress: "trueopen1recipient",
+			CircuitVersion:   4,
+			Proof:            proof,
+			MerkleRoot:       root,
+			Nullifiers:       [][]byte{bytes.Repeat([]byte{0x08}, 32)},
+			ChangeCommitment: change,
+			WithdrawAmount:   &sharedv1.Amount{AtomicUnits: "1000000"},
+			RelayFee:         &sharedv1.Amount{AtomicUnits: "1501"},
+		},
+	}))
+	if err != nil || rejectResp.Msg.GetRelayStatus() != nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK {
+		t.Fatalf("relay_fee=1501 above quantized ceiling 1500 should reject, got status=%v reason=%q err=%v",
+			rejectResp.Msg.GetRelayStatus(), rejectResp.Msg.GetReason(), err)
+	}
 }

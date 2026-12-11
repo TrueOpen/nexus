@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -111,11 +112,49 @@ type CASParticipantAuth struct {
 
 // CASRequestContext supplies HTTP target binding parameters for TRUEOPEN_CAS_AUTH_V2 verification.
 type CASRequestContext struct {
-	ExpectedChainID string
-	TargetHost      string
-	Method          string
-	Path            string
-	Now             time.Time
+	ExpectedChainID  string
+	AllowedHosts     []string
+	DisableCASAuthV1 bool
+	TargetHost       string
+	Method           string
+	Path             string
+	Now              time.Time
+}
+
+// NormalizeCASAllowedHost normalizes a configured host/URI entry (e.g. "builder.example:8080" or
+// "https://builder.example:8080") to lowercase "host" or "host:port" for CASAuthV2 targetHost matching.
+func NormalizeCASAllowedHost(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("allowed host must not be empty")
+	}
+	if strings.Contains(trimmed, "://") {
+		parsed, err := url.Parse(trimmed)
+		if err != nil || parsed.Host == "" {
+			return "", fmt.Errorf("invalid allowed host URL %q", raw)
+		}
+		return strings.ToLower(strings.TrimSpace(parsed.Host)), nil
+	}
+	if strings.ContainsAny(trimmed, "/?# \t\r\n") {
+		return "", fmt.Errorf("allowed host %q must be host or host:port without path/query", raw)
+	}
+	return strings.ToLower(trimmed), nil
+}
+
+func matchCASAllowedHost(targetHost string, allowed []string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	normTarget := strings.ToLower(strings.TrimSpace(targetHost))
+	if normTarget == "" {
+		return false
+	}
+	for _, entry := range allowed {
+		if normEntry, err := NormalizeCASAllowedHost(entry); err == nil && normEntry == normTarget {
+			return true
+		}
+	}
+	return false
 }
 
 // DownloadRequest is what a download names and signs.
@@ -237,6 +276,9 @@ func parseStandardCASAuthRequest(sha, kind, rpcMethod string, header func(string
 		if resolvedChainID == "" {
 			resolvedChainID = hdrChainID
 		}
+		if !matchCASAllowedHost(reqCtx.TargetHost, reqCtx.AllowedHosts) {
+			return DownloadRequest{}, fmt.Errorf("cas auth v2 target_host %q is not in Builder allowed_hosts", reqCtx.TargetHost)
+		}
 		if err := dispatch.VerifyCASParticipantAuthV2At(
 			pubBytes,
 			resolvedChainID,
@@ -256,6 +298,9 @@ func parseStandardCASAuthRequest(sha, kind, rpcMethod string, header func(string
 			return DownloadRequest{}, fmt.Errorf("TRUEOPEN_CAS_AUTH_V2 signature verification failed: %w", err)
 		}
 	case "", dispatch.CASAuthVersionV1:
+		if reqCtx.DisableCASAuthV1 {
+			return DownloadRequest{}, errors.New("TRUEOPEN_CAS_AUTH_V1 is disabled; sign requests with TRUEOPEN_CAS_AUTH_V2")
+		}
 		resolvedVersion = dispatch.CASAuthVersionV1
 		if err := dispatch.VerifyCASParticipantAuthAt(
 			pubBytes,

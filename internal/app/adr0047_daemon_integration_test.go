@@ -342,4 +342,57 @@ func TestADR0047SubleaseAndAggregatorEndpointsDisabled(t *testing.T) {
 	if getResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("worker without genuine dispatch/chain participation GET /v1/cas/voice status=%d, want 403 Forbidden", getResp.StatusCode)
 	}
+
+	// 5. R3-NW-02: On the normal production app.New handler path (serviceSG != nil, taskAuthorizer != nil),
+	//    CASAuthV2 with a mismatched X-TrueOpen-Cas-Chain-Id MUST be rejected with 401 Unauthorized
+	//    (before reaching participant 403), proving ExpectedChainID is wired on the production path!
+	voicePath := "/v1/cas/voice/" + voiceHex
+	targetHost := strings.TrimPrefix(baseURL, "http://")
+	workerPub := workerPriv.PubKey().SerializeCompressed()
+	wrongChainSig, err := dispatch.SignCASParticipantAuthV2(
+		workerPriv, "wrong-chain-99", targetHost, http.MethodGet, voicePath, "voice", voicePlainSHA, taskID, dispatch.CASRoleWinnerWorker, workerPub, nowUnix,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongChainReq, _ := http.NewRequest(http.MethodGet, baseURL+voicePath, nil)
+	wrongChainReq.Header.Set(dispatch.HeaderCASAuthVersion, dispatch.CASAuthVersionV2)
+	wrongChainReq.Header.Set("X-TrueOpen-Cas-Chain-Id", "wrong-chain-99")
+	wrongChainReq.Header.Set(dispatch.HeaderCASPubKey, hex.EncodeToString(workerPub))
+	wrongChainReq.Header.Set(dispatch.HeaderCASTaskID, taskHex)
+	wrongChainReq.Header.Set(dispatch.HeaderCASRole, dispatch.CASRoleWinnerWorker)
+	wrongChainReq.Header.Set(dispatch.HeaderCASTimestamp, strconv.FormatUint(nowUnix, 10))
+	wrongChainReq.Header.Set(dispatch.HeaderCASSignature, hex.EncodeToString(wrongChainSig[:]))
+	wrongChainResp, err := http.DefaultClient.Do(wrongChainReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = wrongChainResp.Body.Close()
+	if wrongChainResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("CASAuthV2 with mismatched chain_id on production app.New handler got %d, want 401 Unauthorized (R3-NW-02)", wrongChainResp.StatusCode)
+	}
+
+	// Matching chain_id passes CASAuthV2 chain_id + signature verification (proceeding to participant check -> 403).
+	rightChainSig, err := dispatch.SignCASParticipantAuthV2(
+		workerPriv, chainID, targetHost, http.MethodGet, voicePath, "voice", voicePlainSHA, taskID, dispatch.CASRoleWinnerWorker, workerPub, nowUnix,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rightChainReq, _ := http.NewRequest(http.MethodGet, baseURL+voicePath, nil)
+	rightChainReq.Header.Set(dispatch.HeaderCASAuthVersion, dispatch.CASAuthVersionV2)
+	rightChainReq.Header.Set("X-TrueOpen-Cas-Chain-Id", chainID)
+	rightChainReq.Header.Set(dispatch.HeaderCASPubKey, hex.EncodeToString(workerPub))
+	rightChainReq.Header.Set(dispatch.HeaderCASTaskID, taskHex)
+	rightChainReq.Header.Set(dispatch.HeaderCASRole, dispatch.CASRoleWinnerWorker)
+	rightChainReq.Header.Set(dispatch.HeaderCASTimestamp, strconv.FormatUint(nowUnix, 10))
+	rightChainReq.Header.Set(dispatch.HeaderCASSignature, hex.EncodeToString(rightChainSig[:]))
+	rightChainResp, err := http.DefaultClient.Do(rightChainReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rightChainResp.Body.Close()
+	if rightChainResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("CASAuthV2 with matching chain_id got %d, want 403 Forbidden (signature accepted, non-participant)", rightChainResp.StatusCode)
+	}
 }

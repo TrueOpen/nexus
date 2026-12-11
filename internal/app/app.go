@@ -604,7 +604,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	taskBudgets, _ := taskChain.(chaincli.TaskBudgetQuerier)
 	diffusionChecker := ingress.NewDiffusionChecker(registrationChain, anchorPanelParams, registrationChain, diffusionLoader).
 		WithTiming(diffusionTiming(cfg))
-	loraRoutes, loraStore, loraHandlers, err := newLoraStore(log, cfg.Diffusion.LoraStore)
+	loraRoutes, loraStore, loraHandlers, err := newLoraStore(log, cfg.Chain.ChainID, defaultCASAllowedHosts(cfg), cfg.Diffusion.LoraStore)
 	if err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("lora store: %w", err)
@@ -665,6 +665,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			if attempts != nil {
 				parts.attempts = attempts
 			}
+			loraHandlers.ChainID = strings.TrimSpace(cfg.Chain.ChainID)
 			loraHandlers.DownloadAuth = loraDownloadAuth{
 				verifier:     taskAuthorizer,
 				refs:         loraStore,

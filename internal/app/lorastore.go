@@ -22,10 +22,37 @@ import (
 	"github.com/TrueOpen/wire/dispatch"
 )
 
+func defaultCASAllowedHosts(cfg config.Config) []string {
+	if len(cfg.Diffusion.LoraStore.AllowedHosts) > 0 {
+		out := make([]string, 0, len(cfg.Diffusion.LoraStore.AllowedHosts))
+		for _, h := range cfg.Diffusion.LoraStore.AllowedHosts {
+			if norm, err := lorastore.NormalizeCASAllowedHost(h); err == nil && !slices.Contains(out, norm) {
+				out = append(out, norm)
+			}
+		}
+		return out
+	}
+	var out []string
+	add := func(raw string) {
+		if norm, err := lorastore.NormalizeCASAllowedHost(raw); err == nil && !slices.Contains(out, norm) {
+			out = append(out, norm)
+		}
+	}
+	if strings.TrimSpace(cfg.Identity.PublicEndpoint) != "" {
+		add(cfg.Identity.PublicEndpoint)
+	}
+	for _, ep := range cfg.Identity.ServiceEndpoints {
+		if strings.TrimSpace(ep.URI) != "" {
+			add(ep.URI)
+		}
+	}
+	return out
+}
+
 // newLoraStore opens the LoRA store (wire docs/ANCHOR_DIFFUSION_LORA_V1.md section 5.1) and its
 // ingress routes; nothing when diffusion.lora_store.dir is empty. Downloads are refused until the
 // caller sets the handlers' DownloadAuth (only the bearer token reads before that).
-func newLoraStore(log *slog.Logger, cfg config.LoraStoreConfig) ([]ingress.Option, *lorastore.Store, *lorastore.Handlers, error) {
+func newLoraStore(log *slog.Logger, chainID string, allowedHosts []string, cfg config.LoraStoreConfig) ([]ingress.Option, *lorastore.Store, *lorastore.Handlers, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, nil, nil, err
 	}
@@ -44,13 +71,21 @@ func newLoraStore(log *slog.Logger, cfg config.LoraStoreConfig) ([]ingress.Optio
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	h := &lorastore.Handlers{Store: st, Token: token, Log: log, Limits: lorastore.Limits{
-		MaxConcurrentUploads: cfg.MaxConcurrentUploads, MaxConcurrentDownloads: cfg.MaxConcurrentDownloads,
-		MaxDownloadsPerRequester: cfg.MaxDownloadsPerRequester, ReservedDownloads: cfg.ReservedDownloads,
-		UploaderMaxBytes: cfg.UploaderMaxBytes, UploaderMaxFiles: cfg.UploaderMaxFiles,
-		UploadsPerUploaderPerHour: cfg.UploadsPerUploaderPerHour,
-		MinTransferRate:           cfg.MinTransferBytesPerSecond, MinDownloadRate: cfg.MinDownloadBytesPerSecond,
-	}}
+	h := &lorastore.Handlers{
+		Store:            st,
+		Token:            token,
+		ChainID:          strings.TrimSpace(chainID),
+		AllowedHosts:     slices.Clone(allowedHosts),
+		DisableCASAuthV1: cfg.DisableCASAuthV1,
+		Log:              log,
+		Limits: lorastore.Limits{
+			MaxConcurrentUploads: cfg.MaxConcurrentUploads, MaxConcurrentDownloads: cfg.MaxConcurrentDownloads,
+			MaxDownloadsPerRequester: cfg.MaxDownloadsPerRequester, ReservedDownloads: cfg.ReservedDownloads,
+			UploaderMaxBytes: cfg.UploaderMaxBytes, UploaderMaxFiles: cfg.UploaderMaxFiles,
+			UploadsPerUploaderPerHour: cfg.UploadsPerUploaderPerHour,
+			MinTransferRate:           cfg.MinTransferBytesPerSecond, MinDownloadRate: cfg.MinDownloadBytesPerSecond,
+		},
+	}
 	var opts []ingress.Option
 	for pattern, handler := range h.Routes() {
 		opts = append(opts, ingress.WithRoute(pattern, handler))

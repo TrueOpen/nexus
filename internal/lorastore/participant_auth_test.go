@@ -846,3 +846,225 @@ func TestR2NW05WAVBlockAlignSpoofingRejected(t *testing.T) {
 		t.Fatalf("valid WAV with matching blockAlign=2 got %d, want 200 OK", code)
 	}
 }
+
+func TestR3NW01PersistedMasterKeyAndUnreadableDEKQuarantine(t *testing.T) {
+	dir := t.TempDir()
+	ownerAddr, _ := makeTestOperator(t, 92)
+
+	// 1. Open without explicit master key -> first encrypted write atomically persists <dir>/.master.key (mode 0600).
+	st1, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	audioBody := []byte("asr-private-audio-payload-persisted-across-restart")
+	audioSHA := hashOf(audioBody)
+	if _, err := st1.PutKindWithOptions(audioSHA, AssetKindAudioIn, bytes.NewReader(audioBody), PutOptions{
+		Owner:       ownerAddr,
+		Owners:      []string{ownerAddr},
+		Private:     true,
+		AudioChunks: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mkInfo, err := os.Stat(filepath.Join(dir, PersistedMasterKeyFilename))
+	if err != nil {
+		t.Fatalf("expected persisted %s in store root after encrypted write: %v", PersistedMasterKeyFilename, err)
+	}
+	if mkInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("%s perm = %o, want 0600", PersistedMasterKeyFilename, mkInfo.Mode().Perm())
+	}
+
+	loraBody := []byte("owned-private-lora-payload-persisted-across-restart")
+	loraSHA := hashOf(loraBody)
+	reg := strings.Repeat("c", 64)
+	if _, err := st1.PutKindWithOptions(loraSHA, AssetKindLoRA, bytes.NewReader(loraBody), PutOptions{
+		Checked: []string{reg},
+		Owner:   ownerAddr,
+		Owners:  []string{ownerAddr},
+		Private: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate Builder process restart: fresh Open(dir) reloads <dir>/.master.key and decrypts both!
+	st2, err := Open(dir)
+	if err != nil {
+		t.Fatalf("reopen store across restart: %v", err)
+	}
+	for _, tc := range []struct {
+		sha  string
+		kind string
+		want []byte
+	}{
+		{audioSHA, AssetKindAudioIn, audioBody},
+		{loraSHA, AssetKindLoRA, loraBody},
+	} {
+		if !st2.HasKind(tc.sha, tc.kind) {
+			t.Fatalf("HasKind(%s, %s) = false after restart (R3-NW-01)", tc.sha, tc.kind)
+		}
+		gotPlain, err := st2.ReadPlaintext(tc.sha)
+		if err != nil || !bytes.Equal(gotPlain, tc.want) {
+			t.Fatalf("ReadPlaintext(%s) after restart err=%v len=%d", tc.sha, err, len(gotPlain))
+		}
+	}
+
+	// 2. Runtime unreadable / legacy unwrapped DEK (R2-NW-07 + R3-NW-01):
+	//    Meta, HasKind, and BindTaskRefKind MUST treat unreadable encrypted objects as ErrNotFound,
+	//    and an authenticated PUT with verified plaintext MUST atomically replace data + wrapped DEK!
+	legacyDEK := []byte(`{"alg":"AES-256-GCM","dek_hex":"` + strings.Repeat("aa", 32) + `","nonce_hex":"` + strings.Repeat("bb", 12) + `"}`)
+	if err := os.WriteFile(filepath.Join(dir, audioSHA+".dek"), legacyDEK, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st2.Meta(audioSHA); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Meta on legacy unwrapped DEK got err=%v, want ErrNotFound (R2-NW-07 / R3-NW-01)", err)
+	}
+	if st2.HasKind(audioSHA, AssetKindAudioIn) {
+		t.Fatal("HasKind must return false when DEK cannot be unwrapped")
+	}
+	if err := st2.BindTaskRefKind(audioSHA, AssetKindAudioIn, "sess-1", "task-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("BindTaskRefKind on unreadable DEK got err=%v, want ErrNotFound", err)
+	}
+
+	// Re-uploading SHA-256 verified plaintext atomically replaces both encrypted data and wrapped .dek!
+	if _, err := st2.PutKindWithOptions(audioSHA, AssetKindAudioIn, bytes.NewReader(audioBody), PutOptions{
+		Owner:       ownerAddr,
+		Owners:      []string{ownerAddr},
+		Private:     true,
+		AudioChunks: 2,
+	}); err != nil {
+		t.Fatalf("PutKindWithOptions replacement of unreadable object failed: %v", err)
+	}
+	gotRecovered, err := st2.ReadPlaintext(audioSHA)
+	if err != nil || !bytes.Equal(gotRecovered, audioBody) {
+		t.Fatalf("ReadPlaintext after PUT recovery failed: err=%v", err)
+	}
+
+	// 3. Startup quarantine: corrupting loraSHA.dek (simulating wrong-key / legacy DEK) causes
+	//    Open(dir) startup scan to log and purge the unreadable object while preserving audioSHA!
+	if err := os.WriteFile(filepath.Join(dir, loraSHA+".dek"), legacyDEK, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st3, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open with unreadable object should quarantine and succeed: %v", err)
+	}
+	if _, err := st3.Meta(loraSHA); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected unreadable loraSHA purged on startup, got err=%v", err)
+	}
+	for _, ext := range []string{".json", ".safetensors", ".dek"} {
+		if _, sErr := os.Stat(filepath.Join(dir, loraSHA+ext)); !os.IsNotExist(sErr) {
+			t.Fatalf("expected %s%s removed on startup quarantine, stat=%v", loraSHA, ext, sErr)
+		}
+	}
+	if !st3.HasKind(audioSHA, AssetKindAudioIn) {
+		t.Fatal("healthy audioSHA must remain intact after startup quarantine of loraSHA")
+	}
+}
+
+func TestR3NW02CASAuthV2AllowedHostsAndDisableV1(t *testing.T) {
+	const chainID = "trueopen-devnet-1"
+	st, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerAddr, _ := makeTestOperator(t, 93)
+	winnerAddr, winnerPriv := makeTestOperator(t, 94)
+	winnerPub := winnerPriv.PubKey().SerializeCompressed()
+
+	voiceBody := []byte("r3-nw-02-voice-payload")
+	voiceHex := hashOf(voiceBody)
+	var voiceSHA [32]byte
+	rawSHA, _ := hex.DecodeString(voiceHex)
+	copy(voiceSHA[:], rawSHA)
+	if _, err := st.PutKindWithOptions(voiceHex, AssetKindVoice, bytes.NewReader(voiceBody), PutOptions{
+		Owner:        ownerAddr,
+		Owners:       []string{ownerAddr},
+		Private:      true,
+		VoiceChecked: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var taskID [32]byte
+	taskID[0] = 0x77
+	taskHex := hex.EncodeToString(taskID[:])
+	if err := st.BindTaskRefKind(voiceHex, AssetKindVoice, "sess-r3", taskHex); err != nil {
+		t.Fatal(err)
+	}
+
+	keyBook := &DirectSecp256k1KeyBook{
+		OperatorPubs: map[string][]byte{winnerAddr: winnerPub},
+	}
+	strictAuth := &StrictTaskParticipantAuthorizer{
+		Store:           st,
+		Verifier:        keyBook,
+		DispatchTickets: mockDispatchTickets{"sess-r3/" + taskHex: winnerAddr},
+	}
+	h := &Handlers{
+		Store:              st,
+		Token:              "tok",
+		ChainID:            chainID,
+		AllowedHosts:       []string{"builder.example:8080"},
+		DisableCASAuthV1:   true,
+		DownloadAuth:       strictAuth,
+		RequireParticipant: true,
+	}
+	srv := serve(t, h)
+	nowUnix := uint64(time.Now().Unix())
+	path := "/v1/cas/voice/" + voiceHex
+
+	// 1. Legacy CASAuthV1 rejected with 401 when DisableCASAuthV1 == true.
+	v1Sig := dispatch.SignCASParticipantAuth(winnerPriv, AssetKindVoice, voiceSHA, taskID, dispatch.CASRoleWinnerWorker, nowUnix)
+	v1Req, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+	v1Req.Host = "builder.example:8080"
+	v1Req.Header.Set(dispatch.HeaderCASPubKey, hex.EncodeToString(winnerPub))
+	v1Req.Header.Set(dispatch.HeaderCASTaskID, taskHex)
+	v1Req.Header.Set(dispatch.HeaderCASRole, dispatch.CASRoleWinnerWorker)
+	v1Req.Header.Set(dispatch.HeaderCASTimestamp, strconv.FormatUint(nowUnix, 10))
+	v1Req.Header.Set(dispatch.HeaderCASSignature, hex.EncodeToString(v1Sig))
+	if code := status(t, v1Req); code != http.StatusUnauthorized {
+		t.Fatalf("CASAuthV1 with DisableCASAuthV1=true got %d, want 401 Unauthorized (R3-NW-02)", code)
+	}
+
+	// 2. CASAuthV2 signed for spoofed Host "other-builder.example:8080" rejected with 401 by AllowedHosts!
+	spoofHost := "other-builder.example:8080"
+	spoofSig, err := dispatch.SignCASParticipantAuthV2(
+		winnerPriv, chainID, spoofHost, http.MethodGet, path, AssetKindVoice, voiceSHA, taskID, dispatch.CASRoleWinnerWorker, winnerPub, nowUnix,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spoofReq, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+	spoofReq.Host = spoofHost
+	spoofReq.Header.Set(dispatch.HeaderCASAuthVersion, dispatch.CASAuthVersionV2)
+	spoofReq.Header.Set(HeaderCASChainID, chainID)
+	spoofReq.Header.Set(dispatch.HeaderCASPubKey, hex.EncodeToString(winnerPub))
+	spoofReq.Header.Set(dispatch.HeaderCASTaskID, taskHex)
+	spoofReq.Header.Set(dispatch.HeaderCASRole, dispatch.CASRoleWinnerWorker)
+	spoofReq.Header.Set(dispatch.HeaderCASTimestamp, strconv.FormatUint(nowUnix, 10))
+	spoofReq.Header.Set(dispatch.HeaderCASSignature, hex.EncodeToString(spoofSig[:]))
+	if code := status(t, spoofReq); code != http.StatusUnauthorized {
+		t.Fatalf("CASAuthV2 with unlisted Host %q got %d, want 401 Unauthorized (R3-NW-02)", spoofHost, code)
+	}
+
+	// 3. CASAuthV2 signed for allowed Host "builder.example:8080" succeeds with 200 OK!
+	goodHost := "builder.example:8080"
+	goodSig, err := dispatch.SignCASParticipantAuthV2(
+		winnerPriv, chainID, goodHost, http.MethodGet, path, AssetKindVoice, voiceSHA, taskID, dispatch.CASRoleWinnerWorker, winnerPub, nowUnix,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodReq, _ := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+	goodReq.Host = goodHost
+	goodReq.Header.Set(dispatch.HeaderCASAuthVersion, dispatch.CASAuthVersionV2)
+	goodReq.Header.Set(HeaderCASChainID, chainID)
+	goodReq.Header.Set(dispatch.HeaderCASPubKey, hex.EncodeToString(winnerPub))
+	goodReq.Header.Set(dispatch.HeaderCASTaskID, taskHex)
+	goodReq.Header.Set(dispatch.HeaderCASRole, dispatch.CASRoleWinnerWorker)
+	goodReq.Header.Set(dispatch.HeaderCASTimestamp, strconv.FormatUint(nowUnix, 10))
+	goodReq.Header.Set(dispatch.HeaderCASSignature, hex.EncodeToString(goodSig[:]))
+	if code := status(t, goodReq); code != http.StatusOK {
+		t.Fatalf("CASAuthV2 with allowed Host %q got %d, want 200 OK", goodHost, code)
+	}
+}

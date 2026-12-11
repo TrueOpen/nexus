@@ -364,6 +364,16 @@ func QuantizeRelayFeeFloor(fee, step uint64) uint64 {
 	return fee + add
 }
 
+// effectiveMaxRelayFee returns max(s.cfg.MaxRelayFee, quotedMin) when MaxRelayFee > 0 so
+// RelayShield submission checks never reject the exact quantized fee floor quoted by
+// GetShieldRelayPolicy (e.g. MinRelayFee=1234 -> quotedMin=1500 when MaxRelayFee defaulted to 1234).
+func (s *Service) effectiveMaxRelayFee(quotedMin uint64) uint64 {
+	if s.cfg.MaxRelayFee > 0 && s.cfg.MaxRelayFee < quotedMin {
+		return quotedMin
+	}
+	return s.cfg.MaxRelayFee
+}
+
 func (s *Service) GetShieldRelayPolicy(
 	ctx context.Context,
 	_ *connect.Request[nexusv1.GetShieldRelayPolicyRequest],
@@ -378,10 +388,7 @@ func (s *Service) GetShieldRelayPolicy(
 		}
 	}
 	quotedMin := QuantizeRelayFeeFloor(s.cfg.MinRelayFee, step)
-	quotedMax := s.cfg.MaxRelayFee
-	if quotedMax > 0 && quotedMax < quotedMin {
-		quotedMax = quotedMin
-	}
+	quotedMax := s.effectiveMaxRelayFee(quotedMin)
 	return connect.NewResponse(&nexusv1.GetShieldRelayPolicyResponse{
 		RelayEnabled:             s.cfg.Enabled,
 		RelayerAddress:           s.selectPolicyRelayerAddress(),
@@ -680,19 +687,25 @@ func (s *Service) precheckCommon(
 	if err != nil {
 		return out, err
 	}
-	if relayFee < s.cfg.MinRelayFee {
-		return out, fmt.Errorf("relay_fee %d outside policy range [%d, %d]", relayFee, s.cfg.MinRelayFee, s.cfg.MaxRelayFee)
-	}
-	if !allowDustSweepFee && s.cfg.MaxRelayFee > 0 && relayFee > s.cfg.MaxRelayFee {
-		return out, fmt.Errorf("relay_fee %d outside policy range [%d, %d]", relayFee, s.cfg.MinRelayFee, s.cfg.MaxRelayFee)
-	}
-
 	if s.backend == nil {
+		quotedMin := QuantizeRelayFeeFloor(s.cfg.MinRelayFee, DefaultRelayFeeQuantizationStep)
+		policyMax := s.effectiveMaxRelayFee(quotedMin)
+		if relayFee < s.cfg.MinRelayFee || (!allowDustSweepFee && policyMax > 0 && relayFee > policyMax) {
+			return out, fmt.Errorf("relay_fee %d outside policy range [%d, %d]", relayFee, s.cfg.MinRelayFee, policyMax)
+		}
 		return out, errors.New("chain backend is not configured")
 	}
 	params, err := s.getShieldParams(ctx)
 	if err != nil {
 		return out, err
+	}
+	quotedMin := QuantizeRelayFeeFloor(s.cfg.MinRelayFee, RelayFeeQuantizationStep(params))
+	policyMax := s.effectiveMaxRelayFee(quotedMin)
+	if relayFee < s.cfg.MinRelayFee {
+		return out, fmt.Errorf("relay_fee %d outside policy range [%d, %d]", relayFee, s.cfg.MinRelayFee, policyMax)
+	}
+	if !allowDustSweepFee && policyMax > 0 && relayFee > policyMax {
+		return out, fmt.Errorf("relay_fee %d outside policy range [%d, %d]", relayFee, s.cfg.MinRelayFee, policyMax)
 	}
 	if params.GetShieldPaused() {
 		return out, errors.New("shielded pool is paused")

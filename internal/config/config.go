@@ -53,6 +53,13 @@ type LoraStoreConfig struct {
 	UploadTokenFile string `yaml:"upload_token_file"`
 	MasterKeyHex    string `yaml:"master_key_hex"`
 	MasterKeyFile   string `yaml:"master_key_file"`
+	// AllowedHosts optionally restricts the HTTP Host values accepted for CASAuthV2 targetHost
+	// signatures (e.g. ["builder.example:8080"]). When empty, hosts from identity.public_endpoint
+	// and identity.service_endpoints are used if configured (R3-NW-02).
+	AllowedHosts []string `yaml:"allowed_hosts"`
+	// DisableCASAuthV1 rejects legacy target-unbound CASAuthV1 download headers when true (default
+	// false for rolling-upgrade compatibility with older Cortex nodes, R3-NW-02 / NX-S5).
+	DisableCASAuthV1 bool `yaml:"disable_cas_auth_v1"`
 	// Limits on transfers and on what one uploader may hold; zero takes the lorastore defaults.
 	MaxConcurrentUploads     int `yaml:"max_concurrent_uploads"`
 	MaxConcurrentDownloads   int `yaml:"max_concurrent_downloads"`
@@ -96,6 +103,20 @@ func (c LoraStoreConfig) Validate() error {
 			return fmt.Errorf("diffusion.lora_store.master_key_hex: %w", err)
 		}
 	}
+	for i, rawHost := range c.AllowedHosts {
+		trimmed := strings.TrimSpace(rawHost)
+		if trimmed == "" {
+			return fmt.Errorf("diffusion.lora_store.allowed_hosts[%d] must not be empty", i)
+		}
+		if strings.Contains(trimmed, "://") {
+			parsed, err := url.Parse(trimmed)
+			if err != nil || parsed.Host == "" {
+				return fmt.Errorf("diffusion.lora_store.allowed_hosts[%d] %q: invalid URL host", i, rawHost)
+			}
+		} else if strings.ContainsAny(trimmed, "/?# \t\r\n") {
+			return fmt.Errorf("diffusion.lora_store.allowed_hosts[%d] %q must be host or host:port", i, rawHost)
+		}
+	}
 	if c.MaxConcurrentUploads < 0 || c.MaxConcurrentDownloads < 0 || c.MaxDownloadsPerRequester < 0 || c.UploaderMaxBytes < 0 ||
 		c.UploaderMaxFiles < 0 || c.UploadsPerUploaderPerHour < 0 || c.MinTransferBytesPerSecond < 0 || c.MinDownloadBytesPerSecond < 0 ||
 		c.OrphanTTL < 0 || c.GCInterval < 0 {
@@ -130,7 +151,7 @@ func parseCASMasterKeyHex(raw string) ([]byte, error) {
 }
 
 // ResolveMasterKey returns the configured 32-byte MediaCAS DEK-wrapping master key, or (nil, nil)
-// when unset (dev/test generates an ephemeral in-memory master key).
+// when unset (non-production mode persists and reloads <dir>/.master.key with mode 0600).
 func (c LoraStoreConfig) ResolveMasterKey() ([]byte, error) {
 	inlineHex := strings.TrimSpace(c.MasterKeyHex)
 	keyFile := strings.TrimSpace(c.MasterKeyFile)
@@ -362,9 +383,22 @@ type LogConfig struct {
 }
 
 type IngressConfig struct {
-	ListenAddr  string   `yaml:"listen_addr"`  // public :8080 (Connect: gRPC + gRPC-Web + HTTP/JSON + /healthz)
-	APIKeys     []string `yaml:"api_keys"`     // list of valid api-keys; empty = no check
-	IPWhitelist []string `yaml:"ip_whitelist"` // allowed IPs / CIDRs; empty = unrestricted
+	ListenAddr string `yaml:"listen_addr"` // public :8080 (Connect: gRPC + gRPC-Web + HTTP/JSON + /healthz)
+	// APIKeys gates client/gateway SDK IngressAPI procedures (OpenTask, SubscribeOutput, ResumeOutput,
+	// AckOutput, GetTaskStatus, GetTaskEvents, PrepareChallenge, and user-authenticated task data /
+	// roster reads) via X-API-Key. Empty = disabled. Public explorer reads (ListNodeInventories,
+	// GetNodeInventory), Worker/Verifier Cortex service-key IngressAPI procedures (DispatchStream,
+	// FetchTaskData, UploadTaskResultObject, UploadTaskOutputStream, FinalizeTaskResult,
+	// FinalizeVerifierEvidence, SubmitInferReceipt, SubmitVerifyCommit, SubmitVerifyResult,
+	// SubmitModelSupportConfirmation, ReportNodeInventory, and Cortex-authenticated GetTaskDataMetadata /
+	// GetDispatchRoster), BuilderSyncService, ShieldRelayService, and HTTP routes (/v1/loras, /v1/cas,
+	// /v1/fast-track) use their own protocol auth and are exempt from APIKeys (R3-NW-05).
+	APIKeys []string `yaml:"api_keys"`
+	// IPWhitelist restricts peer source IPs/CIDRs across all non-public IngressAPI RPCs (both client/SDK
+	// AND Worker/Verifier Cortex RPCs; if non-empty, include all Cortex Worker/Verifier IPs/CIDRs as well
+	// as gateway/SDK IPs). Empty = unrestricted. Public inventory reads, BuilderSyncService, and
+	// ShieldRelayService remain exempt (R3-NW-05).
+	IPWhitelist []string `yaml:"ip_whitelist"`
 	// RequireSDKEnvelope true = every SDK request must carry a valid SDKRequestEnvelopeV2 (production);
 	// false = lenient (devnet): if one is present it must verify, if absent the request passes.
 	RequireSDKEnvelope bool `yaml:"require_sdk_envelope"`
@@ -957,8 +991,12 @@ func applyEnv(cfg *Config) {
 	cfg.TaskData.OutputStream.MinFrameBytes = envUint64("NEXUS_TASK_DATA_OUTPUT_STREAM_MIN_FRAME_BYTES", cfg.TaskData.OutputStream.MinFrameBytes)
 	cfg.TaskData.OutputStream.MaxAttachmentBytes = envUint64("NEXUS_TASK_DATA_OUTPUT_STREAM_MAX_ATTACHMENT_BYTES", cfg.TaskData.OutputStream.MaxAttachmentBytes)
 	cfg.TaskData.OutputStream.SubscriberBufferFrames = envUint32("NEXUS_TASK_DATA_OUTPUT_STREAM_SUBSCRIBER_BUFFER_FRAMES", cfg.TaskData.OutputStream.SubscriberBufferFrames)
-	cfg.Diffusion.LoraStore.MasterKeyHex = env("NEXUS_CAS_MASTER_KEY", cfg.Diffusion.LoraStore.MasterKeyHex)
+	cfg.Diffusion.LoraStore.MasterKeyHex = env("NEXUS_CAS_MASTER_KEY", env("NEXUS_CAS_MASTER_KEY_HEX", cfg.Diffusion.LoraStore.MasterKeyHex))
 	cfg.Diffusion.LoraStore.MasterKeyFile = env("NEXUS_CAS_MASTER_KEY_FILE", cfg.Diffusion.LoraStore.MasterKeyFile)
+	if value, ok := nonEmptyEnv("NEXUS_CAS_ALLOWED_HOSTS"); ok {
+		cfg.Diffusion.LoraStore.AllowedHosts = splitNonEmpty(value)
+	}
+	cfg.Diffusion.LoraStore.DisableCASAuthV1 = envBool("NEXUS_CAS_DISABLE_AUTH_V1", cfg.Diffusion.LoraStore.DisableCASAuthV1)
 	applyDispatchEnv(&cfg.Dispatch)
 	applySupportRelayEnv(&cfg.SupportRelay)
 	applyShieldRelayEnv(&cfg.ShieldRelay)

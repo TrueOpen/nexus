@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -229,9 +230,10 @@ const staleTempAge = time.Hour
 
 // Store is a LoRA / MediaCAS store rooted at one directory.
 type Store struct {
-	dir       string
-	masterKey [32]byte
-	now       func() time.Time
+	dir         string
+	masterKeyMu sync.Mutex
+	masterKey   [32]byte
+	now         func() time.Time
 
 	// usage caches what each uploader holds: one directory scan, kept up to date by this process's
 	// uploads and deletions, and scanned again after usageRescan for those of other processes
@@ -241,13 +243,33 @@ type Store struct {
 	usageAt time.Time
 }
 
-// devMasterKeysByDir holds ephemeral in-memory 32-byte DEK-wrapping master keys keyed by clean
-// directory path when Open(dir) is called in dev/test without an explicit master key (so raw DEKs
-// are NEVER persisted on disk next to ciphertext, R2-NW-04, while same-process Store handles on
-// one directory share the ephemeral master key).
-var devMasterKeysByDir sync.Map
+// PersistedMasterKeyFilename is the 0600 master-key file created inside the store root in
+// non-production mode when no explicit master_key_hex / master_key_file / NEXUS_CAS_MASTER_KEY is
+// configured, ensuring encrypted-at-rest CAS objects remain readable across Builder restarts (R3-NW-01).
+const PersistedMasterKeyFilename = ".master.key"
 
-func resolveStoreMasterKey(dir string, configured []byte) ([32]byte, error) {
+func parseMasterKeyMaterial(raw []byte) ([32]byte, error) {
+	var out [32]byte
+	if len(raw) == 32 {
+		copy(out[:], raw)
+		if isZeroKey32(out) {
+			return out, errors.New("cas master key must not be all zeros")
+		}
+		return out, nil
+	}
+	clean := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(string(raw)), "0x"), "0X")
+	decoded, err := hex.DecodeString(clean)
+	if err != nil || len(decoded) != 32 {
+		return out, errors.New("cas master key must be 32 bytes or 64 hex characters")
+	}
+	copy(out[:], decoded)
+	if isZeroKey32(out) {
+		return out, errors.New("cas master key must not be all zeros")
+	}
+	return out, nil
+}
+
+func resolveInitialStoreMasterKey(dir string, configured []byte) ([32]byte, error) {
 	var out [32]byte
 	if len(configured) > 0 {
 		if len(configured) != 32 {
@@ -259,30 +281,100 @@ func resolveStoreMasterKey(dir string, configured []byte) ([32]byte, error) {
 		}
 		return out, nil
 	}
-	if rawEnv := strings.TrimSpace(os.Getenv("NEXUS_CAS_MASTER_KEY")); rawEnv != "" {
-		clean := strings.TrimPrefix(strings.TrimPrefix(rawEnv, "0x"), "0X")
-		decoded, err := hex.DecodeString(clean)
-		if err != nil || len(decoded) != 32 {
-			return out, errors.New("NEXUS_CAS_MASTER_KEY must be 64 hex characters (32 bytes)")
-		}
-		copy(out[:], decoded)
-		if isZeroKey32(out) {
-			return out, errors.New("NEXUS_CAS_MASTER_KEY must not be all zeros")
-		}
-		return out, nil
+	rawEnv := strings.TrimSpace(os.Getenv("NEXUS_CAS_MASTER_KEY"))
+	if rawEnv == "" {
+		rawEnv = strings.TrimSpace(os.Getenv("NEXUS_CAS_MASTER_KEY_HEX"))
 	}
-	absDir, err := filepath.Abs(dir)
+	if rawEnv != "" {
+		mk, err := parseMasterKeyMaterial([]byte(rawEnv))
+		if err != nil {
+			return out, fmt.Errorf("NEXUS_CAS_MASTER_KEY: %w", err)
+		}
+		return mk, nil
+	}
+	keyPath := filepath.Join(dir, PersistedMasterKeyFilename)
+	if existing, rErr := os.ReadFile(keyPath); rErr == nil {
+		_ = os.Chmod(keyPath, 0o600)
+		mk, pErr := parseMasterKeyMaterial(existing)
+		if pErr != nil {
+			return out, fmt.Errorf("read %s: %w", keyPath, pErr)
+		}
+		return mk, nil
+	} else if !errors.Is(rErr, os.ErrNotExist) {
+		return out, fmt.Errorf("read %s: %w", keyPath, rErr)
+	}
+	return out, nil
+}
+
+// ensureMasterKey returns s.masterKey when already loaded, or atomically loads/creates
+// <dir>/.master.key (mode 0600) on first encrypted-at-rest object read or write so public-only
+// LoRA directories stay free of dot-files while private CAS objects persist their master key
+// across Builder restarts (R3-NW-01).
+func (s *Store) ensureMasterKey() ([32]byte, error) {
+	s.masterKeyMu.Lock()
+	defer s.masterKeyMu.Unlock()
+	if !isZeroKey32(s.masterKey) {
+		return s.masterKey, nil
+	}
+	var out [32]byte
+	lockPath := filepath.Join(s.dir, PersistedMasterKeyFilename+".lock")
+	unlock, err := lockFile(lockPath)
 	if err != nil {
-		absDir = filepath.Clean(dir)
+		return out, fmt.Errorf("lock cas master key file: %w", err)
 	}
-	if existing, ok := devMasterKeysByDir.Load(absDir); ok {
-		return existing.([32]byte), nil
+	defer func() {
+		unlock()
+		_ = os.Remove(lockPath)
+	}()
+
+	keyPath := filepath.Join(s.dir, PersistedMasterKeyFilename)
+	if existing, rErr := os.ReadFile(keyPath); rErr == nil {
+		_ = os.Chmod(keyPath, 0o600)
+		mk, pErr := parseMasterKeyMaterial(existing)
+		if pErr != nil {
+			return out, fmt.Errorf("read %s: %w", keyPath, pErr)
+		}
+		s.masterKey = mk
+		return mk, nil
+	} else if !errors.Is(rErr, os.ErrNotExist) {
+		return out, fmt.Errorf("read %s: %w", keyPath, rErr)
 	}
+
 	if _, err := io.ReadFull(rand.Reader, out[:]); err != nil {
-		return out, fmt.Errorf("generate ephemeral cas master key: %w", err)
+		return out, fmt.Errorf("generate cas master key: %w", err)
 	}
-	actual, _ := devMasterKeysByDir.LoadOrStore(absDir, out)
-	return actual.([32]byte), nil
+	encoded := []byte(hex.EncodeToString(out[:]) + "\n")
+	tmp, err := os.CreateTemp(s.dir, ".master-key-*")
+	if err != nil {
+		return out, fmt.Errorf("create temp cas master key: %w", err)
+	}
+	tmpName := tmp.Name()
+	renamed := false
+	defer func() {
+		_ = tmp.Close()
+		if !renamed {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		return out, err
+	}
+	if _, err := tmp.Write(encoded); err != nil {
+		return out, err
+	}
+	if err := tmp.Sync(); err != nil {
+		return out, err
+	}
+	if err := tmp.Close(); err != nil {
+		return out, err
+	}
+	if err := os.Rename(tmpName, keyPath); err != nil {
+		return out, err
+	}
+	renamed = true
+	syncDir(s.dir)
+	s.masterKey = out
+	return out, nil
 }
 
 type uploaderUsage struct {
@@ -310,14 +402,14 @@ func OpenWithMasterKey(dir string, masterKey []byte) (*Store, error) {
 		return nil, fmt.Errorf("create lora store dir: %w", err)
 	}
 	_ = os.Chmod(dir, 0o700)
-	mk, err := resolveStoreMasterKey(dir, masterKey)
+	mk, err := resolveInitialStoreMasterKey(dir, masterKey)
 	if err != nil {
 		return nil, err
 	}
 	s := &Store{dir: dir, masterKey: mk, now: time.Now}
 	s.removeStaleTemps()
-	if err := s.purgeLegacyTVP1Objects(); err != nil {
-		return nil, fmt.Errorf("purge legacy TVP1 objects: %w", err)
+	if err := s.purgeUnreadableObjects(); err != nil {
+		return nil, fmt.Errorf("purge unreadable CAS objects: %w", err)
 	}
 	if err := s.migrateRefs(); err != nil {
 		return nil, fmt.Errorf("move lora refs into the index: %w", err)
@@ -325,15 +417,48 @@ func OpenWithMasterKey(dir string, masterKey []byte) (*Store, error) {
 	return s, nil
 }
 
-// purgeLegacyTVP1Objects removes pre-upgrade TVP1 ciphertext blobs (meta.TVP1 == true) on startup
-// so unreadable historical TVP1 files cannot pass pre-dispatch admission or trigger 500 ErrBadHash (R2-NW-07).
-func (s *Store) purgeLegacyTVP1Objects() error {
-	metas, err := s.List()
+// validateStoredObjectUsable verifies that m is not a legacy TVP1 ciphertext record, that its data
+// file exists on disk, and that when m.EncryptedAtRest is true its wrapped .dek unwraps cleanly
+// under the store master key (rejecting wrong-master-key AEAD failures and legacy unwrapped
+// dek_hex records, R3-NW-01 & R2-NW-07).
+func (s *Store) validateStoredObjectUsable(m Meta) error {
+	if m.TVP1 {
+		return errors.New("legacy TVP1 ciphertext object is unsupported")
+	}
+	if _, err := os.Stat(s.filePath(m.SHA256)); err != nil {
+		return fmt.Errorf("missing CAS data file: %w", err)
+	}
+	if m.EncryptedAtRest {
+		mk, err := s.ensureMasterKey()
+		if err != nil {
+			return err
+		}
+		dekJSON, err := os.ReadFile(s.dekPath(m.SHA256))
+		if err != nil {
+			return fmt.Errorf("read at-rest DEK: %w", err)
+		}
+		if _, _, _, err := unwrapAtRestDEK(mk, EffectiveKind(m), m.SHA256, dekJSON); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// purgeUnreadableObjects scans all stored records on startup:
+//   - Pre-upgrade legacy TVP1 ciphertext records and legacy unwrapped dek_hex records
+//     (ErrUnwrappedDEK) can never be decrypted by any master key and are purged from disk.
+//   - Encrypted objects whose wrapped .dek fails AEAD unwrap under the current master key (e.g.
+//     after an operator master-key mismatch) log a structured warning and remain quarantined from
+//     Meta / HasKind / List / pre-dispatch admission until the key is restored or an authenticated
+//     PUT atomically replaces the object (R3-NW-01, R2-NW-07).
+func (s *Store) purgeUnreadableObjects() error {
+	metas, err := s.listRawMetas()
 	if err != nil {
 		return err
 	}
 	for _, m := range metas {
-		if !m.TVP1 {
+		uErr := s.validateStoredObjectUsable(m)
+		if uErr == nil {
 			continue
 		}
 		if err := s.withLock(m.SHA256, func() error {
@@ -344,12 +469,30 @@ func (s *Store) purgeLegacyTVP1Objects() error {
 			if rErr != nil {
 				return rErr
 			}
-			if !cur.TVP1 {
+			curErr := s.validateStoredObjectUsable(cur)
+			if curErr == nil {
 				return nil
 			}
-			_ = os.Remove(s.metaPath(m.SHA256))
-			_ = os.Remove(s.filePath(m.SHA256))
-			_ = os.Remove(s.dekPath(m.SHA256))
+			if cur.TVP1 || errors.Is(curErr, ErrUnwrappedDEK) || errors.Is(curErr, os.ErrNotExist) {
+				slog.Warn("lorastore: purging legacy or missing-file CAS object on startup",
+					"sha256", cur.SHA256,
+					"kind", EffectiveKind(cur),
+					"tvp1", cur.TVP1,
+					"encrypted_at_rest", cur.EncryptedAtRest,
+					"err", curErr,
+				)
+				_ = os.Remove(s.metaPath(m.SHA256))
+				_ = os.Remove(s.filePath(m.SHA256))
+				_ = os.Remove(s.dekPath(m.SHA256))
+				syncDir(s.dir)
+				return nil
+			}
+			slog.Warn("lorastore: quarantining unreadable encrypted CAS object from admission",
+				"sha256", cur.SHA256,
+				"kind", EffectiveKind(cur),
+				"encrypted_at_rest", cur.EncryptedAtRest,
+				"err", curErr,
+			)
 			return nil
 		}); err != nil {
 			return err
@@ -416,9 +559,7 @@ func (s *Store) removeStaleTemps() {
 	}
 }
 
-// List returns the meta of every file the store holds, by hash. A meta that cannot be read is
-// skipped.
-func (s *Store) List() ([]Meta, error) {
+func (s *Store) listRawMetas() ([]Meta, error) {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		return nil, err
@@ -431,6 +572,23 @@ func (s *Store) List() ([]Meta, error) {
 		}
 		m, err := s.readMeta(sha)
 		if err != nil {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+// List returns the meta of every usable file the store holds, by hash. A meta that cannot be read
+// or whose encrypted DEK cannot be unwrapped is skipped.
+func (s *Store) List() ([]Meta, error) {
+	raw, err := s.listRawMetas()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Meta, 0, len(raw))
+	for _, m := range raw {
+		if s.validateStoredObjectUsable(m) != nil {
 			continue
 		}
 		out = append(out, m)
@@ -531,7 +689,7 @@ func (s *Store) BindTaskRefKind(sha, kind, sessionID, taskID string) error {
 		if err != nil {
 			return err
 		}
-		if meta.TVP1 {
+		if s.validateStoredObjectUsable(meta) != nil {
 			return ErrNotFound
 		}
 		if normKind != "" && EffectiveKind(meta) != normKind {
@@ -552,7 +710,7 @@ func (s *Store) AddRef(sha, sessionID, taskID string) error {
 		if err != nil {
 			return err
 		}
-		if meta.TVP1 {
+		if s.validateStoredObjectUsable(meta) != nil {
 			return ErrNotFound
 		}
 		return s.addRefLocked(sha, sessionID, taskID, s.now())
@@ -906,12 +1064,33 @@ func (s *Store) metaPath(sha string) string { return filepath.Join(s.dir, sha+".
 func (s *Store) lockPath(sha string) string { return filepath.Join(s.dir, sha+".lock") }
 func (s *Store) refsPath(sha string) string { return filepath.Join(s.dir, "refs", sha) }
 
-// Meta reads the meta record of sha, or ErrNotFound.
+// Meta reads the meta record of sha, or ErrNotFound (including when an encrypted-at-rest object's
+// wrapped DEK is unreadable or legacy-unwrapped, R3-NW-01 & R2-NW-07).
 func (s *Store) Meta(sha string) (Meta, error) {
 	if !ValidName(sha) {
 		return Meta{}, ErrNotFound
 	}
-	return s.readMeta(sha)
+	m, err := s.readMeta(sha)
+	if err != nil {
+		return Meta{}, err
+	}
+	if s.validateStoredObjectUsable(m) != nil {
+		return Meta{}, ErrNotFound
+	}
+	return m, nil
+}
+
+// HasKind reports whether sha exists in the store as a usable object of expectedKind.
+func (s *Store) HasKind(sha, expectedKind string) bool {
+	m, err := s.Meta(sha)
+	if err != nil {
+		return false
+	}
+	normKind := strings.ToLower(strings.TrimSpace(expectedKind))
+	if normKind == "" {
+		normKind = AssetKindLoRA
+	}
+	return EffectiveKind(m) == normKind
 }
 
 func (s *Store) readMeta(sha string) (Meta, error) {
@@ -982,7 +1161,10 @@ func (p *plainVerifyReadCloser) Close() error {
 // transparently unwrapping the object's DEK under the store master key and decrypting chunked
 // AES-256-GCM frames when meta.EncryptedAtRest is true (R2-NW-03, R2-NW-04).
 func (s *Store) OpenPlaintextReader(sha string) (io.ReadCloser, Meta, error) {
-	m, err := s.Meta(sha)
+	if !ValidName(sha) {
+		return nil, Meta{}, ErrNotFound
+	}
+	m, err := s.readMeta(sha)
 	if err != nil {
 		return nil, Meta{}, err
 	}
@@ -997,6 +1179,11 @@ func (s *Store) OpenPlaintextReader(sha string) (io.ReadCloser, Meta, error) {
 		return nil, Meta{}, err
 	}
 	if m.EncryptedAtRest {
+		mk, mkErr := s.ensureMasterKey()
+		if mkErr != nil {
+			_ = f.Close()
+			return nil, Meta{}, mkErr
+		}
 		dekJSON, dErr := os.ReadFile(s.dekPath(sha))
 		if errors.Is(dErr, os.ErrNotExist) {
 			_ = f.Close()
@@ -1006,7 +1193,7 @@ func (s *Store) OpenPlaintextReader(sha string) (io.ReadCloser, Meta, error) {
 			_ = f.Close()
 			return nil, Meta{}, dErr
 		}
-		decReader, oErr := newAtRestDecryptStream(f, s.masterKey, EffectiveKind(m), sha, dekJSON)
+		decReader, oErr := newAtRestDecryptStream(f, mk, EffectiveKind(m), sha, dekJSON)
 		if oErr != nil {
 			return nil, Meta{}, oErr
 		}
@@ -1174,7 +1361,11 @@ func (s *Store) PutKindWithOptions(sha, kind string, body io.Reader, opts PutOpt
 	)
 	var fileSink io.Writer = tmp
 	if encryptAtRest {
-		encStream, dekJSON, err = newAtRestEncryptStream(tmp, s.masterKey, normKind, sha, AtRestDefaultChunkBytes)
+		mk, mkErr := s.ensureMasterKey()
+		if mkErr != nil {
+			return Meta{}, mkErr
+		}
+		encStream, dekJSON, err = newAtRestEncryptStream(tmp, mk, normKind, sha, AtRestDefaultChunkBytes)
 		if err != nil {
 			return Meta{}, err
 		}
@@ -1252,7 +1443,32 @@ func (s *Store) PutKindWithOptions(sha, kind string, body io.Reader, opts PutOpt
 		primaryOwner = parsedOwners[0]
 	}
 	meta, err := s.readMeta(sha)
-	if err == nil && meta.TVP1 {
+	if err == nil && s.validateStoredObjectUsable(meta) != nil {
+		if !meta.TVP1 && EffectiveKind(meta) != normKind {
+			return Meta{}, ErrKindConflict
+		}
+		if !meta.TVP1 {
+			for _, prevReg := range meta.Checked {
+				if !slices.Contains(regs, prevReg) {
+					regs = append(regs, prevReg)
+				}
+			}
+			for _, prevOwner := range meta.NormalizedOwners() {
+				has := false
+				for _, curOwner := range parsedOwners {
+					if strings.EqualFold(curOwner, prevOwner) {
+						has = true
+						break
+					}
+				}
+				if !has {
+					parsedOwners = append(parsedOwners, prevOwner)
+				}
+			}
+			if primaryOwner == "" && len(parsedOwners) > 0 {
+				primaryOwner = parsedOwners[0]
+			}
+		}
 		_ = os.Remove(s.metaPath(sha))
 		_ = os.Remove(s.filePath(sha))
 		_ = os.Remove(s.dekPath(sha))
