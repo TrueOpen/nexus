@@ -16,12 +16,14 @@ package lorastore
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -225,10 +227,11 @@ var ErrBadRef = errors.New("lora ref session and task ids must be 1 to 90 bytes"
 // may still be writing a younger one.
 const staleTempAge = time.Hour
 
-// Store is a LoRA store rooted at one directory.
+// Store is a LoRA / MediaCAS store rooted at one directory.
 type Store struct {
-	dir string
-	now func() time.Time
+	dir       string
+	masterKey [32]byte
+	now       func() time.Time
 
 	// usage caches what each uploader holds: one directory scan, kept up to date by this process's
 	// uploads and deletions, and scanned again after usageRescan for those of other processes
@@ -236,6 +239,50 @@ type Store struct {
 	usageMu sync.Mutex
 	usage   map[string]uploaderUsage
 	usageAt time.Time
+}
+
+// devMasterKeysByDir holds ephemeral in-memory 32-byte DEK-wrapping master keys keyed by clean
+// directory path when Open(dir) is called in dev/test without an explicit master key (so raw DEKs
+// are NEVER persisted on disk next to ciphertext, R2-NW-04, while same-process Store handles on
+// one directory share the ephemeral master key).
+var devMasterKeysByDir sync.Map
+
+func resolveStoreMasterKey(dir string, configured []byte) ([32]byte, error) {
+	var out [32]byte
+	if len(configured) > 0 {
+		if len(configured) != 32 {
+			return out, fmt.Errorf("cas master key must be 32 bytes, got %d", len(configured))
+		}
+		copy(out[:], configured)
+		if isZeroKey32(out) {
+			return out, errors.New("cas master key must not be all zeros")
+		}
+		return out, nil
+	}
+	if rawEnv := strings.TrimSpace(os.Getenv("NEXUS_CAS_MASTER_KEY")); rawEnv != "" {
+		clean := strings.TrimPrefix(strings.TrimPrefix(rawEnv, "0x"), "0X")
+		decoded, err := hex.DecodeString(clean)
+		if err != nil || len(decoded) != 32 {
+			return out, errors.New("NEXUS_CAS_MASTER_KEY must be 64 hex characters (32 bytes)")
+		}
+		copy(out[:], decoded)
+		if isZeroKey32(out) {
+			return out, errors.New("NEXUS_CAS_MASTER_KEY must not be all zeros")
+		}
+		return out, nil
+	}
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		absDir = filepath.Clean(dir)
+	}
+	if existing, ok := devMasterKeysByDir.Load(absDir); ok {
+		return existing.([32]byte), nil
+	}
+	if _, err := io.ReadFull(rand.Reader, out[:]); err != nil {
+		return out, fmt.Errorf("generate ephemeral cas master key: %w", err)
+	}
+	actual, _ := devMasterKeysByDir.LoadOrStore(absDir, out)
+	return actual.([32]byte), nil
 }
 
 type uploaderUsage struct {
@@ -246,9 +293,16 @@ type uploaderUsage struct {
 // usageRescan is how long the cached uploader usage is used before the directory is scanned again.
 const usageRescan = 30 * time.Second
 
-// Open opens (creating it if needed) the store at dir, and removes the temporary files of uploads
-// that crashed (older than an hour).
+// Open opens (creating it if needed) the store at dir using NEXUS_CAS_MASTER_KEY when set, or an
+// ephemeral in-memory 32-byte master key in dev/test.
 func Open(dir string) (*Store, error) {
+	return OpenWithMasterKey(dir, nil)
+}
+
+// OpenWithMasterKey opens the store at dir with an explicit 32-byte DEK-wrapping master key (or
+// nil to fall back to NEXUS_CAS_MASTER_KEY / dev ephemeral in-memory master key), removes stale
+// upload temp files, and purges unreadable pre-upgrade TVP1 records.
+func OpenWithMasterKey(dir string, masterKey []byte) (*Store, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("lora store dir is empty")
 	}
@@ -256,7 +310,11 @@ func Open(dir string) (*Store, error) {
 		return nil, fmt.Errorf("create lora store dir: %w", err)
 	}
 	_ = os.Chmod(dir, 0o700)
-	s := &Store{dir: dir, now: time.Now}
+	mk, err := resolveStoreMasterKey(dir, masterKey)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{dir: dir, masterKey: mk, now: time.Now}
 	s.removeStaleTemps()
 	if err := s.purgeLegacyTVP1Objects(); err != nil {
 		return nil, fmt.Errorf("purge legacy TVP1 objects: %w", err)
@@ -893,15 +951,37 @@ func (s *Store) OpenFile(sha string) (*os.File, Meta, error) {
 	return f, m, nil
 }
 
-// ReadPlaintext reads and verifies the plaintext bytes of sha (transparently decrypting per-object
-// AES-256-GCM at-rest ciphertext when meta.EncryptedAtRest is true).
-func (s *Store) ReadPlaintext(sha string) ([]byte, error) {
-	plain, _, err := s.ReadPlaintextWithMeta(sha)
-	return plain, err
+type plainVerifyReadCloser struct {
+	f           *os.File
+	expectedSHA [32]byte
+	hasher      hash.Hash
+	verifiedEOF bool
 }
 
-// ReadPlaintextWithMeta returns the verified plaintext bytes and Meta of sha.
-func (s *Store) ReadPlaintextWithMeta(sha string) ([]byte, Meta, error) {
+func (p *plainVerifyReadCloser) Read(buf []byte) (int, error) {
+	n, err := p.f.Read(buf)
+	if n > 0 {
+		_, _ = p.hasher.Write(buf[:n])
+	}
+	if errors.Is(err, io.EOF) && !p.verifiedEOF {
+		p.verifiedEOF = true
+		var got [32]byte
+		copy(got[:], p.hasher.Sum(nil))
+		if got != p.expectedSHA {
+			return 0, ErrBadHash
+		}
+	}
+	return n, err
+}
+
+func (p *plainVerifyReadCloser) Close() error {
+	return p.f.Close()
+}
+
+// OpenPlaintextReader opens a memory-bounded (<= 4 MiB buffer) plaintext stream for sha,
+// transparently unwrapping the object's DEK under the store master key and decrypting chunked
+// AES-256-GCM frames when meta.EncryptedAtRest is true (R2-NW-03, R2-NW-04).
+func (s *Store) OpenPlaintextReader(sha string) (io.ReadCloser, Meta, error) {
 	m, err := s.Meta(sha)
 	if err != nil {
 		return nil, Meta{}, err
@@ -909,7 +989,7 @@ func (s *Store) ReadPlaintextWithMeta(sha string) ([]byte, Meta, error) {
 	if m.TVP1 {
 		return nil, Meta{}, ErrNotFound
 	}
-	raw, err := os.ReadFile(s.filePath(sha))
+	f, err := os.Open(s.filePath(sha))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, Meta{}, ErrNotFound
 	}
@@ -919,25 +999,53 @@ func (s *Store) ReadPlaintextWithMeta(sha string) ([]byte, Meta, error) {
 	if m.EncryptedAtRest {
 		dekJSON, dErr := os.ReadFile(s.dekPath(sha))
 		if errors.Is(dErr, os.ErrNotExist) {
+			_ = f.Close()
 			return nil, Meta{}, ErrNotFound
 		}
 		if dErr != nil {
+			_ = f.Close()
 			return nil, Meta{}, dErr
 		}
-		plain, oErr := openAtRestCiphertext(EffectiveKind(m), sha, raw, dekJSON)
+		decReader, oErr := newAtRestDecryptStream(f, s.masterKey, EffectiveKind(m), sha, dekJSON)
 		if oErr != nil {
 			return nil, Meta{}, oErr
 		}
-		return plain, m, nil
+		return decReader, m, nil
 	}
-	sum := sha256.Sum256(raw)
-	if hex.EncodeToString(sum[:]) != sha {
-		return nil, Meta{}, ErrBadHash
-	}
-	return raw, m, nil
+	rawSHA, _ := hex.DecodeString(sha)
+	var expectedSHA [32]byte
+	copy(expectedSHA[:], rawSHA)
+	return &plainVerifyReadCloser{
+		f:           f,
+		expectedSHA: expectedSHA,
+		hasher:      sha256.New(),
+	}, m, nil
 }
 
-// OpenPlaintextStream opens a seekable plaintext stream for sha along with its modTime and Meta.
+// ReadPlaintext reads and verifies the plaintext bytes of sha (intended for small payloads such as
+// pre-dispatch JSON voice prompt structure checks; large downloads stream via OpenPlaintextReader).
+func (s *Store) ReadPlaintext(sha string) ([]byte, error) {
+	plain, _, err := s.ReadPlaintextWithMeta(sha)
+	return plain, err
+}
+
+// ReadPlaintextWithMeta returns the verified plaintext bytes and Meta of sha.
+func (s *Store) ReadPlaintextWithMeta(sha string) ([]byte, Meta, error) {
+	rc, m, err := s.OpenPlaintextReader(sha)
+	if err != nil {
+		return nil, Meta{}, err
+	}
+	defer rc.Close()
+	plain, err := io.ReadAll(rc)
+	if err != nil {
+		return nil, Meta{}, err
+	}
+	return plain, m, nil
+}
+
+// OpenPlaintextStream opens a seekable plaintext stream for unencrypted public LoRAs. Callers
+// serving encrypted-at-rest objects should prefer OpenPlaintextReader so whole-file buffers are
+// never allocated in memory (R2-NW-03).
 func (s *Store) OpenPlaintextStream(sha string) (io.ReadSeeker, io.Closer, time.Time, Meta, error) {
 	m, err := s.Meta(sha)
 	if err != nil {
@@ -1034,6 +1142,19 @@ func (s *Store) PutKindWithOptions(sha, kind string, body io.Reader, opts PutOpt
 		regs = append(regs, h)
 	}
 
+	ownerInputs := make([]string, 0, 1+len(opts.Owners))
+	if strings.TrimSpace(opts.Owner) != "" {
+		ownerInputs = append(ownerInputs, opts.Owner)
+	}
+	ownerInputs = append(ownerInputs, opts.Owners...)
+	parsedOwners, ownerErr := ParseOwnerList(ownerInputs...)
+	if ownerErr != nil {
+		return Meta{}, ownerErr
+	}
+
+	encryptAtRest := opts.Private || len(parsedOwners) > 0 ||
+		normKind == AssetKindVoice || normKind == AssetKindAudioIn
+
 	tmp, err := os.CreateTemp(s.dir, ".upload-"+sha[:16]+"-*")
 	if err != nil {
 		return Meta{}, err
@@ -1047,14 +1168,28 @@ func (s *Store) PutKindWithOptions(sha, kind string, body io.Reader, opts PutOpt
 		}
 	}()
 
+	var (
+		encStream *atRestChunkEncryptWriter
+		dekJSON   []byte
+	)
+	var fileSink io.Writer = tmp
+	if encryptAtRest {
+		encStream, dekJSON, err = newAtRestEncryptStream(tmp, s.masterKey, normKind, sha, AtRestDefaultChunkBytes)
+		if err != nil {
+			return Meta{}, err
+		}
+		fileSink = encStream
+	}
+
 	h := sha256.New()
 	var memBuf bytes.Buffer
 	needInspect := normKind == AssetKindVoice || normKind == AssetKindAudioIn
-	var dst io.Writer = io.MultiWriter(tmp, h)
+	var dst io.Writer = io.MultiWriter(fileSink, h)
 	if needInspect {
-		dst = io.MultiWriter(tmp, h, &memBuf)
+		dst = io.MultiWriter(fileSink, h, &memBuf)
 	}
-	n, err := io.Copy(dst, io.LimitReader(body, maxBytes+1))
+	copyBuf := make([]byte, 256<<10)
+	n, err := io.CopyBuffer(dst, io.LimitReader(body, maxBytes+1), copyBuf)
 	if err != nil {
 		return Meta{}, fmt.Errorf("read cas body: %w", err)
 	}
@@ -1064,6 +1199,11 @@ func (s *Store) PutKindWithOptions(sha, kind string, body io.Reader, opts PutOpt
 	wireDigestHex := hex.EncodeToString(h.Sum(nil))
 	if wireDigestHex != sha {
 		return Meta{}, ErrBadHash
+	}
+	if encStream != nil {
+		if err := encStream.Close(); err != nil {
+			return Meta{}, err
+		}
 	}
 
 	voiceChecked := opts.VoiceChecked
@@ -1091,31 +1231,14 @@ func (s *Store) PutKindWithOptions(sha, kind string, body io.Reader, opts PutOpt
 		}
 	}
 
-	ownerInputs := make([]string, 0, 1+len(opts.Owners))
-	if strings.TrimSpace(opts.Owner) != "" {
-		ownerInputs = append(ownerInputs, opts.Owner)
+	if err := tmp.Sync(); err != nil {
+		return Meta{}, err
 	}
-	ownerInputs = append(ownerInputs, opts.Owners...)
-	parsedOwners, ownerErr := ParseOwnerList(ownerInputs...)
-	if ownerErr != nil {
-		return Meta{}, ownerErr
+	if err := tmp.Close(); err != nil {
+		return Meta{}, err
 	}
-
-	encryptAtRest := opts.Private || len(parsedOwners) > 0 ||
-		normKind == AssetKindVoice || normKind == AssetKindAudioIn
-
-	if !encryptAtRest {
-		if err := tmp.Sync(); err != nil {
-			return Meta{}, err
-		}
-		if err := tmp.Close(); err != nil {
-			return Meta{}, err
-		}
-		if err := os.Chmod(tmpName, 0o600); err != nil {
-			return Meta{}, err
-		}
-	} else {
-		_ = tmp.Close()
+	if err := os.Chmod(tmpName, 0o600); err != nil {
+		return Meta{}, err
 	}
 
 	unlock, err := lockFile(s.lockPath(sha))
@@ -1169,28 +1292,7 @@ func (s *Store) PutKindWithOptions(sha, kind string, body io.Reader, opts PutOpt
 
 	if created {
 		if encryptAtRest {
-			var plainBytes []byte
-			if needInspect {
-				plainBytes = memBuf.Bytes()
-			} else {
-				plainBytes, err = os.ReadFile(tmpName)
-				if err != nil {
-					return Meta{}, err
-				}
-			}
-			ct, dekJSON, sErr := sealAtRestPlaintext(normKind, sha, plainBytes)
-			if sErr != nil {
-				return Meta{}, sErr
-			}
 			if err := s.writeAtomicFile(s.dekPath(sha), ".dek-"+sha[:16]+"-*", dekJSON, 0o600); err != nil {
-				return Meta{}, err
-			}
-			if err := os.WriteFile(tmpName, ct, 0o600); err != nil {
-				_ = os.Remove(s.dekPath(sha))
-				return Meta{}, err
-			}
-			if err := os.Chmod(tmpName, 0o600); err != nil {
-				_ = os.Remove(s.dekPath(sha))
 				return Meta{}, err
 			}
 		}

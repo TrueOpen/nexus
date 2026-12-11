@@ -5,9 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -423,11 +426,12 @@ func TestUnifiedMediaCASTVP2AsymmetricEnvelopeAtRestEncryptionAndQuotas(t *testi
 				if respW.StatusCode != http.StatusOK {
 					t.Fatalf("WinnerWorker GET %s status=%d", prefix, respW.StatusCode)
 				}
-				if string(gotEnvelope[:4]) != TVP2EnvelopeMagic || gotEnvelope[4] != TVP2AlgSecp256k1HKDFAES256GCM {
-					t.Fatalf("expected TVP2 envelope magic+alg, got %x", gotEnvelope[:min(8, len(gotEnvelope))])
+				if string(gotEnvelope[:4]) != TVP2EnvelopeMagic || gotEnvelope[4] != TVP2AlgSecp256k1ChunkedAES256GCM {
+					t.Fatalf("expected TVP2 chunked streaming envelope magic+alg (0x02), got %x", gotEnvelope[:min(8, len(gotEnvelope))])
 				}
-				if len(gotEnvelope) != TVP2HeaderBytes+len(tc.plaintext)+TVP2GCMTagBytes {
-					t.Fatalf("TVP2 envelope len=%d, want %d", len(gotEnvelope), TVP2HeaderBytes+len(tc.plaintext)+TVP2GCMTagBytes)
+				wantLen := TVP2HeaderBytes + dispatch.TVP2ChunkFrameHeaderBytes + len(tc.plaintext) + TVP2GCMTagBytes
+				if len(gotEnvelope) != wantLen {
+					t.Fatalf("TVP2 streaming envelope len=%d, want %d", len(gotEnvelope), wantLen)
 				}
 				opened, openErr := OpenTVP2Envelope(winnerPriv, tc.kind, plainHex, gotEnvelope)
 				if openErr != nil || !bytes.Equal(opened, tc.plaintext) {
@@ -653,5 +657,143 @@ func TestCASAuthV2ReplayHardeningAnd5MinuteSkew(t *testing.T) {
 	staleV1Req.Header.Set(dispatch.HeaderCASSignature, hex.EncodeToString(staleV1Sig))
 	if code := status(t, staleV1Req); code != http.StatusUnauthorized {
 		t.Fatalf(">300s skewed V1 signature got %d, want 401", code)
+	}
+}
+
+func TestR2NW03AndR2NW04MultiChunkStreamingAtRestWrappedDEKAndTVP2Stream(t *testing.T) {
+	const chainID = "trueopen-devnet-1"
+	winnerAddr, winnerPriv := makeTestOperator(t, 81)
+	winnerPub := winnerPriv.PubKey().SerializeCompressed()
+
+	masterKeyA := sha256.Sum256([]byte("test-cas-master-key-alpha"))
+	masterKeyB := sha256.Sum256([]byte("test-cas-master-key-beta"))
+
+	dir := t.TempDir()
+	st, err := OpenWithMasterKey(dir, masterKeyA[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 8.5 MiB payload spans 3 chunks (4 MiB + 4 MiB + 0.5 MiB) for both at-rest and TVP2 alg=0x02 streaming!
+	multiChunkPlain := make([]byte, (8<<20)+(512<<10))
+	for i := range multiChunkPlain {
+		multiChunkPlain[i] = byte((i*31 + 17) & 0xff)
+	}
+	plainSHA := sha256.Sum256(multiChunkPlain)
+	plainHex := hex.EncodeToString(plainSHA[:])
+	taskID := sha256.Sum256([]byte("task-streaming-tvp2-multichunk"))
+	taskHex := hex.EncodeToString(taskID[:])
+
+	keyBook := &DirectSecp256k1KeyBook{
+		OperatorPubs: map[string][]byte{winnerAddr: winnerPub},
+	}
+	strictAuth := &StrictTaskParticipantAuthorizer{
+		Store:           st,
+		Verifier:        keyBook,
+		DispatchTickets: mockDispatchTickets{"*/" + taskHex: winnerAddr},
+	}
+	h := &Handlers{
+		Store:              st,
+		Token:              "cas-stream-token",
+		ChainID:            chainID,
+		DownloadAuth:       strictAuth,
+		RequireParticipant: true,
+	}
+	srv := serve(t, h)
+	targetHost := strings.TrimPrefix(srv.URL, "http://")
+	casPath := "/v1/cas/lora/" + plainHex
+
+	putReq, _ := http.NewRequest(http.MethodPut, srv.URL+casPath, bytes.NewReader(multiChunkPlain))
+	putReq.Header.Set("Authorization", "Bearer cas-stream-token")
+	putReq.Header.Set(CASOwnerHeader, winnerAddr)
+	putReq.Header.Set(CheckedRegistrationsHeader, regA)
+	putReq.Header.Set(dispatch.HeaderCASTaskID, taskHex)
+	if code := status(t, putReq); code != http.StatusOK {
+		t.Fatalf("PUT 8.5 MiB private LoRA got %d, want 200", code)
+	}
+
+	// R2-NW-04: Verify <sha>.dek on disk contains ONLY master-key wrapped_dek_hex (NEVER raw dek_hex)!
+	dekBytes, err := os.ReadFile(filepath.Join(dir, plainHex+".dek"))
+	if err != nil {
+		t.Fatalf("read .dek file: %v", err)
+	}
+	if bytes.Contains(dekBytes, []byte(`"dek_hex"`)) || !bytes.Contains(dekBytes, []byte(`"wrapped_dek_hex"`)) {
+		t.Fatalf(".dek file leaked unwrapped DEK or missing wrapped_dek_hex (R2-NW-04): %s", string(dekBytes))
+	}
+
+	// Re-opening store with wrong master key MUST fail decryption!
+	stWrongKey, err := OpenWithMasterKey(dir, masterKeyB[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := stWrongKey.ReadPlaintextWithMeta(plainHex); err == nil {
+		t.Fatal("expected decryption with wrong master key to fail (R2-NW-04)")
+	}
+
+	// Re-opening store with same master key succeeds!
+	stSameKey, err := OpenWithMasterKey(dir, masterKeyA[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, _, err := stSameKey.OpenPlaintextReader(plainHex)
+	if err != nil {
+		t.Fatalf("OpenPlaintextReader with matching master key: %v", err)
+	}
+	readBack, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil || !bytes.Equal(readBack, multiChunkPlain) {
+		t.Fatalf("streaming at-rest readback mismatch: err=%v len=%d", err, len(readBack))
+	}
+
+	// R2-NW-03: CASAuthV2 GET streams TVP2 alg=0x02 chunks with Accept-Ranges: none, no static ETag, and ignores Range header!
+	nowUnix := uint64(time.Now().Unix())
+	sigV2, err := dispatch.SignCASParticipantAuthV2(
+		winnerPriv, chainID, targetHost, http.MethodGet, casPath,
+		AssetKindLoRA, plainSHA, taskID, dispatch.CASRoleWinnerWorker, winnerPub, nowUnix,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	getReq, _ := http.NewRequest(http.MethodGet, srv.URL+casPath, nil)
+	getReq.Header.Set(dispatch.HeaderCASAuthVersion, dispatch.CASAuthVersionV2)
+	getReq.Header.Set(HeaderCASChainID, chainID)
+	getReq.Header.Set(dispatch.HeaderCASPubKey, hex.EncodeToString(winnerPub))
+	getReq.Header.Set(dispatch.HeaderCASTaskID, taskHex)
+	getReq.Header.Set(dispatch.HeaderCASRole, dispatch.CASRoleWinnerWorker)
+	getReq.Header.Set(dispatch.HeaderCASTimestamp, strconv.FormatUint(nowUnix, 10))
+	getReq.Header.Set(dispatch.HeaderCASSignature, hex.EncodeToString(sigV2[:]))
+	getReq.Header.Set("Range", "bytes=0-15") // must NOT return 206 Partial Content!
+
+	resp, err := http.DefaultClient.Do(getReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("streaming TVP2 GET with Range header got %d, want 200 OK (no partial range splicing)", resp.StatusCode)
+	}
+	if resp.Header.Get("Accept-Ranges") != "none" || resp.Header.Get("ETag") != "" {
+		t.Fatalf("expected Accept-Ranges=none and empty ETag on TVP2 response, got Accept-Ranges=%q ETag=%q",
+			resp.Header.Get("Accept-Ranges"), resp.Header.Get("ETag"))
+	}
+
+	var decryptedBuf bytes.Buffer
+	alg, err := dispatch.OpenTVP2Stream(&decryptedBuf, resp.Body, winnerPriv, AssetKindLoRA, plainSHA)
+	if err != nil {
+		t.Fatalf("OpenTVP2Stream failed: %v", err)
+	}
+	if alg != dispatch.TVP2AlgECDHSecp256k1ChunkedAES256GCM {
+		t.Fatalf("expected TVP2 alg=0x02 chunked streaming envelope, got 0x%02x", alg)
+	}
+	if !bytes.Equal(decryptedBuf.Bytes(), multiChunkPlain) {
+		t.Fatalf("decrypted 8.5 MiB TVP2 stream mismatch: got %d bytes, want %d", decryptedBuf.Len(), len(multiChunkPlain))
+	}
+
+	// R2-NW-04: Tampering <sha>.dek with legacy unwrapped "dek_hex" MUST fail with ErrUnwrappedDEK!
+	if err := os.WriteFile(filepath.Join(dir, plainHex+".dek"), []byte(`{"alg":"AES-256-GCM","dek_hex":"`+strings.Repeat("11", 32)+`","nonce_hex":"`+strings.Repeat("22", 12)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.OpenPlaintextReader(plainHex); !errors.Is(err, ErrUnwrappedDEK) {
+		t.Fatalf("unwrapped legacy dek_hex got err=%v, want ErrUnwrappedDEK (R2-NW-04)", err)
 	}
 }

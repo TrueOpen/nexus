@@ -36,7 +36,11 @@ func newLoraStore(log *slog.Logger, cfg config.LoraStoreConfig) ([]ingress.Optio
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	st, err := lorastore.Open(cfg.Dir)
+	masterKey, err := cfg.ResolveMasterKey()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	st, err := lorastore.OpenWithMasterKey(cfg.Dir, masterKey)
 	if err != nil {
 		return nil, nil, nil, err
 	}

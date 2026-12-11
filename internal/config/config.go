@@ -3,6 +3,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"fmt"
 	"math"
 	"math/big"
@@ -50,6 +51,8 @@ type DiffusionConfig struct {
 type LoraStoreConfig struct {
 	Dir             string `yaml:"dir"`
 	UploadTokenFile string `yaml:"upload_token_file"`
+	MasterKeyHex    string `yaml:"master_key_hex"`
+	MasterKeyFile   string `yaml:"master_key_file"`
 	// Limits on transfers and on what one uploader may hold; zero takes the lorastore defaults.
 	MaxConcurrentUploads     int `yaml:"max_concurrent_uploads"`
 	MaxConcurrentDownloads   int `yaml:"max_concurrent_downloads"`
@@ -85,6 +88,14 @@ func (c LoraStoreConfig) Validate() error {
 	if c.Dir == "" && c.UploadTokenFile != "" {
 		return fmt.Errorf("diffusion.lora_store.upload_token_file needs diffusion.lora_store.dir")
 	}
+	if strings.TrimSpace(c.MasterKeyHex) != "" && strings.TrimSpace(c.MasterKeyFile) != "" {
+		return fmt.Errorf("diffusion.lora_store: master_key_hex and master_key_file must not be set together")
+	}
+	if rawHex := strings.TrimSpace(c.MasterKeyHex); rawHex != "" {
+		if _, err := parseCASMasterKeyHex(rawHex); err != nil {
+			return fmt.Errorf("diffusion.lora_store.master_key_hex: %w", err)
+		}
+	}
 	if c.MaxConcurrentUploads < 0 || c.MaxConcurrentDownloads < 0 || c.MaxDownloadsPerRequester < 0 || c.UploaderMaxBytes < 0 ||
 		c.UploaderMaxFiles < 0 || c.UploadsPerUploaderPerHour < 0 || c.MinTransferBytesPerSecond < 0 || c.MinDownloadBytesPerSecond < 0 ||
 		c.OrphanTTL < 0 || c.GCInterval < 0 {
@@ -94,6 +105,49 @@ func (c LoraStoreConfig) Validate() error {
 		return fmt.Errorf("diffusion.lora_store.reserved_downloads %d is above max_concurrent_downloads %d", c.ReservedDownloads, c.MaxConcurrentDownloads)
 	}
 	return nil
+}
+
+func parseCASMasterKeyHex(raw string) ([]byte, error) {
+	clean := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(raw), "0x"), "0X")
+	if len(clean) != 64 {
+		return nil, fmt.Errorf("must be 64 hex characters (32 bytes), got length %d", len(clean))
+	}
+	key, err := hex.DecodeString(clean)
+	if err != nil || len(key) != 32 {
+		return nil, fmt.Errorf("invalid 32-byte hex key")
+	}
+	allZero := true
+	for _, b := range key {
+		if b != 0 {
+			allZero = false
+			break
+		}
+	}
+	if allZero {
+		return nil, fmt.Errorf("master key must not be all zeros")
+	}
+	return key, nil
+}
+
+// ResolveMasterKey returns the configured 32-byte MediaCAS DEK-wrapping master key, or (nil, nil)
+// when unset (dev/test generates an ephemeral in-memory master key).
+func (c LoraStoreConfig) ResolveMasterKey() ([]byte, error) {
+	inlineHex := strings.TrimSpace(c.MasterKeyHex)
+	keyFile := strings.TrimSpace(c.MasterKeyFile)
+	if inlineHex != "" && keyFile != "" {
+		return nil, fmt.Errorf("diffusion.lora_store: master_key_hex and master_key_file must not be set together")
+	}
+	if keyFile != "" {
+		b, err := os.ReadFile(keyFile)
+		if err != nil {
+			return nil, fmt.Errorf("read diffusion.lora_store.master_key_file: %w", err)
+		}
+		return parseCASMasterKeyHex(string(b))
+	}
+	if inlineHex != "" {
+		return parseCASMasterKeyHex(inlineHex)
+	}
+	return nil, nil
 }
 
 // UploadToken reads the upload token ("" when no token file is set).
@@ -539,6 +593,11 @@ func (c Config) ValidateSecurity() error {
 	if !c.Ingress.TLS.Enabled {
 		problems = append(problems, "ingress.tls.enabled must be true in production")
 	}
+	if strings.TrimSpace(c.Diffusion.LoraStore.Dir) != "" &&
+		strings.TrimSpace(c.Diffusion.LoraStore.MasterKeyHex) == "" &&
+		strings.TrimSpace(c.Diffusion.LoraStore.MasterKeyFile) == "" {
+		problems = append(problems, "diffusion.lora_store requires master_key_hex (NEXUS_CAS_MASTER_KEY) or master_key_file in production")
+	}
 	if len(problems) == 0 {
 		return nil
 	}
@@ -895,6 +954,8 @@ func applyEnv(cfg *Config) {
 	cfg.TaskData.OutputStream.MinFrameBytes = envUint64("NEXUS_TASK_DATA_OUTPUT_STREAM_MIN_FRAME_BYTES", cfg.TaskData.OutputStream.MinFrameBytes)
 	cfg.TaskData.OutputStream.MaxAttachmentBytes = envUint64("NEXUS_TASK_DATA_OUTPUT_STREAM_MAX_ATTACHMENT_BYTES", cfg.TaskData.OutputStream.MaxAttachmentBytes)
 	cfg.TaskData.OutputStream.SubscriberBufferFrames = envUint32("NEXUS_TASK_DATA_OUTPUT_STREAM_SUBSCRIBER_BUFFER_FRAMES", cfg.TaskData.OutputStream.SubscriberBufferFrames)
+	cfg.Diffusion.LoraStore.MasterKeyHex = env("NEXUS_CAS_MASTER_KEY", cfg.Diffusion.LoraStore.MasterKeyHex)
+	cfg.Diffusion.LoraStore.MasterKeyFile = env("NEXUS_CAS_MASTER_KEY_FILE", cfg.Diffusion.LoraStore.MasterKeyFile)
 	applyDispatchEnv(&cfg.Dispatch)
 	applySupportRelayEnv(&cfg.SupportRelay)
 	applyShieldRelayEnv(&cfg.ShieldRelay)

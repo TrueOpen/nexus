@@ -1,11 +1,12 @@
 package lorastore
 
 import (
-	"bytes"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -641,37 +642,82 @@ func (h *Handlers) getKind(w http.ResponseWriter, r *http.Request, kind, rpcMeth
 	}
 	defer release()
 
-	// When authenticated via CASAuthV1 (X-TrueOpen-Cas-Pubkey is present), seal plaintext into a
-	// fresh per-recipient asymmetric TVP2 envelope addressed to X-TrueOpen-Cas-Pubkey!
+	// When authenticated via CASAuthV1/V2 (X-TrueOpen-Cas-Pubkey is present), stream decrypted
+	// 4 MiB chunks directly into a fresh per-recipient asymmetric TVP2 stream (alg=0x02, O(4 MiB)
+	// memory, R2-NW-03) with Accept-Ranges: none and no static ETag!
 	if casAuth != nil && len(casAuth.PubKey) == 33 {
-		plainBytes, curMeta, err := h.Store.ReadPlaintextWithMeta(sha)
+		plainReader, curMeta, err := h.Store.OpenPlaintextReader(sha)
 		if errors.Is(err, ErrNotFound) || EffectiveKind(curMeta) != kind {
+			if plainReader != nil {
+				_ = plainReader.Close()
+			}
 			httpError(w, http.StatusNotFound, "no such file")
 			return
 		}
 		if err != nil {
-			h.logger().Error("lora store read plaintext for TVP2", "sha256", sha, "err", err)
+			h.logger().Error("lora store open plaintext stream for TVP2", "sha256", sha, "err", err)
 			httpError(w, http.StatusInternalServerError, "read failed")
 			return
 		}
-		tvp2Envelope, err := SealTVP2Envelope(casAuth.PubKey, kind, curMeta.SHA256, plainBytes)
-		if err != nil {
-			h.logger().Error("lora store seal TVP2", "sha256", sha, "err", err)
-			httpError(w, http.StatusInternalServerError, "seal failed")
-			return
-		}
+		defer plainReader.Close()
+
+		rawSHA, _ := hex.DecodeString(curMeta.SHA256)
+		var plainSHA [32]byte
+		copy(plainSHA[:], rawSHA)
+
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set(HeaderTrueOpenCASEnvelope, TVP2EnvelopeMagic)
-		w.Header().Set("ETag", `"`+curMeta.SHA256+`"`)
-		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Accept-Ranges", "none")
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		rc := http.NewResponseController(w)
-		deadline := h.transferDeadline(int64(len(tvp2Envelope)), h.limits.MinDownloadRate)
+		deadline := h.transferDeadline(curMeta.Size+int64(dispatch.TVP2HeaderBytes)+1024, h.limits.MinDownloadRate)
 		_ = rc.SetWriteDeadline(deadline)
-		http.ServeContent(&idleWriter{ResponseWriter: w, rc: rc, idle: h.limits.IdleTimeout, until: deadline}, r, "", time.Unix(curMeta.UploadedUnix, 0), bytes.NewReader(tvp2Envelope))
+		iw := &idleWriter{ResponseWriter: w, rc: rc, idle: h.limits.IdleTimeout, until: deadline}
+		if err := dispatch.SealTVP2Stream(iw, plainReader, casAuth.PubKey, kind, plainSHA, dispatch.TVP2DefaultChunkBytes); err != nil {
+			h.logger().Error("lora store stream TVP2", "sha256", sha, "err", err)
+		}
 		return
 	}
 
 	// Legacy GET /v1/loras/{sha256} (X-Trueopen-Request-Auth) and admin Bearer reads return raw plaintext.
+	// When encrypted at rest, stream in O(4 MiB) memory rather than buffering the whole file (R2-NW-03).
+	if meta.EncryptedAtRest {
+		plainReader, curMeta, err := h.Store.OpenPlaintextReader(sha)
+		if errors.Is(err, ErrNotFound) || EffectiveKind(curMeta) != kind {
+			if plainReader != nil {
+				_ = plainReader.Close()
+			}
+			httpError(w, http.StatusNotFound, "no such LoRA")
+			return
+		}
+		if err != nil {
+			h.logger().Error("lora store read encrypted stream", "sha256", sha, "err", err)
+			httpError(w, http.StatusInternalServerError, "read failed")
+			return
+		}
+		defer plainReader.Close()
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("ETag", `"`+curMeta.SHA256+`"`)
+		w.Header().Set("Accept-Ranges", "none")
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Content-Length", strconv.FormatInt(curMeta.Size, 10))
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		rc := http.NewResponseController(w)
+		deadline := h.transferDeadline(curMeta.Size, h.limits.MinDownloadRate)
+		_ = rc.SetWriteDeadline(deadline)
+		iw := &idleWriter{ResponseWriter: w, rc: rc, idle: h.limits.IdleTimeout, until: deadline}
+		copyBuf := make([]byte, 64<<10)
+		_, _ = io.CopyBuffer(iw, plainReader, copyBuf)
+		return
+	}
+
 	stream, closer, modTime, curMeta, err := h.Store.OpenPlaintextStream(sha)
 	if errors.Is(err, ErrNotFound) || EffectiveKind(curMeta) != kind {
 		httpError(w, http.StatusNotFound, "no such LoRA")
