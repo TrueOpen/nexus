@@ -458,7 +458,7 @@ func (c FastTrackConfig) validateOperatorModelAliasSanityCheck() error {
 		if cleanSrc == "" || cleanDst == "" {
 			return fmt.Errorf("fast_track.model_aliases keys and values must not be empty")
 		}
-		if err := dispatch.ValidateHonestModelMapping(cleanSrc, cleanDst); err != nil {
+		if err := dispatch.ValidateOperatorModelAliasSanityCheck(cleanSrc, cleanDst); err != nil {
 			return fmt.Errorf("fast_track.model_aliases[%q -> %q]: %w", cleanSrc, cleanDst, err)
 		}
 	}
@@ -470,7 +470,7 @@ func (c FastTrackConfig) validateOperatorModelAliasSanityCheck() error {
 				continue
 			}
 			if _, explicit := c.ModelAliases[cleanAllowed]; !explicit {
-				if err := dispatch.ValidateHonestModelMapping(cleanAllowed, cleanWildcard); err != nil {
+				if err := dispatch.ValidateOperatorModelAliasSanityCheck(cleanAllowed, cleanWildcard); err != nil {
 					return fmt.Errorf("fast_track.model_aliases[* -> %q] for allowed_model %q: %w", cleanWildcard, cleanAllowed, err)
 				}
 			}
@@ -483,7 +483,7 @@ func (c FastTrackConfig) validateOperatorModelAliasSanityCheck() error {
 		} else if wildcardDst, ok := c.ModelAliases["*"]; ok {
 			target = strings.TrimSpace(wildcardDst)
 		}
-		if err := dispatch.ValidateHonestModelMapping(def, target); err != nil {
+		if err := dispatch.ValidateOperatorModelAliasSanityCheck(def, target); err != nil {
 			return fmt.Errorf("fast_track.default_model[%q -> %q]: %w", def, target, err)
 		}
 	}

@@ -177,6 +177,7 @@ func (l Limits) kindQuota(kind string) (maxFiles int, maxBytes int64, perHour in
 type Handlers struct {
 	Store        *Store
 	Token        string
+	ChainID      string
 	DownloadAuth DownloadAuthorizer
 	// Participant reports whether requester works on one of refs, the tasks naming the file (its
 	// Worker or a drawn panel member), as this Builder knows it; such a download may take a
@@ -719,7 +720,13 @@ func (h *Handlers) authorizeReadFirst(w http.ResponseWriter, r *http.Request, sh
 		httpError(w, http.StatusUnauthorized, "private MediaCAS files are served only to authorized task participants")
 		return "", nil, Meta{}, false
 	}
-	req, err := ParseCASOrLegacyDownloadRequest(sha, kind, rpcMethod, r.Header.Get)
+	req, err := ParseCASOrLegacyDownloadRequestWithContext(sha, kind, rpcMethod, r.Header.Get, CASRequestContext{
+		ExpectedChainID: h.ChainID,
+		TargetHost:      r.Host,
+		Method:          r.Method,
+		Path:            r.URL.Path,
+		Now:             time.Now(),
+	})
 	if err != nil {
 		httpError(w, http.StatusUnauthorized, err.Error())
 		return "", nil, Meta{}, false

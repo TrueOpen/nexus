@@ -505,3 +505,142 @@ func TestUnifiedMediaCASTVP2AsymmetricEnvelopeAtRestEncryptionAndQuotas(t *testi
 		t.Fatalf("streamed >32 MiB audio-in PutKindAs got err=%v, want ErrTooLarge (NX-F2)", err)
 	}
 }
+
+func TestCASAuthV2ReplayHardeningAnd5MinuteSkew(t *testing.T) {
+	if MaxCASAuthClockSkew != 5*time.Minute {
+		t.Fatalf("MaxCASAuthClockSkew = %v, want 5m (NX-S5)", MaxCASAuthClockSkew)
+	}
+	const chainID = "trueopen-devnet-1"
+	winnerAddr, winnerPriv := makeTestOperator(t, 61)
+	winnerPub := winnerPriv.PubKey().SerializeCompressed()
+
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	voicePlain := []byte(`{"mode":"xvec","spk_emb":"AAAA"}`)
+	voiceSHA := sha256.Sum256(voicePlain)
+	voiceHex := hex.EncodeToString(voiceSHA[:])
+	taskID := sha256.Sum256([]byte("task-casauth-v2"))
+	taskHex := hex.EncodeToString(taskID[:])
+
+	if _, err := st.PutKindWithOptions(voiceHex, AssetKindVoice, bytes.NewReader(voicePlain), PutOptions{
+		Owner:        winnerAddr,
+		Private:      true,
+		VoiceChecked: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.BindTaskRefKind(voiceHex, AssetKindVoice, "*", taskHex); err != nil {
+		t.Fatal(err)
+	}
+
+	keyBook := &DirectSecp256k1KeyBook{
+		OperatorPubs: map[string][]byte{winnerAddr: winnerPub},
+	}
+	strictAuth := &StrictTaskParticipantAuthorizer{
+		Store:           st,
+		Verifier:        keyBook,
+		DispatchTickets: mockDispatchTickets{"*/" + taskHex: winnerAddr},
+	}
+	h := &Handlers{
+		Store:              st,
+		Token:              "cas-v2-token",
+		ChainID:            chainID,
+		DownloadAuth:       strictAuth,
+		RequireParticipant: true,
+	}
+	srv := serve(t, h)
+	targetHost := strings.TrimPrefix(srv.URL, "http://")
+	filePath := "/v1/cas/voice/" + voiceHex
+	aliasPath := "/cas/voice/" + voiceHex
+	metaPath := "/v1/cas/voice/" + voiceHex + "/meta"
+	nowUnix := uint64(time.Now().Unix())
+
+	makeV2Req := func(reqMethod, urlPath, sigChainID, sigHost, sigMethod, sigPath string, ts uint64) *http.Request {
+		t.Helper()
+		sig, sErr := dispatch.SignCASParticipantAuthV2(
+			winnerPriv,
+			sigChainID,
+			sigHost,
+			sigMethod,
+			sigPath,
+			AssetKindVoice,
+			voiceSHA,
+			taskID,
+			dispatch.CASRoleWinnerWorker,
+			winnerPub,
+			ts,
+		)
+		if sErr != nil {
+			t.Fatal(sErr)
+		}
+		req, rErr := http.NewRequest(reqMethod, srv.URL+urlPath, nil)
+		if rErr != nil {
+			t.Fatal(rErr)
+		}
+		req.Header.Set(dispatch.HeaderCASAuthVersion, dispatch.CASAuthVersionV2)
+		req.Header.Set(HeaderCASChainID, sigChainID)
+		req.Header.Set(dispatch.HeaderCASPubKey, hex.EncodeToString(winnerPub))
+		req.Header.Set(dispatch.HeaderCASTaskID, taskHex)
+		req.Header.Set(dispatch.HeaderCASRole, dispatch.CASRoleWinnerWorker)
+		req.Header.Set(dispatch.HeaderCASTimestamp, strconv.FormatUint(ts, 10))
+		req.Header.Set(dispatch.HeaderCASSignature, hex.EncodeToString(sig[:]))
+		return req
+	}
+
+	// 1. Exact V2 signature (chainID + targetHost + GET + filePath, within 300s) succeeds and returns TVP2 envelope!
+	okResp, err := http.DefaultClient.Do(makeV2Req(http.MethodGet, filePath, chainID, targetHost, http.MethodGet, filePath, nowUnix-30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	okEnv, _ := io.ReadAll(okResp.Body)
+	_ = okResp.Body.Close()
+	if okResp.StatusCode != http.StatusOK {
+		t.Fatalf("valid CASAuthV2 GET status = %d, want 200 (body=%s)", okResp.StatusCode, string(okEnv))
+	}
+	opened, err := OpenTVP2Envelope(winnerPriv, AssetKindVoice, voiceHex, okEnv)
+	if err != nil || !bytes.Equal(opened, voicePlain) {
+		t.Fatalf("decrypt CASAuthV2 TVP2 response: err=%v got=%q", err, string(opened))
+	}
+
+	// 2. Cross-host replay rejected (401 Unauthorized)!
+	if code := status(t, makeV2Req(http.MethodGet, filePath, chainID, "other-builder.example:8080", http.MethodGet, filePath, nowUnix)); code != http.StatusUnauthorized {
+		t.Fatalf("cross-host V2 replay got %d, want 401", code)
+	}
+
+	// 3. Cross-method replay (HEAD signature replayed on GET) rejected (401 Unauthorized)!
+	if code := status(t, makeV2Req(http.MethodGet, filePath, chainID, targetHost, http.MethodHead, filePath, nowUnix)); code != http.StatusUnauthorized {
+		t.Fatalf("cross-method HEAD->GET V2 replay got %d, want 401", code)
+	}
+
+	// 4. Cross-path replay (/meta or /cas/ alias signature replayed on /v1/cas/ file) rejected (401 Unauthorized)!
+	if code := status(t, makeV2Req(http.MethodGet, filePath, chainID, targetHost, http.MethodGet, metaPath, nowUnix)); code != http.StatusUnauthorized {
+		t.Fatalf("cross-path meta->file V2 replay got %d, want 401", code)
+	}
+	if code := status(t, makeV2Req(http.MethodGet, filePath, chainID, targetHost, http.MethodGet, aliasPath, nowUnix)); code != http.StatusUnauthorized {
+		t.Fatalf("cross-path alias->v1 V2 replay got %d, want 401", code)
+	}
+
+	// 5. Wrong chain_id rejected (401 Unauthorized)!
+	if code := status(t, makeV2Req(http.MethodGet, filePath, "wrong-chain-99", targetHost, http.MethodGet, filePath, nowUnix)); code != http.StatusUnauthorized {
+		t.Fatalf("wrong chain_id V2 replay got %d, want 401", code)
+	}
+
+	// 6. >300s timestamp skew (301s old, previously allowed under 15m window!) rejected on BOTH V2 and V1!
+	if code := status(t, makeV2Req(http.MethodGet, filePath, chainID, targetHost, http.MethodGet, filePath, nowUnix-301)); code != http.StatusUnauthorized {
+		t.Fatalf(">300s skewed V2 signature got %d, want 401", code)
+	}
+	staleV1Ts := nowUnix - 301
+	staleV1Sig := dispatch.SignCASParticipantAuth(winnerPriv, AssetKindVoice, voiceSHA, taskID, dispatch.CASRoleWinnerWorker, staleV1Ts)
+	staleV1Req, _ := http.NewRequest(http.MethodGet, srv.URL+filePath, nil)
+	staleV1Req.Header.Set(dispatch.HeaderCASPubKey, hex.EncodeToString(winnerPub))
+	staleV1Req.Header.Set(dispatch.HeaderCASTaskID, taskHex)
+	staleV1Req.Header.Set(dispatch.HeaderCASRole, dispatch.CASRoleWinnerWorker)
+	staleV1Req.Header.Set(dispatch.HeaderCASTimestamp, strconv.FormatUint(staleV1Ts, 10))
+	staleV1Req.Header.Set(dispatch.HeaderCASSignature, hex.EncodeToString(staleV1Sig))
+	if code := status(t, staleV1Req); code != http.StatusUnauthorized {
+		t.Fatalf(">300s skewed V1 signature got %d, want 401", code)
+	}
+}

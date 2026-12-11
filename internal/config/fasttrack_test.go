@@ -337,7 +337,22 @@ func TestFastTrackValidateRejectsDishonestQuantizationAndParameterDowngrades(t *
 		{
 			name:       "9B-FP8 public alias mapped to 9b-nvfp4 backend",
 			aliases:    map[string]string{"Qwen3.5-9B-FP8": "qwen3.5-9b-nvfp4"},
-			wantSubstr: "dishonest precision downgrade",
+			wantSubstr: "precision downgrade",
+		},
+		{
+			name:       "9B-FP8 public alias mapped to 4bit backend (N-S5 wire upgrade)",
+			aliases:    map[string]string{"Qwen3.5-9B-FP8": "Qwen3.5-9B-4bit"},
+			wantSubstr: "precision downgrade",
+		},
+		{
+			name:       "9B-FP8 public alias mapped to w4a16 backend (N-S5 wire upgrade)",
+			aliases:    map[string]string{"Qwen3.5-9B-FP8": "Qwen3.5-9B-w4a16"},
+			wantSubstr: "precision downgrade",
+		},
+		{
+			name:       "9B-FP8 public alias mapped to q4 backend (N-S5 wire upgrade)",
+			aliases:    map[string]string{"Qwen3.5-9B-FP8": "Qwen3.5-9B-q4"},
+			wantSubstr: "precision downgrade",
 		},
 		{
 			name:       "BF16 public alias mapped to int4/awq backend",

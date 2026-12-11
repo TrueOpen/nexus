@@ -849,6 +849,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		if attempts != nil {
 			parts.attempts = attempts
 		}
+		loraHandlers.ChainID = strings.TrimSpace(cfg.Chain.ChainID)
 		loraHandlers.DownloadAuth = loraDownloadAuth{
 			refs:         loraStore,
 			participants: parts,

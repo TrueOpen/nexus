@@ -42,8 +42,11 @@ const (
 	// RPCMethodGetAudioInMeta is the rpc_method a private cas/audio-in meta read signs.
 	RPCMethodGetAudioInMeta = "/nexus.v1.LoraStore/GetAudioInMeta"
 
-	// MaxCASAuthClockSkew bounds timestamp replay for TRUEOPEN_CAS_AUTH_V1 headers.
-	MaxCASAuthClockSkew = 15 * time.Minute
+	// HeaderCASChainID carries the chain_id bound by TRUEOPEN_CAS_AUTH_V2 download requests.
+	HeaderCASChainID = "X-TrueOpen-Cas-Chain-Id"
+
+	// MaxCASAuthClockSkew bounds timestamp replay for TRUEOPEN_CAS_AUTH_V1 and V2 headers (5m = 300s, NX-S5).
+	MaxCASAuthClockSkew = time.Duration(dispatch.DefaultCASAuthMaxSkewSec) * time.Second
 )
 
 // RequestAuthJSON is the signed request a download carries.
@@ -94,14 +97,25 @@ func DownloadBodyDigest(rpcMethod, sha, modelID string, profileVersion uint32) (
 		strconv.FormatUint(uint64(profileVersion), 10))), nil
 }
 
-// CASParticipantAuth holds cryptographically verified standard TRUEOPEN_CAS_AUTH_V1 header material.
+// CASParticipantAuth holds cryptographically verified TRUEOPEN_CAS_AUTH_V1 / V2 header material.
 type CASParticipantAuth struct {
+	Version   string
+	ChainID   string
 	PubKey    []byte
 	TaskID    [32]byte
 	TaskIDHex string
 	Role      string
 	Timestamp uint64
 	Signature []byte
+}
+
+// CASRequestContext supplies HTTP target binding parameters for TRUEOPEN_CAS_AUTH_V2 verification.
+type CASRequestContext struct {
+	ExpectedChainID string
+	TargetHost      string
+	Method          string
+	Path            string
+	Now             time.Time
 }
 
 // DownloadRequest is what a download names and signs.
@@ -135,11 +149,22 @@ func HasCASParticipantAuthHeaders(header func(string) string) bool {
 		strings.TrimSpace(header(dispatch.HeaderCASPubKey)) != ""
 }
 
-// ParseCASOrLegacyDownloadRequest parses and verifies standard TRUEOPEN_CAS_AUTH_V1 headers
-// (via dispatch.VerifyCASParticipantAuth) when present, falling back to legacy X-Trueopen-Request-Auth.
+// ParseCASOrLegacyDownloadRequest parses and verifies TRUEOPEN_CAS_AUTH_V1/V2 headers when present,
+// falling back to legacy X-Trueopen-Request-Auth.
 func ParseCASOrLegacyDownloadRequest(sha, kind, rpcMethod string, header func(string) string) (DownloadRequest, error) {
+	return ParseCASOrLegacyDownloadRequestWithContext(sha, kind, rpcMethod, header, CASRequestContext{Now: time.Now()})
+}
+
+// ParseCASOrLegacyDownloadRequestWithContext parses and verifies TRUEOPEN_CAS_AUTH_V2 (binding
+// chain_id, targetHost, HTTP method, and HTTP path) or V1 headers with a strict 5-minute clock-skew
+// window (NX-S5), falling back to legacy X-Trueopen-Request-Auth.
+func ParseCASOrLegacyDownloadRequestWithContext(
+	sha, kind, rpcMethod string,
+	header func(string) string,
+	reqCtx CASRequestContext,
+) (DownloadRequest, error) {
 	if HasCASParticipantAuthHeaders(header) {
-		return parseStandardCASAuthRequest(sha, kind, rpcMethod, header, time.Now())
+		return parseStandardCASAuthRequest(sha, kind, rpcMethod, header, reqCtx)
 	}
 	req, err := ParseDownloadRequest(sha, rpcMethod, header)
 	if err != nil {
@@ -151,7 +176,7 @@ func ParseCASOrLegacyDownloadRequest(sha, kind, rpcMethod string, header func(st
 	return req, nil
 }
 
-func parseStandardCASAuthRequest(sha, kind, rpcMethod string, header func(string) string, now time.Time) (DownloadRequest, error) {
+func parseStandardCASAuthRequest(sha, kind, rpcMethod string, header func(string) string, reqCtx CASRequestContext) (DownloadRequest, error) {
 	if !ValidName(sha) {
 		return DownloadRequest{}, errors.New("cas download path must be 64 lowercase hex sha256")
 	}
@@ -184,24 +209,69 @@ func parseStandardCASAuthRequest(sha, kind, rpcMethod string, header func(string
 	if err != nil || unixSec == 0 {
 		return DownloadRequest{}, fmt.Errorf("invalid %s: expected unix seconds", dispatch.HeaderCASTimestamp)
 	}
-	if MaxCASAuthClockSkew > 0 && !now.IsZero() {
-		reqTime := time.Unix(int64(unixSec), 0)
-		skew := now.Sub(reqTime)
-		if skew < 0 {
-			skew = -skew
-		}
-		if skew > MaxCASAuthClockSkew {
-			return DownloadRequest{}, fmt.Errorf("%s outside allowed clock skew", dispatch.HeaderCASTimestamp)
-		}
+	now := reqCtx.Now
+	if now.IsZero() {
+		now = time.Now()
 	}
+	if now.Unix() <= 0 {
+		return DownloadRequest{}, errors.New("invalid local reference clock")
+	}
+	nowUnix := uint64(now.Unix())
 
 	sigBytes, err := decodeCASBytes(header(dispatch.HeaderCASSignature))
 	if err != nil || len(sigBytes) != 64 {
 		return DownloadRequest{}, fmt.Errorf("invalid %s: expected 64-byte compact secp256k1 signature", dispatch.HeaderCASSignature)
 	}
 
-	if err := dispatch.VerifyCASParticipantAuth(pubBytes, normKind, plainSHA, taskID, role, unixSec, sigBytes); err != nil {
-		return DownloadRequest{}, fmt.Errorf("TRUEOPEN_CAS_AUTH_V1 signature verification failed: %w", err)
+	authVer := strings.TrimSpace(header(dispatch.HeaderCASAuthVersion))
+	var resolvedVersion, resolvedChainID string
+	switch authVer {
+	case dispatch.CASAuthVersionV2:
+		resolvedVersion = dispatch.CASAuthVersionV2
+		hdrChainID := strings.TrimSpace(header(HeaderCASChainID))
+		expectedChainID := strings.TrimSpace(reqCtx.ExpectedChainID)
+		if expectedChainID != "" && hdrChainID != "" && hdrChainID != expectedChainID {
+			return DownloadRequest{}, fmt.Errorf("cas auth v2 chain_id %q does not match Builder chain_id %q", hdrChainID, expectedChainID)
+		}
+		resolvedChainID = expectedChainID
+		if resolvedChainID == "" {
+			resolvedChainID = hdrChainID
+		}
+		if err := dispatch.VerifyCASParticipantAuthV2At(
+			pubBytes,
+			resolvedChainID,
+			reqCtx.TargetHost,
+			reqCtx.Method,
+			reqCtx.Path,
+			normKind,
+			plainSHA,
+			taskID,
+			role,
+			pubBytes,
+			unixSec,
+			nowUnix,
+			dispatch.DefaultCASAuthMaxSkewSec,
+			sigBytes,
+		); err != nil {
+			return DownloadRequest{}, fmt.Errorf("TRUEOPEN_CAS_AUTH_V2 signature verification failed: %w", err)
+		}
+	case "", dispatch.CASAuthVersionV1:
+		resolvedVersion = dispatch.CASAuthVersionV1
+		if err := dispatch.VerifyCASParticipantAuthAt(
+			pubBytes,
+			normKind,
+			plainSHA,
+			taskID,
+			role,
+			unixSec,
+			nowUnix,
+			dispatch.DefaultCASAuthMaxSkewSec,
+			sigBytes,
+		); err != nil {
+			return DownloadRequest{}, fmt.Errorf("TRUEOPEN_CAS_AUTH_V1 signature verification failed: %w", err)
+		}
+	default:
+		return DownloadRequest{}, fmt.Errorf("unsupported %s %q", dispatch.HeaderCASAuthVersion, authVer)
 	}
 
 	return DownloadRequest{
@@ -211,6 +281,8 @@ func parseStandardCASAuthRequest(sha, kind, rpcMethod string, header func(string
 		SessionID: strings.TrimSpace(header(SessionIDHeader)),
 		RPCMethod: rpcMethod,
 		CASAuth: &CASParticipantAuth{
+			Version:   resolvedVersion,
+			ChainID:   resolvedChainID,
 			PubKey:    pubBytes,
 			TaskID:    taskID,
 			TaskIDHex: cleanTaskHex,
