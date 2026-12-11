@@ -1,12 +1,14 @@
 package ingress
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/taskdata"
 	"github.com/TrueOpen/nexus/internal/types"
+	"github.com/TrueOpen/wire/dispatch"
 )
 
 // DiffusionProfileQuerier reads ModelProfile state for diffusion pre-dispatch validation.
@@ -358,10 +361,31 @@ type LoraRefRecorder interface {
 	AddRef(sha, sessionID, taskID string) error
 }
 
-// MediaCASRefBinder records a kind-pinned task reference in the MediaCAS store, supporting both
-// already-uploaded assets and delayed-mirror assets (lorastore.Store implements it).
+// MediaCASRefBinder records a kind-pinned task reference in the MediaCAS store for an already-stored asset.
 type MediaCASRefBinder interface {
 	BindTaskRefKind(sha, kind, sessionID, taskID string) error
+}
+
+// MediaCASPlaintextReader reads verified plaintext bytes of a stored MediaCAS asset for pre-dispatch CPU checks.
+type MediaCASPlaintextReader interface {
+	ReadPlaintext(sha string) ([]byte, error)
+}
+
+type casOwnerContextKey struct{}
+
+type casOwnerContext struct {
+	owner                string
+	uploader             string
+	gatewayAuthenticated bool
+}
+
+// WithCASOwnerContext attaches authenticated gateway owner/uploader headers to ctx for NX-S3 owner binding checks.
+func WithCASOwnerContext(ctx context.Context, owner, uploader string, gatewayAuthenticated bool) context.Context {
+	return context.WithValue(ctx, casOwnerContextKey{}, casOwnerContext{
+		owner:                strings.TrimSpace(owner),
+		uploader:             strings.TrimSpace(uploader),
+		gatewayAuthenticated: gatewayAuthenticated,
+	})
 }
 
 type orderCASRef struct {
@@ -409,7 +433,7 @@ func (c *DiffusionChecker) CheckOrderInputFor(ctx context.Context, order *taskv1
 			}
 			continue
 		}
-		if err := recorder.AddRef(ref.sha256, sess, taskID); err != nil && !errors.Is(err, lorastore.ErrNotFound) {
+		if err := recorder.AddRef(ref.sha256, sess, taskID); err != nil {
 			return fmt.Errorf("%w: record that task %s names MediaCAS %s %s: %v", diffusion.ErrUnavailable, taskID, ref.kind, ref.sha256, err)
 		}
 	}
@@ -427,13 +451,30 @@ func (c *DiffusionChecker) checkOrderInput(ctx context.Context, order *taskv1.Ta
 		if err != nil {
 			return nil, err
 		}
-		if _, err = entry.CheckTranscribeRequest(order.GetGenerationParams().GetMaxOutputTokens(), order.GetTaskType(), input); err != nil {
+		w := order.GetGenerationParams().GetMaxOutputTokens()
+		spec, err := entry.CheckTranscribeRequest(w, order.GetTaskType(), input)
+		if err != nil {
 			return nil, err
 		}
 		if input.AudioSHA256 == "" {
 			return nil, nil
 		}
-		if err := c.checkMediaCASKind(input.AudioSHA256, lorastore.AssetKindAudioIn); err != nil {
+		meta, err := c.checkMediaCASAsset(ctx, order, input.AudioSHA256, lorastore.AssetKindAudioIn)
+		if err != nil {
+			return nil, err
+		}
+		audioChunks := meta.AudioChunks
+		if meta.AudioDurationMs > 0 && entry.Transcribe != nil && entry.Transcribe.ChunkSeconds > 0 {
+			chunkMs := entry.Transcribe.ChunkSeconds * 1000
+			durChunks := (meta.AudioDurationMs + chunkMs - 1) / chunkMs
+			if durChunks == 0 {
+				durChunks = 1
+			}
+			if durChunks > audioChunks {
+				audioChunks = durChunks
+			}
+		}
+		if err := entry.CheckTranscribeAudioChunks(spec, audioChunks, w); err != nil {
 			return nil, err
 		}
 		return []orderCASRef{{kind: lorastore.AssetKindAudioIn, sha256: input.AudioSHA256}}, nil
@@ -462,7 +503,11 @@ func (c *DiffusionChecker) checkOrderInput(ctx context.Context, order *taskv1.Ta
 		if input.VoicePromptSHA256 == "" {
 			return nil, nil
 		}
-		if err := c.checkMediaCASKind(input.VoicePromptSHA256, lorastore.AssetKindVoice); err != nil {
+		meta, err := c.checkMediaCASAsset(ctx, order, input.VoicePromptSHA256, lorastore.AssetKindVoice)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.checkStoredVoicePrompt(entry, input.VoicePromptSHA256, meta); err != nil {
 			return nil, err
 		}
 		return []orderCASRef{{kind: lorastore.AssetKindVoice, sha256: input.VoicePromptSHA256}}, nil
@@ -484,7 +529,7 @@ func (c *DiffusionChecker) checkOrderInput(ctx context.Context, order *taskv1.Ta
 		if _, err = entry.CheckRefRequest(w, order.GetTaskType(), input); err != nil {
 			return nil, err
 		}
-		loraBytes, err := c.checkLoraFiles(input.Loras, registration)
+		loraBytes, err := c.checkLoraFiles(ctx, order, input.Loras, registration)
 		if err != nil || len(input.Loras) == 0 {
 			return loraCASRefs(input.Loras), err
 		}
@@ -504,33 +549,149 @@ func loraCASRefs(loras []diffusion.LoRA) []orderCASRef {
 	return out
 }
 
-// checkMediaCASKind verifies that if the Builder's MediaCAS store already holds sha, its stored
-// kind matches expectedKind (preventing cross-kind asset reference spoofing). When no store is
-// configured or the asset has not yet been mirrored to this Builder, it returns nil.
-func (c *DiffusionChecker) checkMediaCASKind(sha, expectedKind string) error {
-	if c.loras == nil {
+func unavailableCodeForKind(kind string) string {
+	switch kind {
+	case lorastore.AssetKindVoice:
+		return diffusion.RequestVoiceUnavailable
+	case lorastore.AssetKindAudioIn:
+		return diffusion.RequestAudioUnavailable
+	default:
+		return diffusion.RequestLoraUnavailable
+	}
+}
+
+func isBech32ChainAddress(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return false
+	}
+	raw, err := dispatch.AddressBytes(trimmed)
+	return err == nil && len(raw) == 20
+}
+
+// checkCASAssetOwner enforces NX-S3 ownership binding when meta.HasOwner() is true:
+//   - If meta.Owner (or every owner in meta.Owners) is an on-chain bech32 address, the signed order's
+//     UserAddress (or authenticated gateway owner header) MUST match;
+//   - If meta.Owner is an opaque gateway account ID (e.g. "acct-..."), either the signed order's
+//     UserAddress, an authenticated gateway X-Cas-Owner / X-Lora-Uploader header, OR an authenticated
+//     gateway connection without conflicting X-Cas-Owner header is required (blocking all unauthenticated
+//     direct-SDK users and cross-account gateway spoofing).
+func (c *DiffusionChecker) checkCASAssetOwner(ctx context.Context, order *taskv1.TaskOrderV3, meta lorastore.Meta) error {
+	if !meta.HasOwner() {
 		return nil
+	}
+	orderUser := strings.TrimSpace(order.GetUserAddress())
+	var gwCtx casOwnerContext
+	if v, ok := ctx.Value(casOwnerContextKey{}).(casOwnerContext); ok {
+		gwCtx = v
+	}
+	var candidates []string
+	if orderUser != "" {
+		candidates = append(candidates, orderUser)
+	}
+	if gwCtx.gatewayAuthenticated {
+		if gwCtx.owner != "" {
+			candidates = append(candidates, gwCtx.owner)
+		}
+		if gwCtx.uploader != "" {
+			candidates = append(candidates, gwCtx.uploader)
+		}
+	}
+	if meta.MatchesOwner(candidates...) {
+		return nil
+	}
+	// If the gateway authenticated the RPC via ingress API key and omitted per-RPC X-Cas-Owner header
+	// (e.g. trueopen-sdk client.openTask) while meta.Owner is a non-bech32 gateway account ID, allow
+	// only when no conflicting X-Cas-Owner header was supplied.
+	if gwCtx.gatewayAuthenticated && gwCtx.owner == "" && !isBech32ChainAddress(meta.Owner) {
+		allOpaque := true
+		for _, o := range meta.Owners {
+			if isBech32ChainAddress(o) {
+				allOpaque = false
+				break
+			}
+		}
+		if allOpaque {
+			return nil
+		}
+	}
+	return &diffusion.RequestError{
+		Code:   diffusion.RequestCASOwnerMismatch,
+		Detail: fmt.Sprintf("MediaCAS asset %s owner does not match order submitter", meta.SHA256),
+	}
+}
+
+// checkMediaCASAsset verifies that the Builder's MediaCAS store ALREADY holds sha with matching
+// expectedKind and matching owner binding BEFORE admitting/dispatching the order (NX-S1, NX-S3, NX-F1).
+func (c *DiffusionChecker) checkMediaCASAsset(ctx context.Context, order *taskv1.TaskOrderV3, sha, expectedKind string) (lorastore.Meta, error) {
+	unavailCode := unavailableCodeForKind(expectedKind)
+	if c.loras == nil {
+		return lorastore.Meta{}, &diffusion.RequestError{
+			Code:   unavailCode,
+			Detail: fmt.Sprintf("this Builder has no MediaCAS store for %s %s", expectedKind, sha),
+		}
 	}
 	meta, err := c.loras.Meta(sha)
 	if errors.Is(err, lorastore.ErrNotFound) {
-		return nil
+		return lorastore.Meta{}, &diffusion.RequestError{
+			Code:   unavailCode,
+			Detail: fmt.Sprintf("MediaCAS %s %s is not in the store", expectedKind, sha),
+		}
 	}
 	if err != nil {
-		return fmt.Errorf("%w: read MediaCAS store meta %s: %v", diffusion.ErrUnavailable, sha, err)
+		return lorastore.Meta{}, fmt.Errorf("%w: read MediaCAS store meta %s: %v", diffusion.ErrUnavailable, sha, err)
 	}
 	if got := lorastore.EffectiveKind(meta); got != expectedKind {
-		return &diffusion.RequestError{
+		return lorastore.Meta{}, &diffusion.RequestError{
 			Code:   "cas_kind_conflict",
 			Detail: fmt.Sprintf("MediaCAS asset %s has kind %q, order requires %q", sha, got, expectedKind),
+		}
+	}
+	if err := c.checkCASAssetOwner(ctx, order, meta); err != nil {
+		return lorastore.Meta{}, err
+	}
+	return meta, nil
+}
+
+// checkStoredVoicePrompt validates the stored voice_prompt structure against entry.Speech on CPU
+// before admitting a qwen-clone / qwen-clone-cas order (NX-S2).
+func (c *DiffusionChecker) checkStoredVoicePrompt(entry diffusion.Entry, sha string, meta lorastore.Meta) error {
+	if entry.Speech == nil {
+		return nil
+	}
+	if reader, ok := c.loras.(MediaCASPlaintextReader); ok {
+		plain, err := reader.ReadPlaintext(sha)
+		if err != nil {
+			if errors.Is(err, lorastore.ErrNotFound) {
+				return &diffusion.RequestError{
+					Code:   diffusion.RequestVoiceUnavailable,
+					Detail: fmt.Sprintf("MediaCAS voice %s is not in the store", sha),
+				}
+			}
+			return fmt.Errorf("%w: read MediaCAS voice %s: %v", diffusion.ErrUnavailable, sha, err)
+		}
+		trimmed := bytes.TrimSpace(plain)
+		if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+			vp, pErr := diffusion.ParseVoicePromptJSON(plain)
+			if pErr != nil {
+				return pErr
+			}
+			return diffusion.CheckVoicePrompt(*entry.Speech, vp)
+		}
+	}
+	if !meta.VoiceChecked {
+		return &diffusion.RequestError{
+			Code:   diffusion.RequestVoicePromptMalformed,
+			Detail: fmt.Sprintf("MediaCAS voice %s has not passed structural voice prompt verification", sha),
 		}
 	}
 	return nil
 }
 
 // checkLoraFiles is section 5.2: every LoRA the order names must be in the store (else
-// lora_unavailable) and checked against the profile's registration hash (else lora_file). It
-// returns the files' total size.
-func (c *DiffusionChecker) checkLoraFiles(loras []diffusion.LoRA, registration string) (int64, error) {
+// lora_unavailable), match owner binding when set (NX-S3), and be checked against the profile's
+// registration hash (else lora_file). It returns the files' total size.
+func (c *DiffusionChecker) checkLoraFiles(ctx context.Context, order *taskv1.TaskOrderV3, loras []diffusion.LoRA, registration string) (int64, error) {
 	if len(loras) == 0 {
 		return 0, nil
 	}
@@ -550,6 +711,9 @@ func (c *DiffusionChecker) checkLoraFiles(loras []diffusion.LoRA, registration s
 		if gotKind := lorastore.EffectiveKind(meta); gotKind != lorastore.AssetKindLoRA {
 			return 0, &diffusion.RequestError{Code: diffusion.RequestLoraFile,
 				Detail: fmt.Sprintf("MediaCAS asset %s has kind %q, order requires lora", l.SHA256, gotKind)}
+		}
+		if err := c.checkCASAssetOwner(ctx, order, meta); err != nil {
+			return 0, err
 		}
 		if regErr != nil || !slices.Contains(meta.Checked, registration) {
 			return 0, &diffusion.RequestError{Code: diffusion.RequestLoraFile,

@@ -116,7 +116,10 @@ func (p loraParticipantSource) participant(requester string, refs []lorastore.Re
 	return false
 }
 
+const maxUnfilteredChainRefLookups = 8
+
 // authorizeRoleParticipant checks role-pinned task participation ("winner_worker", "panel_verifier", or "" for any).
+// Fast in-memory checks scan all refs first before performing bounded L5 chain fallback queries (NX-P1).
 func (p loraParticipantSource) authorizeRoleParticipant(ctx context.Context, requester, role string, refs []lorastore.Ref) (bool, error) {
 	if len(refs) == 0 || requester == "" {
 		return false, nil
@@ -124,6 +127,7 @@ func (p loraParticipantSource) authorizeRoleParticipant(ctx context.Context, req
 	allowWinner := role == "" || role == dispatch.CASRoleWinnerWorker
 	allowVerifier := role == "" || role == dispatch.CASRolePanelVerifier
 
+	// Pass 1: O(N) in-memory Builder checks across every ref (zero chain RPCs!).
 	for i := len(refs) - 1; i >= 0; i-- {
 		ref := refs[i]
 		if allowWinner && p.attempts != nil {
@@ -134,6 +138,26 @@ func (p loraParticipantSource) authorizeRoleParticipant(ctx context.Context, req
 		if role == "" && p.tasks != nil && ref.SessionID != "*" && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
 			return true, nil
 		}
+		if allowVerifier && p.tasks != nil && ref.SessionID != "*" && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
+			isOnlyWinner := false
+			if p.attempts != nil {
+				if a, ok := p.attempts.Current(ref.TaskID); ok && a.Worker == requester {
+					isOnlyWinner = true
+				}
+			}
+			if !isOnlyWinner {
+				return true, nil
+			}
+		}
+	}
+
+	// Pass 2: Chain RPC fallback, bounded to the most recent refs when caller omitted task filter (NX-P1).
+	minIdx := 0
+	if len(refs) > maxUnfilteredChainRefLookups {
+		minIdx = len(refs) - maxUnfilteredChainRefLookups
+	}
+	for i := len(refs) - 1; i >= minIdx; i-- {
+		ref := refs[i]
 		if p.chainTasks != nil && ref.SessionID != "*" {
 			t, err := p.chainTasks.Task(ctx, chaincli.TaskKey{SessionID: ref.SessionID, TaskID: ref.TaskID})
 			if err != nil && !errors.Is(err, chaincli.ErrNotFound) {
@@ -159,18 +183,6 @@ func (p loraParticipantSource) authorizeRoleParticipant(ctx context.Context, req
 						return true, nil
 					}
 				}
-			}
-		}
-		if allowVerifier && p.tasks != nil && ref.SessionID != "*" && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
-			// Local coordinator participant fallback when not mismatched against a known distinct winner.
-			isOnlyWinner := false
-			if p.attempts != nil {
-				if a, ok := p.attempts.Current(ref.TaskID); ok && a.Worker == requester {
-					isOnlyWinner = true
-				}
-			}
-			if !isOnlyWinner {
-				return true, nil
 			}
 		}
 	}
@@ -354,17 +366,6 @@ func (a loraDownloadAuth) AuthorizeDownload(r *http.Request, req lorastore.Downl
 		}
 		return "", err
 	}
-	profile, err := a.verifier.Profile(ctx, req.ModelID, req.ProfileVersion)
-	if err != nil {
-		if errors.Is(err, chaincli.ErrNotFound) {
-			return "", fmt.Errorf("no profile %s@%d", req.ModelID, req.ProfileVersion)
-		}
-		return "", temporaryError{fmt.Errorf("read profile: %w", err)}
-	}
-	registration, err := lorastore.NormalizeRegistration(profile.AnchorRegistrationHash)
-	if err != nil || ((lorastore.EffectiveKind(meta) == lorastore.AssetKindLoRA || len(meta.Checked) > 0) && !slices.Contains(meta.Checked, registration)) {
-		return "", fmt.Errorf("the file was not checked against the registration of %s@%d", req.ModelID, req.ProfileVersion)
-	}
 	if a.refs == nil {
 		return "", lorastore.ErrNotTaskParticipant
 	}
@@ -395,6 +396,19 @@ func (a loraDownloadAuth) AuthorizeDownload(r *http.Request, req lorastore.Downl
 	}
 	if !ok {
 		return "", lorastore.ErrNotTaskParticipant
+	}
+	if req.Kind == "" || lorastore.EffectiveKind(meta) == req.Kind {
+		profile, err := a.verifier.Profile(ctx, req.ModelID, req.ProfileVersion)
+		if err != nil {
+			if errors.Is(err, chaincli.ErrNotFound) {
+				return "", fmt.Errorf("no profile %s@%d", req.ModelID, req.ProfileVersion)
+			}
+			return "", temporaryError{fmt.Errorf("read profile: %w", err)}
+		}
+		registration, err := lorastore.NormalizeRegistration(profile.AnchorRegistrationHash)
+		if err != nil || ((lorastore.EffectiveKind(meta) == lorastore.AssetKindLoRA || len(meta.Checked) > 0) && !slices.Contains(meta.Checked, registration)) {
+			return "", fmt.Errorf("the file was not checked against the registration of %s@%d", req.ModelID, req.ProfileVersion)
+		}
 	}
 	return requester, nil
 }

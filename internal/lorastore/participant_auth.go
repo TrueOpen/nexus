@@ -198,28 +198,21 @@ func (a *StrictTaskParticipantAuthorizer) AuthorizeDownload(r *http.Request, req
 		return "", err
 	}
 
-	regHash, err := a.Verifier.ExpectedRegistrationHash(ctx, req.ModelID, req.ProfileVersion)
-	if err != nil {
-		return "", err
-	}
-	normReg, err := NormalizeRegistration(regHash)
-	if err != nil || ((EffectiveKind(meta) == AssetKindLoRA || len(meta.Checked) > 0) && !slices.Contains(meta.Checked, normReg)) {
-		return "", fmt.Errorf("asset was not checked against registration of %s@%d", req.ModelID, req.ProfileVersion)
-	}
-
 	refs, err := a.Store.Refs(req.SHA256)
 	if err != nil {
-		return "", err
+		return "", ErrNotTaskParticipant
 	}
 	refs = filterRefsByHeaders(r, refs)
 	if len(refs) == 0 {
 		return "", ErrNotTaskParticipant
 	}
 
+	participant := false
 	for i := len(refs) - 1; i >= 0; i-- {
 		ref := refs[i]
 		if a.DispatchTickets != nil && a.DispatchTickets.IsWinningDispatchWorker(ref.SessionID, ref.TaskID, requester) {
-			return requester, nil
+			participant = true
+			break
 		}
 		if a.Panel != nil {
 			ok, pErr := a.Panel.IsTaskParticipant(ctx, ref.SessionID, ref.TaskID, requester)
@@ -227,12 +220,28 @@ func (a *StrictTaskParticipantAuthorizer) AuthorizeDownload(r *http.Request, req
 				return "", pErr
 			}
 			if ok {
-				return requester, nil
+				participant = true
+				break
 			}
 		}
 	}
+	if !participant {
+		return "", ErrNotTaskParticipant
+	}
 
-	return "", ErrNotTaskParticipant
+	// Only after participant identity is verified do we validate profile registration (unless wrong kind route, which 404s in getKind).
+	if req.Kind == "" || EffectiveKind(meta) == req.Kind {
+		regHash, err := a.Verifier.ExpectedRegistrationHash(ctx, req.ModelID, req.ProfileVersion)
+		if err != nil {
+			return "", err
+		}
+		normReg, err := NormalizeRegistration(regHash)
+		if err != nil || ((EffectiveKind(meta) == AssetKindLoRA || len(meta.Checked) > 0) && !slices.Contains(meta.Checked, normReg)) {
+			return "", fmt.Errorf("asset was not checked against registration of %s@%d", req.ModelID, req.ProfileVersion)
+		}
+	}
+
+	return requester, nil
 }
 
 func (a *StrictTaskParticipantAuthorizer) authorizeCASParticipant(ctx context.Context, r *http.Request, req DownloadRequest) (string, error) {

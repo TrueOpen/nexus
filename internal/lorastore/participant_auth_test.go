@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
@@ -283,14 +284,15 @@ func makeStandardCASAuthGet(
 	return req
 }
 
-func TestUnifiedMediaCASTVP1EnvelopeAndStandardCASAuthV1AcrossVoiceLoraAudioIn(t *testing.T) {
+func TestUnifiedMediaCASTVP2AsymmetricEnvelopeAtRestEncryptionAndQuotas(t *testing.T) {
 	winnerAddr, winnerPriv := makeTestOperator(t, 41)
 	panelV1Addr, panelV1Priv := makeTestOperator(t, 42)
 	panelV2Addr, _ := makeTestOperator(t, 43)
 	panelV3Addr, _ := makeTestOperator(t, 44)
 	outsiderAddr, outsiderPriv := makeTestOperator(t, 98)
 
-	st, err := Open(t.TempDir())
+	dir := t.TempDir()
+	st, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +305,7 @@ func TestUnifiedMediaCASTVP1EnvelopeAndStandardCASAuthV1AcrossVoiceLoraAudioIn(t
 		},
 	}
 
-	taskID := sha256.Sum256([]byte("task-unified-cas-tvp1"))
+	taskID := sha256.Sum256([]byte("task-unified-cas-tvp2"))
 	taskHex := hex.EncodeToString(taskID[:])
 
 	strictAuth := &StrictTaskParticipantAuthorizer{
@@ -324,58 +326,82 @@ func TestUnifiedMediaCASTVP1EnvelopeAndStandardCASAuthV1AcrossVoiceLoraAudioIn(t
 	}
 	srv := serve(t, h)
 
-	cek := sha256.Sum256([]byte("tvp1-cek-secret"))
+	// NX-S6: Unauthenticated and non-participant probes on nonexistent SHA MUST return 401/403 BEFORE 404!
+	missingSHA := sha256.Sum256([]byte("never-uploaded-secret-recording"))
+	missingHex := hex.EncodeToString(missingSHA[:])
+	unauthReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/cas/audio-in/"+missingHex, nil)
+	if code := status(t, unauthReq); code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated probe on missing SHA got %d, want 401 Unauthorized (NX-S6)", code)
+	}
+	outsiderProbe := makeStandardCASAuthGet(t, srv.URL+"/v1/cas/audio-in/"+missingHex, AssetKindAudioIn, missingSHA, taskID, dispatch.CASRoleWinnerWorker, outsiderPriv)
+	if code := status(t, outsiderProbe); code != http.StatusForbidden {
+		t.Fatalf("authenticated non-participant probe on missing SHA got %d, want 403 Forbidden (NX-S6)", code)
+	}
+
+	// NX-S4: TVP1 magic-sniffing SHA-256 bypass MUST be rejected with 400 Bad Request!
+	cek := sha256.Sum256([]byte("legacy-tvp1-cek"))
+	tvp1Env, tvp1PlainSHA, err := dispatch.SealTVP1Envelope(dispatch.TVP1AlgAES256GCM, cek, AssetKindVoice, []byte("tvp1-bypass-attempt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tvp1Hex := hex.EncodeToString(tvp1PlainSHA[:])
+	badTVP1Req, _ := http.NewRequest(http.MethodPut, srv.URL+"/v1/cas/voice/"+tvp1Hex, bytes.NewReader(tvp1Env))
+	badTVP1Req.Header.Set("Authorization", "Bearer cas-gateway-token")
+	if code := status(t, badTVP1Req); code != http.StatusBadRequest {
+		t.Fatalf("PUT TVP1 envelope bypassing plaintext SHA-256 got %d, want 400 Bad Request (NX-S4)", code)
+	}
 
 	for _, tc := range []struct {
 		kind      string
 		putPrefix string
 		getPrefix string
 		plaintext []byte
-		alg       byte
 	}{
 		{
 			kind:      AssetKindVoice,
 			putPrefix: "/cas/voice/",
 			getPrefix: "/v1/cas/voice/",
 			plaintext: []byte("biometric-voice-prompt-2048d-embedding-raw"),
-			alg:       dispatch.TVP1AlgChaCha20Poly1305,
 		},
 		{
 			kind:      AssetKindLoRA,
 			putPrefix: "/v1/cas/lora/",
 			getPrefix: "/cas/lora/",
 			plaintext: []byte("private-safetensors-rank16-lora-adapter"),
-			alg:       dispatch.TVP1AlgAES256GCM,
 		},
 		{
 			kind:      AssetKindAudioIn,
 			putPrefix: "/cas/audio-in/",
 			getPrefix: "/cas/audio-in/",
-			plaintext: []byte("private-customer-speech-audio-in-pcm16"),
-			alg:       dispatch.TVP1AlgChaCha20Poly1305,
+			plaintext: []byte("TVP1\x01-prefixed-raw-plaintext-whose-sha256-matches-url"),
 		},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
-			envelope, plainSHA, err := dispatch.SealTVP1Envelope(tc.alg, cek, tc.kind, tc.plaintext)
-			if err != nil {
-				t.Fatal(err)
-			}
+			plainSHA := sha256.Sum256(tc.plaintext)
 			plainHex := hex.EncodeToString(plainSHA[:])
 
-			// Upload TVP1 ciphertext envelope addressed by plainSHA with X-TrueOpen-Cas-Task-Id binding.
-			putReq, _ := http.NewRequest(http.MethodPut, srv.URL+tc.putPrefix+plainHex, bytes.NewReader(envelope))
+			putReq, _ := http.NewRequest(http.MethodPut, srv.URL+tc.putPrefix+plainHex, bytes.NewReader(tc.plaintext))
 			putReq.Header.Set("Authorization", "Bearer cas-gateway-token")
 			putReq.Header.Set(dispatch.HeaderCASTaskID, taskHex)
+			if tc.kind == AssetKindAudioIn {
+				putReq.Header.Set(CASAudioChunksHeader, "2")
+			}
 			putResp, err := http.DefaultClient.Do(putReq)
 			if err != nil {
 				t.Fatal(err)
 			}
 			_ = putResp.Body.Close()
 			if putResp.StatusCode != http.StatusOK {
-				t.Fatalf("PUT %s TVP1 failed: status=%d", tc.putPrefix, putResp.StatusCode)
+				t.Fatalf("PUT %s plaintext failed: status=%d", tc.putPrefix, putResp.StatusCode)
 			}
 
-			// 1. WinnerWorker with TRUEOPEN_CAS_AUTH_V1 reads verbatim TVP1 envelope via both /cas/ and /v1/cas/!
+			// Verify private object is encrypted at rest on disk (not raw plaintext)!
+			meta, err := st.Meta(plainHex)
+			if err != nil || !meta.EncryptedAtRest {
+				t.Fatalf("expected private %s encrypted at rest: meta=%+v err=%v", tc.kind, meta, err)
+			}
+
+			// 1. WinnerWorker with CASAuthV1 receives a fresh asymmetric TVP2 envelope addressed ONLY to winnerPriv!
 			for _, prefix := range []string{"/cas/" + tc.kind + "/", "/v1/cas/" + tc.kind + "/"} {
 				reqW := makeStandardCASAuthGet(t, srv.URL+prefix+plainHex, tc.kind, plainSHA, taskID, dispatch.CASRoleWinnerWorker, winnerPriv)
 				respW, err := http.DefaultClient.Do(reqW)
@@ -384,19 +410,39 @@ func TestUnifiedMediaCASTVP1EnvelopeAndStandardCASAuthV1AcrossVoiceLoraAudioIn(t
 				}
 				gotEnvelope, _ := io.ReadAll(respW.Body)
 				_ = respW.Body.Close()
-				if respW.StatusCode != http.StatusOK || !bytes.Equal(gotEnvelope, envelope) {
-					t.Fatalf("WinnerWorker GET %s status=%d len=%d wantLen=%d", prefix, respW.StatusCode, len(gotEnvelope), len(envelope))
+				if respW.StatusCode != http.StatusOK {
+					t.Fatalf("WinnerWorker GET %s status=%d", prefix, respW.StatusCode)
 				}
-				opened, openErr := dispatch.OpenTVP1Envelope(cek, tc.kind, plainSHA, gotEnvelope)
+				if string(gotEnvelope[:4]) != TVP2EnvelopeMagic || gotEnvelope[4] != TVP2AlgSecp256k1HKDFAES256GCM {
+					t.Fatalf("expected TVP2 envelope magic+alg, got %x", gotEnvelope[:min(8, len(gotEnvelope))])
+				}
+				if len(gotEnvelope) != TVP2HeaderBytes+len(tc.plaintext)+TVP2GCMTagBytes {
+					t.Fatalf("TVP2 envelope len=%d, want %d", len(gotEnvelope), TVP2HeaderBytes+len(tc.plaintext)+TVP2GCMTagBytes)
+				}
+				opened, openErr := OpenTVP2Envelope(winnerPriv, tc.kind, plainHex, gotEnvelope)
 				if openErr != nil || !bytes.Equal(opened, tc.plaintext) {
-					t.Fatalf("OpenTVP1Envelope failed: %v", openErr)
+					t.Fatalf("OpenTVP2Envelope(winnerPriv) failed: %v", openErr)
+				}
+				// Another participant's key MUST NOT be able to decrypt winnerPriv's TVP2 envelope!
+				if _, wrongKeyErr := OpenTVP2Envelope(panelV1Priv, tc.kind, plainHex, gotEnvelope); wrongKeyErr == nil {
+					t.Fatal("panelV1Priv decrypted TVP2 envelope sealed for winnerPriv!")
 				}
 			}
 
-			// 2. Drawn H+2 3-Verifier Panel member reads verbatim TVP1 envelope via TRUEOPEN_CAS_AUTH_V1!
+			// 2. Drawn H+2 3-Verifier Panel member receives its own TVP2 envelope addressed to panelV1Priv!
 			reqV := makeStandardCASAuthGet(t, srv.URL+tc.getPrefix+plainHex, tc.kind, plainSHA, taskID, dispatch.CASRolePanelVerifier, panelV1Priv)
-			if code := status(t, reqV); code != http.StatusOK {
-				t.Fatalf("PanelVerifier GET %s status=%d, want 200", tc.getPrefix, code)
+			respV, err := http.DefaultClient.Do(reqV)
+			if err != nil {
+				t.Fatal(err)
+			}
+			verifierEnv, _ := io.ReadAll(respV.Body)
+			_ = respV.Body.Close()
+			if respV.StatusCode != http.StatusOK {
+				t.Fatalf("PanelVerifier GET %s status=%d, want 200", tc.getPrefix, respV.StatusCode)
+			}
+			openedV, err := OpenTVP2Envelope(panelV1Priv, tc.kind, plainHex, verifierEnv)
+			if err != nil || !bytes.Equal(openedV, tc.plaintext) {
+				t.Fatalf("OpenTVP2Envelope(panelV1Priv) failed: %v", err)
 			}
 
 			// 3. Non-participant miner MUST receive 403 Forbidden!
@@ -422,5 +468,40 @@ func TestUnifiedMediaCASTVP1EnvelopeAndStandardCASAuthV1AcrossVoiceLoraAudioIn(t
 				t.Fatalf("forged CAS signature got %d, want 401 Unauthorized", code)
 			}
 		})
+	}
+
+	// NX-F2: Verify dedicated upload concurrency and quota separation by kind!
+	// Occupy BOTH LoRA upload slots (DefaultMaxConcurrentUploads == 2), then confirm audio-in and voice uploads STILL succeed!
+	h.uploads <- struct{}{}
+	h.uploads <- struct{}{}
+	defer func() {
+		<-h.uploads
+		<-h.uploads
+	}()
+	loraBlockedBody := []byte("third-concurrent-lora")
+	loraBlockedReq, _ := http.NewRequest(http.MethodPut, srv.URL+"/v1/loras/"+hashOf(loraBlockedBody), bytes.NewReader(loraBlockedBody))
+	loraBlockedReq.Header.Set("Authorization", "Bearer cas-gateway-token")
+	loraBlockedReq.Header.Set(CheckedRegistrationsHeader, regA)
+	if code := status(t, loraBlockedReq); code != http.StatusServiceUnavailable {
+		t.Fatalf("3rd concurrent LoRA upload got %d, want 503", code)
+	}
+	fastAudioBody := []byte("unblocked-small-asr-audio")
+	fastAudioReq, _ := http.NewRequest(http.MethodPut, srv.URL+"/v1/cas/audio-in/"+hashOf(fastAudioBody), bytes.NewReader(fastAudioBody))
+	fastAudioReq.Header.Set("Authorization", "Bearer cas-gateway-token")
+	fastAudioReq.Header.Set(CASAudioChunksHeader, "1")
+	if code := status(t, fastAudioReq); code != http.StatusOK {
+		t.Fatalf("audio-in upload blocked by concurrent LoRA uploads: got %d, want 200 OK (NX-F2)", code)
+	}
+	// Oversized >32 MiB voice/audio-in Content-Length rejected with 413 Request Entity Too Large (NX-F2)!
+	oversizedAudioReq := httptest.NewRequest(http.MethodPut, "/v1/cas/audio-in/"+strings.Repeat("1", 64), io.LimitReader(zeroReader{}, MaxAudioInFileBytes+1))
+	oversizedAudioReq.ContentLength = MaxAudioInFileBytes + 1
+	oversizedAudioReq.Header.Set("Authorization", "Bearer cas-gateway-token")
+	oversizedRec := httptest.NewRecorder()
+	srv.Config.Handler.ServeHTTP(oversizedRec, oversizedAudioReq)
+	if oversizedRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf(">32 MiB audio-in upload got %d, want 413 (NX-F2)", oversizedRec.Code)
+	}
+	if _, err := st.PutKindAs(strings.Repeat("1", 64), AssetKindAudioIn, io.LimitReader(zeroReader{}, MaxAudioInFileBytes+1), nil, ""); err != ErrTooLarge {
+		t.Fatalf("streamed >32 MiB audio-in PutKindAs got err=%v, want ErrTooLarge (NX-F2)", err)
 	}
 }

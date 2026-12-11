@@ -221,7 +221,11 @@ func (s *Server) handler() http.Handler {
 	if s.readMaxBytes > 0 {
 		legacyHandlerOptions = append(legacyHandlerOptions, connect.WithReadMaxBytes(s.readMaxBytes))
 	}
-	serviceOptions := []serviceOption{withServiceLogger(s.log), withServiceMetrics(s.metrics)}
+	serviceOptions := []serviceOption{
+		withServiceLogger(s.log),
+		withServiceMetrics(s.metrics),
+		withGatewayAPIKeys(len(s.apiKeys) > 0),
+	}
 	if s.taskData != nil {
 		serviceOptions = append(serviceOptions, withTaskDataAPI(s.taskData))
 	}

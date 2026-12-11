@@ -71,6 +71,9 @@ type UploadHeader struct {
 	// .transcript.json and verifies its canonical 6-key structure and segments count before commit.
 	// Set by the Service after authorization, never taken from the uploader.
 	TranscribeValidChunks []uint64 `json:",omitempty"`
+	// TranscribeExpectedInput, when non-nil, binds .transcript.json audio_sha256, language, and task
+	// to the task's stored order input (NX-F3). Set by the Service after authorization.
+	TranscribeExpectedInput *diffusion.TranscribeInput `json:",omitempty"`
 }
 
 type Option func(*Store)
@@ -385,7 +388,7 @@ func (u *Upload) prepare(_ context.Context, deferMetadata bool) (Metadata, error
 		manifest = parsed
 	}
 	if len(u.header.TranscribeValidChunks) > 0 {
-		if err := diffusion.VerifyTranscriptJSON(u.transcriptBody, u.header.TranscribeValidChunks); err != nil {
+		if err := diffusion.VerifyTranscriptJSONForOrder(u.transcriptBody, u.header.TranscribeValidChunks, u.header.TranscribeExpectedInput); err != nil {
 			u.abortLocked()
 			return Metadata{}, fmt.Errorf("%w: %v", ErrMalformed, err)
 		}

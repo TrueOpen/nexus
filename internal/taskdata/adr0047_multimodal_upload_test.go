@@ -340,6 +340,73 @@ func TestSpeechTranscribeUploadRefusalsAndTamperInterception(t *testing.T) {
 			})
 		}
 	})
+	t.Run("transcript audio_sha256, language, or task mismatching stored order input rejected (NX-F3)", func(t *testing.T) {
+		orderAudioSHA := strings.Repeat("55aa33cc", 8)
+		orderInput := []byte(`{"audio_sha256":"` + orderAudioSHA + `","language":"zh","task":"transcribe","temperature_milli":0}`)
+
+		for _, tc := range []struct {
+			name       string
+			transcript []byte
+		}{
+			{
+				name:       "mismatched audio_sha256",
+				transcript: []byte(`{"audio_sha256":"` + strings.Repeat("99", 32) + `","language":"zh","model":"whisper","segments":[{"chunk_index":0}],"task":"transcribe","text":"ok"}`),
+			},
+			{
+				name:       "mismatched language",
+				transcript: []byte(`{"audio_sha256":"` + orderAudioSHA + `","language":"en","model":"whisper","segments":[{"chunk_index":0}],"task":"transcribe","text":"ok"}`),
+			},
+			{
+				name:       "mismatched task",
+				transcript: []byte(`{"audio_sha256":"` + orderAudioSHA + `","language":"zh","model":"whisper","segments":[{"chunk_index":0}],"task":"translate","text":"ok"}`),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				env := newTranscribeTestEnv(t, 4)
+				inSum := sha256.Sum256(orderInput)
+				inHex := hex.EncodeToString(inSum[:])
+				inHeader := UploadHeader{
+					Key: ObjectKey{
+						SessionID:   testSessionID,
+						TaskID:      testTaskID,
+						TaskHash:    testTaskHash,
+						Kind:        ObjectKindInput,
+						ContentHash: inHex,
+					},
+					SizeBytes:         uint64(len(orderInput)),
+					SemanticHash:      inHex,
+					MediaType:         "application/json",
+					RetainUntilHeight: 500,
+				}
+				inUp, err := env.service.BeginInput(ctx, inHeader)
+				if err != nil {
+					t.Fatalf("BeginInput: %v", err)
+				}
+				if err := inUp.WriteChunk(orderInput); err != nil {
+					t.Fatalf("WriteChunk input: %v", err)
+				}
+				if _, err := env.service.PrepareInput(ctx, inUp); err != nil {
+					t.Fatalf("PrepareInput: %v", err)
+				}
+				if _, err := env.service.MarkInputReady(ctx, inHeader.Key); err != nil {
+					t.Fatalf("MarkInputReady: %v", err)
+				}
+
+				root, path := buildASR1Tree(t, tc.transcript, 1)
+				req, header := env.signedDiffusionUpload(t, tc.transcript, diffusion.MediaTypeApplicationJSON, ticketHash, 1, root, path)
+				upload, err := env.service.BeginUpload(ctx, req, header)
+				if err != nil {
+					t.Fatalf("BeginUpload: %v", err)
+				}
+				if err := upload.WriteChunk(tc.transcript); err != nil {
+					t.Fatalf("WriteChunk: %v", err)
+				}
+				if _, _, _, err := env.service.CommitDiffusionUpload(ctx, upload); !errors.Is(err, ErrMalformed) {
+					t.Fatalf("CommitDiffusionUpload(%s) = %v, want ErrMalformed (NX-F3)", tc.name, err)
+				}
+			})
+		}
+	})
 }
 
 func TestIVC4UploadVerifies21LeafTreeAndStoresMP4(t *testing.T) {

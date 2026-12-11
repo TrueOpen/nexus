@@ -111,9 +111,51 @@ func newTestDiffusionCheckerWithRuntimeClass(
 	), modelID
 }
 
+func makeValidXVecVoiceJSON(spkDim int) []byte {
+	buf := make([]byte, spkDim*2)
+	for i := 0; i < spkDim; i++ {
+		binary.LittleEndian.PutUint16(buf[i*2:], 0x3f80) // 1.0 in bf16
+	}
+	b64 := base64.StdEncoding.EncodeToString(buf)
+	raw, _ := json.Marshal(map[string]string{
+		"mode":    "xvec",
+		"spk_emb": b64,
+	})
+	return raw
+}
+
+func makeCanonicalWAV(sampleRate uint32, durationSeconds int) []byte {
+	channels := uint16(1)
+	bitsPerSample := uint16(16)
+	blockAlign := channels * (bitsPerSample / 8)
+	dataBytes := int(sampleRate) * durationSeconds * int(blockAlign)
+	buf := make([]byte, 44+dataBytes)
+	copy(buf[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(buf[4:8], uint32(36+dataBytes))
+	copy(buf[8:16], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(buf[16:20], 16)
+	binary.LittleEndian.PutUint16(buf[20:22], 1)
+	binary.LittleEndian.PutUint16(buf[22:24], channels)
+	binary.LittleEndian.PutUint32(buf[24:28], sampleRate)
+	binary.LittleEndian.PutUint32(buf[28:32], sampleRate*uint32(blockAlign))
+	binary.LittleEndian.PutUint16(buf[32:34], blockAlign)
+	binary.LittleEndian.PutUint16(buf[34:36], bitsPerSample)
+	copy(buf[36:40], "data")
+	binary.LittleEndian.PutUint32(buf[40:44], uint32(dataBytes))
+	return buf
+}
+
 func TestIngressQwenCloneADR0047VoicePromptSHA256(t *testing.T) {
 	ctx := context.Background()
-	validSHA := strings.Repeat("c0ffee11", 8)
+	st, err := lorastore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	voiceJSON := makeValidXVecVoiceJSON(4)
+	voiceSum := sha256.Sum256(voiceJSON)
+	validSHA := hex.EncodeToString(voiceSum[:])
+
 	var spkBuf [8]byte
 	for i := 0; i < 4; i++ {
 		binary.LittleEndian.PutUint16(spkBuf[i*2:], 0x3f80)
@@ -153,8 +195,37 @@ func TestIngressQwenCloneADR0047VoicePromptSHA256(t *testing.T) {
 	}
 
 	validInput := `{"language":"English","seed":"99","text":"Clone voice over CAS","voice_prompt_sha256":"` + validSHA + `"}`
+
+	// NX-S1: Without MediaCAS store or before voice_prompt_sha256 is uploaded, order MUST fail voice_unavailable!
+	if err := checker.CheckOrderInput(ctx, order, []byte(validInput)); !errors.Is(err, diffusion.ErrInvalidOrder) ||
+		!strings.Contains(err.Error(), diffusion.RequestVoiceUnavailable) {
+		t.Fatalf("CheckOrderInput(no store) = %v, want %s", err, diffusion.RequestVoiceUnavailable)
+	}
+	checker.SetLoraStore(st)
+	if err := checker.CheckOrderInput(ctx, order, []byte(validInput)); !errors.Is(err, diffusion.ErrInvalidOrder) ||
+		!strings.Contains(err.Error(), diffusion.RequestVoiceUnavailable) {
+		t.Fatalf("CheckOrderInput(missing voice in store) = %v, want %s", err, diffusion.RequestVoiceUnavailable)
+	}
+
+	// Upload verified voice prompt JSON -> order succeeds!
+	if _, err := st.PutVoiceAs(validSHA, bytes.NewReader(voiceJSON), nil, "acct-voice"); err != nil {
+		t.Fatal(err)
+	}
 	if err := checker.CheckOrderInput(ctx, order, []byte(validInput)); err != nil {
 		t.Fatalf("CheckOrderInput(valid voice_prompt_sha256): %v", err)
+	}
+
+	// NX-S2: Upload voice prompt JSON with wrong spk_emb_dim=2 (entry requires 4) -> rejected on CPU before dispatch!
+	badDimJSON := makeValidXVecVoiceJSON(2)
+	badDimSum := sha256.Sum256(badDimJSON)
+	badDimSHA := hex.EncodeToString(badDimSum[:])
+	if _, err := st.PutVoiceAs(badDimSHA, bytes.NewReader(badDimJSON), nil, "acct-voice"); err != nil {
+		t.Fatal(err)
+	}
+	badDimInput := `{"language":"English","seed":"99","text":"Clone voice over CAS","voice_prompt_sha256":"` + badDimSHA + `"}`
+	if err := checker.CheckOrderInput(ctx, order, []byte(badDimInput)); !errors.Is(err, diffusion.ErrInvalidOrder) ||
+		!strings.Contains(err.Error(), diffusion.RequestSpkEmbDim) {
+		t.Fatalf("CheckOrderInput(bad spk_emb_dim voice in CAS) = %v, want %s (NX-S2)", err, diffusion.RequestSpkEmbDim)
 	}
 
 	inlineInput := `{"language":"English","seed":"99","text":"Inline leak","voice_prompt":{"mode":"xvec","spk_emb":"` + spkB64 + `"}}`
@@ -172,7 +243,15 @@ func TestIngressQwenCloneADR0047VoicePromptSHA256(t *testing.T) {
 
 func TestIngressSpeechTranscriptionTaskType10(t *testing.T) {
 	ctx := context.Background()
-	audioSHA := strings.Repeat("deadbeef", 8)
+	st, err := lorastore.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 45s WAV -> 2 chunks (fits W=300 max_chunks=4, does NOT fit W=90 max_chunks=1).
+	wav2Chunks := makeCanonicalWAV(16000, 45)
+	wav2Sum := sha256.Sum256(wav2Chunks)
+	audioSHA := hex.EncodeToString(wav2Sum[:])
 
 	entryDoc := map[string]any{
 		"kind": diffusion.KindSpeech,
@@ -200,21 +279,55 @@ func TestIngressSpeechTranscriptionTaskType10(t *testing.T) {
 		t, diffusion.RuntimeClassSpeechTranscribe, "whisper-large-v3-turbo", entryDoc,
 		[]sharedv1.TaskType{ttsTT, asrTT},
 	)
+	checker.SetLoraStore(st)
 
 	order := makeDiffusionOrder(modelID, asrTT, 300)
 	isDiff, err := checker.CheckHeader(ctx, order)
 	if err != nil || !isDiff {
 		t.Fatalf("CheckHeader(SPEECH_TRANSCRIPTION) = %v, %v", isDiff, err)
 	}
-	// SPEECH_GENERATION against a SPEECH_TRANSCRIBE_V1 entry must fail spec task_type mismatch.
 	if _, err := checker.CheckHeader(ctx, makeDiffusionOrder(modelID, ttsTT, 300)); !errors.Is(err, diffusion.ErrInvalidOrder) ||
 		!strings.Contains(err.Error(), diffusion.RequestSpecTaskTypeMismatch) {
 		t.Fatalf("CheckHeader(SPEECH_GENERATION on ASR entry) = %v", err)
 	}
 
 	valid := `{"audio_sha256":"` + audioSHA + `","language":"zh","task":"transcribe","temperature_milli":0}`
+
+	// NX-S1: Missing audio_sha256 in MediaCAS MUST be rejected with audio_unavailable!
+	if err := checker.CheckOrderInput(ctx, order, []byte(valid)); !errors.Is(err, diffusion.ErrInvalidOrder) ||
+		!strings.Contains(err.Error(), diffusion.RequestAudioUnavailable) {
+		t.Fatalf("CheckOrderInput(missing audio_sha256) = %v, want %s (NX-S1)", err, diffusion.RequestAudioUnavailable)
+	}
+
+	// Upload 45s (2-chunk) WAV -> nexus inspects WAV duration & chunks automatically!
+	if _, err := st.PutKindAs(audioSHA, lorastore.AssetKindAudioIn, bytes.NewReader(wav2Chunks), nil, "acct-asr"); err != nil {
+		t.Fatal(err)
+	}
 	if err := checker.CheckOrderInput(ctx, order, []byte(valid)); err != nil {
-		t.Fatalf("CheckOrderInput(valid ASR): %v", err)
+		t.Fatalf("CheckOrderInput(valid 2-chunk ASR at W=300): %v", err)
+	}
+
+	// NX-S2: Underpaying W=90 (max_chunks=1) for 2-chunk audio MUST fail length_not_in_spec!
+	underpaidOrder := makeDiffusionOrder(modelID, asrTT, 90)
+	if err := checker.CheckOrderInput(ctx, underpaidOrder, []byte(valid)); !errors.Is(err, diffusion.ErrInvalidOrder) ||
+		!strings.Contains(err.Error(), diffusion.RequestLengthNotInSpec) {
+		t.Fatalf("CheckOrderInput(2-chunk audio at W=90 max_chunks=1) = %v, want %s (NX-S2)", err, diffusion.RequestLengthNotInSpec)
+	}
+
+	// NX-S2: Overpaying W=300 (max_chunks=4) for 10s (1-chunk) audio when W=90 fits MUST fail length_not_in_spec!
+	wav1Chunk := makeCanonicalWAV(16000, 10)
+	wav1Sum := sha256.Sum256(wav1Chunk)
+	wav1Hex := hex.EncodeToString(wav1Sum[:])
+	if _, err := st.PutKindAs(wav1Hex, lorastore.AssetKindAudioIn, bytes.NewReader(wav1Chunk), nil, "acct-asr"); err != nil {
+		t.Fatal(err)
+	}
+	input1Chunk := `{"audio_sha256":"` + wav1Hex + `","language":"zh","task":"transcribe","temperature_milli":0}`
+	if err := checker.CheckOrderInput(ctx, order, []byte(input1Chunk)); !errors.Is(err, diffusion.ErrInvalidOrder) ||
+		!strings.Contains(err.Error(), diffusion.RequestLengthNotInSpec) {
+		t.Fatalf("CheckOrderInput(1-chunk audio at W=300 when W=90 fits) = %v, want %s (NX-S2)", err, diffusion.RequestLengthNotInSpec)
+	}
+	if err := checker.CheckOrderInput(ctx, underpaidOrder, []byte(input1Chunk)); err != nil {
+		t.Fatalf("CheckOrderInput(1-chunk audio at W=90): %v", err)
 	}
 
 	for _, bad := range []struct {
@@ -290,11 +403,16 @@ func (m ingressCASPanelMap) IsTaskParticipant(_ context.Context, sessionID, task
 }
 
 type mockAddRefOnlyStore struct {
+	metas    map[string]lorastore.Meta
 	recorded []string
 }
 
-func (m *mockAddRefOnlyStore) Meta(string) (lorastore.Meta, error) {
-	return lorastore.Meta{}, lorastore.ErrNotFound
+func (m *mockAddRefOnlyStore) Meta(sha string) (lorastore.Meta, error) {
+	meta, ok := m.metas[sha]
+	if !ok {
+		return lorastore.Meta{}, lorastore.ErrNotFound
+	}
+	return meta, nil
 }
 
 func (m *mockAddRefOnlyStore) AddRef(sha, sessionID, taskID string) error {
@@ -312,17 +430,12 @@ func makeIngressCASIdentity(t *testing.T, seed byte) (string, *secp256k1.Private
 	return sg.Address(), secp256k1.PrivKeyFromBytes(raw[:])
 }
 
-// TestIngressMediaCASRefBindingClosedLoopEndToEnd exercises the full production flow through
-// lorastore HTTP routes + DiffusionChecker.CheckOrderInputFor WITHOUT any manual st.AddRef:
-//  1. PUT /v1/cas/voice/<voiceSHA> & PUT /v1/cas/audio-in/<audioSHA> with TVP1 ciphertexts (no task header -> Refs==[], GET==403).
-//  2. Real DiffusionChecker.CheckOrderInputFor binds (sessionID, taskID) for qwen3tts-clone (voice_prompt_sha256)
-//     and TaskType=10 ASR (audio_sha256).
-//  3. WinnerWorker & drawn 3-Verifier Panel fetch verbatim TVP1 ciphertexts via TRUEOPEN_CAS_AUTH_V1 -> 200 OK.
-//  4. Non-participants, cross-task probes (taskID_A -> voiceSHA_B), and pending-order cross-kind spoofing -> 403 Forbidden.
 func TestIngressMediaCASRefBindingClosedLoopEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	const token = "ingress-cas-upload-secret"
 
+	aliceOwnerAddr, _ := makeIngressCASIdentity(t, 11)
+	bobAttackerAddr, _ := makeIngressCASIdentity(t, 12)
 	winnerVoiceAddr, winnerVoicePriv := makeIngressCASIdentity(t, 1)
 	winnerASRAddr, winnerASRPriv := makeIngressCASIdentity(t, 2)
 	panelV1Addr, panelV1Priv := makeIngressCASIdentity(t, 3)
@@ -343,10 +456,6 @@ func TestIngressMediaCASRefBindingClosedLoopEndToEnd(t *testing.T) {
 	taskASRID := sha256.Sum256([]byte("ingress-task-asr-a"))
 	taskASR := hex.EncodeToString(taskASRID[:])
 
-	sessSpoof := strings.Repeat("c3", 32)
-	taskSpoofID := sha256.Sum256([]byte("ingress-task-pending-cross-kind-spoof"))
-	taskSpoof := hex.EncodeToString(taskSpoofID[:])
-
 	keyBook := &lorastore.DirectSecp256k1KeyBook{
 		OperatorPubs: map[string][]byte{
 			winnerVoiceAddr: winnerVoicePriv.PubKey().SerializeCompressed(),
@@ -356,12 +465,11 @@ func TestIngressMediaCASRefBindingClosedLoopEndToEnd(t *testing.T) {
 		},
 	}
 	authorizer := &lorastore.StrictTaskParticipantAuthorizer{
-		Store: st,
+		Store:    st,
 		Verifier: keyBook,
 		DispatchTickets: ingressCASDispatchMap{
 			sessVoice + "/" + taskVoice: winnerVoiceAddr,
 			sessASR + "/" + taskASR:     winnerASRAddr,
-			sessSpoof + "/" + taskSpoof: outsiderAddr,
 		},
 		Panel: ingressCASPanelMap{
 			sessVoice + "/" + taskVoice: {panelV1Addr, panelV2Addr, panelV3Addr},
@@ -428,10 +536,16 @@ func TestIngressMediaCASRefBindingClosedLoopEndToEnd(t *testing.T) {
 	asrChecker, asrModelID := newTestDiffusionCheckerWithRuntimeClass(t, diffusion.RuntimeClassSpeechTranscribe, "whisper-large-v3-turbo", asrEntryDoc, []sharedv1.TaskType{asrTT})
 	asrChecker.SetLoraStore(st)
 
-	putTVP1 := func(path string, body []byte) {
+	putPlaintext := func(path string, body []byte, owner string, chunks string) {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodPut, srv.URL+path, bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
+		if owner != "" {
+			req.Header.Set(lorastore.CASOwnerHeader, owner)
+		}
+		if chunks != "" {
+			req.Header.Set(lorastore.CASAudioChunksHeader, chunks)
+		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -460,99 +574,96 @@ func TestIngressMediaCASRefBindingClosedLoopEndToEnd(t *testing.T) {
 		return resp.StatusCode, b
 	}
 
-	cek := sha256.Sum256([]byte("ingress-e2e-tvp1-cek"))
-	voiceEnvA, voiceSHAA, err := dispatch.SealTVP1Envelope(dispatch.TVP1AlgChaCha20Poly1305, cek, lorastore.AssetKindVoice, []byte("voice-prompt-a-tvp1"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	voicePlainA := makeValidXVecVoiceJSON(4)
+	voiceSHAA := sha256.Sum256(voicePlainA)
 	voiceHexA := hex.EncodeToString(voiceSHAA[:])
 
-	voiceEnvB, voiceSHAB, err := dispatch.SealTVP1Envelope(dispatch.TVP1AlgChaCha20Poly1305, cek, lorastore.AssetKindVoice, []byte("voice-prompt-b-tvp1"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	voicePlainB := append(bytes.TrimSuffix(makeValidXVecVoiceJSON(4), []byte("}")), []byte(" }")...)
+	voiceSHAB := sha256.Sum256(voicePlainB)
 	voiceHexB := hex.EncodeToString(voiceSHAB[:])
 
-	audioEnvA, audioSHAA, err := dispatch.SealTVP1Envelope(dispatch.TVP1AlgAES256GCM, cek, lorastore.AssetKindAudioIn, []byte("audio-in-a-tvp1"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	audioPlainA := makeCanonicalWAV(16000, 35) // 2 chunks
+	audioSHAA := sha256.Sum256(audioPlainA)
 	audioHexA := hex.EncodeToString(audioSHAA[:])
 
-	// 1. Pre-order PUTs (Refs == []): WinnerWorker gets 403 Forbidden before CheckOrderInputFor!
-	putTVP1("/v1/cas/voice/"+voiceHexA, voiceEnvA)
-	putTVP1("/v1/cas/voice/"+voiceHexB, voiceEnvB)
-	putTVP1("/v1/cas/audio-in/"+audioHexA, audioEnvA)
+	// 1. Pre-order PUTs with X-Cas-Owner bound to Alice:
+	putPlaintext("/v1/cas/voice/"+voiceHexA, voicePlainA, aliceOwnerAddr, "")
+	putPlaintext("/v1/cas/voice/"+voiceHexB, voicePlainB, aliceOwnerAddr, "")
+	putPlaintext("/v1/cas/audio-in/"+audioHexA, audioPlainA, aliceOwnerAddr, "2")
 
 	if code, _ := getCAS("/v1/cas/voice/"+voiceHexA, lorastore.AssetKindVoice, voiceSHAA, taskVoiceID, dispatch.CASRoleWinnerWorker, winnerVoicePriv); code != http.StatusForbidden {
 		t.Fatalf("pre-CheckOrderInputFor GET voice returned %d, want 403", code)
 	}
-	if code, _ := getCAS("/v1/cas/audio-in/"+audioHexA, lorastore.AssetKindAudioIn, audioSHAA, taskASRID, dispatch.CASRoleWinnerWorker, winnerASRPriv); code != http.StatusForbidden {
-		t.Fatalf("pre-CheckOrderInputFor GET audio-in returned %d, want 403", code)
-	}
 
-	// 2. Real CheckOrderInputFor binds (sessionID, taskID) for qwen3tts-clone and TaskType=10 ASR!
-	cloneOrder := makeDiffusionOrder(cloneModelID, ttsTT, 150)
+	// 2. NX-S3: Unrelated user Bob attempting to bind Alice's private voice_prompt_sha256 or audio_sha256 MUST fail cas_owner_mismatch!
+	bobCloneOrder := makeDiffusionOrder(cloneModelID, ttsTT, 150)
+	bobCloneOrder.UserAddress = bobAttackerAddr
 	cloneRaw := []byte(`{"language":"English","seed":"42","text":"Clone via ingress ref","voice_prompt_sha256":"` + voiceHexA + `"}`)
-	if err := cloneChecker.CheckOrderInputFor(ctx, cloneOrder, cloneRaw, sessVoice, taskVoice); err != nil {
-		t.Fatalf("CheckOrderInputFor(qwen3tts-clone): %v", err)
+	if err := cloneChecker.CheckOrderInputFor(ctx, bobCloneOrder, cloneRaw, sessVoice, taskVoice); !errors.Is(err, diffusion.ErrInvalidOrder) ||
+		!strings.Contains(err.Error(), diffusion.RequestCASOwnerMismatch) {
+		t.Fatalf("Bob stealing Alice's voice_prompt_sha256 = %v, want %s (NX-S3)", err, diffusion.RequestCASOwnerMismatch)
 	}
 
-	asrOrder := makeDiffusionOrder(asrModelID, asrTT, 300)
+	// 3. Alice's orders succeed and bind refs!
+	aliceCloneOrder := makeDiffusionOrder(cloneModelID, ttsTT, 150)
+	aliceCloneOrder.UserAddress = aliceOwnerAddr
+	if err := cloneChecker.CheckOrderInputFor(ctx, aliceCloneOrder, cloneRaw, sessVoice, taskVoice); err != nil {
+		t.Fatalf("CheckOrderInputFor(Alice qwen3tts-clone): %v", err)
+	}
+
+	aliceASROrder := makeDiffusionOrder(asrModelID, asrTT, 300)
+	aliceASROrder.UserAddress = aliceOwnerAddr
 	asrRaw := []byte(`{"audio_sha256":"` + audioHexA + `","language":"en","task":"transcribe","temperature_milli":0}`)
-	if err := asrChecker.CheckOrderInputFor(ctx, asrOrder, asrRaw, sessASR, taskASR); err != nil {
-		t.Fatalf("CheckOrderInputFor(TaskType=10 ASR): %v", err)
+	if err := asrChecker.CheckOrderInputFor(ctx, aliceASROrder, asrRaw, sessASR, taskASR); err != nil {
+		t.Fatalf("CheckOrderInputFor(Alice TaskType=10 ASR): %v", err)
 	}
 
-	// 3. WinnerWorker & PanelVerifier receive 200 OK with exact TVP1 ciphertext bytes!
-	if code, got := getCAS("/v1/cas/voice/"+voiceHexA, lorastore.AssetKindVoice, voiceSHAA, taskVoiceID, dispatch.CASRoleWinnerWorker, winnerVoicePriv); code != http.StatusOK || !bytes.Equal(got, voiceEnvA) {
-		t.Fatalf("WinnerWorker GET voice status=%d match=%v", code, bytes.Equal(got, voiceEnvA))
+	// 4. WinnerWorker & PanelVerifier receive 200 OK with per-recipient asymmetric TVP2 envelopes!
+	code, gotEnvW := getCAS("/v1/cas/voice/"+voiceHexA, lorastore.AssetKindVoice, voiceSHAA, taskVoiceID, dispatch.CASRoleWinnerWorker, winnerVoicePriv)
+	if code != http.StatusOK {
+		t.Fatalf("WinnerWorker GET voice status=%d", code)
 	}
-	if code, got := getCAS("/v1/cas/voice/"+voiceHexA, lorastore.AssetKindVoice, voiceSHAA, taskVoiceID, dispatch.CASRolePanelVerifier, panelV1Priv); code != http.StatusOK || !bytes.Equal(got, voiceEnvA) {
-		t.Fatalf("PanelVerifier GET voice status=%d match=%v", code, bytes.Equal(got, voiceEnvA))
-	}
-	if code, got := getCAS("/v1/cas/audio-in/"+audioHexA, lorastore.AssetKindAudioIn, audioSHAA, taskASRID, dispatch.CASRoleWinnerWorker, winnerASRPriv); code != http.StatusOK || !bytes.Equal(got, audioEnvA) {
-		t.Fatalf("WinnerWorker GET audio-in status=%d match=%v", code, bytes.Equal(got, audioEnvA))
-	}
-	if code, got := getCAS("/v1/cas/audio-in/"+audioHexA, lorastore.AssetKindAudioIn, audioSHAA, taskASRID, dispatch.CASRolePanelVerifier, panelV1Priv); code != http.StatusOK || !bytes.Equal(got, audioEnvA) {
-		t.Fatalf("PanelVerifier GET audio-in status=%d match=%v", code, bytes.Equal(got, audioEnvA))
+	if plain, err := lorastore.OpenTVP2Envelope(winnerVoicePriv, lorastore.AssetKindVoice, voiceHexA, gotEnvW); err != nil || !bytes.Equal(plain, voicePlainA) {
+		t.Fatalf("WinnerWorker OpenTVP2Envelope(voice): %v", err)
 	}
 
-	// 4. Outsiders and taskID_A probing unreferenced voiceSHA_B MUST get 403 Forbidden!
+	code, gotEnvV := getCAS("/v1/cas/voice/"+voiceHexA, lorastore.AssetKindVoice, voiceSHAA, taskVoiceID, dispatch.CASRolePanelVerifier, panelV1Priv)
+	if code != http.StatusOK {
+		t.Fatalf("PanelVerifier GET voice status=%d", code)
+	}
+	if plain, err := lorastore.OpenTVP2Envelope(panelV1Priv, lorastore.AssetKindVoice, voiceHexA, gotEnvV); err != nil || !bytes.Equal(plain, voicePlainA) {
+		t.Fatalf("PanelVerifier OpenTVP2Envelope(voice): %v", err)
+	}
+
+	code, gotAudioW := getCAS("/v1/cas/audio-in/"+audioHexA, lorastore.AssetKindAudioIn, audioSHAA, taskASRID, dispatch.CASRoleWinnerWorker, winnerASRPriv)
+	if code != http.StatusOK {
+		t.Fatalf("WinnerWorker GET audio-in status=%d", code)
+	}
+	if plain, err := lorastore.OpenTVP2Envelope(winnerASRPriv, lorastore.AssetKindAudioIn, audioHexA, gotAudioW); err != nil || !bytes.Equal(plain, audioPlainA) {
+		t.Fatalf("WinnerWorker OpenTVP2Envelope(audio-in): %v", err)
+	}
+
+	// 5. Outsiders and unreferenced voiceSHA_B probes MUST get 403 Forbidden!
 	if code, _ := getCAS("/v1/cas/voice/"+voiceHexA, lorastore.AssetKindVoice, voiceSHAA, taskVoiceID, dispatch.CASRoleWinnerWorker, outsiderPriv); code != http.StatusForbidden {
 		t.Fatalf("outsider GET voice returned %d, want 403", code)
-	}
-	if code, _ := getCAS("/v1/cas/audio-in/"+audioHexA, lorastore.AssetKindAudioIn, audioSHAA, taskASRID, dispatch.CASRolePanelVerifier, outsiderPriv); code != http.StatusForbidden {
-		t.Fatalf("outsider GET audio-in returned %d, want 403", code)
 	}
 	if code, _ := getCAS("/v1/cas/voice/"+voiceHexB, lorastore.AssetKindVoice, voiceSHAB, taskVoiceID, dispatch.CASRoleWinnerWorker, winnerVoicePriv); code != http.StatusForbidden {
 		t.Fatalf("taskVoice WinnerWorker probing unreferenced voiceSHA_B returned %d, want 403", code)
 	}
 
-	// 5. Pending cross-kind spoof: attacker submits voice order naming victimAudioHex BEFORE victim PUTs /v1/cas/audio-in/<victimAudioHex>.
-	victimAudioEnv, victimAudioSHA, err := dispatch.SealTVP1Envelope(dispatch.TVP1AlgChaCha20Poly1305, cek, lorastore.AssetKindAudioIn, []byte("victim-delayed-audio"))
-	if err != nil {
-		t.Fatal(err)
+	// 6. Custom LoraRefRecorder-only store compatibility: recorder.AddRef is invoked when asset exists in meta!
+	mockRec := &mockAddRefOnlyStore{
+		metas: map[string]lorastore.Meta{
+			voiceHexA: {SHA256: voiceHexA, Kind: lorastore.AssetKindVoice, VoiceChecked: true, Owner: aliceOwnerAddr},
+			audioHexA: {SHA256: audioHexA, Kind: lorastore.AssetKindAudioIn, AudioChunks: 2, Owner: aliceOwnerAddr},
+		},
 	}
-	victimAudioHex := hex.EncodeToString(victimAudioSHA[:])
-	spoofVoiceRaw := []byte(`{"language":"English","seed":"1","text":"Pre-bind voice kind","voice_prompt_sha256":"` + victimAudioHex + `"}`)
-	if err := cloneChecker.CheckOrderInputFor(ctx, cloneOrder, spoofVoiceRaw, sessSpoof, taskSpoof); err != nil {
-		t.Fatalf("pre-PUT CheckOrderInputFor: %v", err)
-	}
-	putTVP1("/v1/cas/audio-in/"+victimAudioHex, victimAudioEnv)
-	// Because pending ref was kind-pinned to "voice", attacker MUST get 403 Forbidden on /v1/cas/audio-in/!
-	if code, _ := getCAS("/v1/cas/audio-in/"+victimAudioHex, lorastore.AssetKindAudioIn, victimAudioSHA, taskSpoofID, dispatch.CASRoleWinnerWorker, outsiderPriv); code != http.StatusForbidden {
-		t.Fatalf("pre-PUT cross-kind spoof GET /v1/cas/audio-in/ returned %d, want 403 Forbidden", code)
-	}
-
-	// 6. Custom LoraRefRecorder-only store compatibility: recorder.AddRef is invoked for both voice and audio-in!
-	mockRec := &mockAddRefOnlyStore{}
 	cloneChecker.SetLoraStore(mockRec)
 	asrChecker.SetLoraStore(mockRec)
-	if err := cloneChecker.CheckOrderInputFor(ctx, cloneOrder, cloneRaw, "s-v", "t-v"); err != nil {
+	if err := cloneChecker.CheckOrderInputFor(ctx, aliceCloneOrder, cloneRaw, "s-v", "t-v"); err != nil {
 		t.Fatalf("CheckOrderInputFor with LoraRefRecorder-only store (voice): %v", err)
 	}
-	if err := asrChecker.CheckOrderInputFor(ctx, asrOrder, asrRaw, "s-a", "t-a"); err != nil {
+	if err := asrChecker.CheckOrderInputFor(ctx, aliceASROrder, asrRaw, "s-a", "t-a"); err != nil {
 		t.Fatalf("CheckOrderInputFor with LoraRefRecorder-only store (audio-in): %v", err)
 	}
 	if len(mockRec.recorded) != 2 || mockRec.recorded[0] != voiceHexA+":s-v:t-v" || mockRec.recorded[1] != audioHexA+":s-a:t-a" {

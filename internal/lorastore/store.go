@@ -15,6 +15,7 @@
 package lorastore
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -28,12 +29,28 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/TrueOpen/wire/dispatch"
 )
 
-// MaxFileBytes is the largest LoRA file the store accepts (section 5.1).
+// MaxFileBytes is the largest LoRA file the store accepts (section 5.1: 384 MiB).
 const MaxFileBytes = 402653184
+
+// MaxVoiceFileBytes and MaxAudioInFileBytes bound private voice and ASR audio-in blobs (32 MiB).
+const (
+	MaxVoiceFileBytes   = 32 << 20
+	MaxAudioInFileBytes = 32 << 20
+)
+
+// MaxBytesForKind returns the maximum allowed plaintext byte size for kind.
+func MaxBytesForKind(kind string) int64 {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case AssetKindVoice:
+		return MaxVoiceFileBytes
+	case AssetKindAudioIn:
+		return MaxAudioInFileBytes
+	default:
+		return MaxFileBytes
+	}
+}
 
 var (
 	// ErrNotFound: the store holds no file of that hash.
@@ -80,9 +97,19 @@ type Meta struct {
 	Checked []string `json:"checked"`
 	// Kind distinguishes MediaCAS kinds ("voice", "audio-in") from default LoRA files ("" / "lora").
 	Kind string `json:"kind,omitempty"`
-	// TVP1 records that the stored bytes are a canonical TVP1 ciphertext envelope addressed by plain SHA-256.
+	// TVP1 is retained only for backwards JSON deserialization of historical meta files; new PUTs reject TVP1.
 	TVP1           bool   `json:"tvp1,omitempty"`
 	EnvelopeSHA256 string `json:"envelope_sha256,omitempty"`
+	// Owner and Owners bind private MediaCAS assets to their authorized submitter(s) (NX-S3).
+	Owner  string   `json:"owner,omitempty"`
+	Owners []string `json:"owners,omitempty"`
+	// VoiceChecked records that the voice prompt structure was verified at PUT time (NX-S2).
+	VoiceChecked bool `json:"voice_checked,omitempty"`
+	// AudioChunks and AudioDurationMs record validated ASR audio chunk count and duration at PUT time (NX-S2).
+	AudioChunks     uint64 `json:"audio_chunks,omitempty"`
+	AudioDurationMs uint64 `json:"audio_duration_ms,omitempty"`
+	// EncryptedAtRest indicates that the on-disk blob is encrypted with a per-object random AES-256-GCM DEK.
+	EncryptedAtRest bool `json:"encrypted_at_rest,omitempty"`
 	// Uploader is who first uploaded the file (the uploader the API names), "" when unnamed; the
 	// file counts against that uploader's quota until it is deleted.
 	Uploader string `json:"uploader,omitempty"`
@@ -91,6 +118,44 @@ type Meta struct {
 	// Refs is the tasks list of earlier versions, moved into the per-file index (Store.Refs) by
 	// Open; empty in a meta this version writes.
 	Refs []Ref `json:"refs,omitempty"`
+}
+
+// HasOwner reports whether m is bound to one or more explicit owners.
+func (m Meta) HasOwner() bool {
+	return strings.TrimSpace(m.Owner) != "" || len(m.Owners) > 0
+}
+
+// MatchesOwner reports whether any non-empty candidate matches m.Owner or m.Owners (case-insensitive).
+func (m Meta) MatchesOwner(candidates ...string) bool {
+	if !m.HasOwner() {
+		return true
+	}
+	for _, raw := range candidates {
+		c := strings.TrimSpace(raw)
+		if c == "" {
+			continue
+		}
+		if m.Owner != "" && strings.EqualFold(strings.TrimSpace(m.Owner), c) {
+			return true
+		}
+		for _, o := range m.Owners {
+			if strings.EqualFold(strings.TrimSpace(o), c) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// PutOptions carries optional validated attributes and ownership bindings on a MediaCAS PUT.
+type PutOptions struct {
+	Checked         []string
+	Uploader        string
+	Owner           string
+	Private         bool
+	VoiceChecked    bool
+	AudioChunks     uint64
+	AudioDurationMs uint64
 }
 
 // Ref is one dispatched task that names the file.
@@ -140,9 +205,10 @@ func Open(dir string) (*Store, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("lora store dir is empty")
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create lora store dir: %w", err)
 	}
+	_ = os.Chmod(dir, 0o700)
 	s := &Store{dir: dir, now: time.Now}
 	s.removeStaleTemps()
 	if err := s.migrateRefs(); err != nil {
@@ -190,7 +256,7 @@ func (s *Store) withLock(sha string, f func() error) error {
 	return f()
 }
 
-// removeStaleTemps deletes .upload-* and .meta-* files older than staleTempAge.
+// removeStaleTemps deletes .upload-*, .meta-*, and .dek-* files older than staleTempAge.
 func (s *Store) removeStaleTemps() {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
@@ -198,7 +264,7 @@ func (s *Store) removeStaleTemps() {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !(strings.HasPrefix(name, ".upload-") || strings.HasPrefix(name, ".meta-")) {
+		if e.IsDir() || !(strings.HasPrefix(name, ".upload-") || strings.HasPrefix(name, ".meta-") || strings.HasPrefix(name, ".dek-")) {
 			continue
 		}
 		info, err := e.Info()
@@ -231,45 +297,104 @@ func (s *Store) List() ([]Meta, error) {
 	return out, nil
 }
 
-// UploaderUsage is the bytes and files the store holds for an uploader. It scans the directory
-// only when the cached usage is older than usageRescan.
-func (s *Store) UploaderUsage(uploader string) (bytes int64, files int, err error) {
+func usageKey(kind, uploader string) string {
+	normKind := strings.ToLower(strings.TrimSpace(kind))
+	if normKind == "" {
+		normKind = AssetKindLoRA
+	}
+	return normKind + "\x00" + uploader
+}
+
+func (s *Store) ensureUsageCacheLocked() error {
+	if s.usage != nil && s.now().Sub(s.usageAt) < usageRescan {
+		return nil
+	}
+	metas, err := s.List()
+	if err != nil {
+		return err
+	}
+	usage := map[string]uploaderUsage{}
+	for _, m := range metas {
+		k := usageKey(EffectiveKind(m), m.Uploader)
+		u := usage[k]
+		u.bytes += m.Size
+		u.files++
+		usage[k] = u
+	}
+	s.usage, s.usageAt = usage, s.now()
+	return nil
+}
+
+// UploaderKindUsage returns the bytes and files the store holds for (kind, uploader).
+func (s *Store) UploaderKindUsage(kind, uploader string) (bytes int64, files int, err error) {
 	s.usageMu.Lock()
 	defer s.usageMu.Unlock()
-	if s.usage == nil || s.now().Sub(s.usageAt) >= usageRescan {
-		metas, err := s.List()
-		if err != nil {
-			return 0, 0, err
-		}
-		usage := map[string]uploaderUsage{}
-		for _, m := range metas {
-			u := usage[m.Uploader]
-			u.bytes += m.Size
-			u.files++
-			usage[m.Uploader] = u
-		}
-		s.usage, s.usageAt = usage, s.now()
+	if err := s.ensureUsageCacheLocked(); err != nil {
+		return 0, 0, err
 	}
-	u := s.usage[uploader]
+	u := s.usage[usageKey(kind, uploader)]
 	return u.bytes, u.files, nil
 }
 
-// noteUsage adds a file of size bytes (removes one, with a negative sign) to the cached usage of
-// uploader.
-func (s *Store) noteUsage(uploader string, size int64, sign int) {
+// UploaderUsage is the total bytes and files the store holds for an uploader across all kinds.
+func (s *Store) UploaderUsage(uploader string) (bytes int64, files int, err error) {
+	s.usageMu.Lock()
+	defer s.usageMu.Unlock()
+	if err := s.ensureUsageCacheLocked(); err != nil {
+		return 0, 0, err
+	}
+	for _, k := range []string{AssetKindLoRA, AssetKindVoice, AssetKindAudioIn} {
+		u := s.usage[usageKey(k, uploader)]
+		bytes += u.bytes
+		files += u.files
+	}
+	return bytes, files, nil
+}
+
+// noteKindUsage adds a file of size bytes (removes one, with a negative sign) to the cached usage of (kind, uploader).
+func (s *Store) noteKindUsage(kind, uploader string, size int64, sign int) {
 	s.usageMu.Lock()
 	defer s.usageMu.Unlock()
 	if s.usage == nil {
 		return
 	}
-	u := s.usage[uploader]
+	key := usageKey(kind, uploader)
+	u := s.usage[key]
 	u.bytes += int64(sign) * size
 	u.files += sign
 	if u.files <= 0 {
-		delete(s.usage, uploader)
+		delete(s.usage, key)
 		return
 	}
-	s.usage[uploader] = u
+	s.usage[key] = u
+}
+
+// BindTaskRef records that a dispatched task names an existing asset sha in the per-asset ref index.
+func (s *Store) BindTaskRef(sha, sessionID, taskID string) error {
+	return s.BindTaskRefKind(sha, "", sessionID, taskID)
+}
+
+// BindTaskRefKind records a kind-pinned task reference (such as "voice" for voice_prompt_sha256 or
+// "audio-in" for audio_sha256) in refs/<sha>/. The asset MUST already exist in the store (else
+// ErrNotFound, NX-S1) and match kind (else ErrKindConflict).
+func (s *Store) BindTaskRefKind(sha, kind, sessionID, taskID string) error {
+	if !ValidName(sha) {
+		return ErrNotFound
+	}
+	normKind := strings.ToLower(strings.TrimSpace(kind))
+	if normKind != "" && !IsSupportedCASKind(normKind) {
+		return fmt.Errorf("unsupported cas kind %q", kind)
+	}
+	return s.withLock(sha, func() error {
+		meta, err := s.readMeta(sha)
+		if err != nil {
+			return err
+		}
+		if normKind != "" && EffectiveKind(meta) != normKind {
+			return ErrKindConflict
+		}
+		return s.addRefKindLocked(sha, normKind, sessionID, taskID, s.now())
+	})
 }
 
 // AddRef records that a dispatched task names the file: an entry in the file's ref index, made
@@ -283,40 +408,6 @@ func (s *Store) AddRef(sha, sessionID, taskID string) error {
 			return err
 		}
 		return s.addRefLocked(sha, sessionID, taskID, s.now())
-	})
-}
-
-// BindTaskRef records that a dispatched task names sha in the per-asset ref index under the
-// asset's lock, succeeding even if the asset blob will be mirrored via PUT after OpenTask.
-func (s *Store) BindTaskRef(sha, sessionID, taskID string) error {
-	return s.BindTaskRefKind(sha, "", sessionID, taskID)
-}
-
-// BindTaskRefKind records a kind-pinned task reference (such as "voice" for voice_prompt_sha256 or
-// "audio-in" for audio_sha256) in refs/<sha>/. If the asset already exists on disk under a
-// different MediaCAS kind, ErrKindConflict is returned; if the asset is not yet on disk, the
-// pending kind-pinned ref is persisted so a subsequent PUT of matching kind immediately inherits it.
-func (s *Store) BindTaskRefKind(sha, kind, sessionID, taskID string) error {
-	if !ValidName(sha) {
-		return ErrNotFound
-	}
-	normKind := strings.ToLower(strings.TrimSpace(kind))
-	if normKind != "" && !IsSupportedCASKind(normKind) {
-		return fmt.Errorf("unsupported cas kind %q", kind)
-	}
-	return s.withLock(sha, func() error {
-		meta, err := s.readMeta(sha)
-		switch {
-		case err == nil:
-			if normKind != "" && EffectiveKind(meta) != normKind {
-				return ErrKindConflict
-			}
-		case errors.Is(err, ErrNotFound):
-			// Pending asset (not yet mirrored to this Builder): persist kind-pinned ref.
-		default:
-			return err
-		}
-		return s.addRefKindLocked(sha, normKind, sessionID, taskID, s.now())
 	})
 }
 
@@ -626,9 +717,10 @@ func (s *Store) Delete(sha string, keep func(m Meta, refs int) bool) (bool, erro
 	if err := os.Remove(s.filePath(sha)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
+	_ = os.Remove(s.dekPath(sha))
 	_ = os.RemoveAll(s.refsPath(sha))
 	syncDir(s.dir)
-	s.noteUsage(meta.Uploader, meta.Size, -1)
+	s.noteKindUsage(EffectiveKind(meta), meta.Uploader, meta.Size, -1)
 	return true, nil
 }
 
@@ -661,6 +753,7 @@ func NormalizeRegistration(h string) (string, error) {
 }
 
 func (s *Store) filePath(sha string) string { return filepath.Join(s.dir, sha+".safetensors") }
+func (s *Store) dekPath(sha string) string  { return filepath.Join(s.dir, sha+".dek") }
 func (s *Store) metaPath(sha string) string { return filepath.Join(s.dir, sha+".json") }
 func (s *Store) lockPath(sha string) string { return filepath.Join(s.dir, sha+".lock") }
 func (s *Store) refsPath(sha string) string { return filepath.Join(s.dir, "refs", sha) }
@@ -710,6 +803,82 @@ func (s *Store) OpenFile(sha string) (*os.File, Meta, error) {
 	return f, m, nil
 }
 
+// ReadPlaintext reads and verifies the plaintext bytes of sha (transparently decrypting per-object
+// AES-256-GCM at-rest ciphertext when meta.EncryptedAtRest is true).
+func (s *Store) ReadPlaintext(sha string) ([]byte, error) {
+	plain, _, err := s.ReadPlaintextWithMeta(sha)
+	return plain, err
+}
+
+// ReadPlaintextWithMeta returns the verified plaintext bytes and Meta of sha.
+func (s *Store) ReadPlaintextWithMeta(sha string) ([]byte, Meta, error) {
+	m, err := s.Meta(sha)
+	if err != nil {
+		return nil, Meta{}, err
+	}
+	raw, err := os.ReadFile(s.filePath(sha))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, Meta{}, ErrNotFound
+	}
+	if err != nil {
+		return nil, Meta{}, err
+	}
+	if m.EncryptedAtRest {
+		dekJSON, dErr := os.ReadFile(s.dekPath(sha))
+		if errors.Is(dErr, os.ErrNotExist) {
+			return nil, Meta{}, ErrNotFound
+		}
+		if dErr != nil {
+			return nil, Meta{}, dErr
+		}
+		plain, oErr := openAtRestCiphertext(EffectiveKind(m), sha, raw, dekJSON)
+		if oErr != nil {
+			return nil, Meta{}, oErr
+		}
+		return plain, m, nil
+	}
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) != sha {
+		return nil, Meta{}, ErrBadHash
+	}
+	return raw, m, nil
+}
+
+// OpenPlaintextStream opens a seekable plaintext stream for sha along with its modTime and Meta.
+func (s *Store) OpenPlaintextStream(sha string) (io.ReadSeeker, io.Closer, time.Time, Meta, error) {
+	m, err := s.Meta(sha)
+	if err != nil {
+		return nil, nil, time.Time{}, Meta{}, err
+	}
+	if !m.EncryptedAtRest {
+		f, err := os.Open(s.filePath(sha))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, time.Time{}, Meta{}, ErrNotFound
+		}
+		if err != nil {
+			return nil, nil, time.Time{}, Meta{}, err
+		}
+		st, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			return nil, nil, time.Time{}, Meta{}, err
+		}
+		return f, f, st.ModTime(), m, nil
+	}
+	st, err := os.Stat(s.filePath(sha))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, time.Time{}, Meta{}, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, time.Time{}, Meta{}, err
+	}
+	plain, _, err := s.ReadPlaintextWithMeta(sha)
+	if err != nil {
+		return nil, nil, time.Time{}, Meta{}, err
+	}
+	return bytes.NewReader(plain), io.NopCloser(nil), st.ModTime(), m, nil
+}
+
 // Put stores body under sha when its SHA-256 is sha and it is at most MaxFileBytes long, and adds
 // checked (registration hashes, normalized) to the file's meta. Uploading bytes already held only
 // merges the registrations.
@@ -719,42 +888,35 @@ func (s *Store) Put(sha string, body io.Reader, checked []string) (Meta, error) 
 
 // PutAs is Put naming the uploader, which a new file is counted against.
 func (s *Store) PutAs(sha string, body io.Reader, checked []string, uploader string) (Meta, error) {
-	return s.PutKindAs(sha, AssetKindLoRA, body, checked, uploader)
+	return s.PutKindWithOptions(sha, AssetKindLoRA, body, PutOptions{
+		Checked:  checked,
+		Uploader: uploader,
+	})
 }
 
-// PutVoiceAs stores encrypted biometric voice_prompt bytes under cas/voice/<sha256>.
+// PutVoiceAs stores plaintext biometric voice_prompt bytes (encrypted at rest) under cas/voice/<sha256>.
 func (s *Store) PutVoiceAs(sha string, body io.Reader, checked []string, uploader string) (Meta, error) {
-	return s.PutKindAs(sha, AssetKindVoice, body, checked, uploader)
+	return s.PutKindWithOptions(sha, AssetKindVoice, body, PutOptions{
+		Checked:  checked,
+		Uploader: uploader,
+		Private:  true,
+	})
 }
 
-type headSniffer struct {
-	buf [5]byte
-	n   int
-}
-
-func (s *headSniffer) Write(p []byte) (int, error) {
-	if s.n < len(s.buf) {
-		copied := copy(s.buf[s.n:], p)
-		s.n += copied
-	}
-	return len(p), nil
-}
-
-func isCanonicalTVP1Envelope(head [5]byte, headLen int, totalBytes int64) bool {
-	const minTVP1Bytes = 4 + 1 + 12 + 16 // "TVP1" + alg + 12B nonce + >=16B AEAD tag
-	if headLen < 5 || totalBytes < minTVP1Bytes {
-		return false
-	}
-	if string(head[:4]) != dispatch.TVP1EnvelopeMagic {
-		return false
-	}
-	return head[4] == dispatch.TVP1AlgChaCha20Poly1305 || head[4] == dispatch.TVP1AlgAES256GCM
-}
-
-// PutKindAs stores body under sha with explicit asset kind ("lora", "voice", or "audio-in").
-// Accepts either raw content whose SHA-256 equals sha OR a canonical TVP1 ciphertext envelope
-// addressed by its plaintext SHA-256 (stored and served verbatim).
+// PutKindAs stores plaintext body under sha with explicit asset kind ("lora", "voice", or "audio-in").
+// SHA-256(body) MUST strictly equal sha (TVP1 magic-sniffing bypass is completely removed, NX-S4).
 func (s *Store) PutKindAs(sha, kind string, body io.Reader, checked []string, uploader string) (Meta, error) {
+	return s.PutKindWithOptions(sha, kind, body, PutOptions{
+		Checked:  checked,
+		Uploader: uploader,
+		Private:  strings.ToLower(strings.TrimSpace(kind)) != "" && strings.ToLower(strings.TrimSpace(kind)) != AssetKindLoRA,
+	})
+}
+
+// PutKindWithOptions verifies SHA-256(plaintext) == sha, enforces per-kind size limits and blob
+// immutability (never overwriting an existing verified blob), encrypts private objects at rest with
+// a per-object random AES-256-GCM DEK, and merges authorized metadata under the per-SHA file lock.
+func (s *Store) PutKindWithOptions(sha, kind string, body io.Reader, opts PutOptions) (Meta, error) {
 	if !ValidName(sha) {
 		return Meta{}, ErrBadHash
 	}
@@ -765,8 +927,10 @@ func (s *Store) PutKindAs(sha, kind string, body io.Reader, checked []string, up
 	if !IsSupportedCASKind(normKind) {
 		return Meta{}, fmt.Errorf("unsupported cas kind %q", kind)
 	}
-	regs := make([]string, 0, len(checked))
-	for _, c := range checked {
+	maxBytes := MaxBytesForKind(normKind)
+
+	regs := make([]string, 0, len(opts.Checked))
+	for _, c := range opts.Checked {
 		h, err := NormalizeRegistration(c)
 		if err != nil {
 			return Meta{}, err
@@ -786,28 +950,66 @@ func (s *Store) PutKindAs(sha, kind string, body io.Reader, checked []string, up
 			_ = os.Remove(tmpName)
 		}
 	}()
+
 	h := sha256.New()
-	var sniffer headSniffer
-	n, err := io.Copy(io.MultiWriter(tmp, h, &sniffer), io.LimitReader(body, MaxFileBytes+1))
-	if err != nil {
-		return Meta{}, fmt.Errorf("read lora body: %w", err)
+	var memBuf bytes.Buffer
+	needInspect := normKind == AssetKindVoice || normKind == AssetKindAudioIn
+	var dst io.Writer = io.MultiWriter(tmp, h)
+	if needInspect {
+		dst = io.MultiWriter(tmp, h, &memBuf)
 	}
-	if n > MaxFileBytes {
+	n, err := io.Copy(dst, io.LimitReader(body, maxBytes+1))
+	if err != nil {
+		return Meta{}, fmt.Errorf("read cas body: %w", err)
+	}
+	if n > maxBytes {
 		return Meta{}, ErrTooLarge
 	}
 	wireDigestHex := hex.EncodeToString(h.Sum(nil))
-	tvp1 := isCanonicalTVP1Envelope(sniffer.buf, sniffer.n, n)
-	if !tvp1 && wireDigestHex != sha {
+	if wireDigestHex != sha {
 		return Meta{}, ErrBadHash
 	}
-	if err := tmp.Sync(); err != nil {
-		return Meta{}, err
+
+	voiceChecked := opts.VoiceChecked
+	audioChunks := opts.AudioChunks
+	audioDurMs := opts.AudioDurationMs
+
+	if normKind == AssetKindVoice {
+		isJSON, validShape, vErr := inspectVoiceJSONPlaintext(memBuf.Bytes())
+		if isJSON && vErr != nil {
+			return Meta{}, vErr
+		}
+		if isJSON && validShape {
+			voiceChecked = true
+		}
+	} else if normKind == AssetKindAudioIn {
+		isWAV, durMs, wavChunks, aErr := inspectWAVPlaintext(memBuf.Bytes())
+		if isWAV && aErr != nil {
+			return Meta{}, aErr
+		}
+		if isWAV {
+			audioDurMs = durMs
+			if audioChunks == 0 || wavChunks > audioChunks {
+				audioChunks = wavChunks
+			}
+		}
 	}
-	if err := tmp.Close(); err != nil {
-		return Meta{}, err
-	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
-		return Meta{}, err
+
+	encryptAtRest := opts.Private || strings.TrimSpace(opts.Owner) != "" ||
+		normKind == AssetKindVoice || normKind == AssetKindAudioIn
+
+	if !encryptAtRest {
+		if err := tmp.Sync(); err != nil {
+			return Meta{}, err
+		}
+		if err := tmp.Close(); err != nil {
+			return Meta{}, err
+		}
+		if err := os.Chmod(tmpName, 0o600); err != nil {
+			return Meta{}, err
+		}
+	} else {
+		_ = tmp.Close()
 	}
 
 	unlock, err := lockFile(s.lockPath(sha))
@@ -816,6 +1018,7 @@ func (s *Store) PutKindAs(sha, kind string, body io.Reader, checked []string, up
 	}
 	defer unlock()
 
+	cleanOwner := strings.TrimSpace(opts.Owner)
 	meta, err := s.readMeta(sha)
 	created := false
 	switch {
@@ -824,12 +1027,23 @@ func (s *Store) PutKindAs(sha, kind string, body io.Reader, checked []string, up
 		if normKind != AssetKindLoRA {
 			storedKind = normKind
 		}
+		var owners []string
+		if cleanOwner != "" {
+			owners = []string{cleanOwner}
+		}
 		meta = Meta{
-			SHA256:       sha,
-			Kind:         storedKind,
-			Checked:      []string{},
-			Uploader:     uploader,
-			UploadedUnix: s.now().Unix(),
+			SHA256:          sha,
+			Size:            n,
+			Kind:            storedKind,
+			Checked:         []string{},
+			Owner:           cleanOwner,
+			Owners:          owners,
+			VoiceChecked:    voiceChecked,
+			AudioChunks:     audioChunks,
+			AudioDurationMs: audioDurMs,
+			EncryptedAtRest: encryptAtRest,
+			Uploader:        opts.Uploader,
+			UploadedUnix:    s.now().Unix(),
 		}
 		created = true
 	case err != nil:
@@ -842,15 +1056,71 @@ func (s *Store) PutKindAs(sha, kind string, body io.Reader, checked []string, up
 		}
 	}
 
-	if err := os.Rename(tmpName, s.filePath(sha)); err != nil {
-		return Meta{}, err
+	if created {
+		if encryptAtRest {
+			var plainBytes []byte
+			if needInspect {
+				plainBytes = memBuf.Bytes()
+			} else {
+				plainBytes, err = os.ReadFile(tmpName)
+				if err != nil {
+					return Meta{}, err
+				}
+			}
+			ct, dekJSON, sErr := sealAtRestPlaintext(normKind, sha, plainBytes)
+			if sErr != nil {
+				return Meta{}, sErr
+			}
+			if err := s.writeAtomicFile(s.dekPath(sha), ".dek-"+sha[:16]+"-*", dekJSON, 0o600); err != nil {
+				return Meta{}, err
+			}
+			if err := os.WriteFile(tmpName, ct, 0o600); err != nil {
+				_ = os.Remove(s.dekPath(sha))
+				return Meta{}, err
+			}
+			if err := os.Chmod(tmpName, 0o600); err != nil {
+				_ = os.Remove(s.dekPath(sha))
+				return Meta{}, err
+			}
+		}
+		if err := os.Rename(tmpName, s.filePath(sha)); err != nil {
+			if encryptAtRest {
+				_ = os.Remove(s.dekPath(sha))
+			}
+			return Meta{}, err
+		}
+		renamed = true
+	} else {
+		// Content-addressed immutability (NX-S4): never overwrite an existing verified blob on disk!
+		if _, statErr := os.Stat(s.filePath(sha)); statErr != nil {
+			return Meta{}, fmt.Errorf("existing meta %s missing data file: %w", sha, statErr)
+		}
+		if cleanOwner != "" {
+			if meta.Owner == "" && (meta.Uploader == "" || meta.Uploader == opts.Uploader) {
+				meta.Owner = cleanOwner
+			}
+			has := false
+			for _, existing := range meta.Owners {
+				if strings.EqualFold(existing, cleanOwner) {
+					has = true
+					break
+				}
+			}
+			if !has {
+				meta.Owners = append(meta.Owners, cleanOwner)
+			}
+		}
+		if voiceChecked {
+			meta.VoiceChecked = true
+		}
+		if audioChunks > meta.AudioChunks {
+			meta.AudioChunks = audioChunks
+		}
+		if audioDurMs > meta.AudioDurationMs {
+			meta.AudioDurationMs = audioDurMs
+		}
 	}
-	renamed = true
-	meta.Size = n
-	if tvp1 {
-		meta.TVP1 = true
-		meta.EnvelopeSHA256 = wireDigestHex
-	}
+
 	for _, r := range regs {
 		if !slices.Contains(meta.Checked, r) {
 			meta.Checked = append(meta.Checked, r)
@@ -862,9 +1132,40 @@ func (s *Store) PutKindAs(sha, kind string, body io.Reader, checked []string, up
 	}
 	syncDir(s.dir)
 	if created {
-		s.noteUsage(meta.Uploader, meta.Size, 1)
+		s.noteKindUsage(normKind, meta.Uploader, meta.Size, 1)
 	}
 	return meta, nil
+}
+
+func (s *Store) writeAtomicFile(destPath, pattern string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(s.dir, pattern)
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, perm); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, destPath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 func (s *Store) writeMeta(m Meta) error {

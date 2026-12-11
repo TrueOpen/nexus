@@ -1,12 +1,14 @@
 package lorastore
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +43,15 @@ const CheckedRegistrationsHeader = "X-Lora-Checked-Registrations"
 // uploader's quota. Absent: the empty uploader, which has a quota of its own.
 const UploaderHeader = "X-Lora-Uploader"
 
+// MediaCAS authenticated upload metadata & envelope headers.
+const (
+	CASOwnerHeader            = "X-Cas-Owner"
+	CASAudioChunksHeader      = "X-Cas-Audio-Chunks"
+	CASVoiceCheckedHeader     = "X-Cas-Voice-Checked"
+	CASEnvelopeHeader         = "X-Cas-Envelope"
+	HeaderTrueOpenCASEnvelope = "X-TrueOpen-Cas-Envelope"
+)
+
 // DownloadAuthorizer decides a GET of a stored file or its meta: the caller must prove, with a
 // request signed by its Cortex service key (RequestAuthHeader), that it declared support as Worker
 // or Auditor for a profile whose registration the file was checked against. It returns the
@@ -50,23 +61,32 @@ type DownloadAuthorizer interface {
 }
 
 // Limits bounds what the store's routes take on. Zero fields take the defaults.
+// LoRA limits and small-media (voice / audio-in) limits are tracked independently by kind (NX-F2).
 type Limits struct {
 	// MaxConcurrentUploads and MaxConcurrentDownloads bound the transfers in flight on this
 	// Builder; MaxDownloadsPerRequester those of one Cortex.
-	MaxConcurrentUploads     int
-	MaxConcurrentDownloads   int
-	MaxDownloadsPerRequester int
+	MaxConcurrentUploads        int
+	MaxConcurrentVoiceUploads   int
+	MaxConcurrentAudioInUploads int
+	MaxConcurrentDownloads      int
+	MaxDownloadsPerRequester    int
 	// ReservedDownloads of the MaxConcurrentDownloads slots serve only a participant
 	// (Handlers.Participant): the Worker or a drawn panel member of a task naming the file. Other
 	// Cortex nodes share the rest, so they cannot hold every slot with slow reads. Negative
 	// reserves none; at most MaxConcurrentDownloads.
 	ReservedDownloads int
-	// UploaderMaxBytes and UploaderMaxFiles bound what the store holds for one uploader; a file
+	// UploaderMaxBytes and UploaderMaxFiles bound what the store holds for one LoRA uploader; a file
 	// counts until it is deleted (after the last task naming it is final).
-	UploaderMaxBytes int64
-	UploaderMaxFiles int
+	UploaderMaxBytes        int64
+	UploaderMaxFiles        int
+	VoiceUploaderMaxBytes   int64
+	VoiceUploaderMaxFiles   int
+	AudioInUploaderMaxBytes int64
+	AudioInUploaderMaxFiles int
 	// UploadsPerUploaderPerHour bounds the uploads of one uploader, new files or not.
-	UploadsPerUploaderPerHour int
+	UploadsPerUploaderPerHour        int
+	VoiceUploadsPerUploaderPerHour   int
+	AudioInUploadsPerUploaderPerHour int
 	// MinTransferRate is the slowest an upload may go (bytes per second) before it is cut;
 	// MinDownloadRate that of a download, which also bounds how long one download holds a slot
 	// (a 384 MiB file at 2 MiB/s: 192 s). The Builder's timeout check assumes a Worker downloads
@@ -77,18 +97,22 @@ type Limits struct {
 	IdleTimeout     time.Duration
 }
 
-// The default Limits.
+// The default Limits (split by kind so voice and audio-in never starve behind 384 MiB LoRA limits, NX-F2).
 const (
-	DefaultMaxConcurrentUploads      = 2
-	DefaultMaxConcurrentDownloads    = 16
-	DefaultMaxDownloadsPerRequester  = 2
-	DefaultReservedDownloads         = 8
-	DefaultUploaderMaxBytes          = 8 << 30
-	DefaultUploaderMaxFiles          = 64
-	DefaultUploadsPerUploaderPerHour = 30
-	DefaultMinTransferRate           = 256 << 10
-	DefaultMinDownloadRate           = 2 << 20
-	DefaultIdleTimeout               = 30 * time.Second
+	DefaultMaxConcurrentUploads            = 2
+	DefaultMaxConcurrentMediaUploads       = 16
+	DefaultMaxConcurrentDownloads          = 16
+	DefaultMaxDownloadsPerRequester        = 2
+	DefaultReservedDownloads               = 8
+	DefaultUploaderMaxBytes                = 8 << 30
+	DefaultUploaderMaxFiles                = 64
+	DefaultUploadsPerUploaderPerHour       = 30
+	DefaultMediaUploaderMaxBytes           = 16 << 30
+	DefaultMediaUploaderMaxFiles           = 4096
+	DefaultMediaUploadsPerUploaderPerHour  = 2000
+	DefaultMinTransferRate                 = 256 << 10
+	DefaultMinDownloadRate                 = 2 << 20
+	DefaultIdleTimeout                     = 30 * time.Second
 )
 
 func (l Limits) withDefaults() Limits {
@@ -98,12 +122,24 @@ func (l Limits) withDefaults() Limits {
 		}
 	}
 	set(&l.MaxConcurrentUploads, DefaultMaxConcurrentUploads)
+	set(&l.MaxConcurrentVoiceUploads, DefaultMaxConcurrentMediaUploads)
+	set(&l.MaxConcurrentAudioInUploads, DefaultMaxConcurrentMediaUploads)
 	set(&l.MaxConcurrentDownloads, DefaultMaxConcurrentDownloads)
 	set(&l.MaxDownloadsPerRequester, DefaultMaxDownloadsPerRequester)
 	set(&l.UploaderMaxFiles, DefaultUploaderMaxFiles)
+	set(&l.VoiceUploaderMaxFiles, DefaultMediaUploaderMaxFiles)
+	set(&l.AudioInUploaderMaxFiles, DefaultMediaUploaderMaxFiles)
 	set(&l.UploadsPerUploaderPerHour, DefaultUploadsPerUploaderPerHour)
+	set(&l.VoiceUploadsPerUploaderPerHour, DefaultMediaUploadsPerUploaderPerHour)
+	set(&l.AudioInUploadsPerUploaderPerHour, DefaultMediaUploadsPerUploaderPerHour)
 	if l.UploaderMaxBytes <= 0 {
 		l.UploaderMaxBytes = DefaultUploaderMaxBytes
+	}
+	if l.VoiceUploaderMaxBytes <= 0 {
+		l.VoiceUploaderMaxBytes = DefaultMediaUploaderMaxBytes
+	}
+	if l.AudioInUploaderMaxBytes <= 0 {
+		l.AudioInUploaderMaxBytes = DefaultMediaUploaderMaxBytes
 	}
 	if l.MinTransferRate <= 0 {
 		l.MinTransferRate = DefaultMinTransferRate
@@ -124,6 +160,17 @@ func (l Limits) withDefaults() Limits {
 	return l
 }
 
+func (l Limits) kindQuota(kind string) (maxFiles int, maxBytes int64, perHour int) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case AssetKindVoice:
+		return l.VoiceUploaderMaxFiles, l.VoiceUploaderMaxBytes, l.VoiceUploadsPerUploaderPerHour
+	case AssetKindAudioIn:
+		return l.AudioInUploaderMaxFiles, l.AudioInUploaderMaxBytes, l.AudioInUploadsPerUploaderPerHour
+	default:
+		return l.UploaderMaxFiles, l.UploaderMaxBytes, l.UploadsPerUploaderPerHour
+	}
+}
+
 // Handlers serves the store over HTTP. An upload needs the bearer token (an empty token refuses
 // every upload); a download or a meta read needs the bearer token or a request DownloadAuth
 // accepts (a nil DownloadAuth refuses every one without the token).
@@ -142,14 +189,16 @@ type Handlers struct {
 	Limits             Limits
 	Log                *slog.Logger
 
-	once      sync.Once
-	limits    Limits
-	uploads   chan struct{}
-	downloads chan struct{}
-	reserved  chan struct{}
-	mu        sync.Mutex
-	perCaller map[string]int
-	uploadLog map[string][]time.Time
+	once          sync.Once
+	limits        Limits
+	uploads       chan struct{}
+	uploadsVoice  chan struct{}
+	uploadsAudio  chan struct{}
+	downloads     chan struct{}
+	reserved      chan struct{}
+	mu            sync.Mutex
+	perCaller     map[string]int
+	uploadLog     map[string][]time.Time
 	// logSwept is when every uploader's expired uploads were last pruned from uploadLog.
 	logSwept time.Time
 	// quotaMu makes an uploader's quota check and its reservation one step: pending holds the
@@ -162,12 +211,25 @@ func (h *Handlers) init() {
 	h.once.Do(func() {
 		h.limits = h.Limits.withDefaults()
 		h.uploads = make(chan struct{}, h.limits.MaxConcurrentUploads)
+		h.uploadsVoice = make(chan struct{}, h.limits.MaxConcurrentVoiceUploads)
+		h.uploadsAudio = make(chan struct{}, h.limits.MaxConcurrentAudioInUploads)
 		h.downloads = make(chan struct{}, h.limits.MaxConcurrentDownloads-h.limits.ReservedDownloads)
 		h.reserved = make(chan struct{}, h.limits.ReservedDownloads)
 		h.perCaller = map[string]int{}
 		h.uploadLog = map[string][]time.Time{}
 		h.pending = map[string]uploaderUsage{}
 	})
+}
+
+func (h *Handlers) uploadSemForKind(kind string) chan struct{} {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case AssetKindVoice:
+		return h.uploadsVoice
+	case AssetKindAudioIn:
+		return h.uploadsAudio
+	default:
+		return h.uploads
+	}
 }
 
 // Routes is every route of the store, pattern to handler (covering /v1/loras/{sha256} and
@@ -222,21 +284,31 @@ func (h *Handlers) handleCASMeta(w http.ResponseWriter, r *http.Request) {
 	h.metaKind(w, r, kind, metaRPC)
 }
 
-// takeUploadSlot reserves an upload of uploader within the hourly rate; false when over it.
+// takeUploadSlot reserves an upload of LoRA uploader within the hourly rate; false when over it.
 func (h *Handlers) takeUploadSlot(uploader string, now time.Time) bool {
+	return h.takeUploadSlotForKind(AssetKindLoRA, uploader, now)
+}
+
+func (h *Handlers) takeUploadSlotForKind(kind, uploader string, now time.Time) bool {
+	_, _, perHour := h.limits.kindQuota(kind)
+	key := uploader
+	normKind := strings.ToLower(strings.TrimSpace(kind))
+	if normKind != "" && normKind != AssetKindLoRA {
+		key = normKind + "\x00" + uploader
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	recent := h.uploadLog[uploader][:0]
-	for _, t := range h.uploadLog[uploader] {
+	recent := h.uploadLog[key][:0]
+	for _, t := range h.uploadLog[key] {
 		if now.Sub(t) < time.Hour {
 			recent = append(recent, t)
 		}
 	}
-	if len(recent) >= h.limits.UploadsPerUploaderPerHour {
-		h.uploadLog[uploader] = recent
+	if len(recent) >= perHour {
+		h.uploadLog[key] = recent
 		return false
 	}
-	h.uploadLog[uploader] = append(recent, now)
+	h.uploadLog[key] = append(recent, now)
 	if now.Sub(h.logSwept) >= time.Minute {
 		// Every uploader's uploads older than an hour go, and with them the uploaders without a
 		// recent one: the log holds the last hour's uploads only.
@@ -258,32 +330,38 @@ func (h *Handlers) takeUploadSlot(uploader string, now time.Time) bool {
 	return true
 }
 
-// reserveQuota checks that a new file of size bytes fits uploader's quota, counting the files of
+// reserveQuota checks that a new file of size bytes fits uploader's per-kind quota, counting the files of
 // the uploader being uploaded now, and reserves it; the returned release ends the reservation.
 // It reports the usage it checked when the file does not fit.
 func (h *Handlers) reserveQuota(uploader string, size int64) (release func(), used int64, files int, err error) {
+	return h.reserveQuotaForKind(AssetKindLoRA, uploader, size)
+}
+
+func (h *Handlers) reserveQuotaForKind(kind, uploader string, size int64) (release func(), used int64, files int, err error) {
+	maxFiles, maxBytes, _ := h.limits.kindQuota(kind)
+	key := usageKey(kind, uploader)
 	h.quotaMu.Lock()
 	defer h.quotaMu.Unlock()
-	used, files, err = h.Store.UploaderUsage(uploader)
+	used, files, err = h.Store.UploaderKindUsage(kind, uploader)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	p := h.pending[uploader]
+	p := h.pending[key]
 	used, files = used+p.bytes, files+p.files
-	if files+1 > h.limits.UploaderMaxFiles || used+size > h.limits.UploaderMaxBytes {
+	if files+1 > maxFiles || used+size > maxBytes {
 		return nil, used, files, nil
 	}
 	p.bytes, p.files = p.bytes+size, p.files+1
-	h.pending[uploader] = p
+	h.pending[key] = p
 	return func() {
 		h.quotaMu.Lock()
 		defer h.quotaMu.Unlock()
-		p := h.pending[uploader]
+		p := h.pending[key]
 		p.bytes, p.files = p.bytes-size, p.files-1
 		if p.files <= 0 {
-			delete(h.pending, uploader)
+			delete(h.pending, key)
 		} else {
-			h.pending[uploader] = p
+			h.pending[key] = p
 		}
 	}, used, files, nil
 }
@@ -331,6 +409,10 @@ func (h *Handlers) takeDownloadSlot(participant bool) func() {
 	}
 }
 
+func isValidASCIIHeaderToken(s string) bool {
+	return len(s) <= 128 && !strings.ContainsFunc(s, func(c rune) bool { return c < 0x21 || c > 0x7e })
+}
+
 func (h *Handlers) putKind(w http.ResponseWriter, r *http.Request, kind string, requireChecked bool) {
 	h.init()
 	if !h.authorized(r) {
@@ -338,13 +420,19 @@ func (h *Handlers) putKind(w http.ResponseWriter, r *http.Request, kind string, 
 		httpError(w, http.StatusUnauthorized, "upload token required")
 		return
 	}
+	if envHdr := strings.TrimSpace(r.Header.Get(CASEnvelopeHeader)); envHdr != "" &&
+		!strings.EqualFold(envHdr, "plaintext") && !strings.EqualFold(envHdr, "none") {
+		httpError(w, http.StatusBadRequest, "ciphertext upload envelopes (TVP1) are disabled; upload plaintext over authenticated Bearer PUT")
+		return
+	}
 	sha := r.PathValue("sha256")
 	if !ValidName(sha) {
 		httpError(w, http.StatusBadRequest, "the path must be the file's SHA-256, 64 lowercase hex digits")
 		return
 	}
-	if r.ContentLength > MaxFileBytes {
-		httpError(w, http.StatusRequestEntityTooLarge, "LoRA file above 402653184 bytes")
+	maxBytes := MaxBytesForKind(kind)
+	if r.ContentLength > maxBytes {
+		httpError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("%s file above %d bytes", kind, maxBytes))
 		return
 	}
 	if r.ContentLength < 0 {
@@ -352,45 +440,51 @@ func (h *Handlers) putKind(w http.ResponseWriter, r *http.Request, kind string, 
 		return
 	}
 	uploader := strings.TrimSpace(r.Header.Get(UploaderHeader))
-	if len(uploader) > 128 || strings.ContainsFunc(uploader, func(c rune) bool { return c < 0x21 || c > 0x7e }) {
+	if !isValidASCIIHeaderToken(uploader) {
 		httpError(w, http.StatusBadRequest, UploaderHeader+" must be at most 128 printable ASCII characters")
 		return
 	}
-	if !h.takeUploadSlot(uploader, time.Now()) {
-		w.Header().Set("Retry-After", "600")
-		httpError(w, http.StatusTooManyRequests, "too many uploads for this uploader in the last hour")
+	owner := strings.TrimSpace(r.Header.Get(CASOwnerHeader))
+	if !isValidASCIIHeaderToken(owner) {
+		httpError(w, http.StatusBadRequest, CASOwnerHeader+" must be at most 128 printable ASCII characters")
 		return
 	}
-	select {
-	case h.uploads <- struct{}{}:
-		defer func() { <-h.uploads }()
-	default:
-		w.Header().Set("Retry-After", "30")
-		httpError(w, http.StatusServiceUnavailable, "the store takes no more uploads right now")
-		return
-	}
-	if _, err := h.Store.Meta(sha); errors.Is(err, ErrNotFound) {
-		release, used, files, err := h.reserveQuota(uploader, r.ContentLength)
-		if err != nil {
-			httpError(w, http.StatusInternalServerError, "store failed")
+
+	var audioChunks uint64
+	if rawChunks := strings.TrimSpace(r.Header.Get(CASAudioChunksHeader)); rawChunks != "" {
+		parsed, pErr := strconv.ParseUint(rawChunks, 10, 64)
+		if pErr != nil || parsed == 0 {
+			httpError(w, http.StatusBadRequest, CASAudioChunksHeader+" must be a positive integer")
 			return
 		}
-		if release == nil {
-			httpError(w, http.StatusInsufficientStorage, fmt.Sprintf("the uploader's quota (%d files, %d bytes) is used: %d files, %d bytes",
-				h.limits.UploaderMaxFiles, h.limits.UploaderMaxBytes, files, used))
-			return
-		}
-		// Released once the file is stored (and counted by the store) or refused.
-		defer release()
+		audioChunks = parsed
 	}
-	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(h.transferDeadline(r.ContentLength, h.limits.MinTransferRate))
+
 	var checked []string
 	for _, v := range r.Header.Values(CheckedRegistrationsHeader) {
 		for _, part := range strings.Split(v, ",") {
 			if part = strings.TrimSpace(part); part != "" {
 				checked = append(checked, part)
 			}
+		}
+	}
+	var voiceChecked bool
+	for _, v := range r.Header.Values(CASVoiceCheckedHeader) {
+		for _, part := range strings.Split(v, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			if part == "1" || strings.EqualFold(part, "true") {
+				voiceChecked = true
+				continue
+			}
+			if _, err := NormalizeRegistration(part); err != nil {
+				httpError(w, http.StatusBadRequest, CASVoiceCheckedHeader+": "+err.Error())
+				return
+			}
+			checked = append(checked, part)
+			voiceChecked = true
 		}
 	}
 	if requireChecked && len(checked) == 0 {
@@ -403,15 +497,59 @@ func (h *Handlers) putKind(w http.ResponseWriter, r *http.Request, kind string, 
 			return
 		}
 	}
-	meta, err := h.Store.PutKindAs(sha, kind, r.Body, checked, uploader)
+
+	if !h.takeUploadSlotForKind(kind, uploader, time.Now()) {
+		w.Header().Set("Retry-After", "600")
+		httpError(w, http.StatusTooManyRequests, "too many uploads for this uploader in the last hour")
+		return
+	}
+	sem := h.uploadSemForKind(kind)
+	select {
+	case sem <- struct{}{}:
+		defer func() { <-sem }()
+	default:
+		w.Header().Set("Retry-After", "30")
+		httpError(w, http.StatusServiceUnavailable, "the store takes no more uploads right now")
+		return
+	}
+	if _, err := h.Store.Meta(sha); errors.Is(err, ErrNotFound) {
+		maxFiles, maxQuotaBytes, _ := h.limits.kindQuota(kind)
+		release, used, files, err := h.reserveQuotaForKind(kind, uploader, r.ContentLength)
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, "store failed")
+			return
+		}
+		if release == nil {
+			httpError(w, http.StatusInsufficientStorage, fmt.Sprintf("the uploader's quota (%d files, %d bytes) is used: %d files, %d bytes",
+				maxFiles, maxQuotaBytes, files, used))
+			return
+		}
+		// Released once the file is stored (and counted by the store) or refused.
+		defer release()
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(h.transferDeadline(r.ContentLength, h.limits.MinTransferRate))
+
+	isCASPrivate := !requireChecked || kind != AssetKindLoRA || owner != ""
+	meta, err := h.Store.PutKindWithOptions(sha, kind, r.Body, PutOptions{
+		Checked:      checked,
+		Uploader:     uploader,
+		Owner:        owner,
+		Private:      isCASPrivate,
+		VoiceChecked: voiceChecked,
+		AudioChunks:  audioChunks,
+	})
 	switch {
 	case errors.Is(err, ErrTooLarge):
-		httpError(w, http.StatusRequestEntityTooLarge, "LoRA file above 402653184 bytes")
+		httpError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("%s file above %d bytes", kind, maxBytes))
 		return
 	case errors.Is(err, ErrBadHash):
 		httpError(w, http.StatusBadRequest, "the body's SHA-256 is not the path")
 		return
-	case errors.Is(err, ErrKindConflict):
+	case errors.Is(err, ErrBadAudioFormat), errors.Is(err, ErrBadVoiceFormat):
+		httpError(w, http.StatusBadRequest, err.Error())
+		return
+	case errors.Is(err, ErrKindConflict), errors.Is(err, ErrOwnerConflict):
 		httpError(w, http.StatusConflict, err.Error())
 		return
 	case errors.Is(err, ErrBadRegistration):
@@ -422,7 +560,7 @@ func (h *Handlers) putKind(w http.ResponseWriter, r *http.Request, kind string, 
 		httpError(w, http.StatusInternalServerError, "store failed")
 		return
 	}
-	// If the gateway included a task binding header on upload, bind the task ref immediately.
+	// If the gateway included a task binding header on upload, bind the kind-pinned task ref immediately.
 	taskHdr := normalizeTaskIDFilter(r.Header.Get(dispatch.HeaderCASTaskID))
 	if taskHdr == "" {
 		taskHdr = normalizeTaskIDFilter(r.Header.Get(TaskIDHeader))
@@ -432,10 +570,16 @@ func (h *Handlers) putKind(w http.ResponseWriter, r *http.Request, kind string, 
 		if sessHdr == "" {
 			sessHdr = "*"
 		}
-		_ = h.Store.AddRef(sha, sessHdr, taskHdr)
+		_ = h.Store.BindTaskRefKind(sha, kind, sessHdr, taskHdr)
 	}
-	h.logger().Info("lora stored", "sha256", sha, "kind", EffectiveKind(meta), "size", meta.Size, "tvp1", meta.TVP1, "checked", meta.Checked)
-	writeJSON(w, meta)
+	h.logger().Info("lora stored", "sha256", sha, "kind", EffectiveKind(meta), "size", meta.Size, "encrypted_at_rest", meta.EncryptedAtRest, "checked", meta.Checked)
+	writeJSON(w, sanitizeExternalMeta(meta))
+}
+
+func sanitizeExternalMeta(m Meta) Meta {
+	m.Uploader, m.UploadedUnix, m.Refs = "", 0, nil
+	m.Owner, m.Owners, m.EncryptedAtRest = "", nil, false
+	return m
 }
 
 func (h *Handlers) authAlreadyVerifiedParticipant() bool {
@@ -448,20 +592,12 @@ func (h *Handlers) authAlreadyVerifiedParticipant() bool {
 func (h *Handlers) getKind(w http.ResponseWriter, r *http.Request, kind, rpcMethod string) {
 	h.init()
 	sha := r.PathValue("sha256")
-	meta, err := h.Store.Meta(sha)
-	if errors.Is(err, ErrNotFound) || EffectiveKind(meta) != kind {
-		httpError(w, http.StatusNotFound, "no such file")
-		return
-	}
-	if err != nil {
-		h.logger().Error("lora store meta", "sha256", sha, "err", err)
-		httpError(w, http.StatusInternalServerError, "read failed")
-		return
-	}
-	requester, casVerified, ok := h.authorizeRead(w, r, sha, kind, rpcMethod, meta)
+	// NX-S6: Authenticate caller (401/403) BEFORE revealing Store.Meta existence or kind via 404!
+	requester, casAuth, meta, ok := h.authorizeReadFirst(w, r, sha, kind, rpcMethod)
 	if !ok {
 		return
 	}
+	casVerified := casAuth != nil
 	// The bearer token is this Builder's own operator (the API); a Cortex is a participant when it
 	// works on a task the file is named by.
 	strictVerified := casVerified || h.authAlreadyVerifiedParticipant()
@@ -494,8 +630,40 @@ func (h *Handlers) getKind(w http.ResponseWriter, r *http.Request, kind, rpcMeth
 		return
 	}
 	defer release()
-	f, meta, err := h.Store.OpenFile(sha)
-	if errors.Is(err, ErrNotFound) {
+
+	// When authenticated via CASAuthV1 (X-TrueOpen-Cas-Pubkey is present), seal plaintext into a
+	// fresh per-recipient asymmetric TVP2 envelope addressed to X-TrueOpen-Cas-Pubkey!
+	if casAuth != nil && len(casAuth.PubKey) == 33 {
+		plainBytes, curMeta, err := h.Store.ReadPlaintextWithMeta(sha)
+		if errors.Is(err, ErrNotFound) || EffectiveKind(curMeta) != kind {
+			httpError(w, http.StatusNotFound, "no such file")
+			return
+		}
+		if err != nil {
+			h.logger().Error("lora store read plaintext for TVP2", "sha256", sha, "err", err)
+			httpError(w, http.StatusInternalServerError, "read failed")
+			return
+		}
+		tvp2Envelope, err := SealTVP2Envelope(casAuth.PubKey, kind, curMeta.SHA256, plainBytes)
+		if err != nil {
+			h.logger().Error("lora store seal TVP2", "sha256", sha, "err", err)
+			httpError(w, http.StatusInternalServerError, "seal failed")
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set(HeaderTrueOpenCASEnvelope, TVP2EnvelopeMagic)
+		w.Header().Set("ETag", `"`+curMeta.SHA256+`"`)
+		w.Header().Set("Cache-Control", "private, no-store")
+		rc := http.NewResponseController(w)
+		deadline := h.transferDeadline(int64(len(tvp2Envelope)), h.limits.MinDownloadRate)
+		_ = rc.SetWriteDeadline(deadline)
+		http.ServeContent(&idleWriter{ResponseWriter: w, rc: rc, idle: h.limits.IdleTimeout, until: deadline}, r, "", time.Unix(curMeta.UploadedUnix, 0), bytes.NewReader(tvp2Envelope))
+		return
+	}
+
+	// Legacy GET /v1/loras/{sha256} (X-Trueopen-Request-Auth) and admin Bearer reads return raw plaintext.
+	stream, closer, modTime, curMeta, err := h.Store.OpenPlaintextStream(sha)
+	if errors.Is(err, ErrNotFound) || EffectiveKind(curMeta) != kind {
 		httpError(w, http.StatusNotFound, "no such LoRA")
 		return
 	}
@@ -504,21 +672,14 @@ func (h *Handlers) getKind(w http.ResponseWriter, r *http.Request, kind, rpcMeth
 		httpError(w, http.StatusInternalServerError, "read failed")
 		return
 	}
-	defer f.Close()
+	defer closer.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("ETag", `"`+meta.SHA256+`"`)
 	w.Header().Set("Cache-Control", "private, no-store")
-	st, err := f.Stat()
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, "read failed")
-		return
-	}
-	// The whole body must go at MinDownloadRate or better, and no write may stall past
-	// IdleTimeout: a slow reader cannot hold a download slot for long.
 	rc := http.NewResponseController(w)
-	deadline := h.transferDeadline(st.Size(), h.limits.MinDownloadRate)
+	deadline := h.transferDeadline(curMeta.Size, h.limits.MinDownloadRate)
 	_ = rc.SetWriteDeadline(deadline)
-	http.ServeContent(&idleWriter{ResponseWriter: w, rc: rc, idle: h.limits.IdleTimeout, until: deadline}, r, "", st.ModTime(), f)
+	http.ServeContent(&idleWriter{ResponseWriter: w, rc: rc, idle: h.limits.IdleTimeout, until: deadline}, r, "", modTime, stream)
 }
 
 // idleWriter moves the write deadline forward on every write, never past until.
@@ -538,53 +699,71 @@ func (w *idleWriter) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
-// authorizeRead admits the bearer token or a signed request (either standard TRUEOPEN_CAS_AUTH_V1
-// or legacy X-Trueopen-Request-Auth), and writes the refusal otherwise. requester is "" for the token.
-func (h *Handlers) authorizeRead(w http.ResponseWriter, r *http.Request, sha, kind, rpcMethod string, meta Meta) (string, bool, bool) {
+// authorizeReadFirst authenticates the caller (401/403) BEFORE revealing Store.Meta existence/kind (404),
+// closing the unauthenticated MediaCAS existence oracle (NX-S6).
+func (h *Handlers) authorizeReadFirst(w http.ResponseWriter, r *http.Request, sha, kind, rpcMethod string) (string, *CASParticipantAuth, Meta, bool) {
 	if h.authorized(r) {
-		return "", false, true
+		meta, err := h.Store.Meta(sha)
+		if errors.Is(err, ErrNotFound) || EffectiveKind(meta) != kind {
+			httpError(w, http.StatusNotFound, "no such file")
+			return "", nil, Meta{}, false
+		}
+		if err != nil {
+			h.logger().Error("lora store meta", "sha256", sha, "err", err)
+			httpError(w, http.StatusInternalServerError, "read failed")
+			return "", nil, Meta{}, false
+		}
+		return "", nil, meta, true
 	}
 	if h.DownloadAuth == nil {
 		httpError(w, http.StatusUnauthorized, "private MediaCAS files are served only to authorized task participants")
-		return "", false, false
+		return "", nil, Meta{}, false
 	}
 	req, err := ParseCASOrLegacyDownloadRequest(sha, kind, rpcMethod, r.Header.Get)
 	if err != nil {
 		httpError(w, http.StatusUnauthorized, err.Error())
-		return "", false, false
+		return "", nil, Meta{}, false
 	}
-	requester, err := h.DownloadAuth.AuthorizeDownload(r, req, meta)
+
+	// Read meta internally if present, but DO NOT return 404 until DownloadAuth has verified
+	// the caller's cryptographic identity and task participation!
+	meta, metaErr := h.Store.Meta(sha)
+	if metaErr != nil && !errors.Is(metaErr, ErrNotFound) {
+		h.logger().Error("lora store meta", "sha256", sha, "err", metaErr)
+		httpError(w, http.StatusInternalServerError, "read failed")
+		return "", nil, Meta{}, false
+	}
+	metaForAuth := meta
+	if errors.Is(metaErr, ErrNotFound) {
+		metaForAuth = Meta{SHA256: sha, Kind: kind}
+	}
+
+	requester, err := h.DownloadAuth.AuthorizeDownload(r, req, metaForAuth)
 	if err != nil {
 		var unavailable interface{ Temporary() bool }
 		if errors.As(err, &unavailable) && unavailable.Temporary() {
 			w.Header().Set("Retry-After", "5")
 			httpError(w, http.StatusServiceUnavailable, err.Error())
-			return "", false, false
+			return "", nil, Meta{}, false
 		}
 		httpError(w, http.StatusForbidden, err.Error())
-		return "", false, false
+		return "", nil, Meta{}, false
 	}
-	return requester, req.CASAuth != nil, true
+	if errors.Is(metaErr, ErrNotFound) || EffectiveKind(meta) != kind {
+		httpError(w, http.StatusNotFound, "no such file")
+		return "", nil, Meta{}, false
+	}
+	return requester, req.CASAuth, meta, true
 }
 
 func (h *Handlers) metaKind(w http.ResponseWriter, r *http.Request, kind, rpcMethod string) {
 	h.init()
 	sha := r.PathValue("sha256")
-	meta, err := h.Store.Meta(sha)
-	if errors.Is(err, ErrNotFound) || EffectiveKind(meta) != kind {
-		httpError(w, http.StatusNotFound, "no such file")
-		return
-	}
-	if err != nil {
-		h.logger().Error("lora store meta", "sha256", sha, "err", err)
-		httpError(w, http.StatusInternalServerError, "read failed")
-		return
-	}
-	requester, casVerified, ok := h.authorizeRead(w, r, sha, kind, rpcMethod, meta)
+	requester, casAuth, meta, ok := h.authorizeReadFirst(w, r, sha, kind, rpcMethod)
 	if !ok {
 		return
 	}
-	strictVerified := casVerified || h.authAlreadyVerifiedParticipant()
+	strictVerified := casAuth != nil || h.authAlreadyVerifiedParticipant()
 	if requester != "" && !strictVerified && (h.RequireParticipant || kind != AssetKindLoRA) && h.Participant != nil {
 		var participant bool
 		if refs, rErr := h.Store.Refs(sha); rErr == nil {
@@ -596,9 +775,8 @@ func (h *Handlers) metaKind(w http.ResponseWriter, r *http.Request, kind, rpcMet
 		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	// Who uploaded the file, when, and which tasks named it are this Builder's own records.
-	meta.Uploader, meta.UploadedUnix, meta.Refs = "", 0, nil
-	writeJSON(w, meta)
+	// Who uploaded/owned the file, when, and which tasks named it are this Builder's own records.
+	writeJSON(w, sanitizeExternalMeta(meta))
 }
 
 func (h *Handlers) authorized(r *http.Request) bool {

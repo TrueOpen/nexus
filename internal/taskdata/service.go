@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"sync"
+
+	"github.com/TrueOpen/nexus/internal/diffusion"
 )
 
 // Service combines storage and current-role authorization in the security
@@ -246,6 +248,9 @@ func (s *Service) BeginUpload(ctx context.Context, request RequestAuth, header U
 		header.OutputLeafCount = 1
 		header.RequiredPrefix = constraints.requiredPrefix
 		header.TranscribeValidChunks = constraints.transcribeValidChunks
+		if len(constraints.transcribeValidChunks) > 0 {
+			header.TranscribeExpectedInput = s.lookupTranscribeOrderInput(ctx, header.Key)
+		}
 	} else {
 		acceptedHash, height, err = s.authorizer.AuthorizeUploadObject(ctx, request, header)
 		if err != nil {
@@ -280,4 +285,31 @@ func (s *Service) CommitUpload(ctx context.Context, upload *Upload) (Metadata, e
 		return Metadata{}, err
 	}
 	return s.store.MarkStored(ctx, metadata.Key)
+}
+
+// lookupTranscribeOrderInput reads the task's stored INPUT object when available and returns its
+// parsed SPEECH_TRANSCRIBE_V1 TranscribeInput so .transcript.json audio_sha256, language, and task
+// are strictly verified against the order's actual input values before commit (NX-F3).
+func (s *Service) lookupTranscribeOrderInput(ctx context.Context, outputKey ObjectKey) *diffusion.TranscribeInput {
+	if s.store == nil {
+		return nil
+	}
+	inputRef, err := s.store.ResolveObject(ctx, outputKey.SessionID, outputKey.TaskID, ObjectKindInput)
+	if err != nil || inputRef.TaskHash != outputKey.TaskHash {
+		return nil
+	}
+	rc, err := s.store.OpenStored(ctx, inputRef)
+	if err != nil {
+		return nil
+	}
+	defer rc.Close()
+	raw, err := io.ReadAll(io.LimitReader(rc, diffusion.MaxDiffusionInputBytes+1))
+	if err != nil || len(raw) > diffusion.MaxDiffusionInputBytes {
+		return nil
+	}
+	parsed, err := diffusion.ParseTranscribeOrderInput(raw)
+	if err != nil {
+		return nil
+	}
+	return &parsed
 }
