@@ -25,8 +25,11 @@ func testPriv(seed byte) *secp256k1.PrivateKey {
 
 func testOperatorAddr(t *testing.T, seed byte) string {
 	t.Helper()
-	h := sha256.Sum256([]byte{'o', 'p', 'e', 'r', seed})
-	conv, err := bech32.ConvertBits(h[:20], 8, 5, true)
+	addr20, err := dispatch.PubkeyToAddr20(testPriv(seed).PubKey().SerializeCompressed())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, err := bech32.ConvertBits(addr20[:], 8, 5, true)
 	if err != nil {
 		t.Fatal(err)
 	}
