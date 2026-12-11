@@ -271,3 +271,80 @@ func TestBlindShadowCanary005PercentSamplingRateStatisticalAndRace(t *testing.T)
 		t.Fatalf("0.05%% canary sampling rate outside statistical bounds: %d / %d (expected ~100)", hitCount, trials)
 	}
 }
+
+func TestBlindShadowCanaryDisabledWhenUnconfiguredAndRequiresGoldenVerifier(t *testing.T) {
+	nexusAddr, nexusPriv := testCanaryIdentity(t, 12)
+	workerAddr, _ := testCanaryIdentity(t, 13)
+
+	var probeHits int
+	var probeMu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		probeMu.Lock()
+		probeHits++
+		probeMu.Unlock()
+		writeSSEStream(w, []string{"GOLDEN_", "OK"}, true)
+	}))
+	defer srv.Close()
+
+	// 1. Unconfigured canary without GoldenVerifier or GoldenProbes MUST fail Start() and never inject async probes (N-S3).
+	unconfigured, err := NewBlindShadowCanary(Config{
+		ChainID:       "trueopen-devnet-1",
+		NexusOperator: nexusAddr,
+		NexusPrivKey:  nexusPriv,
+		ProbeRatePPM:  1_000_000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unconfigured.Start(); err == nil {
+		t.Fatal("expected Start() to reject canary without configured GoldenVerifier callback (N-S3)")
+	}
+	target := WorkerTarget{ID: "w-1", OperatorAddr: workerAddr, Endpoint: srv.URL, SupportedModel: "Qwen/Qwen3.8-27B-FP8"}
+	if unconfigured.MaybeInjectAsync([]WorkerTarget{target}) {
+		t.Fatal("expected unconfigured MaybeInjectAsync to be a strict no-op (N-S3)")
+	}
+	probeMu.Lock()
+	if probeHits != 0 {
+		t.Fatalf("expected 0 probe hits on unconfigured canary, got %d", probeHits)
+	}
+	probeMu.Unlock()
+
+	// 2. Configured canary with GoldenVerifier callback + Quarantine + registered GoldenProbe passes Start() and invokes callback.
+	router, _ := affinity.NewRouter(affinity.RouterConfig{})
+	var verifierCalled bool
+	configured, err := NewBlindShadowCanary(Config{
+		ChainID:       "trueopen-devnet-1",
+		NexusOperator: nexusAddr,
+		NexusPrivKey:  nexusPriv,
+		ProbeRatePPM:  1_000_000,
+		Quarantine:    router,
+		GoldenVerifier: func(_ context.Context, _ WorkerTarget, _ GoldenProbeSpec, observedTokens int, outputText string, sawDone bool) (ViolationKind, float64, error) {
+			verifierCalled = true
+			if !sawDone || observedTokens < 2 || !strings.HasPrefix(outputText, "GOLDEN_OK") {
+				return ViolationQuantizationOrModelSwap, 0, nil
+			}
+			return ViolationNone, 0, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := configured.Start(); err == nil {
+		t.Fatal("expected Start() to reject canary before golden probes are registered")
+	}
+	if err := configured.RegisterGoldenProbe(GoldenProbeSpec{
+		ProbeID:           "p1",
+		Model:             "Qwen/Qwen3.8-27B-FP8",
+		Messages:          []ProbeMessage{{Role: "user", Content: "check"}},
+		MinExpectedTokens: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := configured.Start(); err != nil {
+		t.Fatalf("expected configured canary Start() to succeed: %v", err)
+	}
+	out, err := configured.ProbeWorkerNow(context.Background(), target)
+	if err != nil || !out.Passed || !verifierCalled {
+		t.Fatalf("expected GoldenVerifier callback to pass probe: out=%+v err=%v called=%v", out, err, verifierCalled)
+	}
+}

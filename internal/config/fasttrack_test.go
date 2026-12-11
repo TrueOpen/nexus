@@ -36,13 +36,23 @@ func TestFastTrackConfigDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("disabled default must validate: %v", err)
 	}
 
-	// Zero-value struct with Enabled=true uses defaults cleanly via Effective* methods.
-	zeroEnabled := FastTrackConfig{
+	// Zero-value struct with Enabled=true without client API key MUST fail closed unless allow_anonymous_dev_only=true (N-S6).
+	unauthEnabled := FastTrackConfig{
 		Enabled:     true,
 		UpstreamURL: "https://13.140.135.253:18443/v1",
 	}
+	if err := unauthEnabled.Validate(); err == nil {
+		t.Fatalf("expected enabled fast_track without client_api_key or allow_anonymous_dev_only to fail Validate (N-S6)")
+	}
+
+	// Zero-value struct with Enabled=true and AllowAnonymousDevOnly=true uses defaults cleanly via Effective* methods.
+	zeroEnabled := FastTrackConfig{
+		Enabled:               true,
+		UpstreamURL:           "https://13.140.135.253:18443/v1",
+		AllowAnonymousDevOnly: true,
+	}
 	if err := zeroEnabled.Validate(); err != nil {
-		t.Fatalf("minimal enabled config should validate: %v", err)
+		t.Fatalf("minimal enabled dev-only config should validate: %v", err)
 	}
 	if zeroEnabled.EffectiveMaxConcurrent() != 256 ||
 		zeroEnabled.EffectiveRequestTimeout() != 300*time.Second ||
@@ -56,6 +66,7 @@ func TestFastTrackConfigDefaultsAndValidation(t *testing.T) {
 	disabledExtras := FastTrackConfig{
 		Enabled:             true,
 		UpstreamURL:         "https://13.140.135.253:18443/v1",
+		ClientAPIKey:        "dev-client-key",
 		PrewarmConnections:  -1,
 		WarmConnections:     4,
 		KeepAliveIntervalMs: -1,
@@ -74,6 +85,7 @@ func TestFastTrackConfigDefaultsAndValidation(t *testing.T) {
 	prewarmOverride := FastTrackConfig{
 		Enabled:            true,
 		UpstreamURL:        "https://13.140.135.253:18443/v1",
+		ClientAPIKey:       "dev-client-key",
 		PrewarmConnections: 2,
 		WarmConnections:    4,
 	}
@@ -150,6 +162,12 @@ func TestFastTrackConfigDefaultsAndValidation(t *testing.T) {
 		{"default_model not in allowed_models", func(c *FastTrackConfig) { c.DefaultModel = "Unlisted-Model" }},
 		{"empty model_aliases target", func(c *FastTrackConfig) {
 			c.ModelAliases = map[string]string{"qwen-fast": ""}
+		}},
+		{"missing client auth without allow_anonymous_dev_only", func(c *FastTrackConfig) {
+			c.ClientAPIKey = ""
+			c.ClientAPIKeyFile = ""
+			c.APIKeys = nil
+			c.AllowAnonymousDevOnly = false
 		}},
 	}
 	for _, tc := range cases {
@@ -299,8 +317,9 @@ func TestFastTrackEnvironmentOverrides(t *testing.T) {
 
 func TestFastTrackValidateRejectsDishonestQuantizationAndParameterDowngrades(t *testing.T) {
 	base := FastTrackConfig{
-		Enabled:     true,
-		UpstreamURL: "https://127.0.0.1:18443/v1",
+		Enabled:      true,
+		UpstreamURL:  "https://127.0.0.1:18443/v1",
+		ClientAPIKey: "sanity-check-client-key",
 	}
 
 	dishonestCases := []struct {
@@ -365,5 +384,23 @@ func TestFastTrackValidateRejectsDishonestQuantizationAndParameterDowngrades(t *
 				t.Fatalf("case %q: got error %q, expected substring %q", tc.name, err.Error(), tc.wantSubstr)
 			}
 		})
+	}
+}
+
+func TestCanaryConfigDisabledByDefaultAndRequiresGoldenProbesWhenEnabled(t *testing.T) {
+	var def CanaryConfig
+	if def.IsEnabled(true, true) {
+		t.Fatal("expected CanaryConfig to be disabled by default when Enabled == nil (N-S3)")
+	}
+	if err := def.Validate(); err != nil {
+		t.Fatalf("default disabled CanaryConfig must validate: %v", err)
+	}
+	enableTrue := true
+	emptyEnabled := CanaryConfig{Enabled: &enableTrue}
+	if emptyEnabled.IsEnabled(true, true) {
+		t.Fatal("expected CanaryConfig without golden_probes to report IsEnabled == false (N-S3)")
+	}
+	if err := emptyEnabled.Validate(); err == nil {
+		t.Fatal("expected CanaryConfig with enabled=true and empty golden_probes to fail Validate (N-S3)")
 	}
 }

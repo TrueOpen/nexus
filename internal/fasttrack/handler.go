@@ -64,6 +64,8 @@ const (
 const (
 	// MaxRequestBodyBytes bounds incoming POST /v1/chat/completions JSON payloads (16 MiB).
 	MaxRequestBodyBytes = 16 << 20
+	// MaxUpstreamResponseBytes bounds non-streaming upstream inference responses (32 MiB, N-L5).
+	MaxUpstreamResponseBytes = 32 << 20
 	// maxModelsResponseBytes bounds upstream GET /v1/models responses (4 MiB).
 	maxModelsResponseBytes = 4 << 20
 	// maxPooledReqBufCap bounds request body buffers retained in reqBufPool (256 KiB).
@@ -175,6 +177,8 @@ type Handler struct {
 	isHTTPS        bool
 
 	apiKeyHashes            [][32]byte
+	allowAnonymousDevOnly   bool
+	maxUpstreamRespBytes    int64
 	defaultDisableThinking  bool
 	stripLogprobs           bool
 	defaultModel            string
@@ -325,6 +329,9 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 			keyHashes = append(keyHashes, sha256.Sum256([]byte(trimmed)))
 		}
 	}
+	if len(keyHashes) == 0 && !cfg.AllowAnonymousDevOnly {
+		return nil, fmt.Errorf("fast_track: client_api_key, client_api_key_file, or api_keys is required unless allow_anonymous_dev_only is true")
+	}
 
 	defaultModel := strings.TrimSpace(cfg.DefaultModel)
 	allowedModels := make(map[string]struct{}, len(cfg.AllowedModels))
@@ -387,6 +394,8 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 		upstreamAPIKey:          upstreamKey,
 		isHTTPS:                 isHTTPS,
 		apiKeyHashes:            keyHashes,
+		allowAnonymousDevOnly:   cfg.AllowAnonymousDevOnly && len(keyHashes) == 0,
+		maxUpstreamRespBytes:    MaxUpstreamResponseBytes,
 		defaultDisableThinking:  cfg.DefaultDisableThinking,
 		stripLogprobs:           cfg.StripLogprobs,
 		defaultModel:            defaultModel,
@@ -852,7 +861,7 @@ func (h *Handler) handleOptions(w http.ResponseWriter, _ *http.Request) {
 
 func (h *Handler) authorizeClient(r *http.Request) bool {
 	if len(h.apiKeyHashes) == 0 {
-		return true
+		return h.allowAnonymousDevOnly
 	}
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	if len(auth) <= 7 || !strings.EqualFold(auth[:7], "Bearer ") {
@@ -1075,43 +1084,37 @@ func (h *Handler) serveInferencePOST(
 		streamCancel = cancel
 	)
 
-	if secondaryURL != "" && h.streamAcceptedTimeout > 0 {
-		pResp, cancelPrimary, accepted, nonRetry4xx, pErr := h.attemptPrimaryWithStreamAccepted(
+	if secondaryURL != "" {
+		pResp, cancelPrimary, shouldFailover, pErr := h.attemptPrimaryWithFailover(
 			ctx, primaryURL, mutatedBody, isStream, reqID, h.streamAcceptedTimeout, upstreamHeaders,
 		)
-		if accepted || nonRetry4xx {
+		if !shouldFailover {
 			upResp = pResp
-			streamCancel = func() {
-				cancelPrimary()
-				cancel()
+			err = pErr
+			if cancelPrimary != nil {
+				streamCancel = func() {
+					cancelPrimary()
+					cancel()
+				}
+				defer cancelPrimary()
 			}
-			defer cancelPrimary()
 		} else {
-			// Primary missed 150ms Stream-Accepted SLA or refused connection: consult <= 3% retry bucket!
-			if h.retryBucket.TryAcquireRetry() {
-				releaseLoad()
-				releaseLoad = func() {}
-				if router := h.affinityRouter.Load(); router != nil && secondaryID != "" {
-					releaseLoad = router.AcquireLoad(secondaryID, 256)
-				}
-				h.failoversTotal.Add(1)
-				usedFailover = true
-				activeWorker = secondaryID
-
-				secReq, buildErr := h.buildInferenceUpstreamRequest(ctx, secondaryURL, mutatedBody, isStream, reqID, upstreamHeaders)
-				if buildErr != nil {
-					h.requestsFailed.Add(1)
-					h.writeOpenAIError(w, reqID, http.StatusInternalServerError, "server_error", "upstream_request_build_failed", "Failed to construct secondary upstream request")
-					return
-				}
-				upResp, err = h.client.Do(secReq)
-			} else {
-				h.retriesThrottledTotal.Add(1)
-				err = pErr
-				if err == nil {
-					err = context.DeadlineExceeded
-				}
+			releaseLoad()
+			releaseLoad = func() {}
+			if router := h.affinityRouter.Load(); router != nil && secondaryID != "" {
+				releaseLoad = router.AcquireLoad(secondaryID, 256)
 			}
+			h.failoversTotal.Add(1)
+			usedFailover = true
+			activeWorker = secondaryID
+
+			secReq, buildErr := h.buildInferenceUpstreamRequest(ctx, secondaryURL, mutatedBody, isStream, reqID, upstreamHeaders)
+			if buildErr != nil {
+				h.requestsFailed.Add(1)
+				h.writeOpenAIError(w, reqID, http.StatusInternalServerError, "server_error", "upstream_request_build_failed", "Failed to construct secondary upstream request")
+				return
+			}
+			upResp, err = h.client.Do(secReq)
 		}
 	} else {
 		var upReq *http.Request
@@ -1153,18 +1156,27 @@ func (h *Handler) serveInferencePOST(
 		return
 	}
 
-	// Non-streaming completion or upstream error response.
+	// Non-streaming completion or upstream error response: cap body read with io.LimitReader (N-L5).
+	maxRespBytes := h.maxUpstreamRespBytes
+	if maxRespBytes <= 0 {
+		maxRespBytes = MaxUpstreamResponseBytes
+	}
+	respBytes, readErr := io.ReadAll(io.LimitReader(upResp.Body, maxRespBytes+1))
+	if readErr != nil {
+		h.requestsFailed.Add(1)
+		h.writeOpenAIError(w, reqID, http.StatusBadGateway, "upstream_error", "upstream_read_failed", "Failed to read upstream inference response")
+		return
+	}
+	if int64(len(respBytes)) > maxRespBytes {
+		h.requestsFailed.Add(1)
+		h.writeOpenAIError(w, reqID, http.StatusBadGateway, "upstream_error", "upstream_response_too_large", "Upstream inference response exceeds maximum allowed size")
+		return
+	}
+
 	if upContentType != "" {
 		w.Header().Set("Content-Type", upContentType)
 	} else {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	}
-
-	respBytes, readErr := io.ReadAll(upResp.Body)
-	if readErr != nil {
-		h.requestsFailed.Add(1)
-		w.WriteHeader(http.StatusBadGateway)
-		return
 	}
 
 	var ttftNs int64
@@ -1699,7 +1711,11 @@ func (h *Handler) augmentAndCacheModels(rawBody []byte, upstreamContentType stri
 	return rawBody, ct
 }
 
-func (h *Handler) handleStats(w http.ResponseWriter, _ *http.Request) {
+func (h *Handler) handleStats(w http.ResponseWriter, r *http.Request) {
+	if !h.authorizeClient(r) {
+		h.writeUnauthorizedError(w, "")
+		return
+	}
 	h.setCommonHeaders(w, "")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

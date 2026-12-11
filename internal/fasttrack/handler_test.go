@@ -76,6 +76,7 @@ func TestSSEImmediateChunkFlushingAndTelemetry(t *testing.T) {
 		Enabled:                true,
 		UpstreamURL:            upstream.URL + "/v1",
 		UpstreamAPIKey:         "mesh-gpu-secret",
+		AllowAnonymousDevOnly:  true,
 		DefaultDisableThinking: true,
 		StripLogprobs:          true,
 		MaxConcurrent:          16,
@@ -228,6 +229,7 @@ func TestRequestMutationsThinkingAliasesAndStripLogprobs(t *testing.T) {
 	h, err := New(nil, config.FastTrackConfig{
 		Enabled:                true,
 		UpstreamURL:            upstream.URL,
+		AllowAnonymousDevOnly:  true,
 		DefaultDisableThinking: true,
 		StripLogprobs:          true,
 		DefaultModel:           "Qwen/Qwen3.8-27B-FP8",
@@ -345,6 +347,7 @@ func TestRequestMutationsThinkingAliasesAndStripLogprobs(t *testing.T) {
 	hKeepLP, err := New(nil, config.FastTrackConfig{
 		Enabled:                true,
 		UpstreamURL:            upstream.URL,
+		AllowAnonymousDevOnly:  true,
 		DefaultDisableThinking: false,
 		StripLogprobs:          false,
 	}, "trueopen1builder1")
@@ -486,10 +489,20 @@ func TestClientAuthCORSAndConcurrencyLimit(t *testing.T) {
 		firstDone <- res1.StatusCode
 	}()
 
+	// Unauthenticated /v1/fast-track/stats -> 401 (N-S6).
+	unauthStResp, err := http.Get(proxy.URL + "/v1/fast-track/stats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unauthStResp.Body.Close()
+	if unauthStResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /v1/fast-track/stats = %d, want 401 (N-S6)", unauthStResp.StatusCode)
+	}
+
 	// Wait until requests_inflight reaches 1.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if fetchStats(t, proxy.URL).RequestsInflight == 1 {
+		if fetchStatsWithAuth(t, proxy.URL, "secret-alpha").RequestsInflight == 1 {
 			break
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -511,7 +524,7 @@ func TestClientAuthCORSAndConcurrencyLimit(t *testing.T) {
 		t.Fatalf("first request status = %d, want 200", code)
 	}
 
-	stats := fetchStats(t, proxy.URL)
+	stats := fetchStatsWithAuth(t, proxy.URL, "secret-alpha")
 	// 2 unauthorized + 1 rate-limited = 3 failed; 1 ok = 4 total.
 	if stats.RequestsTotal != 4 || stats.RequestsOK != 1 || stats.RequestsFailed != 3 || stats.RequestsInflight != 0 {
 		t.Fatalf("unexpected stats after auth & concurrency checks: %+v", stats)
@@ -531,9 +544,10 @@ func TestUpstreamTLSPubKeyHashAndInsecureSkipVerify(t *testing.T) {
 
 	// 1. Matching SPKI SHA-256 pin succeeds against self-signed TLS upstream.
 	hPinned, err := New(nil, config.FastTrackConfig{
-		Enabled:       true,
-		UpstreamURL:   tlsUpstream.URL + "/v1",
-		TLSPubKeyHash: actualPin,
+		Enabled:               true,
+		UpstreamURL:           tlsUpstream.URL + "/v1",
+		AllowAnonymousDevOnly: true,
+		TLSPubKeyHash:         actualPin,
 	}, "trueopen1tls")
 	if err != nil {
 		t.Fatal(err)
@@ -557,9 +571,10 @@ func TestUpstreamTLSPubKeyHashAndInsecureSkipVerify(t *testing.T) {
 		wrongPin = strings.Repeat("b", 64)
 	}
 	hWrongPin, err := New(nil, config.FastTrackConfig{
-		Enabled:       true,
-		UpstreamURL:   tlsUpstream.URL + "/v1",
-		TLSPubKeyHash: wrongPin,
+		Enabled:               true,
+		UpstreamURL:           tlsUpstream.URL + "/v1",
+		AllowAnonymousDevOnly: true,
+		TLSPubKeyHash:         wrongPin,
 	}, "trueopen1tls")
 	if err != nil {
 		t.Fatal(err)
@@ -581,6 +596,7 @@ func TestUpstreamTLSPubKeyHashAndInsecureSkipVerify(t *testing.T) {
 	hSkipVerify, err := New(nil, config.FastTrackConfig{
 		Enabled:               true,
 		UpstreamURL:           tlsUpstream.URL + "/v1",
+		AllowAnonymousDevOnly: true,
 		TLSInsecureSkipVerify: true,
 	}, "trueopen1tls")
 	if err != nil {
@@ -602,7 +618,19 @@ func TestUpstreamTLSPubKeyHashAndInsecureSkipVerify(t *testing.T) {
 
 func fetchStats(t *testing.T, baseURL string) Stats {
 	t.Helper()
-	resp, err := http.Get(baseURL + "/v1/fast-track/stats")
+	return fetchStatsWithAuth(t, baseURL, "")
+}
+
+func fetchStatsWithAuth(t *testing.T, baseURL, bearer string) Stats {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodGet, baseURL+"/v1/fast-track/stats", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("GET /v1/fast-track/stats: %v", err)
 	}
@@ -694,6 +722,7 @@ func TestHTTP2MultiplexingWithTLSPubKeyPinningAnd32ConcurrentStreams(t *testing.
 		Enabled:                true,
 		UpstreamURL:            upstream.URL + "/v1",
 		UpstreamAPIKey:         "devnet-h2-key",
+		AllowAnonymousDevOnly:  true,
 		TLSPubKeyHash:          spkiPin,
 		DefaultDisableThinking: true,
 		StripLogprobs:          true,
@@ -843,11 +872,12 @@ func TestProactivePreWarmBeforeFirstClientRequestAndKeepAlive(t *testing.T) {
 		pinSum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
 
 		h, err := New(nil, config.FastTrackConfig{
-			Enabled:             true,
-			UpstreamURL:         upstream.URL + "/v1",
-			TLSPubKeyHash:       hex.EncodeToString(pinSum[:]),
-			WarmConnections:     4,
-			KeepAliveIntervalMs: 50,
+			Enabled:               true,
+			UpstreamURL:           upstream.URL + "/v1",
+			AllowAnonymousDevOnly: true,
+			TLSPubKeyHash:         hex.EncodeToString(pinSum[:]),
+			WarmConnections:       4,
+			KeepAliveIntervalMs:   50,
 		}, "trueopen1warmer")
 		if err != nil {
 			t.Fatal(err)
@@ -936,6 +966,7 @@ func TestProactivePreWarmBeforeFirstClientRequestAndKeepAlive(t *testing.T) {
 		h, err := New(nil, config.FastTrackConfig{
 			Enabled:               true,
 			UpstreamURL:           upstream.URL + "/v1",
+			AllowAnonymousDevOnly: true,
 			TLSInsecureSkipVerify: true,
 			WarmConnections:       warmTarget,
 			KeepAliveIntervalMs:   -1,
@@ -1006,11 +1037,12 @@ func TestModelsShortTTLCacheSubMillisecondAndErrorInvalidation(t *testing.T) {
 	defer upstream.Close()
 
 	h, err := New(nil, config.FastTrackConfig{
-		Enabled:             true,
-		UpstreamURL:         upstream.URL + "/v1",
-		WarmConnections:     1,
-		KeepAliveIntervalMs: -1,
-		ModelsCacheTTLMs:    80,
+		Enabled:               true,
+		UpstreamURL:           upstream.URL + "/v1",
+		AllowAnonymousDevOnly: true,
+		WarmConnections:       1,
+		KeepAliveIntervalMs:   -1,
+		ModelsCacheTTLMs:      80,
 	}, "trueopen1cachebuilder")
 	if err != nil {
 		t.Fatal(err)
@@ -1128,12 +1160,13 @@ func TestTTFTRingBufferPercentilesAndResponsesEndpoint(t *testing.T) {
 	defer upstream.Close()
 
 	h, err := New(nil, config.FastTrackConfig{
-		Enabled:             true,
-		UpstreamURL:         upstream.URL + "/v1",
-		DefaultModel:        "Qwen/Qwen3.8-27B-FP8",
-		StripLogprobs:       true,
-		WarmConnections:     -1,
-		KeepAliveIntervalMs: -1,
+		Enabled:               true,
+		UpstreamURL:           upstream.URL + "/v1",
+		AllowAnonymousDevOnly: true,
+		DefaultModel:          "Qwen/Qwen3.8-27B-FP8",
+		StripLogprobs:         true,
+		WarmConnections:       -1,
+		KeepAliveIntervalMs:   -1,
 	}, "trueopen1statsbuilder")
 	if err != nil {
 		t.Fatal(err)

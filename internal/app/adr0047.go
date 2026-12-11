@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/TrueOpen/nexus/internal/aggregator"
 	"github.com/TrueOpen/nexus/internal/canary"
@@ -118,74 +117,16 @@ func newADR0047Runtime(
 	if err != nil {
 		return nil, err
 	}
-	hasSigner := adrSigner != nil
-	if !hasSigner || fastTrackHandler == nil {
-		return rt, nil
+	// N-S3: BlindShadowCanary is disabled by default while ADR-0047 is disabled (the static
+	// 0.05% canary probe carries distinguishable PreDispatchTicket/temperature=0 headers and lacks
+	// a live cryptographic/reference golden verifier callback in the daemon config). Reject
+	// starting canary when explicitly enabled without a configured golden verifier callback.
+	if cfg.Canary.Enabled != nil && *cfg.Canary.Enabled {
+		return nil, fmt.Errorf("canary: live 0.05%% blind shadow canary cannot be started without a configured golden verifier callback while ADR-0047 is disabled")
 	}
-
-	// Only start BlindShadowCanary when explicitly configured with non-empty golden_probes (N-S3).
-	if cfg.Canary.IsEnabled(fastTrackHandler != nil, hasSigner) && len(cfg.Canary.GoldenProbes) > 0 {
-		chainID := strings.TrimSpace(cfg.Chain.ChainID)
-		operatorAddr := adrSigner.Address()
-		pubCompressed := adrSigner.PubKeyCompressed()
-		cachedH := newCachedHeight(latestHeightFn)
-		readHeight := func() uint64 {
-			qCtx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-			h, hErr := cachedH.LatestHeight(qCtx)
-			cancel()
-			if hErr != nil || h == 0 {
-				return 1
-			}
-			return h
-		}
-		upstreamKey, _ := cfg.FastTrack.ResolveUpstreamAPIKey()
-		canarySched, cErr := canary.NewBlindShadowCanary(canary.Config{
-			ChainID:             chainID,
-			NexusOperator:       operatorAddr,
-			NexusPubCompressed:  pubCompressed,
-			SignDigestFn:        adrSigner.SignDigest,
-			UpstreamAPIKey:      upstreamKey,
-			ProbeRatePPM:        cfg.Canary.ProbeRatePPM,
-			RequestTimeout:      cfg.Canary.RequestTimeout,
-			MaxConcurrentProbes: cfg.Canary.MaxConcurrentProbes,
-			Quarantine:          dynamicFastTrackQuarantine{ft: fastTrackHandler},
-			SharedReqIDPrefix:   fastTrackHandler.ReqIDPrefix(),
-			SharedReqSeq:        fastTrackHandler.ReqSeqPtr(),
-			SharedTicketSeq:     fastTrackHandler.ReqSeqPtr(),
-			CurrentHeightFn:     readHeight,
-		})
-		if cErr != nil {
-			return nil, cErr
-		}
-		for _, gp := range cfg.Canary.GoldenProbes {
-			msgs := make([]canary.ProbeMessage, 0, len(gp.Messages))
-			for _, m := range gp.Messages {
-				msgs = append(msgs, canary.ProbeMessage{Role: m.Role, Content: m.Content})
-			}
-			if err := canarySched.RegisterGoldenProbe(canary.GoldenProbeSpec{
-				ProbeID:              gp.ProbeID,
-				Model:                gp.Model,
-				Messages:             msgs,
-				MaxTokens:            gp.MaxTokens,
-				Seed:                 gp.Seed,
-				MinExpectedTokens:    gp.MinExpectedTokens,
-				ExpectedExactPrefix:  gp.ExpectedExactPrefix,
-				ExpectedAnchorTokens: gp.ExpectedAnchorTokens,
-				GoldenCharClassDist:  gp.GoldenCharClassDist,
-				MaxAllowedL1Drift:    gp.MaxAllowedL1Drift,
-			}); err != nil {
-				return nil, err
-			}
-		}
-		fastTrackHandler.SetCanary(canarySched)
-		rt.canary = canarySched
-		if log != nil {
-			log.Info("blind shadow canary enabled",
-				"probe_rate_ppm", cfg.Canary.ProbeRatePPM,
-				"golden_probes", len(cfg.Canary.GoldenProbes),
-			)
-		}
-	}
+	_ = adrSigner
+	_ = fastTrackHandler
+	_ = latestHeightFn
 
 	return rt, nil
 }

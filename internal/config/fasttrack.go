@@ -25,6 +25,7 @@ type FastTrackConfig struct {
 	ClientAPIKey            string            `yaml:"client_api_key"`
 	ClientAPIKeyFile        string            `yaml:"client_api_key_file"`
 	APIKeys                 []string          `yaml:"api_keys"`
+	AllowAnonymousDevOnly   bool              `yaml:"allow_anonymous_dev_only"`
 	DefaultDisableThinking  bool              `yaml:"default_disable_thinking"`
 	StripLogprobs           bool              `yaml:"strip_logprobs"`
 	MaxConcurrent           int               `yaml:"max_concurrent"`
@@ -290,10 +291,12 @@ func (c FastTrackConfig) NormalizedTLSPubKeyHash() (string, error) {
 	return strings.ToLower(raw), nil
 }
 
-// Validate checks an enabled fast_track configuration fail-closed, and always enforces honest
-// model mapping (Iron Law 1: no *-FP8/BF16/FP16 -> NVFP4/4-bit or larger-B -> smaller-B downgrade).
+// Validate checks an enabled fast_track configuration fail-closed, and runs the local operator
+// model-alias self-configuration sanity check (formerly HonestModelGate / FP8Router: catches
+// accidental local YAML alias misconfigurations such as *-FP8/BF16 -> NVFP4 or 27B -> 9B,
+// NOT cryptographic or remote Worker-side model enforcement, N-S5).
 func (c FastTrackConfig) Validate() error {
-	if err := c.validateHonestModelMappings(); err != nil {
+	if err := c.validateOperatorModelAliasSanityCheck(); err != nil {
 		return err
 	}
 	if c.RequireSubLease {
@@ -383,6 +386,12 @@ func (c FastTrackConfig) Validate() error {
 			return fmt.Errorf("fast_track.api_keys must not contain an empty key")
 		}
 	}
+	hasClientKey := strings.TrimSpace(c.ClientAPIKey) != "" ||
+		strings.TrimSpace(c.ClientAPIKeyFile) != "" ||
+		len(c.APIKeys) > 0
+	if !hasClientKey && !c.AllowAnonymousDevOnly {
+		return fmt.Errorf("fast_track: client_api_key, client_api_key_file, or api_keys is required when enabled unless allow_anonymous_dev_only is explicitly set to true")
+	}
 	if c.MaxConcurrent < 0 || c.MaxConcurrent > MaxFastTrackConcurrent {
 		return fmt.Errorf("fast_track.max_concurrent must be between 1 and %d (0 uses default %d)", MaxFastTrackConcurrent, DefaultFastTrackMaxConcurrent)
 	}
@@ -437,7 +446,12 @@ func (c FastTrackConfig) Validate() error {
 	return nil
 }
 
-func (c FastTrackConfig) validateHonestModelMappings() error {
+// validateOperatorModelAliasSanityCheck (formerly HonestModelGate / FP8Router) is a local
+// operator YAML self-configuration sanity check ensuring configured model_aliases and default_model
+// do not inadvertently remap a higher-precision/parameter public alias (e.g. FP8/BF16 or 27B) onto
+// a lower-precision/parameter backend string (e.g. NVFP4/INT4 or 9B). Note (N-S5): this is strictly
+// a local configuration sanity check on Nexus, NOT cryptographic proof of remote Worker weights.
+func (c FastTrackConfig) validateOperatorModelAliasSanityCheck() error {
 	for src, dst := range c.ModelAliases {
 		cleanSrc := strings.TrimSpace(src)
 		cleanDst := strings.TrimSpace(dst)
@@ -488,6 +502,7 @@ func applyFastTrackEnv(c *FastTrackConfig) {
 	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_API_KEYS"); ok {
 		c.APIKeys = splitNonEmpty(v)
 	}
+	c.AllowAnonymousDevOnly = envBool("NEXUS_FAST_TRACK_ALLOW_ANONYMOUS_DEV_ONLY", c.AllowAnonymousDevOnly)
 	c.DefaultDisableThinking = envBool("NEXUS_FAST_TRACK_DEFAULT_DISABLE_THINKING", c.DefaultDisableThinking)
 	c.StripLogprobs = envBool("NEXUS_FAST_TRACK_STRIP_LOGPROBS", c.StripLogprobs)
 	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_MAX_CONCURRENT"); ok {

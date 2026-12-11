@@ -145,6 +145,10 @@ type WorkerTarget struct {
 	SupportedModel string
 }
 
+// GoldenVerifierFunc evaluates a live canary probe response against a trusted golden verifier
+// (e.g. reference FP8 execution or deterministic logits verifier). Required by Start() (N-S3).
+type GoldenVerifierFunc func(ctx context.Context, target WorkerTarget, spec GoldenProbeSpec, observedTokens int, outputText string, sawDone bool) (ViolationKind, float64, error)
+
 // Config configures the BlindShadowCanary scheduler.
 type Config struct {
 	ChainID              string
@@ -159,6 +163,7 @@ type Config struct {
 	HTTPClient           *http.Client
 	Quarantine           WorkerQuarantine
 	Challenges           ChallengeSink
+	GoldenVerifier       GoldenVerifierFunc
 	SharedReqIDPrefix    *[8]byte       // optional: shares exact 8-byte prefix with commercial fasttrack.Handler
 	SharedReqSeq         *atomic.Uint64 // optional: shares exact atomic request sequence counter with commercial traffic
 	SharedTicketSeq      *atomic.Uint64 // optional: shares exact PreDispatchTicket sequence space with commercial traffic
@@ -190,6 +195,7 @@ type BlindShadowCanary struct {
 	client         *http.Client
 	quarantine     WorkerQuarantine
 	challenges     ChallengeSink
+	goldenVerifier GoldenVerifierFunc
 	heightFn       func() uint64
 
 	reqIDPrefix    [8]byte
@@ -293,6 +299,7 @@ func NewBlindShadowCanary(cfg Config) (*BlindShadowCanary, error) {
 		client:         client,
 		quarantine:     cfg.Quarantine,
 		challenges:     cfg.Challenges,
+		goldenVerifier: cfg.GoldenVerifier,
 		heightFn:       heightFn,
 		reqIDPrefix:    prefix,
 		reqSeq:         reqSeq,
@@ -314,6 +321,34 @@ func (c *BlindShadowCanary) RegisterGoldenProbe(spec GoldenProbeSpec) error {
 	c.mu.Lock()
 	c.specs[model] = append(c.specs[model], spec)
 	c.mu.Unlock()
+	return nil
+}
+
+// HasGoldenProbes reports whether at least one golden probe specification has been registered.
+func (c *BlindShadowCanary) HasGoldenProbes() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	for _, bank := range c.specs {
+		if len(bank) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Start validates that the canary has a configured GoldenVerifier callback, enforcement sink
+// (Quarantine or Challenges), and at least one registered golden probe before enabling live
+// probing (N-S3). Starting an unconfigured canary without a golden verifier callback is rejected.
+func (c *BlindShadowCanary) Start() error {
+	if c.goldenVerifier == nil {
+		return errors.New("canary: golden verifier callback is required to start live canary probing")
+	}
+	if !c.HasGoldenProbes() {
+		return errors.New("canary: at least one golden probe must be registered before starting canary")
+	}
+	if c.quarantine == nil && c.challenges == nil {
+		return errors.New("canary: worker quarantine or challenge sink is required to start live canary probing")
+	}
 	return nil
 }
 
@@ -474,7 +509,15 @@ func (c *BlindShadowCanary) ProbeWorkerNow(ctx context.Context, target WorkerTar
 		violation = ViolationUpstreamFailure
 	} else {
 		tokens, text, sawDone := parseProbeSSEOutput(rawSSE)
-		violation, l1Drift = evaluateGoldenSpec(spec, tokens, text, sawDone)
+		if c.goldenVerifier != nil {
+			var vErr error
+			violation, l1Drift, vErr = c.goldenVerifier(probeCtx, target, spec, tokens, text, sawDone)
+			if vErr != nil {
+				return ProbeOutcome{}, vErr
+			}
+		} else {
+			violation, l1Drift = evaluateGoldenSpec(spec, tokens, text, sawDone)
+		}
 	}
 
 	if violation == ViolationNone {
@@ -536,8 +579,12 @@ func (c *BlindShadowCanary) ProbeWorkerNow(ctx context.Context, target WorkerTar
 
 // MaybeInjectAsync checks the 0.05% CSPRNG gate on a live commercial request and, when triggered,
 // dispatches a non-blocking background shadow probe to a random online candidate in targets.
+// When unconfigured (no registered golden probes or no verifier/quarantine callback), it is a strict no-op (N-S3).
 func (c *BlindShadowCanary) MaybeInjectAsync(targets []WorkerTarget) bool {
-	if len(targets) == 0 || !c.ShouldInjectProbe() {
+	if len(targets) == 0 || !c.HasGoldenProbes() || (c.goldenVerifier == nil && c.quarantine == nil && c.challenges == nil) {
+		return false
+	}
+	if !c.ShouldInjectProbe() {
 		return false
 	}
 	select {
