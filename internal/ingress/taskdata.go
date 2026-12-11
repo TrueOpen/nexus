@@ -17,7 +17,6 @@ import (
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/diffusion"
 	"github.com/TrueOpen/nexus/internal/hash32text"
-	"github.com/TrueOpen/nexus/internal/lorastore"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
 	"github.com/TrueOpen/nexus/internal/payloadstore"
@@ -321,13 +320,7 @@ func (s *service) openTask(
 	}
 	prepared = true
 	if isDiffusionOrder {
-		diffCtx := WithCASOwnerContext(
-			ctx,
-			stream.RequestHeader().Get(lorastore.CASOwnerHeader),
-			stream.RequestHeader().Get(lorastore.UploaderHeader),
-			s.gatewayAPIKeysEnabled,
-		)
-		if err := s.diffusion.CheckOrderInputFor(diffCtx, signed.GetOrder(), diffusionInputBuf, order.SessionID, order.TaskID); err != nil {
+		if err := s.diffusion.CheckOrderInputFor(ctx, signed.GetOrder(), diffusionInputBuf, order.SessionID, order.TaskID); err != nil {
 			return nil, mapDiffusionErr(err)
 		}
 	}

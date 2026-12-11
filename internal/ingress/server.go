@@ -224,7 +224,6 @@ func (s *Server) handler() http.Handler {
 	serviceOptions := []serviceOption{
 		withServiceLogger(s.log),
 		withServiceMetrics(s.metrics),
-		withGatewayAPIKeys(len(s.apiKeys) > 0),
 	}
 	if s.taskData != nil {
 		serviceOptions = append(serviceOptions, withTaskDataAPI(s.taskData))

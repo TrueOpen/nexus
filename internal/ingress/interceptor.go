@@ -62,38 +62,90 @@ func (l rpcLogger) emit(procedure, peer string, start time.Time, err error) {
 	l.log.Info("rpc", attrs...)
 }
 
-// apiKeyInterceptor validates the api-key header. Empty keys = disabled. Public procedures
-// (isPublicProcedure) need no key.
-func apiKeyInterceptor(keys map[string]struct{}) connect.UnaryInterceptorFunc {
-	return func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			if len(keys) == 0 || isPublicProcedure(req.Spec().Procedure) {
-				return next(ctx, req)
-			}
-			if !middleware.ValidKey(keys, req.Header().Get(middleware.HeaderAPIKey)) {
-				return nil, connect.NewError(connect.CodeUnauthenticated, errors.New("missing or invalid api key"))
-			}
-			return next(ctx, req)
+// apiKeyInterceptor validates the api-key header for both unary and streaming RPCs (including
+// client-streaming OpenTask, R2-NW-01). Empty keys = disabled. Public procedures need no key.
+func apiKeyInterceptor(keys map[string]struct{}) connect.Interceptor {
+	return apiKeyGuard{keys: keys}
+}
+
+type apiKeyGuard struct {
+	keys map[string]struct{}
+}
+
+func (g apiKeyGuard) check(procedure, keyHeader string) error {
+	if len(g.keys) == 0 || isPublicProcedure(procedure) {
+		return nil
+	}
+	if !middleware.ValidKey(g.keys, keyHeader) {
+		return connect.NewError(connect.CodeUnauthenticated, errors.New("missing or invalid api key"))
+	}
+	return nil
+}
+
+func (g apiKeyGuard) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		if err := g.check(req.Spec().Procedure, req.Header().Get(middleware.HeaderAPIKey)); err != nil {
+			return nil, err
 		}
+		return next(ctx, req)
 	}
 }
 
-// ipWhitelistInterceptor only admits RPCs whose peer IP matches the allowlist. Empty allowed =
-// disabled. Public procedures (isPublicProcedure) are admitted from anywhere.
-func ipWhitelistInterceptor(allowed []*net.IPNet) connect.UnaryInterceptorFunc {
-	return func(next connect.UnaryFunc) connect.UnaryFunc {
-		return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-			if len(allowed) == 0 || isPublicProcedure(req.Spec().Procedure) {
-				return next(ctx, req)
-			}
-			host, _, err := net.SplitHostPort(req.Peer().Addr)
-			if err != nil {
-				host = req.Peer().Addr
-			}
-			if !middleware.IPAllowed(allowed, net.ParseIP(host)) {
-				return nil, connect.NewError(connect.CodePermissionDenied, errors.New("ip not allowed"))
-			}
-			return next(ctx, req)
+func (g apiKeyGuard) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+	return next
+}
+
+func (g apiKeyGuard) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+		if err := g.check(conn.Spec().Procedure, conn.RequestHeader().Get(middleware.HeaderAPIKey)); err != nil {
+			return err
 		}
+		return next(ctx, conn)
+	}
+}
+
+// ipWhitelistInterceptor only admits unary and streaming RPCs whose peer IP matches the allowlist.
+// Empty allowed = disabled. Public procedures (isPublicProcedure) are admitted from anywhere.
+func ipWhitelistInterceptor(allowed []*net.IPNet) connect.Interceptor {
+	return ipWhitelistGuard{allowed: allowed}
+}
+
+type ipWhitelistGuard struct {
+	allowed []*net.IPNet
+}
+
+func (g ipWhitelistGuard) check(procedure, peerAddr string) error {
+	if len(g.allowed) == 0 || isPublicProcedure(procedure) {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(peerAddr)
+	if err != nil {
+		host = peerAddr
+	}
+	if !middleware.IPAllowed(g.allowed, net.ParseIP(host)) {
+		return connect.NewError(connect.CodePermissionDenied, errors.New("ip not allowed"))
+	}
+	return nil
+}
+
+func (g ipWhitelistGuard) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		if err := g.check(req.Spec().Procedure, req.Peer().Addr); err != nil {
+			return nil, err
+		}
+		return next(ctx, req)
+	}
+}
+
+func (g ipWhitelistGuard) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
+	return next
+}
+
+func (g ipWhitelistGuard) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+		if err := g.check(conn.Spec().Procedure, conn.Peer().Addr); err != nil {
+			return err
+		}
+		return next(ctx, conn)
 	}
 }

@@ -120,28 +120,74 @@ type Meta struct {
 	Refs []Ref `json:"refs,omitempty"`
 }
 
-// HasOwner reports whether m is bound to one or more explicit owners.
-func (m Meta) HasOwner() bool {
-	return strings.TrimSpace(m.Owner) != "" || len(m.Owners) > 0
+// ParseOwnerList splits comma-separated owner identifiers, validates that each non-empty token
+// consists of printable non-whitespace ASCII (<= 128 bytes), and returns a case-insensitively
+// deduplicated slice preserving first-seen casing.
+func ParseOwnerList(values ...string) ([]string, error) {
+	var out []string
+	for _, rawVal := range values {
+		for _, part := range strings.Split(rawVal, ",") {
+			clean := strings.TrimSpace(part)
+			if clean == "" {
+				continue
+			}
+			if len(clean) > 128 || strings.ContainsFunc(clean, func(c rune) bool { return c < 0x21 || c > 0x7e }) {
+				return nil, fmt.Errorf("owner identifier %q must be 1..128 printable non-whitespace ASCII characters", clean)
+			}
+			dup := false
+			for _, existing := range out {
+				if strings.EqualFold(existing, clean) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				out = append(out, clean)
+			}
+		}
+	}
+	return out, nil
 }
 
-// MatchesOwner reports whether any non-empty candidate matches m.Owner or m.Owners (case-insensitive).
-func (m Meta) MatchesOwner(candidates ...string) bool {
-	if !m.HasOwner() {
-		return true
-	}
-	for _, raw := range candidates {
-		c := strings.TrimSpace(raw)
-		if c == "" {
-			continue
-		}
-		if m.Owner != "" && strings.EqualFold(strings.TrimSpace(m.Owner), c) {
-			return true
-		}
-		for _, o := range m.Owners {
-			if strings.EqualFold(strings.TrimSpace(o), c) {
-				return true
+// NormalizedOwners returns the deduplicated list of explicit owners bound to m (merging legacy
+// Owner and Owners fields).
+func (m Meta) NormalizedOwners() []string {
+	var out []string
+	add := func(raw string) {
+		for _, part := range strings.Split(raw, ",") {
+			clean := strings.TrimSpace(part)
+			if clean == "" {
+				continue
 			}
+			for _, existing := range out {
+				if strings.EqualFold(existing, clean) {
+					return
+				}
+			}
+			out = append(out, clean)
+		}
+	}
+	add(m.Owner)
+	for _, o := range m.Owners {
+		add(o)
+	}
+	return out
+}
+
+// HasAnyOwner reports whether m is bound to one or more explicit owners.
+func (m Meta) HasAnyOwner() bool {
+	return len(m.NormalizedOwners()) > 0
+}
+
+// HasOwner reports whether candidate (case-insensitive, trimmed) is an authorized owner in m.
+func (m Meta) HasOwner(candidate string) bool {
+	c := strings.TrimSpace(candidate)
+	if c == "" {
+		return false
+	}
+	for _, o := range m.NormalizedOwners() {
+		if strings.EqualFold(o, c) {
+			return true
 		}
 	}
 	return false
@@ -152,6 +198,7 @@ type PutOptions struct {
 	Checked         []string
 	Uploader        string
 	Owner           string
+	Owners          []string
 	Private         bool
 	VoiceChecked    bool
 	AudioChunks     uint64
@@ -211,10 +258,46 @@ func Open(dir string) (*Store, error) {
 	_ = os.Chmod(dir, 0o700)
 	s := &Store{dir: dir, now: time.Now}
 	s.removeStaleTemps()
+	if err := s.purgeLegacyTVP1Objects(); err != nil {
+		return nil, fmt.Errorf("purge legacy TVP1 objects: %w", err)
+	}
 	if err := s.migrateRefs(); err != nil {
 		return nil, fmt.Errorf("move lora refs into the index: %w", err)
 	}
 	return s, nil
+}
+
+// purgeLegacyTVP1Objects removes pre-upgrade TVP1 ciphertext blobs (meta.TVP1 == true) on startup
+// so unreadable historical TVP1 files cannot pass pre-dispatch admission or trigger 500 ErrBadHash (R2-NW-07).
+func (s *Store) purgeLegacyTVP1Objects() error {
+	metas, err := s.List()
+	if err != nil {
+		return err
+	}
+	for _, m := range metas {
+		if !m.TVP1 {
+			continue
+		}
+		if err := s.withLock(m.SHA256, func() error {
+			cur, rErr := s.readMeta(m.SHA256)
+			if errors.Is(rErr, ErrNotFound) {
+				return nil
+			}
+			if rErr != nil {
+				return rErr
+			}
+			if !cur.TVP1 {
+				return nil
+			}
+			_ = os.Remove(s.metaPath(m.SHA256))
+			_ = os.Remove(s.filePath(m.SHA256))
+			_ = os.Remove(s.dekPath(m.SHA256))
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // migrateRefs moves the refs list of every meta written by an earlier version into the index,
@@ -390,6 +473,9 @@ func (s *Store) BindTaskRefKind(sha, kind, sessionID, taskID string) error {
 		if err != nil {
 			return err
 		}
+		if meta.TVP1 {
+			return ErrNotFound
+		}
 		if normKind != "" && EffectiveKind(meta) != normKind {
 			return ErrKindConflict
 		}
@@ -404,8 +490,12 @@ func (s *Store) AddRef(sha, sessionID, taskID string) error {
 		return ErrNotFound
 	}
 	return s.withLock(sha, func() error {
-		if _, err := s.readMeta(sha); err != nil {
+		meta, err := s.readMeta(sha)
+		if err != nil {
 			return err
+		}
+		if meta.TVP1 {
+			return ErrNotFound
 		}
 		return s.addRefLocked(sha, sessionID, taskID, s.now())
 	})
@@ -816,6 +906,9 @@ func (s *Store) ReadPlaintextWithMeta(sha string) ([]byte, Meta, error) {
 	if err != nil {
 		return nil, Meta{}, err
 	}
+	if m.TVP1 {
+		return nil, Meta{}, ErrNotFound
+	}
 	raw, err := os.ReadFile(s.filePath(sha))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, Meta{}, ErrNotFound
@@ -849,6 +942,9 @@ func (s *Store) OpenPlaintextStream(sha string) (io.ReadSeeker, io.Closer, time.
 	m, err := s.Meta(sha)
 	if err != nil {
 		return nil, nil, time.Time{}, Meta{}, err
+	}
+	if m.TVP1 {
+		return nil, nil, time.Time{}, Meta{}, ErrNotFound
 	}
 	if !m.EncryptedAtRest {
 		f, err := os.Open(s.filePath(sha))
@@ -995,7 +1091,17 @@ func (s *Store) PutKindWithOptions(sha, kind string, body io.Reader, opts PutOpt
 		}
 	}
 
-	encryptAtRest := opts.Private || strings.TrimSpace(opts.Owner) != "" ||
+	ownerInputs := make([]string, 0, 1+len(opts.Owners))
+	if strings.TrimSpace(opts.Owner) != "" {
+		ownerInputs = append(ownerInputs, opts.Owner)
+	}
+	ownerInputs = append(ownerInputs, opts.Owners...)
+	parsedOwners, ownerErr := ParseOwnerList(ownerInputs...)
+	if ownerErr != nil {
+		return Meta{}, ownerErr
+	}
+
+	encryptAtRest := opts.Private || len(parsedOwners) > 0 ||
 		normKind == AssetKindVoice || normKind == AssetKindAudioIn
 
 	if !encryptAtRest {
@@ -1018,8 +1124,17 @@ func (s *Store) PutKindWithOptions(sha, kind string, body io.Reader, opts PutOpt
 	}
 	defer unlock()
 
-	cleanOwner := strings.TrimSpace(opts.Owner)
+	var primaryOwner string
+	if len(parsedOwners) > 0 {
+		primaryOwner = parsedOwners[0]
+	}
 	meta, err := s.readMeta(sha)
+	if err == nil && meta.TVP1 {
+		_ = os.Remove(s.metaPath(sha))
+		_ = os.Remove(s.filePath(sha))
+		_ = os.Remove(s.dekPath(sha))
+		err = ErrNotFound
+	}
 	created := false
 	switch {
 	case errors.Is(err, ErrNotFound):
@@ -1027,17 +1142,13 @@ func (s *Store) PutKindWithOptions(sha, kind string, body io.Reader, opts PutOpt
 		if normKind != AssetKindLoRA {
 			storedKind = normKind
 		}
-		var owners []string
-		if cleanOwner != "" {
-			owners = []string{cleanOwner}
-		}
 		meta = Meta{
 			SHA256:          sha,
 			Size:            n,
 			Kind:            storedKind,
 			Checked:         []string{},
-			Owner:           cleanOwner,
-			Owners:          owners,
+			Owner:           primaryOwner,
+			Owners:          parsedOwners,
 			VoiceChecked:    voiceChecked,
 			AudioChunks:     audioChunks,
 			AudioDurationMs: audioDurMs,
@@ -1095,19 +1206,23 @@ func (s *Store) PutKindWithOptions(sha, kind string, body io.Reader, opts PutOpt
 		if _, statErr := os.Stat(s.filePath(sha)); statErr != nil {
 			return Meta{}, fmt.Errorf("existing meta %s missing data file: %w", sha, statErr)
 		}
-		if cleanOwner != "" {
-			if meta.Owner == "" && (meta.Uploader == "" || meta.Uploader == opts.Uploader) {
-				meta.Owner = cleanOwner
-			}
-			has := false
-			for _, existing := range meta.Owners {
-				if strings.EqualFold(existing, cleanOwner) {
-					has = true
-					break
+		if len(parsedOwners) > 0 {
+			merged := meta.NormalizedOwners()
+			for _, candidate := range parsedOwners {
+				has := false
+				for _, existing := range merged {
+					if strings.EqualFold(existing, candidate) {
+						has = true
+						break
+					}
+				}
+				if !has {
+					merged = append(merged, candidate)
 				}
 			}
-			if !has {
-				meta.Owners = append(meta.Owners, cleanOwner)
+			meta.Owners = merged
+			if strings.TrimSpace(meta.Owner) == "" && len(merged) > 0 {
+				meta.Owner = merged[0]
 			}
 		}
 		if voiceChecked {

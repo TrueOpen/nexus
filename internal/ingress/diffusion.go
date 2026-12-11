@@ -22,7 +22,6 @@ import (
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/taskdata"
 	"github.com/TrueOpen/nexus/internal/types"
-	"github.com/TrueOpen/wire/dispatch"
 )
 
 // DiffusionProfileQuerier reads ModelProfile state for diffusion pre-dispatch validation.
@@ -371,23 +370,6 @@ type MediaCASPlaintextReader interface {
 	ReadPlaintext(sha string) ([]byte, error)
 }
 
-type casOwnerContextKey struct{}
-
-type casOwnerContext struct {
-	owner                string
-	uploader             string
-	gatewayAuthenticated bool
-}
-
-// WithCASOwnerContext attaches authenticated gateway owner/uploader headers to ctx for NX-S3 owner binding checks.
-func WithCASOwnerContext(ctx context.Context, owner, uploader string, gatewayAuthenticated bool) context.Context {
-	return context.WithValue(ctx, casOwnerContextKey{}, casOwnerContext{
-		owner:                strings.TrimSpace(owner),
-		uploader:             strings.TrimSpace(uploader),
-		gatewayAuthenticated: gatewayAuthenticated,
-	})
-}
-
 type orderCASRef struct {
 	kind   string
 	sha256 string
@@ -560,70 +542,37 @@ func unavailableCodeForKind(kind string) string {
 	}
 }
 
-func isBech32ChainAddress(s string) bool {
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
-		return false
-	}
-	raw, err := dispatch.AddressBytes(trimmed)
-	return err == nil && len(raw) == 20
-}
-
-// checkCASAssetOwner enforces NX-S3 ownership binding when meta.HasOwner() is true:
-//   - If meta.Owner (or every owner in meta.Owners) is an on-chain bech32 address, the signed order's
-//     UserAddress (or authenticated gateway owner header) MUST match;
-//   - If meta.Owner is an opaque gateway account ID (e.g. "acct-..."), either the signed order's
-//     UserAddress, an authenticated gateway X-Cas-Owner / X-Lora-Uploader header, OR an authenticated
-//     gateway connection without conflicting X-Cas-Owner header is required (blocking all unauthenticated
-//     direct-SDK users and cross-account gateway spoofing).
-func (c *DiffusionChecker) checkCASAssetOwner(ctx context.Context, order *taskv1.TaskOrderV3, meta lorastore.Meta) error {
-	if !meta.HasOwner() {
-		return nil
-	}
+// checkCASAssetOwner enforces unforgeable cryptographic MediaCAS owner binding (NX-S3, R2-NW-01, R2-NW-07):
+//   - For private voice and audio-in assets: meta MUST record at least one owner (from authenticated
+//     Bearer PUT X-Cas-Owner) AND meta.HasOwner(order.GetUserAddress()) MUST be true.
+//   - For LoRA assets: legacy public /v1/loras uploads without X-Cas-Owner remain public, whereas
+//     any owned LoRA (meta.HasAnyOwner()) requires meta.HasOwner(order.GetUserAddress()).
+//
+// Caller-supplied OpenTask headers and config-presence checks are never trusted.
+func (c *DiffusionChecker) checkCASAssetOwner(order *taskv1.TaskOrderV3, meta lorastore.Meta, expectedKind string) error {
 	orderUser := strings.TrimSpace(order.GetUserAddress())
-	var gwCtx casOwnerContext
-	if v, ok := ctx.Value(casOwnerContextKey{}).(casOwnerContext); ok {
-		gwCtx = v
-	}
-	var candidates []string
-	if orderUser != "" {
-		candidates = append(candidates, orderUser)
-	}
-	if gwCtx.gatewayAuthenticated {
-		if gwCtx.owner != "" {
-			candidates = append(candidates, gwCtx.owner)
-		}
-		if gwCtx.uploader != "" {
-			candidates = append(candidates, gwCtx.uploader)
-		}
-	}
-	if meta.MatchesOwner(candidates...) {
-		return nil
-	}
-	// If the gateway authenticated the RPC via ingress API key and omitted per-RPC X-Cas-Owner header
-	// (e.g. trueopen-sdk client.openTask) while meta.Owner is a non-bech32 gateway account ID, allow
-	// only when no conflicting X-Cas-Owner header was supplied.
-	if gwCtx.gatewayAuthenticated && gwCtx.owner == "" && !isBech32ChainAddress(meta.Owner) {
-		allOpaque := true
-		for _, o := range meta.Owners {
-			if isBech32ChainAddress(o) {
-				allOpaque = false
-				break
+	switch expectedKind {
+	case lorastore.AssetKindVoice, lorastore.AssetKindAudioIn:
+		if !meta.HasAnyOwner() || !meta.HasOwner(orderUser) {
+			return &diffusion.RequestError{
+				Code:   diffusion.RequestCASOwnerMismatch,
+				Detail: fmt.Sprintf("MediaCAS %s %s owner does not match order user_address", expectedKind, meta.SHA256),
 			}
 		}
-		if allOpaque {
-			return nil
+	default:
+		if meta.HasAnyOwner() && !meta.HasOwner(orderUser) {
+			return &diffusion.RequestError{
+				Code:   diffusion.RequestCASOwnerMismatch,
+				Detail: fmt.Sprintf("MediaCAS lora %s owner does not match order user_address", meta.SHA256),
+			}
 		}
 	}
-	return &diffusion.RequestError{
-		Code:   diffusion.RequestCASOwnerMismatch,
-		Detail: fmt.Sprintf("MediaCAS asset %s owner does not match order submitter", meta.SHA256),
-	}
+	return nil
 }
 
 // checkMediaCASAsset verifies that the Builder's MediaCAS store ALREADY holds sha with matching
-// expectedKind and matching owner binding BEFORE admitting/dispatching the order (NX-S1, NX-S3, NX-F1).
-func (c *DiffusionChecker) checkMediaCASAsset(ctx context.Context, order *taskv1.TaskOrderV3, sha, expectedKind string) (lorastore.Meta, error) {
+// expectedKind and matching owner binding BEFORE admitting/dispatching the order (NX-S1, NX-S3, NX-F1, R2-NW-07).
+func (c *DiffusionChecker) checkMediaCASAsset(_ context.Context, order *taskv1.TaskOrderV3, sha, expectedKind string) (lorastore.Meta, error) {
 	unavailCode := unavailableCodeForKind(expectedKind)
 	if c.loras == nil {
 		return lorastore.Meta{}, &diffusion.RequestError{
@@ -632,7 +581,7 @@ func (c *DiffusionChecker) checkMediaCASAsset(ctx context.Context, order *taskv1
 		}
 	}
 	meta, err := c.loras.Meta(sha)
-	if errors.Is(err, lorastore.ErrNotFound) {
+	if errors.Is(err, lorastore.ErrNotFound) || (err == nil && meta.TVP1) {
 		return lorastore.Meta{}, &diffusion.RequestError{
 			Code:   unavailCode,
 			Detail: fmt.Sprintf("MediaCAS %s %s is not in the store", expectedKind, sha),
@@ -647,7 +596,7 @@ func (c *DiffusionChecker) checkMediaCASAsset(ctx context.Context, order *taskv1
 			Detail: fmt.Sprintf("MediaCAS asset %s has kind %q, order requires %q", sha, got, expectedKind),
 		}
 	}
-	if err := c.checkCASAssetOwner(ctx, order, meta); err != nil {
+	if err := c.checkCASAssetOwner(order, meta, expectedKind); err != nil {
 		return lorastore.Meta{}, err
 	}
 	return meta, nil
@@ -702,7 +651,7 @@ func (c *DiffusionChecker) checkLoraFiles(ctx context.Context, order *taskv1.Tas
 			return 0, &diffusion.RequestError{Code: diffusion.RequestLoraUnavailable, Detail: "this Builder has no LoRA store"}
 		}
 		meta, err := c.loras.Meta(l.SHA256)
-		if errors.Is(err, lorastore.ErrNotFound) {
+		if errors.Is(err, lorastore.ErrNotFound) || (err == nil && meta.TVP1) {
 			return 0, &diffusion.RequestError{Code: diffusion.RequestLoraUnavailable, Detail: fmt.Sprintf("LoRA %s is not in the store", l.SHA256)}
 		}
 		if err != nil {
@@ -712,7 +661,7 @@ func (c *DiffusionChecker) checkLoraFiles(ctx context.Context, order *taskv1.Tas
 			return 0, &diffusion.RequestError{Code: diffusion.RequestLoraFile,
 				Detail: fmt.Sprintf("MediaCAS asset %s has kind %q, order requires lora", l.SHA256, gotKind)}
 		}
-		if err := c.checkCASAssetOwner(ctx, order, meta); err != nil {
+		if err := c.checkCASAssetOwner(order, meta, lorastore.AssetKindLoRA); err != nil {
 			return 0, err
 		}
 		if regErr != nil || !slices.Contains(meta.Checked, registration) {

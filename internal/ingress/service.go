@@ -167,15 +167,9 @@ type service struct {
 	metrics *opsmetrics.Registry
 	// diffusion checks diffusion orders (work units W, fixed params, input JSON) before dispatch.
 	diffusion *DiffusionChecker
-	// gatewayAPIKeysEnabled reports whether Connect RPCs passed through an active apiKeyInterceptor.
-	gatewayAPIKeysEnabled bool
 }
 
 type serviceOption func(*service)
-
-func withGatewayAPIKeys(enabled bool) serviceOption {
-	return func(s *service) { s.gatewayAPIKeysEnabled = enabled }
-}
 
 func withTaskDataAPI(api taskDataAPI) serviceOption {
 	return func(s *service) { s.taskData = api }

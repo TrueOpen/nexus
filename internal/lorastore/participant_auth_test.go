@@ -172,7 +172,15 @@ func TestStrictTaskParticipantAuthForPrivateLoRAAndBiometricVoiceCAS(t *testing.
 
 	voiceBytes := []byte("encrypted-qwen3-tts-biometric-2048d-spk-emb-and-ref-codes")
 	voiceSHA := hashOf(voiceBytes)
-	if code, _ := put(t, srv.URL+"/v1/cas/voice/"+voiceSHA, "gateway-upload-token", regB, voiceBytes); code != http.StatusOK {
+	// R2-NW-07: Ownerless PUT /v1/cas/voice/<sha> MUST be rejected with 400 missing_cas_owner!
+	if code, _ := put(t, srv.URL+"/v1/cas/voice/"+voiceSHA, "gateway-upload-token", regB, voiceBytes); code != http.StatusBadRequest {
+		t.Fatalf("ownerless PUT cas/voice got %d, want 400 Bad Request (R2-NW-07)", code)
+	}
+	voicePutReq, _ := http.NewRequest(http.MethodPut, srv.URL+"/v1/cas/voice/"+voiceSHA, bytes.NewReader(voiceBytes))
+	voicePutReq.Header.Set("Authorization", "Bearer gateway-upload-token")
+	voicePutReq.Header.Set(CheckedRegistrationsHeader, regB)
+	voicePutReq.Header.Set(CASOwnerHeader, builderAddr)
+	if code := status(t, voicePutReq); code != http.StatusOK {
 		t.Fatalf("PUT biometric cas/voice failed: %d", code)
 	}
 
@@ -347,6 +355,7 @@ func TestUnifiedMediaCASTVP2AsymmetricEnvelopeAtRestEncryptionAndQuotas(t *testi
 	tvp1Hex := hex.EncodeToString(tvp1PlainSHA[:])
 	badTVP1Req, _ := http.NewRequest(http.MethodPut, srv.URL+"/v1/cas/voice/"+tvp1Hex, bytes.NewReader(tvp1Env))
 	badTVP1Req.Header.Set("Authorization", "Bearer cas-gateway-token")
+	badTVP1Req.Header.Set(CASOwnerHeader, winnerAddr)
 	if code := status(t, badTVP1Req); code != http.StatusBadRequest {
 		t.Fatalf("PUT TVP1 envelope bypassing plaintext SHA-256 got %d, want 400 Bad Request (NX-S4)", code)
 	}
@@ -382,6 +391,7 @@ func TestUnifiedMediaCASTVP2AsymmetricEnvelopeAtRestEncryptionAndQuotas(t *testi
 
 			putReq, _ := http.NewRequest(http.MethodPut, srv.URL+tc.putPrefix+plainHex, bytes.NewReader(tc.plaintext))
 			putReq.Header.Set("Authorization", "Bearer cas-gateway-token")
+			putReq.Header.Set(CASOwnerHeader, winnerAddr)
 			putReq.Header.Set(dispatch.HeaderCASTaskID, taskHex)
 			if tc.kind == AssetKindAudioIn {
 				putReq.Header.Set(CASAudioChunksHeader, "2")
@@ -488,6 +498,7 @@ func TestUnifiedMediaCASTVP2AsymmetricEnvelopeAtRestEncryptionAndQuotas(t *testi
 	fastAudioBody := []byte("unblocked-small-asr-audio")
 	fastAudioReq, _ := http.NewRequest(http.MethodPut, srv.URL+"/v1/cas/audio-in/"+hashOf(fastAudioBody), bytes.NewReader(fastAudioBody))
 	fastAudioReq.Header.Set("Authorization", "Bearer cas-gateway-token")
+	fastAudioReq.Header.Set(CASOwnerHeader, winnerAddr)
 	fastAudioReq.Header.Set(CASAudioChunksHeader, "1")
 	if code := status(t, fastAudioReq); code != http.StatusOK {
 		t.Fatalf("audio-in upload blocked by concurrent LoRA uploads: got %d, want 200 OK (NX-F2)", code)

@@ -315,6 +315,7 @@ func TestADR0047SubleaseAndAggregatorEndpointsDisabled(t *testing.T) {
 	voiceHex := hex.EncodeToString(voicePlainSHA[:])
 	putReq, _ := http.NewRequest(http.MethodPut, baseURL+"/v1/cas/voice/"+voiceHex, bytes.NewReader(rawVoice))
 	putReq.Header.Set("Authorization", "Bearer "+casUploadToken)
+	putReq.Header.Set("X-Cas-Owner", nexusSG.Address())
 	putReq.Header.Set(dispatch.HeaderCASTaskID, taskHex)
 	putResp, err := http.DefaultClient.Do(putReq)
 	if err != nil {

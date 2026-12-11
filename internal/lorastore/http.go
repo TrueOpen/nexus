@@ -445,10 +445,18 @@ func (h *Handlers) putKind(w http.ResponseWriter, r *http.Request, kind string, 
 		httpError(w, http.StatusBadRequest, UploaderHeader+" must be at most 128 printable ASCII characters")
 		return
 	}
-	owner := strings.TrimSpace(r.Header.Get(CASOwnerHeader))
-	if !isValidASCIIHeaderToken(owner) {
-		httpError(w, http.StatusBadRequest, CASOwnerHeader+" must be at most 128 printable ASCII characters")
+	owners, ownerErr := ParseOwnerList(r.Header.Values(CASOwnerHeader)...)
+	if ownerErr != nil {
+		httpError(w, http.StatusBadRequest, CASOwnerHeader+": "+ownerErr.Error())
 		return
+	}
+	if (kind == AssetKindVoice || kind == AssetKindAudioIn) && len(owners) == 0 {
+		httpError(w, http.StatusBadRequest, "missing_cas_owner: "+CASOwnerHeader+" is required for private "+kind+" uploads")
+		return
+	}
+	var primaryOwner string
+	if len(owners) > 0 {
+		primaryOwner = owners[0]
 	}
 
 	var audioChunks uint64
@@ -531,11 +539,12 @@ func (h *Handlers) putKind(w http.ResponseWriter, r *http.Request, kind string, 
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(h.transferDeadline(r.ContentLength, h.limits.MinTransferRate))
 
-	isCASPrivate := !requireChecked || kind != AssetKindLoRA || owner != ""
+	isCASPrivate := !requireChecked || kind != AssetKindLoRA || len(owners) > 0
 	meta, err := h.Store.PutKindWithOptions(sha, kind, r.Body, PutOptions{
 		Checked:      checked,
 		Uploader:     uploader,
-		Owner:        owner,
+		Owner:        primaryOwner,
+		Owners:       owners,
 		Private:      isCASPrivate,
 		VoiceChecked: voiceChecked,
 		AudioChunks:  audioChunks,
