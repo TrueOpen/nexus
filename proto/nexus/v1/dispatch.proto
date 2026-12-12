@@ -172,6 +172,15 @@ message HandraiseRootNoticeV1 {
 message DispatchOfferV1 {
   task.v1.DispatchTicketV1 ticket = 1;
   task.v1.SignedOrderV2 signed_order = 2;
+  // Optional inline order input payload (0 < len(inline_input) <= InlineInputMaxBytes).
+  // Omitted (empty) for large inputs above InlineInputMaxBytes or legacy 3-RTT fallback.
+  // When non-empty, the Worker verifies len(inline_input) == signed_order.order.input_size_bytes
+  // and SHA-256(inline_input) == ticket.input_hash == signed_order.order.input_hash before
+  // accepting, immediately sends DispatchAcceptV1, and starts inference without an input-fetch RTT.
+  bytes inline_input = 3;
+  // Optional MIME media type accompanying inline_input (advisory metadata only; payload integrity
+  // is locked by input_hash).
+  string inline_input_media_type = 4;
 }
 // DispatchResultHeaderV1 is the winner Builder's signed result summary.
 // Verifying its signature authenticates only the signer; it does not verify the

@@ -80,6 +80,13 @@ type DispatchConfig struct {
 	// of accepting it and timing out. It must cover the largest input of the registered entries (a
 	// reference PNG of 3,000,000 bytes is about 4 MB of JSON). 0 serves no offer-stage read.
 	OfferInputMaxBytes uint64 `yaml:"offer_input_max_bytes"`
+	// InlineInputMaxBytes is the largest order input (in bytes) this Builder pushes inline inside
+	// DispatchOfferV1 together with the ticket and signed order (D3 1-RTT inline dispatch
+	// handshake, V1.6 §3 step 3 & §4.5). Orders with 0 < input_size_bytes <= InlineInputMaxBytes
+	// carry inline_input directly in the offer so the Worker verifies input_hash, immediately
+	// returns DispatchAcceptV1, and starts inference without an extra input-fetch round trip.
+	// Orders above InlineInputMaxBytes (or when InlineInputMaxBytes is 0) use the 3-RTT fallback.
+	InlineInputMaxBytes uint64 `yaml:"inline_input_max_bytes"`
 	// InputRefusalLimit ends an order without a winner once Workers of this many distinct operators
 	// read its input at the offer stage and refused it INVALID_TICKET: the input breaks the Workers'
 	// rules, so offering it further only spends their accept windows. The order fails at once,
@@ -134,11 +141,14 @@ type RTTTierConfig struct {
 	AcceptTimeoutMs uint64 `yaml:"accept_timeout_ms"`
 }
 
-// DefaultOfferInputMaxBytes and DefaultInputRefusalLimit are the offer-stage input read defaults.
+// DefaultOfferInputMaxBytes, DefaultInlineInputMaxBytes and DefaultInputRefusalLimit are the
+// offer-stage input read and inline dispatch defaults.
 const (
-	DefaultOfferInputMaxBytes = 8 << 20
-	DefaultInputRefusalLimit  = 2
-	maxOfferInputBytes        = 64 << 20
+	DefaultOfferInputMaxBytes  = 8 << 20
+	DefaultInlineInputMaxBytes = 8 << 20
+	DefaultInputRefusalLimit   = 2
+	maxOfferInputBytes         = 64 << 20
+	maxInlineInputBytes        = 64 << 20
 )
 
 func defaultDispatch() DispatchConfig {
@@ -162,6 +172,7 @@ func defaultDispatch() DispatchConfig {
 		GPUHardBlockMinCandidates:     10,
 		BuilderTimeoutRateThreshold:   0.2,
 		WorkerQuotaRefreshMs:          2000,
+		InlineInputMaxBytes:           DefaultInlineInputMaxBytes,
 
 		HandraiseIssuedHeightToleranceBlocks: 3,
 		RecordGasBase:                        200_000,
@@ -312,6 +323,8 @@ func (c DispatchConfig) Validate() error {
 		return fmt.Errorf("dispatch answer_gas_base and answer_gas_per_byte must be between 1 and %d", maxRecordGas)
 	case c.OfferInputMaxBytes > maxOfferInputBytes:
 		return fmt.Errorf("dispatch offer_input_max_bytes must not exceed %d", maxOfferInputBytes)
+	case c.InlineInputMaxBytes > maxInlineInputBytes:
+		return fmt.Errorf("dispatch inline_input_max_bytes must not exceed %d", maxInlineInputBytes)
 	case c.FailedOrderRetention <= 0 || c.FailedOrderRetention > maxFailedOrderRetention:
 		return fmt.Errorf("dispatch failed_order_retention must be positive and not exceed %s", maxFailedOrderRetention)
 	}
@@ -415,6 +428,7 @@ func applyDispatchEnv(c *DispatchConfig) {
 	c.BuilderTimeoutRateThreshold = envFloat64("NEXUS_DISPATCH_BUILDER_TIMEOUT_RATE_THRESHOLD", c.BuilderTimeoutRateThreshold)
 	c.WorkerQuotaRefreshMs = envUint64("NEXUS_DISPATCH_WORKER_QUOTA_REFRESH_MS", c.WorkerQuotaRefreshMs)
 	c.OfferInputMaxBytes = envUint64("NEXUS_DISPATCH_OFFER_INPUT_MAX_BYTES", c.OfferInputMaxBytes)
+	c.InlineInputMaxBytes = envUint64("NEXUS_DISPATCH_INLINE_INPUT_MAX_BYTES", c.InlineInputMaxBytes)
 	c.InputRefusalLimit = envUint32Clamped("NEXUS_DISPATCH_INPUT_REFUSAL_LIMIT", c.InputRefusalLimit)
 	c.HandraiseIssuedHeightToleranceBlocks = envUint64("NEXUS_DISPATCH_HANDRAISE_ISSUED_HEIGHT_TOLERANCE_BLOCKS", c.HandraiseIssuedHeightToleranceBlocks)
 }

@@ -154,6 +154,9 @@ dispatch:
   # must cover the registered entries' largest input. The read and the check must fit in the accept
   # window: RTT + accept_timeout_margin_ms.
   offer_input_max_bytes: 8388608
+  # Largest order input (in bytes) pushed inline inside DispatchOfferV1 for 1-RTT dispatch
+  # handshake (V1.6 §3 step 3 & §4.5). Orders above this limit fall back to post-accept fetch; 0 disables.
+  inline_input_max_bytes: 8388608
   # An order fails at once, uncharged, after Workers of this many distinct operators read its input
   # and refused it INVALID_TICKET (0: never). Such refusals are held: if another Worker accepts the
   # order, each refusing operator gets one reject in its reject rate. An INVALID_TICKET without an

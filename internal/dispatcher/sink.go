@@ -195,6 +195,7 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 	} else {
 		err = errors.New("ledger entry missing")
 	}
+	o.inlineInput, o.inlineMediaType = nil, ""
 	o.mu.Unlock()
 	if err != nil {
 		d.log.Error("accepted order has no dispatch entry", "session_id", out.session, "order_sequence", out.sequence, "err", err)
@@ -246,9 +247,15 @@ func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstre
 	prev := cloneState(st)
 	a.Outcome, a.Reject, a.RejectDigest, a.RejectReason = outcomeRejected, from.Raw, append([]byte(nil), from.Digest[:]...), reason
 	st.Skips++
-	// An input refusal: the Worker read the input before it answered, and its input rules refuse
-	// what this Builder's accepted (wire PHASE1_CONTRACT "Offer-stage input read").
-	inputRefusal := reason == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_INVALID_TICKET && a.InputReads > 0
+	// An input refusal: the Worker read (or received inline for a diffusion order) the input before
+	// it answered, and its input rules refuse what this Builder's accepted (wire PHASE1_CONTRACT
+	// "Offer-stage input read").
+	order := o.signed.GetOrder()
+	offerInputDelivered := a.InputReads > 0 || (a.InlineInput &&
+		d.cfg.Dispatch.OfferInputMaxBytes > 0 &&
+		diffusion.IsDiffusionTaskType(order.GetTaskType()) &&
+		order.GetInputSizeBytes() <= d.cfg.Dispatch.OfferInputMaxBytes)
+	inputRefusal := reason == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_INVALID_TICKET && offerInputDelivered
 	refused := false
 	var refusals uint32
 	if inputRefusal {

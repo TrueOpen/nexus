@@ -16,6 +16,7 @@ func TestDispatchDefaultsAreValid(t *testing.T) {
 		got.GPURejectRateSuspensionBlocks != 720 || got.BuilderTimeoutRateThreshold != 0.2 ||
 		len(got.AcceptTimeoutMsByRTTTier) != 3 || got.GPURejectRateMinSamples != 10 || got.HandraiseIssuedHeightToleranceBlocks != 3 ||
 		got.GPUHardBlockRejectRatePPM != 500_000 || got.GPUHardBlockMinSamples != 20 || got.GPUHardBlockMinCandidates != 10 ||
+		got.InlineInputMaxBytes != DefaultInlineInputMaxBytes ||
 		got.RecordGasBase != 200_000 || got.RecordGasPerEntry != 150_000 || got.RecordGasPerByte != 150 || got.AnswerGasBase != 300_000 || got.AnswerGasPerByte != 30 {
 		t.Fatalf("dispatch defaults = %+v", got)
 	}
@@ -54,6 +55,7 @@ func TestDispatchValidateRejectsInvalidCombinations(t *testing.T) {
 		"zero answer gas base":        func(c *DispatchConfig) { c.AnswerGasBase = 0 },
 		"zero answer gas per byte":    func(c *DispatchConfig) { c.AnswerGasPerByte = 0 },
 		"answer gas too large":        func(c *DispatchConfig) { c.AnswerGasBase = maxRecordGas + 1 },
+		"inline input max too large":  func(c *DispatchConfig) { c.InlineInputMaxBytes = maxInlineInputBytes + 1 },
 		"zero failed order retention": func(c *DispatchConfig) { c.FailedOrderRetention = 0 },
 		"failed order retention too long": func(c *DispatchConfig) {
 			c.FailedOrderRetention = maxFailedOrderRetention + time.Second
@@ -134,11 +136,13 @@ func TestDispatchEnvironment(t *testing.T) {
 	t.Setenv("NEXUS_DISPATCH_BUILDER_TIMEOUT_RATE_THRESHOLD", "0.1")
 	t.Setenv("NEXUS_DISPATCH_GPU_REJECT_RATE_MIN_SAMPLES", "20")
 	t.Setenv("NEXUS_DISPATCH_HANDRAISE_ISSUED_HEIGHT_TOLERANCE_BLOCKS", "5")
+	t.Setenv("NEXUS_DISPATCH_INLINE_INPUT_MAX_BYTES", "4194304")
 	got := Load().Dispatch
 	if got.HandraiseHeartbeatMs != 1000 || got.HandraiseTTLMs != 4000 || got.HandraiseMinChangeIntervalMs != 100 ||
 		got.HandraiseRootIntervalMs != 250 || got.BuilderRTTAdmitMs != 120 || got.GPURejectRateThreshold != 0.25 ||
 		got.GPURejectRateSuspensionBlocks != 60 || got.BuilderTimeoutRateThreshold != 0.1 ||
-		got.GPURejectRateMinSamples != 20 || got.HandraiseIssuedHeightToleranceBlocks != 5 {
+		got.GPURejectRateMinSamples != 20 || got.HandraiseIssuedHeightToleranceBlocks != 5 ||
+		got.InlineInputMaxBytes != 4194304 {
 		t.Fatalf("dispatch environment = %+v", got)
 	}
 	// Overflowing uint32 env var must clamp and fail Validate rather than truncating to 0.
@@ -194,6 +198,7 @@ func TestExampleDispatchSettings(t *testing.T) {
 		got.GPUHardBlockRejectRatePPM != want.GPUHardBlockRejectRatePPM || got.GPUHardBlockMinSamples != want.GPUHardBlockMinSamples ||
 		got.GPUHardBlockMinCandidates != want.GPUHardBlockMinCandidates ||
 		got.HandraiseIssuedHeightToleranceBlocks != want.HandraiseIssuedHeightToleranceBlocks ||
+		got.InlineInputMaxBytes != want.InlineInputMaxBytes ||
 		got.FailedOrderRetention != want.FailedOrderRetention ||
 		len(got.AcceptTimeoutMsByRTTTier) != len(want.AcceptTimeoutMsByRTTTier) {
 		t.Fatalf("example dispatch = %+v, want the defaults %+v", got, want)

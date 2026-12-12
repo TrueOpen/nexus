@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"time"
 
@@ -711,6 +712,13 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		newRound = &roundState{Number: o.rosterRound, Pass: o.rosterPass, EarliestSubmitHeight: o.signed.GetOrder().GetEarliestSubmitHeight(),
 			RootDigest: append([]byte(nil), o.roster.RootDigest[:]...), Roster: rosterRaw}
 	}
+	var inlineInput []byte
+	var inlineMediaType string
+	if reachable {
+		// Loaded before stamping accept_deadline_ms so reading the local input store does not
+		// consume any of the candidate's accept window.
+		inlineInput, inlineMediaType = d.inlineOfferPayload(ctx, o)
+	}
 	now := d.clock.Now()
 	deadlineMs := uint64(now.UnixMilli()) + timeoutMs
 	ticket := d.ticket(o, cand, deadlineMs)
@@ -733,6 +741,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		Ticket: raw, Hash: append([]byte(nil), hash[:]...), Rank: cand.Rank, Operator: operator,
 		DeadlineMs: deadlineMs, Tier: tier, WaitMs: uint32(timeoutMs),
 		HadFreeSlot: &hadFree, SlotIssued: slotIssued, SlotNonce: slotNonce, Sent: reachable,
+		InlineInput: len(inlineInput) > 0,
 	}
 	if !reachable {
 		a.Outcome = outcomeTimeout
@@ -771,7 +780,13 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		d.log.Info(message, "session_id", st.SessionID, "order_sequence", st.Sequence, "rank", cand.Rank, "operator", operator, "reason", skip)
 		return false, nil
 	}
-	frames := []*nexusv1.DispatchStreamFrameV1{{Message: &nexusv1.DispatchStreamFrameV1_Offer{Offer: &nexusv1.DispatchOfferV1{Ticket: ticket, SignedOrder: o.signed}}}}
+	offer := &nexusv1.DispatchOfferV1{
+		Ticket:               ticket,
+		SignedOrder:          o.signed,
+		InlineInput:          inlineInput,
+		InlineInputMediaType: inlineMediaType,
+	}
+	frames := []*nexusv1.DispatchStreamFrameV1{{Message: &nexusv1.DispatchStreamFrameV1_Offer{Offer: offer}}}
 	if notice := rootNotice(o, operator); notice != nil {
 		frames = append([]*nexusv1.DispatchStreamFrameV1{notice}, frames...)
 	}
@@ -787,6 +802,50 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	d.armTimer(o, hash, time.UnixMilli(int64(deadlineMs)).Sub(d.clock.Now()))
 	d.syncOrder(st)
 	return true, nil
+}
+
+// inlineOfferPayload loads and verifies the order's input once when 0 < input_size_bytes <=
+// dispatch.inline_input_max_bytes, caching it across failover attempts of the same order version.
+// Orders above InlineInputMaxBytes (or when InlineInputMaxBytes is 0 or the input cannot be opened)
+// return nil so the Worker uses the 3-RTT post-accept input fetch. Caller holds o.mu.
+func (d *Dispatcher) inlineOfferPayload(ctx context.Context, o *order) ([]byte, string) {
+	limit := d.cfg.Dispatch.InlineInputMaxBytes
+	order := o.signed.GetOrder()
+	orderSize := order.GetInputSizeBytes()
+	if limit == 0 || d.cfg.Inputs == nil || orderSize == 0 || orderSize > limit {
+		return nil, ""
+	}
+	if o.inlineLoaded {
+		return o.inlineInput, o.inlineMediaType
+	}
+	o.inlineLoaded = true
+	rc, size, err := d.cfg.Inputs.OpenInput(ctx, o.st.SessionID, o.st.TaskID, o.st.TaskHash)
+	if err != nil {
+		d.log.Warn("inline dispatch input open failed; falling back to post-accept input fetch",
+			"session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "err", err)
+		return nil, ""
+	}
+	defer rc.Close()
+	if size == 0 || size > limit || size != orderSize {
+		return nil, ""
+	}
+	buf := make([]byte, size)
+	if _, err := io.ReadFull(rc, buf); err != nil {
+		d.log.Warn("inline dispatch input read failed; falling back to post-accept input fetch",
+			"session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "err", err)
+		return nil, ""
+	}
+	if err := dispatch.VerifyInlineOfferInput(buf, orderSize, order.GetInputHash()); err != nil {
+		d.log.Warn("inline dispatch input verification failed; falling back to post-accept input fetch",
+			"session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "err", err)
+		return nil, ""
+	}
+	var mediaType string
+	if mt, ok := d.cfg.Inputs.(InputMediaTyper); ok {
+		mediaType = mt.InputMediaType(ctx, o.st.SessionID, o.st.TaskID, o.st.TaskHash)
+	}
+	o.inlineInput, o.inlineMediaType = buf, mediaType
+	return o.inlineInput, o.inlineMediaType
 }
 
 // rootNotice is the handraise root notice of the root the round's roster was built from, with
