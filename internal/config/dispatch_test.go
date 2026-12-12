@@ -64,6 +64,22 @@ func TestDispatchValidateRejectsInvalidCombinations(t *testing.T) {
 		"tier timeout not increasing": func(c *DispatchConfig) {
 			c.AcceptTimeoutMsByRTTTier[1].AcceptTimeoutMs = c.AcceptTimeoutMsByRTTTier[0].AcceptTimeoutMs
 		},
+		"record batch interval too long": func(c *DispatchConfig) {
+			c.RecordBatchIntervalMs = maxDispatchIntervalMs + 1
+		},
+		"record batch bytes too large": func(c *DispatchConfig) {
+			c.RecordBatchMaxBytes = maxRecordBatchBytes + 1
+		},
+		"quota safety factor below 1x": func(c *DispatchConfig) {
+			c.QuotaEstimate.SafetyFactorBps = 9999
+		},
+		"quota min above default": func(c *DispatchConfig) {
+			c.QuotaEstimate.DefaultOutputTokens = 256
+			c.QuotaEstimate.MinOutputTokens = 512
+		},
+		"quota window samples too large": func(c *DispatchConfig) {
+			c.QuotaEstimate.WindowSamples = maxEstimateWindowSamples + 1
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -194,6 +210,8 @@ func TestExampleDispatchSettings(t *testing.T) {
 		got.GPUHardBlockRejectRatePPM != want.GPUHardBlockRejectRatePPM || got.GPUHardBlockMinSamples != want.GPUHardBlockMinSamples ||
 		got.GPUHardBlockMinCandidates != want.GPUHardBlockMinCandidates ||
 		got.HandraiseIssuedHeightToleranceBlocks != want.HandraiseIssuedHeightToleranceBlocks ||
+		got.RecordBatchIntervalMs != want.RecordBatchIntervalMs ||
+		got.QuotaEstimate != want.QuotaEstimate ||
 		got.FailedOrderRetention != want.FailedOrderRetention ||
 		len(got.AcceptTimeoutMsByRTTTier) != len(want.AcceptTimeoutMsByRTTTier) {
 		t.Fatalf("example dispatch = %+v, want the defaults %+v", got, want)

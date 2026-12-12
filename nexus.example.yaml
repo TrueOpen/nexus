@@ -223,6 +223,21 @@ dispatch:
   record_gas_per_entry: 150000
   record_gas_per_byte: 150
   record_gas_max: 20000000
+  # Proactive MsgRecordDispatch batch packing interval (ms); 0 uses 200 ms.
+  # record_batch_max_entries / record_batch_max_bytes (0 = chain limits) cap one batch and wake
+  # packing immediately when reached before the timer tick.
+  record_batch_interval_ms: 200
+  record_batch_max_entries: 0
+  record_batch_max_bytes: 0
+  # In-memory session and Worker quota pre-reservation estimation (on-chain MaxFee reservation is
+  # unchanged). Estimates reasonable output tokens from recent completions (clamped by each order's
+  # max_output_tokens) and reconciles exact usage when InferReceipt / OutputFin arrives.
+  quota_estimate:
+    disabled: false
+    default_output_tokens: 512
+    min_output_tokens: 64
+    safety_factor_bps: 12500
+    window_samples: 64
   # Gas limit of a compensation rebuttal or challenge response: answer_gas_base plus
   # answer_gas_per_byte per encoded byte of the message. Doubled (up to 8x) after an out-of-gas.
   answer_gas_base: 300000

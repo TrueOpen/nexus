@@ -638,3 +638,26 @@ func (g *graceBenchBook) Current(string) (attempt.Attempt, bool)    { return att
 func (g *graceBenchBook) Replayable(string) (attempt.Attempt, bool) { return g.replay, true }
 func (g *graceBenchBook) Watch(string) (<-chan struct{}, func())    { return nil, func() {} }
 func (g *graceBenchBook) MaxPrerecordTokens() uint64                { return 0 }
+
+// Under V1 DefaultMaxPrerecordOutputTokens (131072), pre-record chunks well past the legacy 32-token
+// ceiling stream immediately without stalling for MsgRecordDispatch, while a subsequent chain
+// RECORD_REJECTED immediately pushes the REJECTED header and terminates the subscription.
+func TestV1DefaultPrerecordCeilingStreamsBeyond32TokensAndStopsOnRejected(t *testing.T) {
+	s := newSubscription(t)
+	s.book.SetMaxPrerecordTokens(attempt.DefaultMaxPrerecordOutputTokens)
+	if got := s.book.MaxPrerecordTokens(); got != 131_072 {
+		t.Fatalf("DefaultMaxPrerecordOutputTokens = %d, want 131072", got)
+	}
+	ticket := s.accept(0)
+	r := s.serve(context.Background(), s.owner, nil, nil)
+	r.header(attempt.Pending, ticket)
+	s.push(chunkOf(ticket, 0, 64))
+	s.push(chunkOf(ticket, 1, 512))
+	r.chunk(0, 64)
+	r.chunk(1, 512)
+	s.book.Rejected(s.task, ticket)
+	r.header(attempt.Rejected, ticket)
+	if err := r.end(); !errors.Is(err, errRecordRejected) {
+		t.Fatalf("expected errRecordRejected after chain refusal, got %v", err)
+	}
+}

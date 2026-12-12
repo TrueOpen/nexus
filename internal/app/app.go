@@ -562,6 +562,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		}
 		dispatch.SetDispatchHead(orderPath.Sessions.Head)
 		coord.SetDispatcher(orderPath.Dispatcher)
+		coord.SetOutputTokenObserver(orderPath.ObserveOutputTokens)
 		sinks.Dispatch = orderPath.Dispatcher
 		orders.order.Store(orderPath)
 		keyEvents.takeovers.Store(orderPath.Takeovers)
@@ -755,7 +756,12 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		orderPath.Members = members
 		// Startup recovery tells the input copies stored as a group member from stale versions.
 		recoveryPolicy.SetMemberCopies(members)
-		ingressOpts = append(ingressOpts, ingress.WithDispatchRosters(orderPath.Rosters), ingress.WithBuilderSync(members, cfg.Ingress.BuilderSyncRequestsPerSecond, cfg.Ingress.BuilderSyncBurst), ingress.WithMemberReplicas(members, taskChain, cfg.Ingress.ReplicaWait()))
+		ingressOpts = append(ingressOpts,
+			ingress.WithDispatchRosters(orderPath.Rosters),
+			ingress.WithOutputTokenObserver(orderPath.ObserveOutputTokens),
+			ingress.WithBuilderSync(members, cfg.Ingress.BuilderSyncRequestsPerSecond, cfg.Ingress.BuilderSyncBurst),
+			ingress.WithMemberReplicas(members, taskChain, cfg.Ingress.ReplicaWait()),
+		)
 		authParams.Precheck = orderPath.Precheck
 		authParams.Takeovers = orderPath.Takeovers
 		authParams.Rotation = orderPath.Keys

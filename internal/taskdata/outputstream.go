@@ -37,6 +37,10 @@ import (
 // Persisted chunks are never rolled back: a failed check only closes the stream, and after
 // reconnecting the Worker resumes from the acknowledged progress.
 
+// DefaultMinOutputStreamFrameBytes is the V1 recommended minimum non-final output frame byte count
+// ("emit as soon as content exists", 1 byte) when OutputStreamConfig.MinFrameBytes is unset (0).
+const DefaultMinOutputStreamFrameBytes uint64 = 1
+
 // OutputStreamConfig holds the limits that decide whether a stream is valid: every
 // nexus in the network must use the same values.
 type OutputStreamConfig struct {
@@ -536,7 +540,11 @@ func (st *OutputStream) Append(_ context.Context, chunk OutputChunk) (mmr.Hash, 
 	next.Received, next.LastSeq, next.LastTokens = true, chunk.Seq, chunk.CumulativeGeneratedTokens
 	next.TotalBytes += uint64(len(chunk.Text))
 	next.LeafCount++
-	next.LastFrameShort = uint64(len(chunk.Text)) < st.cfg.MinFrameBytes
+	minFrameBytes := st.cfg.MinFrameBytes
+	if minFrameBytes == 0 {
+		minFrameBytes = DefaultMinOutputStreamFrameBytes
+	}
+	next.LastFrameShort = uint64(len(chunk.Text)) < minFrameBytes
 	next.Peaks = next.Peaks[:0:0]
 	for _, p := range candidate.Peaks() {
 		next.Peaks = append(next.Peaks, hex.EncodeToString(p[:]))

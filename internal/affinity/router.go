@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -497,6 +496,21 @@ func (r *Router) AcquireLoad(workerID string, estTokens uint64) func() {
 	}
 }
 
+// BindTextSessionAnchor updates the Level-2 multi-turn session anchor for (conversationID,
+// rootResponseID) to workerID (for example, when formal dispatch lands on a failover candidate).
+func (r *Router) BindTextSessionAnchor(conversationID, rootResponseID, workerID string) {
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return
+	}
+	k2, ok := TextSessionKey(r.salt, conversationID, rootResponseID)
+	if !ok {
+		return
+	}
+	shardIdx := int(k2[0]) % sessionAnchorShardCount
+	r.anchors[shardIdx].put(k2, workerID)
+}
+
 // BlacklistWorker immediately quarantines a worker (e.g., triggered by BlindShadowCanary).
 func (r *Router) BlacklistWorker(workerID, reason string) {
 	workerID = strings.TrimSpace(workerID)
@@ -730,48 +744,45 @@ func (r *Router) RouteText(req TextRouteRequest) (RouteDecision, error) {
 	// Level-2 session/response chain anchor check: anchor to historical node if within queue threshold.
 	if hasK2 {
 		if anchoredID, ok := r.anchors[shardIdx].get(k2); ok {
-			inCandidates := slices.ContainsFunc(candidates, func(c WorkerSnapshot) bool { return c.ID == anchoredID })
-			if inCandidates {
-				if w, exists := snap.workersByID[anchoredID]; exists && r.isEligible(w, model, reqEnv) {
-					ws := w.snapshot(nil)
-					if ws.QueueDepth <= r.queueDepthThreshold && ws.LoadRatio() <= r.anchorMaxLoadRatio {
-						sec := r.pickSecondaryFromPool(candidates, eligible, ws.ID, nil, false)
-						return RouteDecision{
-							Primary:       ws,
-							Secondary:     sec,
-							Candidates:    candidates,
-							AffinityKey:   k1,
-							PrefixFreq:    f,
-							ReplicaFanout: fanout,
-							AnchoredHit:   true,
-							UsedP2C:       false,
-						}, nil
+			if w, exists := snap.workersByID[anchoredID]; exists && r.isEligible(w, model, reqEnv) {
+				ws := w.snapshot(nil)
+				if ws.QueueDepth <= r.queueDepthThreshold && ws.LoadRatio() <= r.anchorMaxLoadRatio {
+					sec := r.pickSecondaryFromPool(candidates, eligible, ws.ID, nil, false)
+					return RouteDecision{
+						Primary:       ws,
+						Secondary:     sec,
+						Candidates:    candidates,
+						AffinityKey:   k1,
+						PrefixFreq:    f,
+						ReplicaFanout: fanout,
+						AnchoredHit:   true,
+						UsedP2C:       false,
+					}, nil
+				}
+				// Anchored node queue depth exceeded threshold -> fall through to P2C across R(f) (or eligible pool if R(f)==1)!
+				p2cPool := candidates
+				if len(p2cPool) < 2 && len(eligible) >= 2 {
+					p2cPool = make([]WorkerSnapshot, len(eligible))
+					for idx, ew := range eligible {
+						p2cPool[idx] = ew.snapshot(nil)
 					}
-					// Anchored node queue depth exceeded threshold -> fall through to P2C across R(f) (or eligible pool if R(f)==1)!
-					p2cPool := candidates
-					if len(p2cPool) < 2 && len(eligible) >= 2 {
-						p2cPool = make([]WorkerSnapshot, len(eligible))
-						for idx, ew := range eligible {
-							p2cPool[idx] = ew.snapshot(nil)
-						}
+				}
+				if len(p2cPool) >= 2 {
+					primary, runnerUp, usedP2C := r.pickP2C(p2cPool, anchoredID, false)
+					if runnerUp == nil {
+						runnerUp = r.pickSecondaryFromPool(candidates, eligible, primary.ID, nil, false)
 					}
-					if len(p2cPool) >= 2 {
-						primary, runnerUp, usedP2C := r.pickP2C(p2cPool, anchoredID, false)
-						if runnerUp == nil {
-							runnerUp = r.pickSecondaryFromPool(candidates, eligible, primary.ID, nil, false)
-						}
-						r.anchors[shardIdx].put(k2, primary.ID)
-						return RouteDecision{
-							Primary:       primary,
-							Secondary:     runnerUp,
-							Candidates:    candidates,
-							AffinityKey:   k1,
-							PrefixFreq:    f,
-							ReplicaFanout: fanout,
-							AnchoredHit:   false,
-							UsedP2C:       usedP2C,
-						}, nil
-					}
+					r.anchors[shardIdx].put(k2, primary.ID)
+					return RouteDecision{
+						Primary:       primary,
+						Secondary:     runnerUp,
+						Candidates:    candidates,
+						AffinityKey:   k1,
+						PrefixFreq:    f,
+						ReplicaFanout: fanout,
+						AnchoredHit:   false,
+						UsedP2C:       usedP2C,
+					}, nil
 				}
 			}
 		}

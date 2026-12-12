@@ -1,11 +1,14 @@
 package dispatcher
 
 import (
+	"container/list"
 	"context"
+	"encoding/hex"
 	"math/bits"
 	"strconv"
 	"time"
 
+	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
 	"github.com/TrueOpen/nexus/internal/workerquota"
@@ -19,11 +22,34 @@ const (
 	// the way to the chain. Recorded settles it and a refused record releases it; the bound only
 	// ends a reservation nothing else ended.
 	quotaRecordHold = 30 * time.Minute
+	// maxTrackedQuotaTasks bounds the recent-task metadata cache used to reconcile Worker quota and
+	// update rolling output-token estimates when InferReceipt arrives after DispatchRecorded.
+	maxTrackedQuotaTasks = 8192
 )
 
 // quotaChecker is implemented by workerquota.Ledger for non-mutating pass classification.
 type quotaChecker interface {
 	Check(ctx context.Context, operator, orderKey string, value uint64) workerquota.Decision
+}
+
+// quotaReconciler is implemented by workerquota.Ledger for mid-stream and receipt reconciliation.
+type quotaReconciler interface {
+	Reconcile(orderKey string, value uint64, ratchetOnly bool)
+}
+
+type trackedQuotaTask struct {
+	key             string
+	orderKey        string
+	modelID         string
+	modelRaw        []byte
+	profileVersion  uint32
+	taskType        sharedv1.TaskType
+	maxOutputTokens uint64
+	priceBid        string
+	maxFee          string
+	txFeeReserve    string
+	completed       bool
+	elem            *list.Element
 }
 
 // quotaExhausted reports whether operator's period order quota is enforced and insufficient for
@@ -88,7 +114,21 @@ func (d *Dispatcher) quotaSkip(ctx context.Context, o *order, operator string, h
 	if d.cfg.Quota == nil {
 		return ""
 	}
-	dec := d.cfg.Quota.Admit(ctx, operator, stateKey(o.st.SessionID, o.st.Sequence), d.orderValue(ctx, order), hold)
+	fullVal := d.orderValue(ctx, order)
+	resVal := d.estimatedOrderValue(ctx, order)
+	orderKey := stateKey(o.st.SessionID, o.st.Sequence)
+	if !stakeless && resVal < fullVal {
+		if checker, ok := d.cfg.Quota.(quotaChecker); ok && checker != nil {
+			probe := checker.Check(ctx, operator, orderKey, resVal)
+			if probe.Known && !probe.Facts.Paused && probe.Facts.Enforced && probe.Facts.Remaining < fullVal {
+				d.log.Info("dispatch member's remaining on-chain quota is below the order's full value; ticket times out unsent",
+					"operator", operator, "period", probe.Facts.Period, "quota", probe.Facts.Quota,
+					"remaining", probe.Facts.Remaining, "full_order_value", fullVal)
+				return opsmetrics.SkipWorkerQuota
+			}
+		}
+	}
+	dec := d.cfg.Quota.Admit(ctx, operator, orderKey, resVal, hold)
 	switch {
 	case dec.OK:
 		if !dec.Known {
@@ -139,6 +179,173 @@ func (d *Dispatcher) exactOrderValue(ctx context.Context, order *taskv1.TaskOrde
 		return 0, false
 	}
 	return OrderValue(order.GetGenerationParams().GetMaxOutputTokens(), price, ratio), true
+}
+
+func (d *Dispatcher) estimateOrderTokens(order *taskv1.TaskOrderV3) uint64 {
+	maxTokens := order.GetGenerationParams().GetMaxOutputTokens()
+	if d.cfg.Estimator == nil || maxTokens == 0 {
+		return maxTokens
+	}
+	return d.cfg.Estimator.EstimateOutputTokens(
+		hex.EncodeToString(order.GetModelId()),
+		order.GetProfileVersion(),
+		order.GetTaskType(),
+		maxTokens,
+	)
+}
+
+// exactEstimatedOrderValue computes the in-memory Worker quota pre-reservation value using the
+// Profile's exact on-chain verify_ratio_bps and the configured TokenEstimator (falling back to
+// exactOrderValue when Estimator is nil).
+func (d *Dispatcher) exactEstimatedOrderValue(ctx context.Context, order *taskv1.TaskOrderV3) (uint64, bool) {
+	fullVal, ok := d.exactOrderValue(ctx, order)
+	if !ok || d.cfg.Estimator == nil {
+		return fullVal, ok
+	}
+	ratio, err := d.cfg.Pricing.VerifyRatioBps(ctx, order.GetModelId(), order.GetProfileVersion())
+	if err != nil {
+		return 0, false
+	}
+	price, ok := amountUnits(order.GetPriceBid().GetAtomicUnits())
+	if !ok {
+		return 0, false
+	}
+	estTokens := d.estimateOrderTokens(order)
+	val := OrderValue(estTokens, price, ratio)
+	if fullVal > 0 && estTokens > 0 && val == 0 {
+		val = 1
+	}
+	return min(val, fullVal), true
+}
+
+// estimatedOrderValue returns the in-memory Worker quota pre-reservation value for order, bounded
+// above by orderValue(ctx, order). When Estimator is nil it equals orderValue(ctx, order).
+func (d *Dispatcher) estimatedOrderValue(ctx context.Context, order *taskv1.TaskOrderV3) uint64 {
+	fullVal := d.orderValue(ctx, order)
+	if d.cfg.Estimator == nil {
+		return fullVal
+	}
+	estTokens := d.estimateOrderTokens(order)
+	return d.orderValueForTokens(
+		ctx,
+		order.GetModelId(),
+		order.GetProfileVersion(),
+		order.GetGenerationParams().GetMaxOutputTokens(),
+		estTokens,
+		order.GetPriceBid().GetAtomicUnits(),
+		order.GetMaxFee().GetAtomicUnits(),
+		order.GetTxFeeReserve().GetAtomicUnits(),
+	)
+}
+
+func (d *Dispatcher) orderValueForTokens(
+	ctx context.Context,
+	modelID []byte,
+	profileVersion uint32,
+	maxOutputTokens, tokens uint64,
+	rawPriceBid, rawMaxFee, rawTxFeeReserve string,
+) uint64 {
+	ratio, known := uint32(10000), false
+	if d.cfg.Pricing != nil {
+		if got, err := d.cfg.Pricing.VerifyRatioBps(ctx, modelID, profileVersion); err == nil {
+			ratio, known = got, true
+		}
+	}
+	price, ok := amountUnits(rawPriceBid)
+	if !ok {
+		return ^uint64(0)
+	}
+	fullVal := OrderValue(maxOutputTokens, price, ratio)
+	if !known {
+		if limit, ok := amountUnits(rawMaxFee); ok && limit != 0 {
+			if reserve, ok := amountUnits(rawTxFeeReserve); ok && reserve < limit {
+				limit -= reserve
+			}
+			fullVal = min(fullVal, limit)
+		}
+	}
+	if maxOutputTokens == 0 || tokens >= maxOutputTokens {
+		return fullVal
+	}
+	val := OrderValue(tokens, price, ratio)
+	if fullVal > 0 && tokens > 0 && val == 0 {
+		val = 1
+	}
+	return min(val, fullVal)
+}
+
+func (d *Dispatcher) trackQuotaTask(o *order) {
+	if o == nil || o.st == nil || o.signed == nil || o.signed.GetOrder() == nil {
+		return
+	}
+	ord := o.signed.GetOrder()
+	tKey := o.st.SessionID + "|" + o.st.TaskID
+	entry := &trackedQuotaTask{
+		key:             tKey,
+		orderKey:        stateKey(o.st.SessionID, o.st.Sequence),
+		modelID:         hex.EncodeToString(ord.GetModelId()),
+		modelRaw:        append([]byte(nil), ord.GetModelId()...),
+		profileVersion:  ord.GetProfileVersion(),
+		taskType:        ord.GetTaskType(),
+		maxOutputTokens: ord.GetGenerationParams().GetMaxOutputTokens(),
+		priceBid:        ord.GetPriceBid().GetAtomicUnits(),
+		maxFee:          ord.GetMaxFee().GetAtomicUnits(),
+		txFeeReserve:    ord.GetTxFeeReserve().GetAtomicUnits(),
+	}
+	d.quotaTasksMu.Lock()
+	defer d.quotaTasksMu.Unlock()
+	if d.quotaTasks == nil {
+		return
+	}
+	if prev, ok := d.quotaTasks[tKey]; ok {
+		d.quotaTaskOrder.Remove(prev.elem)
+		delete(d.quotaTasks, tKey)
+	}
+	for d.quotaTaskOrder.Len() >= maxTrackedQuotaTasks {
+		front := d.quotaTaskOrder.Front()
+		evicted := front.Value.(*trackedQuotaTask)
+		d.quotaTaskOrder.Remove(front)
+		delete(d.quotaTasks, evicted.key)
+	}
+	entry.elem = d.quotaTaskOrder.PushBack(entry)
+	d.quotaTasks[tKey] = entry
+}
+
+// ObserveTaskTokens updates the rolling token estimator (when final is true) and reconciles any
+// active in-memory Worker quota reservation for (sessionID, taskID). When final is false
+// (mid-stream progress), Worker quota only ratchets upward; when final is true (InferReceipt), it
+// reconciles to the exact token value.
+func (d *Dispatcher) ObserveTaskTokens(ctx context.Context, sessionID, taskID string, tokens uint64, final bool) {
+	if sessionID == "" || taskID == "" {
+		return
+	}
+	tKey := sessionID + "|" + taskID
+	d.quotaTasksMu.Lock()
+	meta, ok := d.quotaTasks[tKey]
+	var snap trackedQuotaTask
+	shouldRecordCompletion := false
+	if ok && meta != nil {
+		snap = *meta
+		if final && !meta.completed {
+			meta.completed = true
+			shouldRecordCompletion = true
+		}
+	}
+	d.quotaTasksMu.Unlock()
+	if !ok {
+		return
+	}
+	if shouldRecordCompletion && d.cfg.Estimator != nil {
+		d.cfg.Estimator.ObserveCompletion(snap.modelID, snap.profileVersion, snap.taskType, tokens)
+	}
+	reconciler, hasReconciler := d.cfg.Quota.(quotaReconciler)
+	if !hasReconciler || reconciler == nil || snap.maxOutputTokens == 0 {
+		return
+	}
+	clamped := min(tokens, snap.maxOutputTokens)
+	val := d.orderValueForTokens(ctx, snap.modelRaw, snap.profileVersion, snap.maxOutputTokens, clamped,
+		snap.priceBid, snap.maxFee, snap.txFeeReserve)
+	reconciler.Reconcile(snap.orderKey, val, !final)
 }
 
 // orderValue is the value the chain reserves in the Worker's quota for the order: its

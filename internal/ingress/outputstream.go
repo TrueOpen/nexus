@@ -31,10 +31,11 @@ type outputStreamAPI interface {
 // fan-out (dispatcher), the user's local delivery progress (acks, kv NSOutputAck) and the winning dispatch
 // attempts whose header leads every subscription and whose record status gates delivery (attempts).
 type outputStreamRuntime struct {
-	service    outputStreamAPI
-	dispatcher *taskdata.OutputDispatcher
-	acks       kv.Store
-	attempts   AttemptBook
+	service       outputStreamAPI
+	dispatcher    *taskdata.OutputDispatcher
+	acks          kv.Store
+	attempts      AttemptBook
+	tokenObserver func(ctx context.Context, sessionID, taskID string, tokens uint64, final bool)
 }
 
 func withOutputStream(runtime *outputStreamRuntime) serviceOption {
@@ -46,6 +47,18 @@ func WithOutputStream(service *taskdata.Service, dispatcher *taskdata.OutputDisp
 	return func(s *Server) {
 		if service != nil && dispatcher != nil && acks != nil && attempts != nil {
 			s.outputStream = &outputStreamRuntime{service: service, dispatcher: dispatcher, acks: acks, attempts: attempts}
+		}
+	}
+}
+
+// WithOutputTokenObserver registers an optional observer notified of cumulative generated token
+// progress on streamed OutputChunkV1 frames so in-memory quota reservations ratchet upward in real
+// time for long outputs.
+func WithOutputTokenObserver(fn func(ctx context.Context, sessionID, taskID string, tokens uint64, final bool)) Option {
+	return func(s *Server) {
+		s.outputTokenObserver = fn
+		if s.outputStream != nil {
+			s.outputStream.tokenObserver = fn
 		}
 	}
 }
@@ -125,6 +138,9 @@ func (s *service) UploadTaskOutputStream(
 			chunk := chunkFromPB(frame.Chunk)
 			if _, err := session.Append(ctx, chunk); err != nil {
 				return mapTaskDataError(err)
+			}
+			if s.outputStream.tokenObserver != nil && chunk.CumulativeGeneratedTokens > 0 {
+				s.outputStream.tokenObserver(ctx, key.SessionID, key.TaskID, chunk.CumulativeGeneratedTokens, false)
 			}
 			s.metrics.OutputFrame(key.TaskID)
 			s.outputStream.dispatcher.Publish(key, taskdata.OutputFrame{Chunk: &chunk})

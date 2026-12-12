@@ -21,14 +21,18 @@ import (
 // sizes[i] what entry i adds to it. An entry that does not fit in a message alone is left out and
 // listed in tooLarge.
 func split(base int, sizes []int, maxEntries uint32, maxBytes uint64) (batches [][]int, tooLarge []int) {
+	return splitWithChainCap(base, sizes, maxEntries, maxBytes, maxBytes)
+}
+
+func splitWithChainCap(base int, sizes []int, maxEntries uint32, batchMaxBytes, chainMaxBytes uint64) (batches [][]int, tooLarge []int) {
 	var current []int
 	size := base
 	for i, s := range sizes {
-		if uint64(base+s) > maxBytes {
+		if uint64(base+s) > chainMaxBytes {
 			tooLarge = append(tooLarge, i)
 			continue
 		}
-		if len(current) > 0 && (uint32(len(current)) >= maxEntries || uint64(size+s) > maxBytes) {
+		if len(current) > 0 && (uint32(len(current)) >= maxEntries || uint64(size+s) > batchMaxBytes) {
 			batches = append(batches, current)
 			current, size = nil, base
 		}
@@ -41,17 +45,28 @@ func split(base int, sizes []int, maxEntries uint32, maxBytes uint64) (batches [
 	return batches, tooLarge
 }
 
-// pack sends the entries waiting for a block: not sent yet, not held until their sequence is the
-// session's next (release) and still recordable in the next block, sorted by (session_id,
-// order_sequence) and split by the params. Nothing goes out while the compensation account is
-// known to be below its minimum: the chain would refuse the whole transaction.
+// pack sends the waiting entries: not sent yet, not held until their sequence is the
+// session's next (release) and still recordable after height, sorted by (session_id,
+// order_sequence) and split by the effective batch and chain params. Nothing goes out while the
+// compensation account is known to be below its minimum: the chain would refuse the whole
+// transaction.
 func (r *Recorder) pack(ctx context.Context, height uint64) {
+	r.packMu.Lock()
+	defer r.packMu.Unlock()
 	params := r.params.Load()
 	if until, why := r.stopped(height); until != 0 {
 		r.log.Warn("dispatch records stopped after a refusal sending again cannot fix", "until_height", until, "reason", why)
 		return
 	}
-	maxEntries, gasFactor := r.limits(params.MaxEntries)
+	capEntries := params.MaxEntries
+	if r.cfg.BatchMaxEntries > 0 && r.cfg.BatchMaxEntries < capEntries {
+		capEntries = r.cfg.BatchMaxEntries
+	}
+	maxEntries, gasFactor := r.limits(capEntries)
+	batchMaxBytes := params.MaxBytes
+	if r.cfg.BatchMaxBytes > 0 && r.cfg.BatchMaxBytes < batchMaxBytes {
+		batchMaxBytes = r.cfg.BatchMaxBytes
+	}
 	r.mu.Lock()
 	var waiting []*entry
 	for _, e := range r.entries {
@@ -116,7 +131,7 @@ func (r *Recorder) pack(ctx context.Context, height uint64) {
 		sizes = append(sizes, proto.Size(one))
 	}
 	base := proto.Size(&taskv1.MsgRecordDispatch{SubmitterAddress: r.cfg.Signer.Address()})
-	batches, tooLarge := split(base, sizes, maxEntries, params.MaxBytes)
+	batches, tooLarge := splitWithChainCap(base, sizes, maxEntries, batchMaxBytes, params.MaxBytes)
 	for _, i := range tooLarge {
 		if e := kept[i]; !r.tooLarge[e.ObjectID] {
 			r.tooLarge[e.ObjectID] = true

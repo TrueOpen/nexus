@@ -1,8 +1,10 @@
 // Package recorder records the dispatch entries of a Builder's accepted orders on chain.
 //
-// At every new block the Recorder packs every entry accepted since the previous block into
+// At a configurable batch timer (200 ms by default, or immediately once waiting entries reach the
+// entry/byte cap, and on graceful Stop) the Recorder packs waiting entries into
 // MsgRecordDispatch transactions signed by the Builder service key, entries sorted by (session_id,
-// order_sequence) and split by max_dispatch_entries_per_record and max_dispatch_record_bytes.
+// order_sequence) and split by max_dispatch_entries_per_record and max_dispatch_record_bytes (and
+// any configured local batch caps).
 // Each entry is stored in the record outbox as the exact bytes handed over, and each signed
 // transaction before it is broadcast; after a restart a stored transaction is broadcast again as
 // stored. An entry that has to go out again (its transaction was refused as a whole or can no
@@ -154,10 +156,25 @@ type Config struct {
 	// GasPerEntry for each entry plus GasPerByte for each encoded byte of the message, times the
 	// gas factor, at most GasMax (0: no cap).
 	GasBase, GasPerEntry, GasPerByte, GasMax uint64
+	// BatchInterval is how often waiting entries are packed and broadcast without waiting for a
+	// new-block event; <= 0 uses DefaultBatchInterval (200 ms).
+	BatchInterval time.Duration
+	// BatchMaxEntries and BatchMaxBytes optionally cap one MsgRecordDispatch below the chain's
+	// max_dispatch_entries_per_record and max_dispatch_record_bytes (0 uses the chain limits) and
+	// trigger an immediate flush as soon as waiting entries reach the effective cap.
+	BatchMaxEntries uint32
+	BatchMaxBytes   uint64
 	// Metrics takes the record stage timings and outcomes; nil keeps none.
 	Metrics *opsmetrics.Registry
 	Log     *slog.Logger
 }
+
+const (
+	// DefaultBatchInterval is the proactive batch packing interval when Config.BatchInterval <= 0.
+	DefaultBatchInterval = 200 * time.Millisecond
+	// defaultStopFlushTimeout bounds the final flush on Stop when the caller's context has no deadline.
+	defaultStopFlushTimeout = 5 * time.Second
+)
 
 // Recorder records accepted dispatch entries; it implements dispatcher.Recorder.
 type Recorder struct {
@@ -185,10 +202,13 @@ type Recorder struct {
 	queuedAt map[string]time.Time
 	sentAt   map[string]time.Time
 
-	latest atomic.Uint64
-	wake   chan struct{}
-	stop   chan struct{}
-	wg     sync.WaitGroup
+	latest   atomic.Uint64
+	started  atomic.Bool
+	packMu   sync.Mutex
+	wake     chan struct{}
+	packWake chan struct{}
+	stop     chan struct{}
+	wg       sync.WaitGroup
 }
 
 var _ dispatcher.Recorder = (*Recorder)(nil)
@@ -210,7 +230,7 @@ func New(cfg Config, params Params) (*Recorder, error) {
 	r := &Recorder{
 		cfg: cfg, log: cfg.Log, entries: entries, txs: txs, tooLarge: map[string]bool{}, outOfGas: map[string]bool{}, withdrawn: map[string]uint64{},
 		queuedAt: map[string]time.Time{}, sentAt: map[string]time.Time{},
-		wake: make(chan struct{}, 1), stop: make(chan struct{}),
+		wake: make(chan struct{}, 1), packWake: make(chan struct{}, 1), stop: make(chan struct{}),
 	}
 	if r.log == nil {
 		r.log = slog.New(slog.DiscardHandler)
@@ -231,12 +251,35 @@ func (r *Recorder) SetParams(p Params) {
 	r.cfg.Gate.SetMinBalance(p.MinCompensation)
 }
 
-// Start follows the blocks HandleChainEvent reports.
+func (r *Recorder) batchInterval() time.Duration {
+	if r.cfg.BatchInterval > 0 {
+		return r.cfg.BatchInterval
+	}
+	return DefaultBatchInterval
+}
+
+// ObserveHeight raises the Recorder's observed chain height without triggering block-only work;
+// used to seed the initial head at startup before the first EventNewBlock arrives.
+func (r *Recorder) ObserveHeight(height uint64) {
+	if height == 0 {
+		return
+	}
+	for {
+		latest := r.latest.Load()
+		if height <= latest || r.latest.CompareAndSwap(latest, height) {
+			return
+		}
+	}
+}
+
+// Start runs the proactive batch timer loop and follows the blocks HandleChainEvent reports.
 func (r *Recorder) Start(context.Context) error {
 	if r.orders == nil {
 		return fmt.Errorf("recorder started without the dispatcher")
 	}
+	r.started.Store(true)
 	ctx, cancel := context.WithCancel(context.Background())
+	interval := r.batchInterval()
 	r.wg.Add(2)
 	go func() {
 		defer r.wg.Done()
@@ -245,26 +288,50 @@ func (r *Recorder) Start(context.Context) error {
 	}()
 	go func() {
 		defer r.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		// Flush any entries already waiting in the outbox at startup without waiting for the first tick.
+		r.pack(ctx, r.latest.Load())
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-r.wake:
 				r.onBlock(ctx, r.latest.Load())
+			case <-r.packWake:
+				r.pack(ctx, r.latest.Load())
+			case <-ticker.C:
+				r.pack(ctx, r.latest.Load())
 			}
 		}
 	}()
 	return nil
 }
 
-// Stop ends the block work. Stored entries and transactions stay.
-func (r *Recorder) Stop(context.Context) error {
+// Stop ends the background timer/block loop and performs one final graceful flush of any waiting
+// entries before returning. Stored entries and transactions stay in the outbox.
+func (r *Recorder) Stop(ctx context.Context) error {
+	wasStarted := r.started.CompareAndSwap(true, false)
 	select {
 	case <-r.stop:
 	default:
 		close(r.stop)
 	}
 	r.wg.Wait()
+	if wasStarted {
+		flushCtx := ctx
+		if flushCtx == nil {
+			flushCtx = context.Background()
+		}
+		if flushCtx.Err() == nil {
+			if _, hasDeadline := flushCtx.Deadline(); !hasDeadline {
+				var cancel context.CancelFunc
+				flushCtx, cancel = context.WithTimeout(flushCtx, defaultStopFlushTimeout)
+				defer cancel()
+			}
+			r.pack(flushCtx, r.latest.Load())
+		}
+	}
 	return nil
 }
 
@@ -311,7 +378,47 @@ func (r *Recorder) Record(_ context.Context, b *dispatcher.Bundle) error {
 	}
 	r.entries[e.ObjectID] = e
 	r.queuedAt[e.ObjectID] = time.Now()
+	r.maybeWakePackLocked()
 	return nil
+}
+
+// maybeWakePackLocked signals the background loop immediately when waiting entries reach the
+// effective entry count or byte size cap, without waiting for the next timer tick. Caller holds r.mu.
+func (r *Recorder) maybeWakePackLocked() {
+	if !r.started.Load() {
+		return
+	}
+	params := r.params.Load()
+	if params == nil {
+		return
+	}
+	maxEntries := params.MaxEntries
+	if r.cfg.BatchMaxEntries > 0 && r.cfg.BatchMaxEntries < maxEntries {
+		maxEntries = r.cfg.BatchMaxEntries
+	}
+	if r.sizing.maxEntries != 0 && r.sizing.maxEntries < maxEntries {
+		maxEntries = r.sizing.maxEntries
+	}
+	maxBytes := params.MaxBytes
+	if r.cfg.BatchMaxBytes > 0 && r.cfg.BatchMaxBytes < maxBytes {
+		maxBytes = r.cfg.BatchMaxBytes
+	}
+	height := r.latest.Load()
+	var count uint32
+	var totalBytes uint64
+	for _, e := range r.entries {
+		if e.Tx == "" && !e.packing && !e.Withdrawn && r.deadlineLocked(e) > height && !e.Held && !r.outOfGas[e.ObjectID] {
+			count++
+			totalBytes += uint64(len(e.Entry)) + uint64(len(e.InputTokens)) + 8
+			if (maxEntries > 0 && count >= maxEntries) || (maxBytes > 0 && totalBytes >= maxBytes) {
+				select {
+				case r.packWake <- struct{}{}:
+				default:
+				}
+				return
+			}
+		}
+	}
 }
 
 // Withdraw implements dispatcher.Recorder: an entry not sent yet is dropped; a sent one, or one a

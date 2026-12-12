@@ -167,6 +167,7 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 	if o.timer != nil {
 		o.timer.Stop()
 	}
+	d.bindAcceptedAffinityAnchor(o, a.Operator)
 	if err := d.cfg.Ledger.MarkAccepted(st.SessionID, st.Sequence); err != nil {
 		d.log.Error("accept not written to the ledger", "session_id", st.SessionID, "order_sequence", st.Sequence, "err", err)
 	}

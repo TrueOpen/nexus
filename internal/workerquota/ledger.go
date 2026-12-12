@@ -241,6 +241,25 @@ func (l *Ledger) Settle(orderKey string) {
 	}
 }
 
+// Reconcile updates the local pre-reserved value of an active reservation for orderKey. When
+// ratchetOnly is true (mid-stream progress), the held value only increases; when false (final
+// InferReceipt), it reconciles either downward or upward to match actual token generation.
+func (l *Ledger) Reconcile(orderKey string, value uint64, ratchetOnly bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r, ok := l.res[orderKey]
+	if !ok {
+		return
+	}
+	if ratchetOnly && value <= r.value {
+		return
+	}
+	r.value = value
+}
+
 // View is one Worker's state for the public statistics.
 type View struct {
 	Operator      string `json:"operator"`

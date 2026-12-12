@@ -2,6 +2,7 @@ package ingress
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -46,10 +47,21 @@ func (s *service) precheckOrder(
 	if err != nil {
 		return orderAdmission{}, mapTaskDataError(fmt.Errorf("%w: order max_fee is not a uint64 amount", taskdata.ErrRequestMalformed))
 	}
+	var txFeeReserve uint64
+	if rawReserve := signed.GetTxFeeReserve().GetAtomicUnits(); rawReserve != "" {
+		txFeeReserve, err = strconv.ParseUint(rawReserve, 10, 64)
+		if err != nil {
+			return orderAdmission{}, mapTaskDataError(fmt.Errorf("%w: order tx_fee_reserve is not a uint64 amount", taskdata.ErrRequestMalformed))
+		}
+	}
 	o := inflight.Order{
 		SessionID: order.SessionID, Sequence: order.OrderSequence, TaskID: order.TaskID, TaskHash: order.TaskHash,
-		User: order.User, MaxFee: maxFee, EarliestSubmitHeight: signed.GetEarliestSubmitHeight(),
-		ExpireHeight: signed.GetOrderExpireHeight(), SessionAnchorHeight: signed.GetSessionAnchorHeight(),
+		User: order.User, MaxFee: maxFee,
+		ModelID: hex.EncodeToString(signed.GetModelId()), ProfileVersion: signed.GetProfileVersion(),
+		TaskType: signed.GetTaskType(), MaxOutputTokens: signed.GetGenerationParams().GetMaxOutputTokens(),
+		TxFeeReserve:         txFeeReserve,
+		EarliestSubmitHeight: signed.GetEarliestSubmitHeight(),
+		ExpireHeight:         signed.GetOrderExpireHeight(), SessionAnchorHeight: signed.GetSessionAnchorHeight(),
 	}
 	if !signer.Wallet {
 		key := signer.Recovered

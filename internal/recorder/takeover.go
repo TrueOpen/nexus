@@ -80,6 +80,7 @@ func (r *Recorder) RecordTakeover(_ context.Context, b *TakeoverBundle) error {
 		return fmt.Errorf("store takeover entry: %w", err)
 	}
 	r.entries[e.ObjectID] = e
+	r.maybeWakePackLocked()
 	return nil
 }
 
