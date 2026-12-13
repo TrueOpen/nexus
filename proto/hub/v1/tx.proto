@@ -48,6 +48,8 @@ service Msg {
   rpc SetModelStatus(MsgSetModelStatus) returns (MsgSetModelStatusResponse);
   // SetProfileStatus applies one governance profile status transition.
   rpc SetProfileStatus(MsgSetProfileStatus) returns (MsgSetProfileStatusResponse);
+  // SetModelAuditConfig sets the V1 protocol audit configuration of one model.
+  rpc SetModelAuditConfig(MsgSetModelAuditConfig) returns (MsgSetModelAuditConfigResponse);
   // StakeService registers a Cortex service or tops up its bond.
   rpc StakeService(MsgStakeService) returns (MsgStakeServiceResponse);
   // BeginServiceUnstake opens one service unbonding entry.

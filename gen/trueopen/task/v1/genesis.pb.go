@@ -105,8 +105,28 @@ type GenesisState struct {
 	// Balances in these accounts may only pay transaction fees and may not receive
 	// subsequent transfers.
 	IsolatedOwnerAccounts []string `protobuf:"bytes,104,rep,name=isolated_owner_accounts,json=isolatedOwnerAccounts,proto3" json:"isolated_owner_accounts,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// V1 protocol, C1. All empty on a chain that never enabled the V1 protocol.
+	// The due indexes, the draw queue and the collecting-height index are
+	// rebuilt from these rows.
+	SettlementPeriodBase            *SettlementPeriodBaseState        `protobuf:"bytes,105,opt,name=settlement_period_base,json=settlementPeriodBase,proto3" json:"settlement_period_base,omitempty"`
+	OutagePauseClock                *OutagePauseClockState            `protobuf:"bytes,106,opt,name=outage_pause_clock,json=outagePauseClock,proto3" json:"outage_pause_clock,omitempty"`
+	AuditPoolLedger                 *AuditPoolLedgerState             `protobuf:"bytes,107,opt,name=audit_pool_ledger,json=auditPoolLedger,proto3" json:"audit_pool_ledger,omitempty"`
+	VerifierArrears                 []*VerifierArrearsState           `protobuf:"bytes,108,rep,name=verifier_arrears,json=verifierArrears,proto3" json:"verifier_arrears,omitempty"`
+	TaskAuditMetas                  []*TaskAuditMetaState             `protobuf:"bytes,109,rep,name=task_audit_metas,json=taskAuditMetas,proto3" json:"task_audit_metas,omitempty"`
+	DrawHeightStates                []*DrawHeightSeedState            `protobuf:"bytes,110,rep,name=draw_height_states,json=drawHeightStates,proto3" json:"draw_height_states,omitempty"`
+	WorkerPeriodFloors              []*WorkerPeriodFloorState         `protobuf:"bytes,111,rep,name=worker_period_floors,json=workerPeriodFloors,proto3" json:"worker_period_floors,omitempty"`
+	WorkerPeriodDispatchSeqs        []*WorkerPeriodDispatchSeqState   `protobuf:"bytes,112,rep,name=worker_period_dispatch_seqs,json=workerPeriodDispatchSeqs,proto3" json:"worker_period_dispatch_seqs,omitempty"`
+	WorkerPeriodSlowUncheckedCounts []*WorkerPeriodSlowUncheckedState `protobuf:"bytes,113,rep,name=worker_period_slow_unchecked_counts,json=workerPeriodSlowUncheckedCounts,proto3" json:"worker_period_slow_unchecked_counts,omitempty"`
+	BuilderPeriodOpsForceCounts     []*BuilderPeriodOpsForceState     `protobuf:"bytes,114,rep,name=builder_period_ops_force_counts,json=builderPeriodOpsForceCounts,proto3" json:"builder_period_ops_force_counts,omitempty"`
+	WorkerPeriodFenwicks            []*WorkerPeriodFenwickNodeState   `protobuf:"bytes,115,rep,name=worker_period_fenwicks,json=workerPeriodFenwicks,proto3" json:"worker_period_fenwicks,omitempty"`
+	WorkerPeriodPruneDues           []*WorkerPeriodPruneDueState      `protobuf:"bytes,116,rep,name=worker_period_prune_dues,json=workerPeriodPruneDues,proto3" json:"worker_period_prune_dues,omitempty"`
+	BuilderHeartbeats               []*BuilderHeartbeatState          `protobuf:"bytes,117,rep,name=builder_heartbeats,json=builderHeartbeats,proto3" json:"builder_heartbeats,omitempty"`
+	// Arrears rows quarantined after failing repeatedly.
+	QuarantinedVerifierArrears []*VerifierArrearsState `protobuf:"bytes,118,rep,name=quarantined_verifier_arrears,json=quarantinedVerifierArrears,proto3" json:"quarantined_verifier_arrears,omitempty"`
+	// V1 protocol, C2 (field number requested in dev/C2/IMPL_REPORT.md).
+	V1Consequences *V1ConsequenceGenesisState `protobuf:"bytes,119,opt,name=v1_consequences,json=v1Consequences,proto3" json:"v1_consequences,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *GenesisState) Reset() {
@@ -559,6 +579,111 @@ func (x *GenesisState) GetIsolatedOwnerAccounts() []string {
 	return nil
 }
 
+func (x *GenesisState) GetSettlementPeriodBase() *SettlementPeriodBaseState {
+	if x != nil {
+		return x.SettlementPeriodBase
+	}
+	return nil
+}
+
+func (x *GenesisState) GetOutagePauseClock() *OutagePauseClockState {
+	if x != nil {
+		return x.OutagePauseClock
+	}
+	return nil
+}
+
+func (x *GenesisState) GetAuditPoolLedger() *AuditPoolLedgerState {
+	if x != nil {
+		return x.AuditPoolLedger
+	}
+	return nil
+}
+
+func (x *GenesisState) GetVerifierArrears() []*VerifierArrearsState {
+	if x != nil {
+		return x.VerifierArrears
+	}
+	return nil
+}
+
+func (x *GenesisState) GetTaskAuditMetas() []*TaskAuditMetaState {
+	if x != nil {
+		return x.TaskAuditMetas
+	}
+	return nil
+}
+
+func (x *GenesisState) GetDrawHeightStates() []*DrawHeightSeedState {
+	if x != nil {
+		return x.DrawHeightStates
+	}
+	return nil
+}
+
+func (x *GenesisState) GetWorkerPeriodFloors() []*WorkerPeriodFloorState {
+	if x != nil {
+		return x.WorkerPeriodFloors
+	}
+	return nil
+}
+
+func (x *GenesisState) GetWorkerPeriodDispatchSeqs() []*WorkerPeriodDispatchSeqState {
+	if x != nil {
+		return x.WorkerPeriodDispatchSeqs
+	}
+	return nil
+}
+
+func (x *GenesisState) GetWorkerPeriodSlowUncheckedCounts() []*WorkerPeriodSlowUncheckedState {
+	if x != nil {
+		return x.WorkerPeriodSlowUncheckedCounts
+	}
+	return nil
+}
+
+func (x *GenesisState) GetBuilderPeriodOpsForceCounts() []*BuilderPeriodOpsForceState {
+	if x != nil {
+		return x.BuilderPeriodOpsForceCounts
+	}
+	return nil
+}
+
+func (x *GenesisState) GetWorkerPeriodFenwicks() []*WorkerPeriodFenwickNodeState {
+	if x != nil {
+		return x.WorkerPeriodFenwicks
+	}
+	return nil
+}
+
+func (x *GenesisState) GetWorkerPeriodPruneDues() []*WorkerPeriodPruneDueState {
+	if x != nil {
+		return x.WorkerPeriodPruneDues
+	}
+	return nil
+}
+
+func (x *GenesisState) GetBuilderHeartbeats() []*BuilderHeartbeatState {
+	if x != nil {
+		return x.BuilderHeartbeats
+	}
+	return nil
+}
+
+func (x *GenesisState) GetQuarantinedVerifierArrears() []*VerifierArrearsState {
+	if x != nil {
+		return x.QuarantinedVerifierArrears
+	}
+	return nil
+}
+
+func (x *GenesisState) GetV1Consequences() *V1ConsequenceGenesisState {
+	if x != nil {
+		return x.V1Consequences
+	}
+	return nil
+}
+
 // TaskParamsHistoryState retains one superseded parameter body. Version zero
 // may name the chain's initial parameter set. Heights can coincide when several
 // governance updates execute in one block; the highest version wins at that H.
@@ -694,7 +819,7 @@ var File_task_v1_genesis_proto protoreflect.FileDescriptor
 
 const file_task_v1_genesis_proto_rawDesc = "" +
 	"\n" +
-	"\x15task/v1/genesis.proto\x12\atask.v1\x1a\x14task/v1/anchor.proto\x1a\x1atask/v1/anchor_panel.proto\x1a\x18task/v1/assignment.proto\x1a\x17task/v1/challenge.proto\x1a\x15task/v1/cleanup.proto\x1a\x14task/v1/commit.proto\x1a\x1ctask/v1/dispatch_state.proto\x1a\x1btask/v1/epoch_summary.proto\x1a\x16task/v1/evidence.proto\x1a\x1btask/v1/infer_receipt.proto\x1a\x19task/v1/open_verify.proto\x1a\x14task/v1/params.proto\x1a\x14task/v1/result.proto\x1a\x15task/v1/session.proto\x1a\x18task/v1/settlement.proto\x1a\x1ctask/v1/timeout_bucket.proto\x1a\x1ctask/v1/value_evidence.proto\"\xe1(\n" +
+	"\x15task/v1/genesis.proto\x12\atask.v1\x1a\x14task/v1/anchor.proto\x1a\x1atask/v1/anchor_panel.proto\x1a\x18task/v1/assignment.proto\x1a\x17task/v1/challenge.proto\x1a\x15task/v1/cleanup.proto\x1a\x14task/v1/commit.proto\x1a\x1ctask/v1/dispatch_state.proto\x1a\x1btask/v1/epoch_summary.proto\x1a\x16task/v1/evidence.proto\x1a\x1btask/v1/infer_receipt.proto\x1a\x19task/v1/open_verify.proto\x1a\x14task/v1/params.proto\x1a\x14task/v1/result.proto\x1a\x15task/v1/session.proto\x1a\x18task/v1/settlement.proto\x1a\x1ctask/v1/timeout_bucket.proto\x1a\x16task/v1/v1_audit.proto\x1a\x1ctask/v1/v1_consequence.proto\x1a\x1ctask/v1/value_evidence.proto\"\x833\n" +
 	"\fGenesisState\x12-\n" +
 	"\x06params\x18\x01 \x01(\v2\x15.task.v1.TaskParamsV1R\x06params\x12=\n" +
 	"\vparams_meta\x18\x02 \x01(\v2\x1c.task.v1.TaskParamsMetaStateR\n" +
@@ -758,7 +883,22 @@ const file_task_v1_genesis_proto_rawDesc = "" +
 	"\x16worker_timeout_ledgers\x18e \x03(\v2!.task.v1.WorkerTimeoutLedgerStateR\x14workerTimeoutLedgers\x12]\n" +
 	"\x18verifier_audit_standings\x18f \x03(\v2#.task.v1.VerifierAuditStandingStateR\x16verifierAuditStandings\x12>\n" +
 	"\ranchor_brakes\x18g \x03(\v2\x19.task.v1.AnchorBrakeStateR\fanchorBrakes\x126\n" +
-	"\x17isolated_owner_accounts\x18h \x03(\tR\x15isolatedOwnerAccountsJ\x04\b\x16\x10\x17R\x19assignment_candidate_sets\"\xc2\x01\n" +
+	"\x17isolated_owner_accounts\x18h \x03(\tR\x15isolatedOwnerAccounts\x12X\n" +
+	"\x16settlement_period_base\x18i \x01(\v2\".task.v1.SettlementPeriodBaseStateR\x14settlementPeriodBase\x12L\n" +
+	"\x12outage_pause_clock\x18j \x01(\v2\x1e.task.v1.OutagePauseClockStateR\x10outagePauseClock\x12I\n" +
+	"\x11audit_pool_ledger\x18k \x01(\v2\x1d.task.v1.AuditPoolLedgerStateR\x0fauditPoolLedger\x12H\n" +
+	"\x10verifier_arrears\x18l \x03(\v2\x1d.task.v1.VerifierArrearsStateR\x0fverifierArrears\x12E\n" +
+	"\x10task_audit_metas\x18m \x03(\v2\x1b.task.v1.TaskAuditMetaStateR\x0etaskAuditMetas\x12J\n" +
+	"\x12draw_height_states\x18n \x03(\v2\x1c.task.v1.DrawHeightSeedStateR\x10drawHeightStates\x12Q\n" +
+	"\x14worker_period_floors\x18o \x03(\v2\x1f.task.v1.WorkerPeriodFloorStateR\x12workerPeriodFloors\x12d\n" +
+	"\x1bworker_period_dispatch_seqs\x18p \x03(\v2%.task.v1.WorkerPeriodDispatchSeqStateR\x18workerPeriodDispatchSeqs\x12u\n" +
+	"#worker_period_slow_unchecked_counts\x18q \x03(\v2'.task.v1.WorkerPeriodSlowUncheckedStateR\x1fworkerPeriodSlowUncheckedCounts\x12i\n" +
+	"\x1fbuilder_period_ops_force_counts\x18r \x03(\v2#.task.v1.BuilderPeriodOpsForceStateR\x1bbuilderPeriodOpsForceCounts\x12[\n" +
+	"\x16worker_period_fenwicks\x18s \x03(\v2%.task.v1.WorkerPeriodFenwickNodeStateR\x14workerPeriodFenwicks\x12[\n" +
+	"\x18worker_period_prune_dues\x18t \x03(\v2\".task.v1.WorkerPeriodPruneDueStateR\x15workerPeriodPruneDues\x12M\n" +
+	"\x12builder_heartbeats\x18u \x03(\v2\x1e.task.v1.BuilderHeartbeatStateR\x11builderHeartbeats\x12_\n" +
+	"\x1cquarantined_verifier_arrears\x18v \x03(\v2\x1d.task.v1.VerifierArrearsStateR\x1aquarantinedVerifierArrears\x12K\n" +
+	"\x0fv1_consequences\x18w \x01(\v2\".task.v1.V1ConsequenceGenesisStateR\x0ev1ConsequencesJ\x04\b\x16\x10\x17R\x19assignment_candidate_sets\"\xc2\x01\n" +
 	"\x16TaskParamsHistoryState\x12%\n" +
 	"\x0eparams_version\x18\x01 \x01(\x04R\rparamsVersion\x12-\n" +
 	"\x06params\x18\x02 \x01(\v2\x15.task.v1.TaskParamsV1R\x06params\x12%\n" +
@@ -841,6 +981,20 @@ var file_task_v1_genesis_proto_goTypes = []any{
 	(*WorkerTimeoutLedgerState)(nil),                 // 56: task.v1.WorkerTimeoutLedgerState
 	(*VerifierAuditStandingState)(nil),               // 57: task.v1.VerifierAuditStandingState
 	(*AnchorBrakeState)(nil),                         // 58: task.v1.AnchorBrakeState
+	(*SettlementPeriodBaseState)(nil),                // 59: task.v1.SettlementPeriodBaseState
+	(*OutagePauseClockState)(nil),                    // 60: task.v1.OutagePauseClockState
+	(*AuditPoolLedgerState)(nil),                     // 61: task.v1.AuditPoolLedgerState
+	(*VerifierArrearsState)(nil),                     // 62: task.v1.VerifierArrearsState
+	(*TaskAuditMetaState)(nil),                       // 63: task.v1.TaskAuditMetaState
+	(*DrawHeightSeedState)(nil),                      // 64: task.v1.DrawHeightSeedState
+	(*WorkerPeriodFloorState)(nil),                   // 65: task.v1.WorkerPeriodFloorState
+	(*WorkerPeriodDispatchSeqState)(nil),             // 66: task.v1.WorkerPeriodDispatchSeqState
+	(*WorkerPeriodSlowUncheckedState)(nil),           // 67: task.v1.WorkerPeriodSlowUncheckedState
+	(*BuilderPeriodOpsForceState)(nil),               // 68: task.v1.BuilderPeriodOpsForceState
+	(*WorkerPeriodFenwickNodeState)(nil),             // 69: task.v1.WorkerPeriodFenwickNodeState
+	(*WorkerPeriodPruneDueState)(nil),                // 70: task.v1.WorkerPeriodPruneDueState
+	(*BuilderHeartbeatState)(nil),                    // 71: task.v1.BuilderHeartbeatState
+	(*V1ConsequenceGenesisState)(nil),                // 72: task.v1.V1ConsequenceGenesisState
 }
 var file_task_v1_genesis_proto_depIdxs = []int32{
 	3,  // 0: task.v1.GenesisState.params:type_name -> task.v1.TaskParamsV1
@@ -902,12 +1056,27 @@ var file_task_v1_genesis_proto_depIdxs = []int32{
 	56, // 56: task.v1.GenesisState.worker_timeout_ledgers:type_name -> task.v1.WorkerTimeoutLedgerState
 	57, // 57: task.v1.GenesisState.verifier_audit_standings:type_name -> task.v1.VerifierAuditStandingState
 	58, // 58: task.v1.GenesisState.anchor_brakes:type_name -> task.v1.AnchorBrakeState
-	3,  // 59: task.v1.TaskParamsHistoryState.params:type_name -> task.v1.TaskParamsV1
-	60, // [60:60] is the sub-list for method output_type
-	60, // [60:60] is the sub-list for method input_type
-	60, // [60:60] is the sub-list for extension type_name
-	60, // [60:60] is the sub-list for extension extendee
-	0,  // [0:60] is the sub-list for field type_name
+	59, // 59: task.v1.GenesisState.settlement_period_base:type_name -> task.v1.SettlementPeriodBaseState
+	60, // 60: task.v1.GenesisState.outage_pause_clock:type_name -> task.v1.OutagePauseClockState
+	61, // 61: task.v1.GenesisState.audit_pool_ledger:type_name -> task.v1.AuditPoolLedgerState
+	62, // 62: task.v1.GenesisState.verifier_arrears:type_name -> task.v1.VerifierArrearsState
+	63, // 63: task.v1.GenesisState.task_audit_metas:type_name -> task.v1.TaskAuditMetaState
+	64, // 64: task.v1.GenesisState.draw_height_states:type_name -> task.v1.DrawHeightSeedState
+	65, // 65: task.v1.GenesisState.worker_period_floors:type_name -> task.v1.WorkerPeriodFloorState
+	66, // 66: task.v1.GenesisState.worker_period_dispatch_seqs:type_name -> task.v1.WorkerPeriodDispatchSeqState
+	67, // 67: task.v1.GenesisState.worker_period_slow_unchecked_counts:type_name -> task.v1.WorkerPeriodSlowUncheckedState
+	68, // 68: task.v1.GenesisState.builder_period_ops_force_counts:type_name -> task.v1.BuilderPeriodOpsForceState
+	69, // 69: task.v1.GenesisState.worker_period_fenwicks:type_name -> task.v1.WorkerPeriodFenwickNodeState
+	70, // 70: task.v1.GenesisState.worker_period_prune_dues:type_name -> task.v1.WorkerPeriodPruneDueState
+	71, // 71: task.v1.GenesisState.builder_heartbeats:type_name -> task.v1.BuilderHeartbeatState
+	62, // 72: task.v1.GenesisState.quarantined_verifier_arrears:type_name -> task.v1.VerifierArrearsState
+	72, // 73: task.v1.GenesisState.v1_consequences:type_name -> task.v1.V1ConsequenceGenesisState
+	3,  // 74: task.v1.TaskParamsHistoryState.params:type_name -> task.v1.TaskParamsV1
+	75, // [75:75] is the sub-list for method output_type
+	75, // [75:75] is the sub-list for method input_type
+	75, // [75:75] is the sub-list for extension type_name
+	75, // [75:75] is the sub-list for extension extendee
+	0,  // [0:75] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_genesis_proto_init() }
@@ -931,6 +1100,8 @@ func file_task_v1_genesis_proto_init() {
 	file_task_v1_session_proto_init()
 	file_task_v1_settlement_proto_init()
 	file_task_v1_timeout_bucket_proto_init()
+	file_task_v1_v1_audit_proto_init()
+	file_task_v1_v1_consequence_proto_init()
 	file_task_v1_value_evidence_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{

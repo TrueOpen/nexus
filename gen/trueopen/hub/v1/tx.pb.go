@@ -24,7 +24,7 @@ var File_hub_v1_tx_proto protoreflect.FileDescriptor
 
 const file_hub_v1_tx_proto_rawDesc = "" +
 	"\n" +
-	"\x0fhub/v1/tx.proto\x12\x06hub.v1\x1a\x15hub/v1/dispatch.proto\x1a\x18hub/v1/msg_builder.proto\x1a\x1bhub/v1/msg_governance.proto\x1a\x19hub/v1/msg_identity.proto\x1a\x1ehub/v1/msg_model_profile.proto\x1a\x19hub/v1/msg_registry.proto\x1a\x18hub/v1/msg_rewards.proto\x1a\x14hub/v1/msg_vrf.proto2\xed\x0e\n" +
+	"\x0fhub/v1/tx.proto\x12\x06hub.v1\x1a\x15hub/v1/dispatch.proto\x1a\x18hub/v1/msg_builder.proto\x1a\x1bhub/v1/msg_governance.proto\x1a\x19hub/v1/msg_identity.proto\x1a\x1ehub/v1/msg_model_profile.proto\x1a\x19hub/v1/msg_registry.proto\x1a\x18hub/v1/msg_rewards.proto\x1a\x14hub/v1/msg_vrf.proto2\xcc\x0f\n" +
 	"\x03Msg\x12Q\n" +
 	"\x0fUpdateHubParams\x12\x1a.hub.v1.MsgUpdateHubParams\x1a\".hub.v1.MsgUpdateHubParamsResponse\x12K\n" +
 	"\rClaimEarnings\x12\x18.hub.v1.MsgClaimEarnings\x1a .hub.v1.MsgClaimEarningsResponse\x12Q\n" +
@@ -36,7 +36,8 @@ const file_hub_v1_tx_proto_rawDesc = "" +
 	"\x17UpdateServiceDescriptor\x12\".hub.v1.MsgUpdateServiceDescriptor\x1a*.hub.v1.MsgUpdateServiceDescriptorResponse\x12`\n" +
 	"\x14RegisterModelProfile\x12\x1f.hub.v1.MsgRegisterModelProfile\x1a'.hub.v1.MsgRegisterModelProfileResponse\x12N\n" +
 	"\x0eSetModelStatus\x12\x19.hub.v1.MsgSetModelStatus\x1a!.hub.v1.MsgSetModelStatusResponse\x12T\n" +
-	"\x10SetProfileStatus\x12\x1b.hub.v1.MsgSetProfileStatus\x1a#.hub.v1.MsgSetProfileStatusResponse\x12H\n" +
+	"\x10SetProfileStatus\x12\x1b.hub.v1.MsgSetProfileStatus\x1a#.hub.v1.MsgSetProfileStatusResponse\x12]\n" +
+	"\x13SetModelAuditConfig\x12\x1e.hub.v1.MsgSetModelAuditConfig\x1a&.hub.v1.MsgSetModelAuditConfigResponse\x12H\n" +
 	"\fStakeService\x12\x17.hub.v1.MsgStakeService\x1a\x1f.hub.v1.MsgStakeServiceResponse\x12]\n" +
 	"\x13BeginServiceUnstake\x12\x1e.hub.v1.MsgBeginServiceUnstake\x1a&.hub.v1.MsgBeginServiceUnstakeResponse\x12i\n" +
 	"\x17WithdrawServiceUnbonded\x12\".hub.v1.MsgWithdrawServiceUnbonded\x1a*.hub.v1.MsgWithdrawServiceUnbondedResponse\x12]\n" +
@@ -60,37 +61,39 @@ var file_hub_v1_tx_proto_goTypes = []any{
 	(*MsgRegisterModelProfile)(nil),             // 8: hub.v1.MsgRegisterModelProfile
 	(*MsgSetModelStatus)(nil),                   // 9: hub.v1.MsgSetModelStatus
 	(*MsgSetProfileStatus)(nil),                 // 10: hub.v1.MsgSetProfileStatus
-	(*MsgStakeService)(nil),                     // 11: hub.v1.MsgStakeService
-	(*MsgBeginServiceUnstake)(nil),              // 12: hub.v1.MsgBeginServiceUnstake
-	(*MsgWithdrawServiceUnbonded)(nil),          // 13: hub.v1.MsgWithdrawServiceUnbonded
-	(*MsgDeclareModelSupport)(nil),              // 14: hub.v1.MsgDeclareModelSupport
-	(*MsgBatchConfirmModelSupport)(nil),         // 15: hub.v1.MsgBatchConfirmModelSupport
-	(*MsgSubmitFreezeSignal)(nil),               // 16: hub.v1.MsgSubmitFreezeSignal
-	(*MsgEmergencyFreezeVote)(nil),              // 17: hub.v1.MsgEmergencyFreezeVote
-	(*MsgUpdateTimeoutBucket)(nil),              // 18: hub.v1.MsgUpdateTimeoutBucket
-	(*MsgRunRewardEpoch)(nil),                   // 19: hub.v1.MsgRunRewardEpoch
-	(*MsgFundBuilderCompensation)(nil),          // 20: hub.v1.MsgFundBuilderCompensation
-	(*MsgUpdateHubParamsResponse)(nil),          // 21: hub.v1.MsgUpdateHubParamsResponse
-	(*MsgClaimEarningsResponse)(nil),            // 22: hub.v1.MsgClaimEarningsResponse
-	(*MsgRegisterBuilderResponse)(nil),          // 23: hub.v1.MsgRegisterBuilderResponse
-	(*MsgRunBuilderTermResponse)(nil),           // 24: hub.v1.MsgRunBuilderTermResponse
-	(*MsgRegisterVrfKeyResponse)(nil),           // 25: hub.v1.MsgRegisterVrfKeyResponse
-	(*MsgRotateServiceKeyResponse)(nil),         // 26: hub.v1.MsgRotateServiceKeyResponse
-	(*MsgRevokeServiceKeyResponse)(nil),         // 27: hub.v1.MsgRevokeServiceKeyResponse
-	(*MsgUpdateServiceDescriptorResponse)(nil),  // 28: hub.v1.MsgUpdateServiceDescriptorResponse
-	(*MsgRegisterModelProfileResponse)(nil),     // 29: hub.v1.MsgRegisterModelProfileResponse
-	(*MsgSetModelStatusResponse)(nil),           // 30: hub.v1.MsgSetModelStatusResponse
-	(*MsgSetProfileStatusResponse)(nil),         // 31: hub.v1.MsgSetProfileStatusResponse
-	(*MsgStakeServiceResponse)(nil),             // 32: hub.v1.MsgStakeServiceResponse
-	(*MsgBeginServiceUnstakeResponse)(nil),      // 33: hub.v1.MsgBeginServiceUnstakeResponse
-	(*MsgWithdrawServiceUnbondedResponse)(nil),  // 34: hub.v1.MsgWithdrawServiceUnbondedResponse
-	(*MsgDeclareModelSupportResponse)(nil),      // 35: hub.v1.MsgDeclareModelSupportResponse
-	(*MsgBatchConfirmModelSupportResponse)(nil), // 36: hub.v1.MsgBatchConfirmModelSupportResponse
-	(*MsgSubmitFreezeSignalResponse)(nil),       // 37: hub.v1.MsgSubmitFreezeSignalResponse
-	(*MsgEmergencyFreezeVoteResponse)(nil),      // 38: hub.v1.MsgEmergencyFreezeVoteResponse
-	(*MsgUpdateTimeoutBucketResponse)(nil),      // 39: hub.v1.MsgUpdateTimeoutBucketResponse
-	(*MsgRunRewardEpochResponse)(nil),           // 40: hub.v1.MsgRunRewardEpochResponse
-	(*MsgFundBuilderCompensationResponse)(nil),  // 41: hub.v1.MsgFundBuilderCompensationResponse
+	(*MsgSetModelAuditConfig)(nil),              // 11: hub.v1.MsgSetModelAuditConfig
+	(*MsgStakeService)(nil),                     // 12: hub.v1.MsgStakeService
+	(*MsgBeginServiceUnstake)(nil),              // 13: hub.v1.MsgBeginServiceUnstake
+	(*MsgWithdrawServiceUnbonded)(nil),          // 14: hub.v1.MsgWithdrawServiceUnbonded
+	(*MsgDeclareModelSupport)(nil),              // 15: hub.v1.MsgDeclareModelSupport
+	(*MsgBatchConfirmModelSupport)(nil),         // 16: hub.v1.MsgBatchConfirmModelSupport
+	(*MsgSubmitFreezeSignal)(nil),               // 17: hub.v1.MsgSubmitFreezeSignal
+	(*MsgEmergencyFreezeVote)(nil),              // 18: hub.v1.MsgEmergencyFreezeVote
+	(*MsgUpdateTimeoutBucket)(nil),              // 19: hub.v1.MsgUpdateTimeoutBucket
+	(*MsgRunRewardEpoch)(nil),                   // 20: hub.v1.MsgRunRewardEpoch
+	(*MsgFundBuilderCompensation)(nil),          // 21: hub.v1.MsgFundBuilderCompensation
+	(*MsgUpdateHubParamsResponse)(nil),          // 22: hub.v1.MsgUpdateHubParamsResponse
+	(*MsgClaimEarningsResponse)(nil),            // 23: hub.v1.MsgClaimEarningsResponse
+	(*MsgRegisterBuilderResponse)(nil),          // 24: hub.v1.MsgRegisterBuilderResponse
+	(*MsgRunBuilderTermResponse)(nil),           // 25: hub.v1.MsgRunBuilderTermResponse
+	(*MsgRegisterVrfKeyResponse)(nil),           // 26: hub.v1.MsgRegisterVrfKeyResponse
+	(*MsgRotateServiceKeyResponse)(nil),         // 27: hub.v1.MsgRotateServiceKeyResponse
+	(*MsgRevokeServiceKeyResponse)(nil),         // 28: hub.v1.MsgRevokeServiceKeyResponse
+	(*MsgUpdateServiceDescriptorResponse)(nil),  // 29: hub.v1.MsgUpdateServiceDescriptorResponse
+	(*MsgRegisterModelProfileResponse)(nil),     // 30: hub.v1.MsgRegisterModelProfileResponse
+	(*MsgSetModelStatusResponse)(nil),           // 31: hub.v1.MsgSetModelStatusResponse
+	(*MsgSetProfileStatusResponse)(nil),         // 32: hub.v1.MsgSetProfileStatusResponse
+	(*MsgSetModelAuditConfigResponse)(nil),      // 33: hub.v1.MsgSetModelAuditConfigResponse
+	(*MsgStakeServiceResponse)(nil),             // 34: hub.v1.MsgStakeServiceResponse
+	(*MsgBeginServiceUnstakeResponse)(nil),      // 35: hub.v1.MsgBeginServiceUnstakeResponse
+	(*MsgWithdrawServiceUnbondedResponse)(nil),  // 36: hub.v1.MsgWithdrawServiceUnbondedResponse
+	(*MsgDeclareModelSupportResponse)(nil),      // 37: hub.v1.MsgDeclareModelSupportResponse
+	(*MsgBatchConfirmModelSupportResponse)(nil), // 38: hub.v1.MsgBatchConfirmModelSupportResponse
+	(*MsgSubmitFreezeSignalResponse)(nil),       // 39: hub.v1.MsgSubmitFreezeSignalResponse
+	(*MsgEmergencyFreezeVoteResponse)(nil),      // 40: hub.v1.MsgEmergencyFreezeVoteResponse
+	(*MsgUpdateTimeoutBucketResponse)(nil),      // 41: hub.v1.MsgUpdateTimeoutBucketResponse
+	(*MsgRunRewardEpochResponse)(nil),           // 42: hub.v1.MsgRunRewardEpochResponse
+	(*MsgFundBuilderCompensationResponse)(nil),  // 43: hub.v1.MsgFundBuilderCompensationResponse
 }
 var file_hub_v1_tx_proto_depIdxs = []int32{
 	0,  // 0: hub.v1.Msg.UpdateHubParams:input_type -> hub.v1.MsgUpdateHubParams
@@ -104,39 +107,41 @@ var file_hub_v1_tx_proto_depIdxs = []int32{
 	8,  // 8: hub.v1.Msg.RegisterModelProfile:input_type -> hub.v1.MsgRegisterModelProfile
 	9,  // 9: hub.v1.Msg.SetModelStatus:input_type -> hub.v1.MsgSetModelStatus
 	10, // 10: hub.v1.Msg.SetProfileStatus:input_type -> hub.v1.MsgSetProfileStatus
-	11, // 11: hub.v1.Msg.StakeService:input_type -> hub.v1.MsgStakeService
-	12, // 12: hub.v1.Msg.BeginServiceUnstake:input_type -> hub.v1.MsgBeginServiceUnstake
-	13, // 13: hub.v1.Msg.WithdrawServiceUnbonded:input_type -> hub.v1.MsgWithdrawServiceUnbonded
-	14, // 14: hub.v1.Msg.DeclareModelSupport:input_type -> hub.v1.MsgDeclareModelSupport
-	15, // 15: hub.v1.Msg.BatchConfirmModelSupport:input_type -> hub.v1.MsgBatchConfirmModelSupport
-	16, // 16: hub.v1.Msg.SubmitFreezeSignal:input_type -> hub.v1.MsgSubmitFreezeSignal
-	17, // 17: hub.v1.Msg.EmergencyFreezeVote:input_type -> hub.v1.MsgEmergencyFreezeVote
-	18, // 18: hub.v1.Msg.UpdateTimeoutBucket:input_type -> hub.v1.MsgUpdateTimeoutBucket
-	19, // 19: hub.v1.Msg.RunRewardEpoch:input_type -> hub.v1.MsgRunRewardEpoch
-	20, // 20: hub.v1.Msg.FundBuilderCompensation:input_type -> hub.v1.MsgFundBuilderCompensation
-	21, // 21: hub.v1.Msg.UpdateHubParams:output_type -> hub.v1.MsgUpdateHubParamsResponse
-	22, // 22: hub.v1.Msg.ClaimEarnings:output_type -> hub.v1.MsgClaimEarningsResponse
-	23, // 23: hub.v1.Msg.RegisterBuilder:output_type -> hub.v1.MsgRegisterBuilderResponse
-	24, // 24: hub.v1.Msg.RunBuilderTerm:output_type -> hub.v1.MsgRunBuilderTermResponse
-	25, // 25: hub.v1.Msg.RegisterVrfKey:output_type -> hub.v1.MsgRegisterVrfKeyResponse
-	26, // 26: hub.v1.Msg.RotateServiceKey:output_type -> hub.v1.MsgRotateServiceKeyResponse
-	27, // 27: hub.v1.Msg.RevokeServiceKey:output_type -> hub.v1.MsgRevokeServiceKeyResponse
-	28, // 28: hub.v1.Msg.UpdateServiceDescriptor:output_type -> hub.v1.MsgUpdateServiceDescriptorResponse
-	29, // 29: hub.v1.Msg.RegisterModelProfile:output_type -> hub.v1.MsgRegisterModelProfileResponse
-	30, // 30: hub.v1.Msg.SetModelStatus:output_type -> hub.v1.MsgSetModelStatusResponse
-	31, // 31: hub.v1.Msg.SetProfileStatus:output_type -> hub.v1.MsgSetProfileStatusResponse
-	32, // 32: hub.v1.Msg.StakeService:output_type -> hub.v1.MsgStakeServiceResponse
-	33, // 33: hub.v1.Msg.BeginServiceUnstake:output_type -> hub.v1.MsgBeginServiceUnstakeResponse
-	34, // 34: hub.v1.Msg.WithdrawServiceUnbonded:output_type -> hub.v1.MsgWithdrawServiceUnbondedResponse
-	35, // 35: hub.v1.Msg.DeclareModelSupport:output_type -> hub.v1.MsgDeclareModelSupportResponse
-	36, // 36: hub.v1.Msg.BatchConfirmModelSupport:output_type -> hub.v1.MsgBatchConfirmModelSupportResponse
-	37, // 37: hub.v1.Msg.SubmitFreezeSignal:output_type -> hub.v1.MsgSubmitFreezeSignalResponse
-	38, // 38: hub.v1.Msg.EmergencyFreezeVote:output_type -> hub.v1.MsgEmergencyFreezeVoteResponse
-	39, // 39: hub.v1.Msg.UpdateTimeoutBucket:output_type -> hub.v1.MsgUpdateTimeoutBucketResponse
-	40, // 40: hub.v1.Msg.RunRewardEpoch:output_type -> hub.v1.MsgRunRewardEpochResponse
-	41, // 41: hub.v1.Msg.FundBuilderCompensation:output_type -> hub.v1.MsgFundBuilderCompensationResponse
-	21, // [21:42] is the sub-list for method output_type
-	0,  // [0:21] is the sub-list for method input_type
+	11, // 11: hub.v1.Msg.SetModelAuditConfig:input_type -> hub.v1.MsgSetModelAuditConfig
+	12, // 12: hub.v1.Msg.StakeService:input_type -> hub.v1.MsgStakeService
+	13, // 13: hub.v1.Msg.BeginServiceUnstake:input_type -> hub.v1.MsgBeginServiceUnstake
+	14, // 14: hub.v1.Msg.WithdrawServiceUnbonded:input_type -> hub.v1.MsgWithdrawServiceUnbonded
+	15, // 15: hub.v1.Msg.DeclareModelSupport:input_type -> hub.v1.MsgDeclareModelSupport
+	16, // 16: hub.v1.Msg.BatchConfirmModelSupport:input_type -> hub.v1.MsgBatchConfirmModelSupport
+	17, // 17: hub.v1.Msg.SubmitFreezeSignal:input_type -> hub.v1.MsgSubmitFreezeSignal
+	18, // 18: hub.v1.Msg.EmergencyFreezeVote:input_type -> hub.v1.MsgEmergencyFreezeVote
+	19, // 19: hub.v1.Msg.UpdateTimeoutBucket:input_type -> hub.v1.MsgUpdateTimeoutBucket
+	20, // 20: hub.v1.Msg.RunRewardEpoch:input_type -> hub.v1.MsgRunRewardEpoch
+	21, // 21: hub.v1.Msg.FundBuilderCompensation:input_type -> hub.v1.MsgFundBuilderCompensation
+	22, // 22: hub.v1.Msg.UpdateHubParams:output_type -> hub.v1.MsgUpdateHubParamsResponse
+	23, // 23: hub.v1.Msg.ClaimEarnings:output_type -> hub.v1.MsgClaimEarningsResponse
+	24, // 24: hub.v1.Msg.RegisterBuilder:output_type -> hub.v1.MsgRegisterBuilderResponse
+	25, // 25: hub.v1.Msg.RunBuilderTerm:output_type -> hub.v1.MsgRunBuilderTermResponse
+	26, // 26: hub.v1.Msg.RegisterVrfKey:output_type -> hub.v1.MsgRegisterVrfKeyResponse
+	27, // 27: hub.v1.Msg.RotateServiceKey:output_type -> hub.v1.MsgRotateServiceKeyResponse
+	28, // 28: hub.v1.Msg.RevokeServiceKey:output_type -> hub.v1.MsgRevokeServiceKeyResponse
+	29, // 29: hub.v1.Msg.UpdateServiceDescriptor:output_type -> hub.v1.MsgUpdateServiceDescriptorResponse
+	30, // 30: hub.v1.Msg.RegisterModelProfile:output_type -> hub.v1.MsgRegisterModelProfileResponse
+	31, // 31: hub.v1.Msg.SetModelStatus:output_type -> hub.v1.MsgSetModelStatusResponse
+	32, // 32: hub.v1.Msg.SetProfileStatus:output_type -> hub.v1.MsgSetProfileStatusResponse
+	33, // 33: hub.v1.Msg.SetModelAuditConfig:output_type -> hub.v1.MsgSetModelAuditConfigResponse
+	34, // 34: hub.v1.Msg.StakeService:output_type -> hub.v1.MsgStakeServiceResponse
+	35, // 35: hub.v1.Msg.BeginServiceUnstake:output_type -> hub.v1.MsgBeginServiceUnstakeResponse
+	36, // 36: hub.v1.Msg.WithdrawServiceUnbonded:output_type -> hub.v1.MsgWithdrawServiceUnbondedResponse
+	37, // 37: hub.v1.Msg.DeclareModelSupport:output_type -> hub.v1.MsgDeclareModelSupportResponse
+	38, // 38: hub.v1.Msg.BatchConfirmModelSupport:output_type -> hub.v1.MsgBatchConfirmModelSupportResponse
+	39, // 39: hub.v1.Msg.SubmitFreezeSignal:output_type -> hub.v1.MsgSubmitFreezeSignalResponse
+	40, // 40: hub.v1.Msg.EmergencyFreezeVote:output_type -> hub.v1.MsgEmergencyFreezeVoteResponse
+	41, // 41: hub.v1.Msg.UpdateTimeoutBucket:output_type -> hub.v1.MsgUpdateTimeoutBucketResponse
+	42, // 42: hub.v1.Msg.RunRewardEpoch:output_type -> hub.v1.MsgRunRewardEpochResponse
+	43, // 43: hub.v1.Msg.FundBuilderCompensation:output_type -> hub.v1.MsgFundBuilderCompensationResponse
+	22, // [22:44] is the sub-list for method output_type
+	0,  // [0:22] is the sub-list for method input_type
 	0,  // [0:0] is the sub-list for extension type_name
 	0,  // [0:0] is the sub-list for extension extendee
 	0,  // [0:0] is the sub-list for field type_name

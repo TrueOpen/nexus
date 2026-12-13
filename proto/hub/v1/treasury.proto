@@ -56,6 +56,14 @@ message TreasuryState {
   uint64 treasury_version = 2;
 }
 
+// SecurityFundState mirrors the balance of the hub_security_fund module
+// account: slashed bonds and forfeited batches of the V1 protocol, kept apart
+// from the Treasury's network fees.
+message SecurityFundState {
+  shared.v1.Amount balance = 1;
+  uint64 version = 2;
+}
+
 // TreasurySpendReceiptState deduplicates one governance spend item inside the
 // x/gov replay window (key
 // (proposal_id, item_index)).

@@ -8,6 +8,7 @@ import "task/v1/query_dispatch.proto";
 import "task/v1/query_session.proto";
 import "task/v1/query_settlement_build.proto";
 import "task/v1/query_task.proto";
+import "task/v1/query_v1_material.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
 
@@ -124,6 +125,12 @@ service Query {
 
   // DispatchCompensationClaimsByBuilder pages claims pending that Builder's rebuttal.
   rpc DispatchCompensationClaimsByBuilder(QueryDispatchCompensationClaimsByBuilderRequest) returns (QueryDispatchCompensationClaimsByBuilderResponse);
+
+  // V1AuditMaterial returns the material view of one task's V1 audit (C4).
+  rpc V1AuditMaterial(QueryV1AuditMaterialRequest) returns (QueryV1AuditMaterialResponse);
+
+  // V1DrawHeightSeed returns the V1 audit draw seed of one anchor height (C4).
+  rpc V1DrawHeightSeed(QueryV1DrawHeightSeedRequest) returns (QueryV1DrawHeightSeedResponse);
 }
 
 // Fresh Phase 0 has no settlement preview, challenge-id, proof, opening, or

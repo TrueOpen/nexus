@@ -1,0 +1,117 @@
+syntax = "proto3";
+
+package nexus.v1;
+
+import "task/v1/msg_verification.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1;nexusv1";
+
+// AuditMaterialService is the V1 audit material plane of a Task Builder (C4):
+// the winner Worker uploads the encrypted material of a sampled task and gets
+// a signed material receipt; a Verifier of the task gets a version-pinned
+// download address. It is transport only: the chain decides who may call and
+// in which phase, and every request is signed by the caller's current ACTIVE
+// service key over the canonical projection of the request (all fields but
+// service_signature, in field order, H_FIELDS_V1 under the request's domain).
+// The receiver checks chain_id, the signer's live service key and nonce, and
+// that issued_unix_ms is within its replay window.
+service AuditMaterialService {
+  // IssueAuditUploadTicket returns a one-time presigned upload address for the
+  // declared envelope (If-None-Match: * and the exact Content-Length are signed
+  // into it). Only the task's winner Worker, only in the phase the chain is in.
+  rpc IssueAuditUploadTicket(AuditUploadTicketRequestV1) returns (AuditUploadTicketResponseV1);
+  // ConfirmAuditMaterialUpload promotes the uploaded object to the locked
+  // prefix under an object lock, runs the five bundle checks with the Worker's
+  // key, durably records the receipt and only then returns it signed.
+  rpc ConfirmAuditMaterialUpload(AuditUploadConfirmRequestV1) returns (AuditUploadConfirmResponseV1);
+  // GetAuditDownloadURL returns a short-lived download address with the locked
+  // versionId signed into it, and the key to open the envelope. Only a
+  // Verifier the chain assigned to the task.
+  rpc GetAuditDownloadURL(AuditDownloadRequestV1) returns (AuditDownloadResponseV1);
+}
+
+// AuditUploadTicketRequestV1 is signed under TRUEOPEN_C4_UPLOAD_TICKET_REQUEST_V1
+// by the winner Worker's current Cortex service key.
+message AuditUploadTicketRequestV1 {
+  uint32 schema_version = 1;
+  string chain_id = 2;
+  bytes task_id = 3;
+  string worker_operator_address = 4;
+  // SHA-256 and exact length of the envelope the Worker will upload.
+  bytes bundle_cipher_sha256 = 5;
+  uint64 bundle_size_bytes = 6;
+  // False for the first upload (also when late), true for the re-upload (also
+  // when late); must match the chain's material phase.
+  bool is_reupload = 7;
+  uint64 issued_unix_ms = 8;
+  uint64 service_authorization_nonce = 9;
+  bytes service_signature = 10;
+}
+
+// AuditHeaderV1 is one HTTP header the upload must carry exactly.
+message AuditHeaderV1 {
+  string name = 1;
+  string value = 2;
+}
+
+// AuditUploadTicketResponseV1 carries the one-time upload address.
+message AuditUploadTicketResponseV1 {
+  // 32 random bytes naming this upload; ConfirmAuditMaterialUpload consumes it.
+  bytes upload_nonce = 1;
+  string put_url = 2;
+  repeated AuditHeaderV1 required_headers = 3;
+  uint64 expires_unix_ms = 4;
+  string dc_id = 5;
+}
+
+// AuditUploadConfirmRequestV1 is signed under
+// TRUEOPEN_C4_UPLOAD_CONFIRM_REQUEST_V1 by the winner Worker's current Cortex
+// service key. audit_key is the per-object key (K_obj || IV_0, 44 bytes) the
+// envelope was sealed with; the Worker keeps it until the audit concludes.
+message AuditUploadConfirmRequestV1 {
+  uint32 schema_version = 1;
+  string chain_id = 2;
+  bytes task_id = 3;
+  string worker_operator_address = 4;
+  bytes upload_nonce = 5;
+  bytes audit_key = 6;
+  uint64 issued_unix_ms = 7;
+  uint64 service_authorization_nonce = 8;
+  bytes service_signature = 9;
+}
+
+// AuditUploadConfirmResponseV1 returns the signed receipt, or the first of the
+// five bundle checks that failed. A failed check is the Worker's own invalid
+// bundle and is not an internal failure of the Task Builder.
+message AuditUploadConfirmResponseV1 {
+  task.v1.SignedMaterialReceiptV1 receipt = 1;
+  // 0 with a receipt; 1..5 when the bundle failed that check.
+  uint32 failed_check_item = 2;
+}
+
+// AuditDownloadRequestV1 is signed under TRUEOPEN_C4_DOWNLOAD_REQUEST_V1 by the
+// Verifier's current Cortex service key.
+message AuditDownloadRequestV1 {
+  uint32 schema_version = 1;
+  string chain_id = 2;
+  bytes task_id = 3;
+  string verifier_operator_address = 4;
+  uint32 verify_round = 5;
+  uint64 issued_unix_ms = 6;
+  uint64 service_authorization_nonce = 7;
+  bytes service_signature = 8;
+}
+
+// AuditDownloadResponseV1 carries a download address with
+// ?versionId=<locked_version_id> signed into it. The Verifier compares the
+// SHA-256 of what it downloads with the chain's locked bundle hash before it
+// opens the envelope.
+message AuditDownloadResponseV1 {
+  string get_url = 1;
+  uint64 expires_unix_ms = 2;
+  string dc_id = 3;
+  string locked_version_id = 4;
+  bytes bundle_hash = 5;
+  uint64 bundle_size_bytes = 6;
+  bytes audit_key = 7;
+}

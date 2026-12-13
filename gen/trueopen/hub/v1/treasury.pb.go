@@ -210,6 +210,61 @@ func (x *TreasuryState) GetTreasuryVersion() uint64 {
 	return 0
 }
 
+// SecurityFundState mirrors the balance of the hub_security_fund module
+// account: slashed bonds and forfeited batches of the V1 protocol, kept apart
+// from the Treasury's network fees.
+type SecurityFundState struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Balance       *v1.Amount             `protobuf:"bytes,1,opt,name=balance,proto3" json:"balance,omitempty"`
+	Version       uint64                 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SecurityFundState) Reset() {
+	*x = SecurityFundState{}
+	mi := &file_hub_v1_treasury_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SecurityFundState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SecurityFundState) ProtoMessage() {}
+
+func (x *SecurityFundState) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_treasury_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SecurityFundState.ProtoReflect.Descriptor instead.
+func (*SecurityFundState) Descriptor() ([]byte, []int) {
+	return file_hub_v1_treasury_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *SecurityFundState) GetBalance() *v1.Amount {
+	if x != nil {
+		return x.Balance
+	}
+	return nil
+}
+
+func (x *SecurityFundState) GetVersion() uint64 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
 // TreasurySpendReceiptState deduplicates one governance spend item inside the
 // x/gov replay window (key
 // (proposal_id, item_index)).
@@ -235,7 +290,7 @@ type TreasurySpendReceiptState struct {
 
 func (x *TreasurySpendReceiptState) Reset() {
 	*x = TreasurySpendReceiptState{}
-	mi := &file_hub_v1_treasury_proto_msgTypes[1]
+	mi := &file_hub_v1_treasury_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -247,7 +302,7 @@ func (x *TreasurySpendReceiptState) String() string {
 func (*TreasurySpendReceiptState) ProtoMessage() {}
 
 func (x *TreasurySpendReceiptState) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_treasury_proto_msgTypes[1]
+	mi := &file_hub_v1_treasury_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -260,7 +315,7 @@ func (x *TreasurySpendReceiptState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TreasurySpendReceiptState.ProtoReflect.Descriptor instead.
 func (*TreasurySpendReceiptState) Descriptor() ([]byte, []int) {
-	return file_hub_v1_treasury_proto_rawDescGZIP(), []int{1}
+	return file_hub_v1_treasury_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *TreasurySpendReceiptState) GetProposalId() uint64 {
@@ -346,7 +401,7 @@ type TreasurySpendProposalState struct {
 
 func (x *TreasurySpendProposalState) Reset() {
 	*x = TreasurySpendProposalState{}
-	mi := &file_hub_v1_treasury_proto_msgTypes[2]
+	mi := &file_hub_v1_treasury_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -358,7 +413,7 @@ func (x *TreasurySpendProposalState) String() string {
 func (*TreasurySpendProposalState) ProtoMessage() {}
 
 func (x *TreasurySpendProposalState) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_treasury_proto_msgTypes[2]
+	mi := &file_hub_v1_treasury_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -371,7 +426,7 @@ func (x *TreasurySpendProposalState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TreasurySpendProposalState.ProtoReflect.Descriptor instead.
 func (*TreasurySpendProposalState) Descriptor() ([]byte, []int) {
-	return file_hub_v1_treasury_proto_rawDescGZIP(), []int{2}
+	return file_hub_v1_treasury_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *TreasurySpendProposalState) GetProposalId() uint64 {
@@ -415,7 +470,7 @@ type TreasurySpendEpochState struct {
 
 func (x *TreasurySpendEpochState) Reset() {
 	*x = TreasurySpendEpochState{}
-	mi := &file_hub_v1_treasury_proto_msgTypes[3]
+	mi := &file_hub_v1_treasury_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -427,7 +482,7 @@ func (x *TreasurySpendEpochState) String() string {
 func (*TreasurySpendEpochState) ProtoMessage() {}
 
 func (x *TreasurySpendEpochState) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_treasury_proto_msgTypes[3]
+	mi := &file_hub_v1_treasury_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -440,7 +495,7 @@ func (x *TreasurySpendEpochState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TreasurySpendEpochState.ProtoReflect.Descriptor instead.
 func (*TreasurySpendEpochState) Descriptor() ([]byte, []int) {
-	return file_hub_v1_treasury_proto_rawDescGZIP(), []int{3}
+	return file_hub_v1_treasury_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *TreasurySpendEpochState) GetRewardEpoch() uint64 {
@@ -483,7 +538,7 @@ type TreasurySpendRecipientEpochState struct {
 
 func (x *TreasurySpendRecipientEpochState) Reset() {
 	*x = TreasurySpendRecipientEpochState{}
-	mi := &file_hub_v1_treasury_proto_msgTypes[4]
+	mi := &file_hub_v1_treasury_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -495,7 +550,7 @@ func (x *TreasurySpendRecipientEpochState) String() string {
 func (*TreasurySpendRecipientEpochState) ProtoMessage() {}
 
 func (x *TreasurySpendRecipientEpochState) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_treasury_proto_msgTypes[4]
+	mi := &file_hub_v1_treasury_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -508,7 +563,7 @@ func (x *TreasurySpendRecipientEpochState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TreasurySpendRecipientEpochState.ProtoReflect.Descriptor instead.
 func (*TreasurySpendRecipientEpochState) Descriptor() ([]byte, []int) {
-	return file_hub_v1_treasury_proto_rawDescGZIP(), []int{4}
+	return file_hub_v1_treasury_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *TreasurySpendRecipientEpochState) GetRewardEpoch() uint64 {
@@ -546,7 +601,7 @@ type TreasurySpendEpochCleanupCursorState struct {
 
 func (x *TreasurySpendEpochCleanupCursorState) Reset() {
 	*x = TreasurySpendEpochCleanupCursorState{}
-	mi := &file_hub_v1_treasury_proto_msgTypes[5]
+	mi := &file_hub_v1_treasury_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -558,7 +613,7 @@ func (x *TreasurySpendEpochCleanupCursorState) String() string {
 func (*TreasurySpendEpochCleanupCursorState) ProtoMessage() {}
 
 func (x *TreasurySpendEpochCleanupCursorState) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_treasury_proto_msgTypes[5]
+	mi := &file_hub_v1_treasury_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -571,7 +626,7 @@ func (x *TreasurySpendEpochCleanupCursorState) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use TreasurySpendEpochCleanupCursorState.ProtoReflect.Descriptor instead.
 func (*TreasurySpendEpochCleanupCursorState) Descriptor() ([]byte, []int) {
-	return file_hub_v1_treasury_proto_rawDescGZIP(), []int{5}
+	return file_hub_v1_treasury_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *TreasurySpendEpochCleanupCursorState) GetRewardEpoch() uint64 {
@@ -636,7 +691,7 @@ type ExecuteTreasurySpendV1 struct {
 
 func (x *ExecuteTreasurySpendV1) Reset() {
 	*x = ExecuteTreasurySpendV1{}
-	mi := &file_hub_v1_treasury_proto_msgTypes[6]
+	mi := &file_hub_v1_treasury_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -648,7 +703,7 @@ func (x *ExecuteTreasurySpendV1) String() string {
 func (*ExecuteTreasurySpendV1) ProtoMessage() {}
 
 func (x *ExecuteTreasurySpendV1) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_treasury_proto_msgTypes[6]
+	mi := &file_hub_v1_treasury_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -661,7 +716,7 @@ func (x *ExecuteTreasurySpendV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecuteTreasurySpendV1.ProtoReflect.Descriptor instead.
 func (*ExecuteTreasurySpendV1) Descriptor() ([]byte, []int) {
-	return file_hub_v1_treasury_proto_rawDescGZIP(), []int{6}
+	return file_hub_v1_treasury_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *ExecuteTreasurySpendV1) GetProposalId() uint64 {
@@ -720,7 +775,10 @@ const file_hub_v1_treasury_proto_rawDesc = "" +
 	"\x15hub/v1/treasury.proto\x12\x06hub.v1\x1a\x16shared/v1/amount.proto\"g\n" +
 	"\rTreasuryState\x12+\n" +
 	"\abalance\x18\x01 \x01(\v2\x11.shared.v1.AmountR\abalance\x12)\n" +
-	"\x10treasury_version\x18\x02 \x01(\x04R\x0ftreasuryVersion\"\xae\x03\n" +
+	"\x10treasury_version\x18\x02 \x01(\x04R\x0ftreasuryVersion\"Z\n" +
+	"\x11SecurityFundState\x12+\n" +
+	"\abalance\x18\x01 \x01(\v2\x11.shared.v1.AmountR\abalance\x12\x18\n" +
+	"\aversion\x18\x02 \x01(\x04R\aversion\"\xae\x03\n" +
 	"\x19TreasurySpendReceiptState\x12\x1f\n" +
 	"\vproposal_id\x18\x01 \x01(\x04R\n" +
 	"proposalId\x12\x1d\n" +
@@ -791,33 +849,35 @@ func file_hub_v1_treasury_proto_rawDescGZIP() []byte {
 }
 
 var file_hub_v1_treasury_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_hub_v1_treasury_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_hub_v1_treasury_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_hub_v1_treasury_proto_goTypes = []any{
 	(TreasuryPurposeCode)(0),                     // 0: hub.v1.TreasuryPurposeCode
 	(TreasurySourceKind)(0),                      // 1: hub.v1.TreasurySourceKind
 	(*TreasuryState)(nil),                        // 2: hub.v1.TreasuryState
-	(*TreasurySpendReceiptState)(nil),            // 3: hub.v1.TreasurySpendReceiptState
-	(*TreasurySpendProposalState)(nil),           // 4: hub.v1.TreasurySpendProposalState
-	(*TreasurySpendEpochState)(nil),              // 5: hub.v1.TreasurySpendEpochState
-	(*TreasurySpendRecipientEpochState)(nil),     // 6: hub.v1.TreasurySpendRecipientEpochState
-	(*TreasurySpendEpochCleanupCursorState)(nil), // 7: hub.v1.TreasurySpendEpochCleanupCursorState
-	(*ExecuteTreasurySpendV1)(nil),               // 8: hub.v1.ExecuteTreasurySpendV1
-	(*v1.Amount)(nil),                            // 9: shared.v1.Amount
+	(*SecurityFundState)(nil),                    // 3: hub.v1.SecurityFundState
+	(*TreasurySpendReceiptState)(nil),            // 4: hub.v1.TreasurySpendReceiptState
+	(*TreasurySpendProposalState)(nil),           // 5: hub.v1.TreasurySpendProposalState
+	(*TreasurySpendEpochState)(nil),              // 6: hub.v1.TreasurySpendEpochState
+	(*TreasurySpendRecipientEpochState)(nil),     // 7: hub.v1.TreasurySpendRecipientEpochState
+	(*TreasurySpendEpochCleanupCursorState)(nil), // 8: hub.v1.TreasurySpendEpochCleanupCursorState
+	(*ExecuteTreasurySpendV1)(nil),               // 9: hub.v1.ExecuteTreasurySpendV1
+	(*v1.Amount)(nil),                            // 10: shared.v1.Amount
 }
 var file_hub_v1_treasury_proto_depIdxs = []int32{
-	9, // 0: hub.v1.TreasuryState.balance:type_name -> shared.v1.Amount
-	9, // 1: hub.v1.TreasurySpendReceiptState.amount:type_name -> shared.v1.Amount
-	0, // 2: hub.v1.TreasurySpendReceiptState.purpose_code:type_name -> hub.v1.TreasuryPurposeCode
-	9, // 3: hub.v1.TreasurySpendProposalState.spent_amount:type_name -> shared.v1.Amount
-	9, // 4: hub.v1.TreasurySpendEpochState.spent_amount:type_name -> shared.v1.Amount
-	9, // 5: hub.v1.TreasurySpendRecipientEpochState.spent_amount:type_name -> shared.v1.Amount
-	9, // 6: hub.v1.ExecuteTreasurySpendV1.amount:type_name -> shared.v1.Amount
-	0, // 7: hub.v1.ExecuteTreasurySpendV1.purpose_code:type_name -> hub.v1.TreasuryPurposeCode
-	8, // [8:8] is the sub-list for method output_type
-	8, // [8:8] is the sub-list for method input_type
-	8, // [8:8] is the sub-list for extension type_name
-	8, // [8:8] is the sub-list for extension extendee
-	0, // [0:8] is the sub-list for field type_name
+	10, // 0: hub.v1.TreasuryState.balance:type_name -> shared.v1.Amount
+	10, // 1: hub.v1.SecurityFundState.balance:type_name -> shared.v1.Amount
+	10, // 2: hub.v1.TreasurySpendReceiptState.amount:type_name -> shared.v1.Amount
+	0,  // 3: hub.v1.TreasurySpendReceiptState.purpose_code:type_name -> hub.v1.TreasuryPurposeCode
+	10, // 4: hub.v1.TreasurySpendProposalState.spent_amount:type_name -> shared.v1.Amount
+	10, // 5: hub.v1.TreasurySpendEpochState.spent_amount:type_name -> shared.v1.Amount
+	10, // 6: hub.v1.TreasurySpendRecipientEpochState.spent_amount:type_name -> shared.v1.Amount
+	10, // 7: hub.v1.ExecuteTreasurySpendV1.amount:type_name -> shared.v1.Amount
+	0,  // 8: hub.v1.ExecuteTreasurySpendV1.purpose_code:type_name -> hub.v1.TreasuryPurposeCode
+	9,  // [9:9] is the sub-list for method output_type
+	9,  // [9:9] is the sub-list for method input_type
+	9,  // [9:9] is the sub-list for extension type_name
+	9,  // [9:9] is the sub-list for extension extendee
+	0,  // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_hub_v1_treasury_proto_init() }
@@ -825,14 +885,14 @@ func file_hub_v1_treasury_proto_init() {
 	if File_hub_v1_treasury_proto != nil {
 		return
 	}
-	file_hub_v1_treasury_proto_msgTypes[5].OneofWrappers = []any{}
+	file_hub_v1_treasury_proto_msgTypes[6].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hub_v1_treasury_proto_rawDesc), len(file_hub_v1_treasury_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   7,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

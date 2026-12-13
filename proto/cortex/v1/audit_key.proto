@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package cortex.v1;
+
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/cortex/v1;cortexv1";
+
+// AuditKeyService is served by a Worker's Cortex (C4): the Worker keeps the
+// per-object audit key of every sampled task until the audit concludes, and a
+// Task Builder of the task fetches it back when it lost its own copy (restart)
+// or before it may rule a material unusable (the key fingerprint check of
+// C4 §3.1). The Task Builder accepts the key only after it authenticated the
+// first chunk of the locked envelope with it and its fingerprint equals the
+// one the receipt signed.
+service AuditKeyService {
+  // FetchAuditKey returns the audit key of one task.
+  rpc FetchAuditKey(FetchAuditKeyRequestV1) returns (FetchAuditKeyResponseV1);
+}
+
+// FetchAuditKeyRequestV1 is signed under TRUEOPEN_C4_FETCH_KEY_REQUEST_V1 by a
+// Task Builder's current service key.
+message FetchAuditKeyRequestV1 {
+  uint32 schema_version = 1;
+  string chain_id = 2;
+  bytes task_id = 3;
+  string builder_operator_address = 4;
+  uint64 issued_unix_ms = 5;
+  uint64 service_authorization_nonce = 6;
+  bytes service_signature = 7;
+}
+
+// FetchAuditKeyResponseV1 returns K_obj || IV_0 (44 bytes) and its
+// fingerprint.
+message FetchAuditKeyResponseV1 {
+  bytes audit_key = 1;
+  bytes audit_key_fingerprint = 2;
+}

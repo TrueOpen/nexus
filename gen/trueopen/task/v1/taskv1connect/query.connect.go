@@ -143,6 +143,10 @@ const (
 	// QueryDispatchCompensationClaimsByBuilderProcedure is the fully-qualified name of the Query's
 	// DispatchCompensationClaimsByBuilder RPC.
 	QueryDispatchCompensationClaimsByBuilderProcedure = "/task.v1.Query/DispatchCompensationClaimsByBuilder"
+	// QueryV1AuditMaterialProcedure is the fully-qualified name of the Query's V1AuditMaterial RPC.
+	QueryV1AuditMaterialProcedure = "/task.v1.Query/V1AuditMaterial"
+	// QueryV1DrawHeightSeedProcedure is the fully-qualified name of the Query's V1DrawHeightSeed RPC.
+	QueryV1DrawHeightSeedProcedure = "/task.v1.Query/V1DrawHeightSeed"
 )
 
 // QueryClient is a client for the task.v1.Query service.
@@ -249,6 +253,10 @@ type QueryClient interface {
 	DispatchChallengesByBuilder(context.Context, *connect.Request[v1.QueryDispatchChallengesByBuilderRequest]) (*connect.Response[v1.QueryDispatchChallengesByBuilderResponse], error)
 	// DispatchCompensationClaimsByBuilder pages claims pending that Builder's rebuttal.
 	DispatchCompensationClaimsByBuilder(context.Context, *connect.Request[v1.QueryDispatchCompensationClaimsByBuilderRequest]) (*connect.Response[v1.QueryDispatchCompensationClaimsByBuilderResponse], error)
+	// V1AuditMaterial returns the material view of one task's V1 audit (C4).
+	V1AuditMaterial(context.Context, *connect.Request[v1.QueryV1AuditMaterialRequest]) (*connect.Response[v1.QueryV1AuditMaterialResponse], error)
+	// V1DrawHeightSeed returns the V1 audit draw seed of one anchor height (C4).
+	V1DrawHeightSeed(context.Context, *connect.Request[v1.QueryV1DrawHeightSeedRequest]) (*connect.Response[v1.QueryV1DrawHeightSeedResponse], error)
 }
 
 // NewQueryClient constructs a client for the task.v1.Query service. By default, it uses the Connect
@@ -544,6 +552,18 @@ func NewQueryClient(httpClient connect.HTTPClient, baseURL string, opts ...conne
 			connect.WithSchema(queryMethods.ByName("DispatchCompensationClaimsByBuilder")),
 			connect.WithClientOptions(opts...),
 		),
+		v1AuditMaterial: connect.NewClient[v1.QueryV1AuditMaterialRequest, v1.QueryV1AuditMaterialResponse](
+			httpClient,
+			baseURL+QueryV1AuditMaterialProcedure,
+			connect.WithSchema(queryMethods.ByName("V1AuditMaterial")),
+			connect.WithClientOptions(opts...),
+		),
+		v1DrawHeightSeed: connect.NewClient[v1.QueryV1DrawHeightSeedRequest, v1.QueryV1DrawHeightSeedResponse](
+			httpClient,
+			baseURL+QueryV1DrawHeightSeedProcedure,
+			connect.WithSchema(queryMethods.ByName("V1DrawHeightSeed")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -596,6 +616,8 @@ type queryClient struct {
 	dispatchChallenge                   *connect.Client[v1.QueryDispatchChallengeRequest, v1.QueryDispatchChallengeResponse]
 	dispatchChallengesByBuilder         *connect.Client[v1.QueryDispatchChallengesByBuilderRequest, v1.QueryDispatchChallengesByBuilderResponse]
 	dispatchCompensationClaimsByBuilder *connect.Client[v1.QueryDispatchCompensationClaimsByBuilderRequest, v1.QueryDispatchCompensationClaimsByBuilderResponse]
+	v1AuditMaterial                     *connect.Client[v1.QueryV1AuditMaterialRequest, v1.QueryV1AuditMaterialResponse]
+	v1DrawHeightSeed                    *connect.Client[v1.QueryV1DrawHeightSeedRequest, v1.QueryV1DrawHeightSeedResponse]
 }
 
 // Params calls task.v1.Query.Params.
@@ -833,6 +855,16 @@ func (c *queryClient) DispatchCompensationClaimsByBuilder(ctx context.Context, r
 	return c.dispatchCompensationClaimsByBuilder.CallUnary(ctx, req)
 }
 
+// V1AuditMaterial calls task.v1.Query.V1AuditMaterial.
+func (c *queryClient) V1AuditMaterial(ctx context.Context, req *connect.Request[v1.QueryV1AuditMaterialRequest]) (*connect.Response[v1.QueryV1AuditMaterialResponse], error) {
+	return c.v1AuditMaterial.CallUnary(ctx, req)
+}
+
+// V1DrawHeightSeed calls task.v1.Query.V1DrawHeightSeed.
+func (c *queryClient) V1DrawHeightSeed(ctx context.Context, req *connect.Request[v1.QueryV1DrawHeightSeedRequest]) (*connect.Response[v1.QueryV1DrawHeightSeedResponse], error) {
+	return c.v1DrawHeightSeed.CallUnary(ctx, req)
+}
+
 // QueryHandler is an implementation of the task.v1.Query service.
 type QueryHandler interface {
 	// Params returns Task parameters.
@@ -937,6 +969,10 @@ type QueryHandler interface {
 	DispatchChallengesByBuilder(context.Context, *connect.Request[v1.QueryDispatchChallengesByBuilderRequest]) (*connect.Response[v1.QueryDispatchChallengesByBuilderResponse], error)
 	// DispatchCompensationClaimsByBuilder pages claims pending that Builder's rebuttal.
 	DispatchCompensationClaimsByBuilder(context.Context, *connect.Request[v1.QueryDispatchCompensationClaimsByBuilderRequest]) (*connect.Response[v1.QueryDispatchCompensationClaimsByBuilderResponse], error)
+	// V1AuditMaterial returns the material view of one task's V1 audit (C4).
+	V1AuditMaterial(context.Context, *connect.Request[v1.QueryV1AuditMaterialRequest]) (*connect.Response[v1.QueryV1AuditMaterialResponse], error)
+	// V1DrawHeightSeed returns the V1 audit draw seed of one anchor height (C4).
+	V1DrawHeightSeed(context.Context, *connect.Request[v1.QueryV1DrawHeightSeedRequest]) (*connect.Response[v1.QueryV1DrawHeightSeedResponse], error)
 }
 
 // NewQueryHandler builds an HTTP handler from the service implementation. It returns the path on
@@ -1228,6 +1264,18 @@ func NewQueryHandler(svc QueryHandler, opts ...connect.HandlerOption) (string, h
 		connect.WithSchema(queryMethods.ByName("DispatchCompensationClaimsByBuilder")),
 		connect.WithHandlerOptions(opts...),
 	)
+	queryV1AuditMaterialHandler := connect.NewUnaryHandler(
+		QueryV1AuditMaterialProcedure,
+		svc.V1AuditMaterial,
+		connect.WithSchema(queryMethods.ByName("V1AuditMaterial")),
+		connect.WithHandlerOptions(opts...),
+	)
+	queryV1DrawHeightSeedHandler := connect.NewUnaryHandler(
+		QueryV1DrawHeightSeedProcedure,
+		svc.V1DrawHeightSeed,
+		connect.WithSchema(queryMethods.ByName("V1DrawHeightSeed")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/task.v1.Query/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case QueryParamsProcedure:
@@ -1324,6 +1372,10 @@ func NewQueryHandler(svc QueryHandler, opts ...connect.HandlerOption) (string, h
 			queryDispatchChallengesByBuilderHandler.ServeHTTP(w, r)
 		case QueryDispatchCompensationClaimsByBuilderProcedure:
 			queryDispatchCompensationClaimsByBuilderHandler.ServeHTTP(w, r)
+		case QueryV1AuditMaterialProcedure:
+			queryV1AuditMaterialHandler.ServeHTTP(w, r)
+		case QueryV1DrawHeightSeedProcedure:
+			queryV1DrawHeightSeedHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1519,4 +1571,12 @@ func (UnimplementedQueryHandler) DispatchChallengesByBuilder(context.Context, *c
 
 func (UnimplementedQueryHandler) DispatchCompensationClaimsByBuilder(context.Context, *connect.Request[v1.QueryDispatchCompensationClaimsByBuilderRequest]) (*connect.Response[v1.QueryDispatchCompensationClaimsByBuilderResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Query.DispatchCompensationClaimsByBuilder is not implemented"))
+}
+
+func (UnimplementedQueryHandler) V1AuditMaterial(context.Context, *connect.Request[v1.QueryV1AuditMaterialRequest]) (*connect.Response[v1.QueryV1AuditMaterialResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Query.V1AuditMaterial is not implemented"))
+}
+
+func (UnimplementedQueryHandler) V1DrawHeightSeed(context.Context, *connect.Request[v1.QueryV1DrawHeightSeedRequest]) (*connect.Response[v1.QueryV1DrawHeightSeedResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Query.V1DrawHeightSeed is not implemented"))
 }
