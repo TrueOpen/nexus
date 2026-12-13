@@ -17,6 +17,7 @@ func TestDispatchDefaultsAreValid(t *testing.T) {
 		len(got.AcceptTimeoutMsByRTTTier) != 3 || got.GPURejectRateMinSamples != 10 || got.HandraiseIssuedHeightToleranceBlocks != 3 ||
 		got.GPUHardBlockRejectRatePPM != 500_000 || got.GPUHardBlockMinSamples != 20 || got.GPUHardBlockMinCandidates != 10 ||
 		got.InlineInputMaxBytes != 0 || DefaultInlineInputMaxBytes != 0 ||
+		got.InlineBacklogMaxBytesPerCortex != 4<<20 || got.InlineBacklogMaxBytesTotal != 256<<20 ||
 		got.RecordGasBase != 200_000 || got.RecordGasPerEntry != 150_000 || got.RecordGasPerByte != 150 || got.AnswerGasBase != 300_000 || got.AnswerGasPerByte != 30 {
 		t.Fatalf("dispatch defaults = %+v", got)
 	}
@@ -47,16 +48,24 @@ func TestDispatchValidateRejectsInvalidCombinations(t *testing.T) {
 		"accept timeout too long": func(c *DispatchConfig) {
 			c.AcceptTimeoutMsByRTTTier[2].AcceptTimeoutMs = maxAcceptTimeoutMsByRTTTier + 1
 		},
-		"zero accept timeout":         func(c *DispatchConfig) { c.AcceptTimeoutMsByRTTTier[0].AcceptTimeoutMs = 0 },
-		"zero record gas base":        func(c *DispatchConfig) { c.RecordGasBase = 0 },
-		"zero record gas per entry":   func(c *DispatchConfig) { c.RecordGasPerEntry = 0 },
-		"record gas too large":        func(c *DispatchConfig) { c.RecordGasPerEntry = maxRecordGas + 1 },
-		"record gas per byte large":   func(c *DispatchConfig) { c.RecordGasPerByte = maxRecordGasPerByte + 1 },
-		"zero answer gas base":        func(c *DispatchConfig) { c.AnswerGasBase = 0 },
-		"zero answer gas per byte":    func(c *DispatchConfig) { c.AnswerGasPerByte = 0 },
-		"answer gas too large":        func(c *DispatchConfig) { c.AnswerGasBase = maxRecordGas + 1 },
-		"inline input max too large":  func(c *DispatchConfig) { c.InlineInputMaxBytes = maxInlineInputBytes + 1 },
-		"zero failed order retention": func(c *DispatchConfig) { c.FailedOrderRetention = 0 },
+		"zero accept timeout":            func(c *DispatchConfig) { c.AcceptTimeoutMsByRTTTier[0].AcceptTimeoutMs = 0 },
+		"zero record gas base":           func(c *DispatchConfig) { c.RecordGasBase = 0 },
+		"zero record gas per entry":      func(c *DispatchConfig) { c.RecordGasPerEntry = 0 },
+		"record gas too large":           func(c *DispatchConfig) { c.RecordGasPerEntry = maxRecordGas + 1 },
+		"record gas per byte large":      func(c *DispatchConfig) { c.RecordGasPerByte = maxRecordGasPerByte + 1 },
+		"zero answer gas base":           func(c *DispatchConfig) { c.AnswerGasBase = 0 },
+		"zero answer gas per byte":       func(c *DispatchConfig) { c.AnswerGasPerByte = 0 },
+		"answer gas too large":           func(c *DispatchConfig) { c.AnswerGasBase = maxRecordGas + 1 },
+		"inline input max too large":     func(c *DispatchConfig) { c.InlineInputMaxBytes = maxInlineInputBytes + 1 },
+		"zero inline backlog per cortex": func(c *DispatchConfig) { c.InlineBacklogMaxBytesPerCortex = 0 },
+		"inline backlog per cortex below the inline bound": func(c *DispatchConfig) {
+			c.InlineInputMaxBytes, c.InlineBacklogMaxBytesPerCortex = 262144, 262143
+		},
+		"inline backlog total below per cortex": func(c *DispatchConfig) {
+			c.InlineBacklogMaxBytesTotal = c.InlineBacklogMaxBytesPerCortex - 1
+		},
+		"inline backlog total too large": func(c *DispatchConfig) { c.InlineBacklogMaxBytesTotal = maxInlineBacklogBytes + 1 },
+		"zero failed order retention":    func(c *DispatchConfig) { c.FailedOrderRetention = 0 },
 		"failed order retention too long": func(c *DispatchConfig) {
 			c.FailedOrderRetention = maxFailedOrderRetention + time.Second
 		},
@@ -137,12 +146,14 @@ func TestDispatchEnvironment(t *testing.T) {
 	t.Setenv("NEXUS_DISPATCH_GPU_REJECT_RATE_MIN_SAMPLES", "20")
 	t.Setenv("NEXUS_DISPATCH_HANDRAISE_ISSUED_HEIGHT_TOLERANCE_BLOCKS", "5")
 	t.Setenv("NEXUS_DISPATCH_INLINE_INPUT_MAX_BYTES", "131072")
+	t.Setenv("NEXUS_DISPATCH_INLINE_BACKLOG_MAX_BYTES_PER_CORTEX", "1048576")
+	t.Setenv("NEXUS_DISPATCH_INLINE_BACKLOG_MAX_BYTES_TOTAL", "33554432")
 	got := Load().Dispatch
 	if got.HandraiseHeartbeatMs != 1000 || got.HandraiseTTLMs != 4000 || got.HandraiseMinChangeIntervalMs != 100 ||
 		got.HandraiseRootIntervalMs != 250 || got.BuilderRTTAdmitMs != 120 || got.GPURejectRateThreshold != 0.25 ||
 		got.GPURejectRateSuspensionBlocks != 60 || got.BuilderTimeoutRateThreshold != 0.1 ||
 		got.GPURejectRateMinSamples != 20 || got.HandraiseIssuedHeightToleranceBlocks != 5 ||
-		got.InlineInputMaxBytes != 131072 {
+		got.InlineInputMaxBytes != 131072 || got.InlineBacklogMaxBytesPerCortex != 1048576 || got.InlineBacklogMaxBytesTotal != 33554432 {
 		t.Fatalf("dispatch environment = %+v", got)
 	}
 	// Overflowing uint32 env var must clamp and fail Validate rather than truncating to 0.
@@ -199,6 +210,7 @@ func TestExampleDispatchSettings(t *testing.T) {
 		got.GPUHardBlockMinCandidates != want.GPUHardBlockMinCandidates ||
 		got.HandraiseIssuedHeightToleranceBlocks != want.HandraiseIssuedHeightToleranceBlocks ||
 		got.InlineInputMaxBytes != RecommendedInlineInputMaxBytes || RecommendedInlineInputMaxBytes != 262144 ||
+		got.InlineBacklogMaxBytesPerCortex != want.InlineBacklogMaxBytesPerCortex || got.InlineBacklogMaxBytesTotal != want.InlineBacklogMaxBytesTotal ||
 		got.FailedOrderRetention != want.FailedOrderRetention ||
 		len(got.AcceptTimeoutMsByRTTTier) != len(want.AcceptTimeoutMsByRTTTier) {
 		t.Fatalf("example dispatch = %+v, want the defaults %+v", got, want)

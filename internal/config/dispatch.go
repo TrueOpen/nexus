@@ -94,6 +94,18 @@ type DispatchConfig struct {
 	// the offer-stage and post-accept reads. A text prompt sent inline reaches every candidate the
 	// order is offered to, not only the one that accepts.
 	InlineInputMaxBytes uint64 `yaml:"inline_input_max_bytes"`
+	// InlineBacklogMaxBytesPerCortex and InlineBacklogMaxBytesTotal bound the inline offer input
+	// this Builder holds for Cortex nodes that have not acknowledged it yet (unacknowledged
+	// offers plus offers being issued): per Cortex and over all of them. An offer that would
+	// exceed either goes out without inline input and the Worker reads the input after its
+	// accept. A Cortex acknowledges an offer within milliseconds, so only one that stopped
+	// acknowledging reaches its bound. The memory held is at most twice the total (the stored
+	// bytes of each offer and, until it is written, its queued frame) and the disk at most the
+	// total. Defaults: 4 MiB (16 offers of the recommended bound) and 256 MiB. Each must be at
+	// least inline_input_max_bytes, or no offer of the largest allowed input could carry it, and
+	// the total at least the per-Cortex bound.
+	InlineBacklogMaxBytesPerCortex uint64 `yaml:"inline_backlog_max_bytes_per_cortex"`
+	InlineBacklogMaxBytesTotal     uint64 `yaml:"inline_backlog_max_bytes_total"`
 	// InputRefusalLimit ends an order without a winner once Workers of this many distinct operators
 	// read its input at the offer stage and refused it INVALID_TICKET: the input breaks the Workers'
 	// rules, so offering it further only spends their accept windows. The order fails at once,
@@ -153,12 +165,18 @@ type RTTTierConfig struct {
 // dispatch.inline_input_max_bytes (RecommendedInlineInputMaxBytes), after the Cortex nodes it
 // dispatches to were upgraded.
 const (
-	DefaultOfferInputMaxBytes      = 8 << 20
-	DefaultInlineInputMaxBytes     = 0
-	RecommendedInlineInputMaxBytes = dispatch.RecommendedInlineInputMaxBytes
-	DefaultInputRefusalLimit       = 2
-	maxOfferInputBytes             = 64 << 20
-	maxInlineInputBytes            = dispatch.MaxInlineInputBytes
+	DefaultOfferInputMaxBytes  = 8 << 20
+	DefaultInlineInputMaxBytes = 0
+	// DefaultInlineBacklogMaxBytesPerCortex and DefaultInlineBacklogMaxBytesTotal are the inline
+	// backlog bounds (dispatchstream.DefaultMaxPendingInlineBytes and ...Total; a test in the app
+	// package keeps the two pairs equal). maxInlineBacklogBytes caps both at 64 GiB.
+	DefaultInlineBacklogMaxBytesPerCortex = 4 << 20
+	DefaultInlineBacklogMaxBytesTotal     = 256 << 20
+	maxInlineBacklogBytes                 = 64 << 30
+	RecommendedInlineInputMaxBytes        = dispatch.RecommendedInlineInputMaxBytes
+	DefaultInputRefusalLimit              = 2
+	maxOfferInputBytes                    = 64 << 20
+	maxInlineInputBytes                   = dispatch.MaxInlineInputBytes
 )
 
 func defaultDispatch() DispatchConfig {
@@ -183,6 +201,9 @@ func defaultDispatch() DispatchConfig {
 		BuilderTimeoutRateThreshold:   0.2,
 		WorkerQuotaRefreshMs:          2000,
 		InlineInputMaxBytes:           DefaultInlineInputMaxBytes,
+
+		InlineBacklogMaxBytesPerCortex: DefaultInlineBacklogMaxBytesPerCortex,
+		InlineBacklogMaxBytesTotal:     DefaultInlineBacklogMaxBytesTotal,
 
 		HandraiseIssuedHeightToleranceBlocks: 3,
 		RecordGasBase:                        200_000,
@@ -335,6 +356,12 @@ func (c DispatchConfig) Validate() error {
 		return fmt.Errorf("dispatch offer_input_max_bytes must not exceed %d", maxOfferInputBytes)
 	case c.InlineInputMaxBytes > maxInlineInputBytes:
 		return fmt.Errorf("dispatch inline_input_max_bytes must not exceed %d", maxInlineInputBytes)
+	case c.InlineBacklogMaxBytesPerCortex == 0 || c.InlineBacklogMaxBytesPerCortex < c.InlineInputMaxBytes:
+		return fmt.Errorf("dispatch inline_backlog_max_bytes_per_cortex must be positive and at least inline_input_max_bytes (%d)", c.InlineInputMaxBytes)
+	case c.InlineBacklogMaxBytesTotal < c.InlineBacklogMaxBytesPerCortex:
+		return fmt.Errorf("dispatch inline_backlog_max_bytes_total must be at least inline_backlog_max_bytes_per_cortex (%d)", c.InlineBacklogMaxBytesPerCortex)
+	case c.InlineBacklogMaxBytesTotal > maxInlineBacklogBytes:
+		return fmt.Errorf("dispatch inline_backlog_max_bytes_total must not exceed %d", uint64(maxInlineBacklogBytes))
 	case c.FailedOrderRetention <= 0 || c.FailedOrderRetention > maxFailedOrderRetention:
 		return fmt.Errorf("dispatch failed_order_retention must be positive and not exceed %s", maxFailedOrderRetention)
 	}
@@ -439,6 +466,8 @@ func applyDispatchEnv(c *DispatchConfig) {
 	c.WorkerQuotaRefreshMs = envUint64("NEXUS_DISPATCH_WORKER_QUOTA_REFRESH_MS", c.WorkerQuotaRefreshMs)
 	c.OfferInputMaxBytes = envUint64("NEXUS_DISPATCH_OFFER_INPUT_MAX_BYTES", c.OfferInputMaxBytes)
 	c.InlineInputMaxBytes = envUint64("NEXUS_DISPATCH_INLINE_INPUT_MAX_BYTES", c.InlineInputMaxBytes)
+	c.InlineBacklogMaxBytesPerCortex = envUint64("NEXUS_DISPATCH_INLINE_BACKLOG_MAX_BYTES_PER_CORTEX", c.InlineBacklogMaxBytesPerCortex)
+	c.InlineBacklogMaxBytesTotal = envUint64("NEXUS_DISPATCH_INLINE_BACKLOG_MAX_BYTES_TOTAL", c.InlineBacklogMaxBytesTotal)
 	c.InputRefusalLimit = envUint32Clamped("NEXUS_DISPATCH_INPUT_REFUSAL_LIMIT", c.InputRefusalLimit)
 	c.HandraiseIssuedHeightToleranceBlocks = envUint64("NEXUS_DISPATCH_HANDRAISE_ISSUED_HEIGHT_TOLERANCE_BLOCKS", c.HandraiseIssuedHeightToleranceBlocks)
 }

@@ -164,6 +164,12 @@ dispatch:
   # grow with it. A prompt sent inline reaches every candidate the order is offered to (normally
   # the first; the next one too after an accept timeout), not only the one that accepts.
   inline_input_max_bytes: 262144
+  # Inline offer input held for Cortex nodes that have not acknowledged it yet: per Cortex and in
+  # total (bytes). An offer beyond either bound goes out without inline input. Memory use is at
+  # most twice the total, disk at most the total. Each must be at least inline_input_max_bytes and
+  # the total at least the per-Cortex bound. These are the code defaults (4 MiB, 256 MiB).
+  inline_backlog_max_bytes_per_cortex: 4194304
+  inline_backlog_max_bytes_total: 268435456
   # An order fails at once, uncharged, after Workers of this many distinct operators read its input
   # and refused it INVALID_TICKET (0: never). Such refusals are held: if another Worker accepts the
   # order, each refusing operator gets one reject in its reject rate. An INVALID_TICKET without an

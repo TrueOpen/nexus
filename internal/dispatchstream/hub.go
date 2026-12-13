@@ -73,6 +73,11 @@ var (
 	ErrBindingKeyRetired = errors.New("dispatch stream ended: the Cortex key that bound it is no longer current; bind again")
 	// ErrNotConnected means a downlink message has no stream to go to.
 	ErrNotConnected = errors.New("cortex dispatch stream not connected")
+	// ErrInlineUndeclared means an offer with inline input was not queued: by the time it was
+	// stored, the Cortex's stream was one that did not declare it decodes that much inline input
+	// (it reconnected between the reservation and the send, or has no stream). The offer is
+	// dropped, not kept for replay; the caller treats its ticket as never delivered.
+	ErrInlineUndeclared = errors.New("cortex dispatch stream did not declare the offer's inline input")
 )
 
 // Default stream timing and retention. They are deployment choices, not protocol parameters.

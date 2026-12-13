@@ -3,6 +3,7 @@ package dispatchstream
 import (
 	"bytes"
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -225,4 +226,73 @@ func TestInlineOfferIsNotReplayedToAnUndeclaredStream(t *testing.T) {
 	s2.stream.quiet(t)
 	h.wantInline(cortexA, 0, 0)
 	waitPending(t, h, cortexA, 1)
+}
+
+// The declaration is checked again when the offer is queued. A Cortex that rebinds, between the
+// reservation and the send, with a stream that declared nothing (a release before the field) is
+// not sent the inline offer on the new stream and the offer is not kept for a later replay: the
+// send fails with ErrInlineUndeclared, the rest of the batch is delivered, and the reservation is
+// the caller's to give back. The same holds when the Cortex has no stream by then.
+func TestInlineOfferIsNotQueuedToAStreamThatReboundUndeclared(t *testing.T) {
+	h := newHarness(t)
+	h.inlineMax = 262144
+	s1 := h.connect(cortexA, "1")
+	if !h.hub.ReserveInline(cortexA, 1000) {
+		t.Fatal("reserve refused")
+	}
+	// The Cortex rebinds as a release before the field: no declaration.
+	h.inlineMax = 0
+	s2 := h.connect(cortexA, "2")
+	s1.wait(t)
+
+	err := h.hub.SendBatch(context.Background(), cortexA, []*nexusv1.DispatchStreamFrameV1{offer("root-stand-in"), inlineOffer("inline", 1000, h.nowMs()+60_000)})
+	if !errors.Is(err, ErrInlineUndeclared) {
+		t.Fatalf("SendBatch after the rebind = %v, want ErrInlineUndeclared", err)
+	}
+	// The message without inline input of the same batch is delivered; the inline offer is not.
+	if f := s2.stream.nextBusiness(t); offerLabelOf(t, f) != "root-stand-in" || len(f.GetOffer().GetInlineInput()) != 0 {
+		t.Fatalf("frame on the undeclared stream = %q with %d inline bytes", offerLabelOf(t, f), len(f.GetOffer().GetInlineInput()))
+	}
+	s2.stream.quiet(t)
+	waitPending(t, h, cortexA, 1) // memory and store: only the message without inline input
+	if got := storedBytes(h, cortexA); got >= 1000 {
+		t.Fatalf("%d bytes stored for the Cortex, want the inline offer gone", got)
+	}
+	// The reservation is still the caller's; nothing else is held.
+	h.wantInline(cortexA, 1000, 1000)
+	h.hub.ReleaseInline(cortexA, 1000)
+	h.wantInline(cortexA, 0, 0)
+
+	// A stream that declared less than the offer carries is treated the same.
+	h.inlineMax = 262144
+	h.connect(cortexA, "3")
+	if !h.hub.ReserveInline(cortexA, 5000) {
+		t.Fatal("reserve refused")
+	}
+	h.inlineMax = 4096
+	s4 := h.connect(cortexA, "4")
+	if err := h.hub.Send(context.Background(), cortexA, inlineOffer("too-large", 5000, h.nowMs()+60_000)); !errors.Is(err, ErrInlineUndeclared) {
+		t.Fatalf("Send of 5000 inline bytes to a stream that declared 4096 = %v", err)
+	}
+	h.hub.ReleaseInline(cortexA, 5000)
+	// One within the new declaration goes through.
+	if !h.hub.ReserveInline(cortexA, 4096) {
+		t.Fatal("reserve within the new declaration refused")
+	}
+	if err := h.hub.Send(context.Background(), cortexA, inlineOffer("fits", 4096, h.nowMs()+60_000)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		f := s4.stream.nextBusiness(t)
+		if offerLabelOf(t, f) == "fits" {
+			if len(f.GetOffer().GetInlineInput()) != 4096 {
+				t.Fatalf("inline bytes delivered = %d", len(f.GetOffer().GetInlineInput()))
+			}
+			break
+		}
+		if len(f.GetOffer().GetInlineInput()) != 0 {
+			t.Fatalf("undeclared inline offer %q reached the stream", offerLabelOf(t, f))
+		}
+	}
+	h.wantInline(cortexA, 4096, 4096)
 }

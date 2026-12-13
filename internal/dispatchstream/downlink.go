@@ -59,7 +59,8 @@ func (h *Hub) InlineInputMax(operator string) uint64 {
 // own bound nor the total one is exceeded (Config.MaxPendingInlineBytes,
 // MaxPendingInlineBytesTotal). Expired inline offers are dropped first. The reservation becomes
 // the offer's when SendBatch stores it; a caller that does not send the offer, or whose SendBatch
-// failed, gives it back with ReleaseInline.
+// failed, gives it back with ReleaseInline. SendBatch checks the declaration again when it queues
+// the offer (ErrInlineUndeclared): the stream may change between the two calls.
 func (h *Hub) ReserveInline(operator string, n int) bool {
 	if n <= 0 {
 		return false
@@ -329,18 +330,42 @@ func (h *Hub) SendBatch(_ context.Context, operator string, frames []*nexusv1.Di
 		}
 		h.pending[operator] = kept
 	}
-	h.pending[operator] = insertBySeq(h.pending[operator], messages)
+	// The declaration ReserveInline checked is checked again here, against the stream the
+	// messages are about to be queued to: the store above ran without the hub's lock, and the
+	// Cortex may have rebound meanwhile with a stream that declared less, or nothing (a release
+	// before the field, whose strict decoder ends the stream on such an offer). An inline offer
+	// the current stream did not declare is neither queued nor kept for replay; the rest of the
+	// batch goes on, and the caller gets ErrInlineUndeclared and still holds its reservation.
+	s, bound := h.sessions[operator]
+	keep := messages[:0:0]
+	var undeclared []kv.WriteOp
 	for _, m := range messages {
-		h.holdInlineLocked(operator, m)
-	}
-	s, ok := h.sessions[operator]
-	if !ok {
-		return nil
-	}
-	for _, m := range messages {
-		if err := s.queueLocked(m); err != nil {
-			return err
+		if m.inline != 0 && (!bound || uint64(m.inline) > s.inlineMax) {
+			undeclared = append(undeclared, kv.WriteOp{NS: kv.NSStreamSession, Key: outKey(operator, m.seq), Delete: true})
+			continue
 		}
+		keep = append(keep, m)
+	}
+	if len(undeclared) > 0 {
+		if err := kv.WriteDeferred(h.store, undeclared...); err != nil {
+			h.log.Warn("undeclared inline offers not removed from the dispatch stream store; the replay drops them", "operator", operator, "err", err)
+		}
+	}
+	if len(keep) > 0 {
+		h.pending[operator] = insertBySeq(h.pending[operator], keep)
+		for _, m := range keep {
+			h.holdInlineLocked(operator, m)
+		}
+		if bound {
+			for _, m := range keep {
+				if err := s.queueLocked(m); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if len(undeclared) > 0 {
+		return fmt.Errorf("%w: %s", ErrInlineUndeclared, operator)
 	}
 	return nil
 }
