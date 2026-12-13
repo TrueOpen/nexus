@@ -247,6 +247,26 @@ type OutputStreamConfig struct {
 	MaxAttachmentBytes uint64 `yaml:"max_attachment_bytes"`
 	// SubscriberBufferFrames is the buffered frame count per subscriber; subscribers that fall behind are disconnected.
 	SubscriberBufferFrames uint32 `yaml:"subscriber_buffer_frames"`
+	// MaxStreamBytes bounds the OUTPUT text one streamed upload may write, and is what an open
+	// stream reserves against spool_reservation_bytes. 0 takes max_blob_bytes (the bound before this
+	// setting existed). Output streams carry text only (media outputs are whole-object uploads), so
+	// the default is DefaultOutputStreamMaxBytes rather than the 1 GiB object bound, which let only
+	// four streams be open at once against the default 4 GiB spool.
+	MaxStreamBytes uint64 `yaml:"max_stream_bytes"`
+}
+
+// DefaultOutputStreamMaxBytes is the default task_data.output_stream.max_stream_bytes: 32 MiB. A
+// text order's output is its generated tokens' bytes; at the chain's largest output bound
+// (131072 tokens) and a generous 128 bytes per token that is 16 MiB, so 32 MiB keeps twice that
+// headroom while 128 streams fit in the default 4 GiB spool.
+const DefaultOutputStreamMaxBytes = 32 << 20
+
+// EffectiveMaxStreamBytes is MaxStreamBytes, or maxBlob when it is 0 or above it.
+func (c OutputStreamConfig) EffectiveMaxStreamBytes(maxBlob uint64) uint64 {
+	if c.MaxStreamBytes == 0 || c.MaxStreamBytes > maxBlob {
+		return maxBlob
+	}
+	return c.MaxStreamBytes
 }
 
 func (c OutputStreamConfig) Validate(chunkSize uint64) error {
@@ -928,7 +948,7 @@ func defaults() Config {
 			SweepInterval:              time.Minute,
 			TombstoneRetentionBlocks:   120960,
 			OutputStream: OutputStreamConfig{
-				Enabled: true, MaxAttachmentBytes: 65536, SubscriberBufferFrames: 256,
+				Enabled: true, MaxAttachmentBytes: 65536, SubscriberBufferFrames: 256, MaxStreamBytes: DefaultOutputStreamMaxBytes,
 			},
 		},
 		Chain: ChainConfig{
@@ -979,6 +999,7 @@ func applyEnv(cfg *Config) {
 	cfg.TaskData.ChunkSizeBytes = envUint64("NEXUS_TASK_DATA_CHUNK_SIZE_BYTES", cfg.TaskData.ChunkSizeBytes)
 	cfg.TaskData.MaxRangeBytes = envUint64("NEXUS_TASK_DATA_MAX_RANGE_BYTES", cfg.TaskData.MaxRangeBytes)
 	cfg.TaskData.MaxBlobBytes = envUint64("NEXUS_TASK_DATA_MAX_BLOB_BYTES", cfg.TaskData.MaxBlobBytes)
+	cfg.TaskData.OutputStream.MaxStreamBytes = envUint64("NEXUS_TASK_DATA_OUTPUT_STREAM_MAX_STREAM_BYTES", cfg.TaskData.OutputStream.MaxStreamBytes)
 	cfg.TaskData.SpoolReservationBytes = envUint64("NEXUS_TASK_DATA_SPOOL_RESERVATION_BYTES", cfg.TaskData.SpoolReservationBytes)
 	cfg.TaskData.DiskAcceptWatermarkPercent = envUint32("NEXUS_TASK_DATA_DISK_ACCEPT_WATERMARK_PERCENT", cfg.TaskData.DiskAcceptWatermarkPercent)
 	cfg.TaskData.RequestTTLBlocks = envUint64("NEXUS_TASK_DATA_REQUEST_TTL_BLOCKS", cfg.TaskData.RequestTTLBlocks)

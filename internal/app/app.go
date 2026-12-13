@@ -373,6 +373,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		SpoolReservationBytes:      cfg.TaskData.SpoolReservationBytes,
 		DiskAcceptWatermarkPercent: cfg.TaskData.DiskAcceptWatermarkPercent,
 		TombstoneRetentionBlocks:   cfg.TaskData.TombstoneRetentionBlocks,
+		MaxOutputStreamBytes:       cfg.TaskData.OutputStream.EffectiveMaxStreamBytes(cfg.TaskData.MaxBlobBytes),
 	})
 	if err != nil {
 		_ = store.Close()

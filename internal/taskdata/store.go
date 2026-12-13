@@ -31,6 +31,17 @@ type Config struct {
 	// TombstoneRetentionBlocks is how long a tombstone outlives max(deletion height, retention
 	// height) before Sweep reclaims it, in blocks. 0 keeps tombstones forever.
 	TombstoneRetentionBlocks uint64
+	// MaxOutputStreamBytes bounds one streamed OUTPUT upload and is what an open stream reserves;
+	// 0 (or a value above MaxBlobBytes) takes MaxBlobBytes.
+	MaxOutputStreamBytes uint64
+}
+
+// outputStreamLimit is the most OUTPUT text one stream may write (and reserves while open).
+func (c Config) outputStreamLimit() uint64 {
+	if c.MaxOutputStreamBytes == 0 || c.MaxOutputStreamBytes > c.MaxBlobBytes {
+		return c.MaxBlobBytes
+	}
+	return c.MaxOutputStreamBytes
 }
 
 func (c Config) validate() error {
