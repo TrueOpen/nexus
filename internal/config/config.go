@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/TrueOpen/wire/dispatch"
 )
 
 type Config struct {
@@ -37,6 +39,64 @@ type Config struct {
 	Microbatch     MicrobatchConfig     `yaml:"microbatch"`
 	Aggregator     AggregatorConfig     `yaml:"aggregator"`
 	Canary         CanaryConfig         `yaml:"canary"`
+	BillingCheck   BillingCheckConfig   `yaml:"billing_check"`
+	InlineMedia    InlineMediaConfig    `yaml:"inline_media"`
+}
+
+// BillingCheckConfig controls Nexus's async off-chain token/audio billing verification
+// and zero-chain-wait verified usage endpoint (dev/D5/TASK.md:10-13, dev/C6/DESIGN.md §2.1-2.3).
+// Disabled (false) by default so baseline behavior is 100% preserved unless opted in.
+type BillingCheckConfig struct {
+	Enabled                      bool   `yaml:"enabled"`
+	Workers                      int    `yaml:"workers"`
+	QueueSize                    int    `yaml:"queue_size"`
+	AudioDurationToleranceBps    uint64 `yaml:"audio_duration_tolerance_bps"`
+	PromptTemplateOverheadTokens uint64 `yaml:"prompt_template_overhead_tokens"`
+	SpecDir                      string `yaml:"spec_dir"`
+	AudioStoreBaseURL            string `yaml:"audio_store_base_url"`
+}
+
+// Validate checks BillingCheckConfig limits (audio tolerance 0=default or 10..2000 bps per C6/D5).
+func (c BillingCheckConfig) Validate() error {
+	if c.Workers < 0 || c.QueueSize < 0 {
+		return fmt.Errorf("billing_check workers and queue_size must not be negative")
+	}
+	if c.AudioDurationToleranceBps != 0 &&
+		(c.AudioDurationToleranceBps < dispatch.MinAudioDurationToleranceBps ||
+			c.AudioDurationToleranceBps > dispatch.MaxAudioDurationToleranceBps) {
+		return fmt.Errorf(
+			"billing_check audio_duration_tolerance_bps %d must be 0 (default) or within [%d, %d]",
+			c.AudioDurationToleranceBps,
+			dispatch.MinAudioDurationToleranceBps,
+			dispatch.MaxAudioDurationToleranceBps,
+		)
+	}
+	if rawURL := strings.TrimSpace(c.AudioStoreBaseURL); rawURL != "" {
+		parsed, err := url.Parse(rawURL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return fmt.Errorf("billing_check audio_store_base_url %q must be an http(s) URL", rawURL)
+		}
+	}
+	return nil
+}
+
+// InlineMediaConfig controls zero-chain-wait direct streaming of small multimedia
+// outputs (<= MaxOutputBytes) with on-the-fly SHA-256 verification (dev/D5/TASK.md:13-14).
+// MaxOutputBytes defaults to 0 (off); 2097152 (2 MiB) is recommended when enabled.
+type InlineMediaConfig struct {
+	MaxOutputBytes uint64        `yaml:"max_output_bytes"`
+	RetentionTTL   time.Duration `yaml:"retention_ttl"`
+}
+
+// Validate checks InlineMediaConfig limits.
+func (c InlineMediaConfig) Validate() error {
+	if c.MaxOutputBytes > dispatch.MaxInlineOutputBytes {
+		return fmt.Errorf("inline_media.max_output_bytes %d must not exceed %d; 0 disables inline media", c.MaxOutputBytes, dispatch.MaxInlineOutputBytes)
+	}
+	if c.RetentionTTL < 0 {
+		return fmt.Errorf("inline_media.retention_ttl must not be negative")
+	}
+	return nil
 }
 
 // DiffusionConfig covers diffusion order handling that is local to this Builder.
@@ -1003,6 +1063,15 @@ func applyEnv(cfg *Config) {
 	applyNodeInventoryEnv(&cfg.NodeInventory)
 	applyFastTrackEnv(&cfg.FastTrack)
 	applyADR0047Env(cfg)
+	cfg.BillingCheck.Enabled = envBool("NEXUS_BILLING_CHECK_ENABLED", cfg.BillingCheck.Enabled)
+	cfg.BillingCheck.Workers = envInt("NEXUS_BILLING_CHECK_WORKERS", cfg.BillingCheck.Workers)
+	cfg.BillingCheck.QueueSize = envInt("NEXUS_BILLING_CHECK_QUEUE_SIZE", cfg.BillingCheck.QueueSize)
+	cfg.BillingCheck.AudioDurationToleranceBps = envUint64("NEXUS_BILLING_AUDIO_DURATION_TOLERANCE_BPS", cfg.BillingCheck.AudioDurationToleranceBps)
+	cfg.BillingCheck.PromptTemplateOverheadTokens = envUint64("NEXUS_BILLING_PROMPT_TEMPLATE_OVERHEAD_TOKENS", cfg.BillingCheck.PromptTemplateOverheadTokens)
+	cfg.BillingCheck.SpecDir = env("NEXUS_BILLING_SPEC_DIR", cfg.BillingCheck.SpecDir)
+	cfg.BillingCheck.AudioStoreBaseURL = env("NEXUS_BILLING_AUDIO_STORE_BASE_URL", cfg.BillingCheck.AudioStoreBaseURL)
+	cfg.InlineMedia.MaxOutputBytes = envUint64("NEXUS_INLINE_OUTPUT_MAX_BYTES", cfg.InlineMedia.MaxOutputBytes)
+	cfg.InlineMedia.RetentionTTL = envDuration("NEXUS_INLINE_MEDIA_RETENTION_TTL", cfg.InlineMedia.RetentionTTL)
 	if value, ok := nonEmptyEnv("NEXUS_API_KEYS"); ok {
 		cfg.Ingress.APIKeys = splitNonEmpty(value)
 	}

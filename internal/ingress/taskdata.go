@@ -1,20 +1,26 @@
 package ingress
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"google.golang.org/protobuf/proto"
 	"io"
 	"math"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
 
+	"github.com/TrueOpen/wire/dispatch"
+
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+	"github.com/TrueOpen/nexus/internal/billingcheck"
 	"github.com/TrueOpen/nexus/internal/diffusion"
 	"github.com/TrueOpen/nexus/internal/hash32text"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
@@ -287,6 +293,13 @@ func (s *service) openTask(
 	if isDiffusionOrder {
 		diffusionInputBuf = make([]byte, 0, int(uploadHeader.SizeBytes))
 	}
+	captureBillingInput := !isDiffusionOrder && s.billingCheck != nil && s.billingCheck.Enabled() && uploadHeader.SizeBytes <= 2<<20
+	var billingInputBuf []byte
+	if captureBillingInput {
+		billingInputBuf = make([]byte, 0, int(uploadHeader.SizeBytes))
+	}
+	var streamedImageMarkers uint64
+	var markerTail []byte
 	chunks := 0
 	streamStart := time.Now()
 	for stream.Receive() {
@@ -302,6 +315,16 @@ func (s *service) openTask(
 		}
 		if isDiffusionOrder {
 			diffusionInputBuf = append(diffusionInputBuf, chunkFrame.Chunk...)
+		} else if captureBillingInput {
+			billingInputBuf = append(billingInputBuf, chunkFrame.Chunk...)
+		} else if s.billingCheck != nil && s.billingCheck.Enabled() {
+			combined := append(markerTail, chunkFrame.Chunk...)
+			streamedImageMarkers += uint64(bytes.Count(combined, []byte(`"image_url"`)) + bytes.Count(combined, []byte(`"input_image"`)))
+			if len(combined) > 16 {
+				markerTail = append(markerTail[:0], combined[len(combined)-16:]...)
+			} else {
+				markerTail = append(markerTail[:0], combined...)
+			}
 		}
 		chunks++
 	}
@@ -349,6 +372,13 @@ func (s *service) openTask(
 	timing.Since("input_ready", stageStart)
 	if err != nil {
 		return nil, mapTaskDataError(err)
+	}
+	if s.billingCheck != nil {
+		imageCount := streamedImageMarkers
+		if len(billingInputBuf) > 0 {
+			imageCount = billingcheck.CountMultimodalImagesJSON(billingInputBuf)
+		}
+		s.billingCheck.ObserveOrderInputWithImages(order.SessionID, order.TaskID, uploadHeader.SizeBytes, imageCount)
 	}
 	if takeover != nil {
 		resp := s.takeoverResponse(order, takeover)
@@ -656,6 +686,18 @@ func (s *service) UploadTaskResultObject(
 			_ = upload.Abort()
 		}
 	}()
+	var reportedAudioDurMS uint64
+	var captureTranscriptJSON bool
+	var transcriptBuf []byte
+	if s.billingCheck != nil && s.billingCheck.Enabled() {
+		if dur, ok := dispatch.ParseUint64Header(stream.RequestHeader().Get(dispatch.BillingAudioDurationMSHeader)); ok && dur > 0 {
+			reportedAudioDurMS = dur
+		}
+		if header.MediaType == "application/json" && header.SizeBytes > 0 && header.SizeBytes <= 256<<10 {
+			captureTranscriptJSON = true
+			transcriptBuf = make([]byte, 0, int(header.SizeBytes))
+		}
+	}
 	chunks := 0
 	for stream.Receive() {
 		frame := stream.Msg()
@@ -665,6 +707,9 @@ func (s *service) UploadTaskResultObject(
 		}
 		if err := upload.WriteChunk(chunkFrame.Chunk); err != nil {
 			return nil, mapTaskDataError(err)
+		}
+		if captureTranscriptJSON {
+			transcriptBuf = append(transcriptBuf, chunkFrame.Chunk...)
 		}
 		chunks++
 	}
@@ -680,6 +725,40 @@ func (s *service) UploadTaskResultObject(
 			return nil, mapTaskDataError(err)
 		}
 		committed = true
+		if s.billingCheck != nil && s.billingCheck.Enabled() {
+			switch header.MediaType {
+			case "audio/wav":
+				var shaPtr *[32]byte
+				if parsedSHA, pErr := dispatch.ParseHexHash32(header.Key.ContentHash); pErr == nil {
+					shaPtr = &parsedSHA
+				}
+				s.billingCheck.ObserveAudioBilling(billingcheck.AudioVerifyJob{
+					SessionID:          header.Key.SessionID,
+					TaskID:             header.Key.TaskID,
+					MinerReportedMS:    reportedAudioDurMS,
+					RemoteURI:          billingcheck.FormatTaskDataOutputURI(header.Key.TaskHash, header.Key.SessionID, header.Key.TaskID, header.Key.ContentHash),
+					ExpectedTotalBytes: int64(metadata.SizeBytes),
+					KnownContentSHA256: shaPtr,
+				})
+			case "application/json":
+				if baseURL := s.billingCheck.AudioStoreBaseURL(); baseURL != "" && len(transcriptBuf) > 0 {
+					var tr struct {
+						AudioSHA256 string `json:"audio_sha256"`
+					}
+					if jErr := json.Unmarshal(transcriptBuf, &tr); jErr == nil {
+						if audioSHA, pErr := dispatch.ParseHexHash32(tr.AudioSHA256); pErr == nil {
+							s.billingCheck.ObserveAudioBilling(billingcheck.AudioVerifyJob{
+								SessionID:          header.Key.SessionID,
+								TaskID:             header.Key.TaskID,
+								MinerReportedMS:    reportedAudioDurMS,
+								RemoteURI:          baseURL + "/audio-in/" + strings.ToLower(strings.TrimPrefix(strings.TrimSpace(tr.AudioSHA256), "0x")),
+								KnownContentSHA256: &audioSHA,
+							})
+						}
+					}
+				}
+			}
+		}
 		if relayer, ok := s.h.(DiffusionReceiptRelayer); ok {
 			submission, subErr := diffusionReceiptSubmission(header.Key.SessionID, headerPB.GetInferReceipt(), s.auth.ChainID)
 			if subErr != nil {

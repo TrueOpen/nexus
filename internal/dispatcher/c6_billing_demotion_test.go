@@ -21,13 +21,13 @@ import (
 	"github.com/TrueOpen/nexus/internal/types"
 )
 
-// TestC6BillingCheckDefaultOffPreservesBaselineVRFOrder verifies that Dispatch.BillingCheck.Enabled
+// TestC6BillingCheckDefaultOffPreservesBaselineVRFOrder verifies that Dispatch.BillingDemotion.Enabled
 // defaults to false and that even when a BillingDemoter is wired with a paused VRF head (op7),
 // the disabled switch leaves pure VRF draw order and offer delivery untouched.
 func TestC6BillingCheckDefaultOffPreservesBaselineVRFOrder(t *testing.T) {
 	def := config.Load().Dispatch
-	if def.BillingCheck.Enabled {
-		t.Fatalf("Dispatch.BillingCheck.Enabled must default to false: %+v", def.BillingCheck)
+	if def.BillingDemotion.Enabled {
+		t.Fatalf("Dispatch.BillingDemotion.Enabled must default to false: %+v", def.BillingDemotion)
 	}
 
 	e := newEnv(t)
@@ -44,7 +44,7 @@ func TestC6BillingCheckDefaultOffPreservesBaselineVRFOrder(t *testing.T) {
 		t.Fatal("expected tracker to mark op7 paused")
 	}
 	e.d.cfg.BillingDemoter = tracker
-	// e.d.cfg.Dispatch.BillingCheck.Enabled remains false (default).
+	// e.d.cfg.Dispatch.BillingDemotion.Enabled remains false (default).
 
 	e.handraises.setRoot(0xc6, 4, op1, op3, op7)
 	s := e.session(0xc1, 0)
@@ -55,7 +55,7 @@ func TestC6BillingCheckDefaultOffPreservesBaselineVRFOrder(t *testing.T) {
 }
 
 // TestC6BillingCheckDemotesAndPausesWorkersAndRestoresOnModelBreaker verifies C6 §3.3 integration
-// in dispatcher when Dispatch.BillingCheck.Enabled is true:
+// in dispatcher when Dispatch.BillingDemotion.Enabled is true:
 //  1. Below 100 evaluated samples or with 0 anomalies, pure VRF order (op7 first) stands.
 //  2. When op7 is demoted (0.5x / 5000 bps), weighted draw reduces op7's effective weight while
 //     keeping op7 eligible both proportionally and as fallback when other workers reject,
@@ -72,7 +72,7 @@ func TestC6BillingCheckDemotesAndPausesWorkersAndRestoresOnModelBreaker(t *testi
 		ModelBreakerMinWorkers: 3,
 		ModelBreakerShareBps:   2500,
 	})
-	e.d.cfg.Dispatch.BillingCheck.Enabled = true
+	e.d.cfg.Dispatch.BillingDemotion.Enabled = true
 	e.d.cfg.BillingDemoter = tracker
 	e.handraises.setRoot(0xc7, 32, op1, op3, op7)
 
@@ -219,7 +219,7 @@ func TestC6BillingCheckProportionalWeightedDispatchShareUnderSpareCapacity(t *te
 	p.Sticky.MaxOrders = 0
 	e.d.SetParams(p)
 
-	e.d.cfg.Dispatch.BillingCheck.Enabled = true
+	e.d.cfg.Dispatch.BillingDemotion.Enabled = true
 	e.d.cfg.BillingDemoter = fixedPriorityDemoter{
 		op1: {multBps: billingcheck.PriorityMultiplierNormalBps}, // 1.0x -> effective weight 1,000,000 (10/16 = 62.50%)
 		op3: {multBps: billingcheck.PriorityMultiplierMildBps},   // 0.5x -> effective weight   500,000 ( 5/16 = 31.25%)

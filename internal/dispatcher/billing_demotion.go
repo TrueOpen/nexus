@@ -14,7 +14,7 @@ import (
 )
 
 func (d *Dispatcher) billingDemotionActive() bool {
-	return d.cfg.Dispatch.BillingCheck.Enabled && d.cfg.BillingDemoter != nil
+	return d.cfg.Dispatch.BillingDemotion.Enabled && d.cfg.BillingDemoter != nil
 }
 
 func (d *Dispatcher) orderModelHex(o *order) string {
@@ -25,7 +25,7 @@ func (d *Dispatcher) orderModelHex(o *order) string {
 }
 
 // billingPaused reports whether operator is currently paused (0.0x) by C6 §3.3 billing anomaly
-// demotion on o's model. Always returns false when Dispatch.BillingCheck.Enabled is false.
+// demotion on o's model. Always returns false when Dispatch.BillingDemotion.Enabled is false.
 func (d *Dispatcher) billingPaused(o *order, operator string) bool {
 	if !d.billingDemotionActive() || operator == "" {
 		return false

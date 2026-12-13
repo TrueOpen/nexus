@@ -27,6 +27,10 @@ type Service struct {
 	// resultFinalized, when set, is told of every successful FinalizeTaskResult.
 	resultFinalized ResultFinalizedObserver
 
+	// tokenCommitmentObserver, when set, receives verified WorkerTokenCommitmentV1 openings
+	// during FinalizeTaskResult so D5 off-chain billing verification cross-checks committed token hashes.
+	tokenCommitmentObserver TokenCommitmentObserver
+
 	// resultLocks serializes the FinalizeTaskResult calls of one task (keyed by session|task): the
 	// two bundle calls share the one OUTPUT confirmation, which must be signed exactly once. An entry
 	// lives only while some call holds or waits for it.
@@ -73,6 +77,22 @@ func NewService(store *Store, authorizer *Authorizer) (*Service, error) {
 }
 
 func (s *Service) ChunkSize() uint64 { return s.chunkSize }
+
+// TokenCommitmentObserver is notified whenever FinalizeTaskResult cryptographically verifies a
+// Worker's WORKER_TOKEN_OPENING bundle against InferReceiptV3.
+type TokenCommitmentObserver func(
+	sessionID, taskID string,
+	inputTokenCount, generatedTokenCount uint64,
+	generatedTokenIDsHash [32]byte,
+	generatedTokenIDs []uint32,
+)
+
+// SetTokenCommitmentObserver registers an observer for verified WorkerTokenCommitmentV1 bundles.
+func (s *Service) SetTokenCommitmentObserver(obs TokenCommitmentObserver) {
+	if s != nil {
+		s.tokenCommitmentObserver = obs
+	}
+}
 
 func (s *Service) AuthorizeOpenTaskRequest(ctx context.Context, requester string, nonce []byte, expiry, orderExpireHeight uint64) error {
 	return s.authorizer.AuthorizeOpenTaskRequest(ctx, requester, nonce, expiry, orderExpireHeight)

@@ -154,6 +154,22 @@ dispatch:
   # must cover the registered entries' largest input. The read and the check must fit in the accept
   # window: RTT + accept_timeout_margin_ms.
   offer_input_max_bytes: 8388608
+  # Largest text order input (bytes) sent inline in the offer, so the Worker starts without a
+  # separate input read. The code default is 0 (off); 262144 (256 KiB) is the recommended value and
+  # 524288 the most the protocol allows. Turn it on only after the Cortex nodes this Builder
+  # dispatches to run a release that declares the capability: the input then goes inline to those
+  # nodes only, never to one that did not declare it, and never above what it declared. Only
+  # TEXT_GENERATION and CHAT inputs go inline; image, video, speech and multimodal inputs keep the
+  # offer-stage and post-accept reads. The input travels inside the accept window, which does not
+  # grow with it. A prompt sent inline reaches every candidate the order is offered to (normally
+  # the first; the next one too after an accept timeout), not only the one that accepts.
+  inline_input_max_bytes: 262144
+  # Inline offer input held for Cortex nodes that have not acknowledged it yet: per Cortex and in
+  # total (bytes). An offer beyond either bound goes out without inline input. Memory use is at
+  # most twice the total, disk at most the total. Each must be at least inline_input_max_bytes and
+  # the total at least the per-Cortex bound. These are the code defaults (4 MiB, 256 MiB).
+  inline_backlog_max_bytes_per_cortex: 4194304
+  inline_backlog_max_bytes_total: 268435456
   # An order fails at once, uncharged, after Workers of this many distinct operators read its input
   # and refused it INVALID_TICKET (0: never). Such refusals are held: if another Worker accepts the
   # order, each refusing operator gets one reject in its reject rate. An INVALID_TICKET without an

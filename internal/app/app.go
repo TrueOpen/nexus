@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -12,8 +13,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	wiredispatch "github.com/TrueOpen/wire/dispatch"
+
 	"github.com/TrueOpen/nexus/internal/aggregator"
 	"github.com/TrueOpen/nexus/internal/attempt"
+	"github.com/TrueOpen/nexus/internal/billingcheck"
 	"github.com/TrueOpen/nexus/internal/builderreg"
 	"github.com/TrueOpen/nexus/internal/canary"
 	"github.com/TrueOpen/nexus/internal/chaincli"
@@ -24,9 +28,11 @@ import (
 	"github.com/TrueOpen/nexus/internal/dispatchstream"
 	"github.com/TrueOpen/nexus/internal/fasttrack"
 	"github.com/TrueOpen/nexus/internal/handraise"
+	"github.com/TrueOpen/nexus/internal/hash32text"
 	"github.com/TrueOpen/nexus/internal/identity"
 	"github.com/TrueOpen/nexus/internal/ingress"
 	"github.com/TrueOpen/nexus/internal/ingresstls"
+	"github.com/TrueOpen/nexus/internal/inlinemedia"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/lorastore"
 	"github.com/TrueOpen/nexus/internal/microbatch"
@@ -203,6 +209,8 @@ type App struct {
 	microbatcher  *microbatch.Batcher
 	aggregatorSvc *aggregator.Service
 	canarySched   *canary.BlindShadowCanary
+	billingSvc    *billingcheck.Service
+	inlineMedia   *inlinemedia.Relay
 }
 
 // IngressAddr returns the bound ingress TCP address once Start has completed.
@@ -230,6 +238,12 @@ func (a *App) FastTrack() *fasttrack.Handler { return a.fastTrack }
 
 // LoraStore returns the active private MediaCAS / LoRA store, or nil if disabled.
 func (a *App) LoraStore() *lorastore.Store { return a.loraStore }
+
+// BillingCheck returns the active D5 async billing check service, or nil if disabled.
+func (a *App) BillingCheck() *billingcheck.Service { return a.billingSvc }
+
+// InlineMediaRelay returns the active D5 inline multimedia streaming relay, or nil if disabled.
+func (a *App) InlineMediaRelay() *inlinemedia.Relay { return a.inlineMedia }
 
 type chainEventOptions struct {
 	task          []chaincli.Option
@@ -285,6 +299,12 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		return nil, err
 	}
 	if err := cfg.ValidateADR0047(); err != nil {
+		return nil, err
+	}
+	if err := cfg.BillingCheck.Validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.InlineMedia.Validate(); err != nil {
 		return nil, err
 	}
 	// The ingress terminates TLS itself: the certificate is created by `nexus tls init` and the operator puts the
@@ -505,7 +525,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	// registration chain), carries the coordinator's Verifier messages and the standing
 	// handraises, and gives every (re)bound stream the latest handraise root.
 	dispatch := &directDispatch{log: log}
-	streams, err := dispatchstream.New(log, dispatchstream.Config{ChainID: cfg.Chain.ChainID, BuilderOperator: selfAddr},
+	streams, err := dispatchstream.New(log, dispatchStreamConfig(cfg, selfAddr),
 		dispatchstream.ServiceKeyLookup{Resolver: keyCache, AddressPrefix: cfg.Identity.Bech32Prefix}, store,
 		dispatchstream.WithConnectionObserver(dispatch.onConnection), dispatchstream.WithReplayFilter(keepOnReplayAt(time.Now)))
 	if err != nil {
@@ -572,6 +592,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	streams.SetSinks(sinks)
 	ingressOpts = append(ingressOpts, ingress.WithDispatchStream(streams))
 	var taskAuthorizer *taskdata.Authorizer
+	var taskService *taskdata.Service
 	var loraGC *loraCollector
 	// The output limits and fan-out, when streaming output is on; a group member writes its output
 	// replicas under the same limits and hands their frames to the same subscribers.
@@ -676,7 +697,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			loraHandlers.RequireParticipant = true
 			loraGC = newLoraCollector(loraStore, taskAuthorizer, cfg.Diffusion.LoraStore, log)
 		}
-		taskService, serviceErr := taskdata.NewService(taskStore, taskAuthorizer)
+		var serviceErr error
+		taskService, serviceErr = taskdata.NewService(taskStore, taskAuthorizer)
 		if serviceErr != nil {
 			_ = store.Close()
 			return nil, fmt.Errorf("task data service: %w", serviceErr)
@@ -875,6 +897,152 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	} else {
 		log.Warn("node inventory reports NOT served (node_inventory.enabled is false)")
 	}
+	sharedD5ReplayCache := sdkauth.NewMemoryReplayCache()
+	var billingSvc *billingcheck.Service
+	if cfg.BillingCheck.Enabled {
+		audioFetcher := billingcheck.NewCompositeRangeFetcher(nil, billingcheck.TaskDataObjectCallbacks{
+			ObjectSize: func(ctx context.Context, taskHash, sessionID, taskID, contentHash string) (uint64, error) {
+				meta, mErr := taskStore.Metadata(ctx, taskdata.ObjectKey{
+					TaskHash: taskHash, SessionID: sessionID, TaskID: taskID,
+					Kind: taskdata.ObjectKindOutput, ContentHash: contentHash,
+				})
+				if mErr != nil {
+					return 0, mErr
+				}
+				return meta.SizeBytes, nil
+			},
+			OpenRange: func(ctx context.Context, taskHash, sessionID, taskID, contentHash string, offset, length uint64) (io.ReadCloser, error) {
+				return taskStore.OpenRange(ctx, taskdata.ObjectKey{
+					TaskHash: taskHash, SessionID: sessionID, TaskID: taskID,
+					Kind: taskdata.ObjectKindOutput, ContentHash: contentHash,
+				}, offset, length)
+			},
+			OpenStream: func(ctx context.Context, taskHash, sessionID, taskID, contentHash string) (io.ReadCloser, uint64, error) {
+				key := taskdata.ObjectKey{
+					TaskHash: taskHash, SessionID: sessionID, TaskID: taskID,
+					Kind: taskdata.ObjectKindOutput, ContentHash: contentHash,
+				}
+				meta, mErr := taskStore.Metadata(ctx, key)
+				if mErr != nil {
+					return nil, 0, mErr
+				}
+				rc, oErr := taskStore.OpenStored(ctx, key)
+				if oErr != nil {
+					return nil, 0, oErr
+				}
+				return rc, meta.SizeBytes, nil
+			},
+		})
+		billingSvc = billingcheck.New(cfg.BillingCheck, billingcheck.Deps{
+			ChainID:       cfg.Chain.ChainID,
+			AddressPrefix: cfg.Identity.Bech32Prefix,
+			Attempts:      attempts,
+			ServiceKeys:   keyCache,
+			TaskMeta: func(sessionID, taskID string) (billingcheck.TaskMetaInfo, bool) {
+				m, ok := coord.LocalTaskMeta(sessionID, taskID)
+				if !ok {
+					return billingcheck.TaskMetaInfo{}, false
+				}
+				owner, _ := coord.TaskOwner(context.Background(), sessionID, taskID)
+				return billingcheck.TaskMetaInfo{
+					ModelID:         m.ModelID,
+					ProfileVersion:  m.ProfileVersion,
+					MaxOutputTokens: m.MaxOutputTokens,
+					Owner:           owner,
+					StopSequences:   m.StopSequences,
+					StopTokenIDs:    m.StopTokenIDs,
+				}, true
+			},
+			RequestAuth: billingcheck.RequestAuthConfig{
+				Chain:                 userChain,
+				SessionKeys:           sessionKeys.cache,
+				MaxSessionGrantBlocks: sessionGrantBlocks,
+				ReplayCache:           sharedD5ReplayCache,
+				TaskOwner:             coord.TaskOwner,
+			},
+			AudioFetcher: audioFetcher,
+			APIKeys:      cfg.Ingress.APIKeys,
+			Metrics:      metrics,
+			Log:          log,
+		})
+		if strings.TrimSpace(cfg.BillingCheck.SpecDir) != "" {
+			loadedSpecs, specErr := billingSvc.LoadTemplateSpecsFromDir(cfg.BillingCheck.SpecDir)
+			if specErr != nil {
+				if fastTrackHandler != nil {
+					fastTrackHandler.Close()
+				}
+				if closeShieldRelay != nil {
+					closeShieldRelay()
+				}
+				_ = store.Close()
+				return nil, fmt.Errorf("load billing template specs from %q: %w", cfg.BillingCheck.SpecDir, specErr)
+			}
+			log.Info("loaded billing template specs", "spec_dir", cfg.BillingCheck.SpecDir, "count", loadedSpecs)
+		}
+		if cfg.BillingCheck.AudioDurationToleranceBps == 0 {
+			if tolReader, ok := taskChain.(chaincli.AudioToleranceParamsReader); ok {
+				tolCtx, cancelTol := context.WithTimeout(context.Background(), 5*time.Second)
+				if chainTol, tolErr := tolReader.QueryAudioDurationToleranceBps(tolCtx); tolErr == nil && chainTol > 0 {
+					billingSvc.SetAudioDurationToleranceBps(chainTol)
+				}
+				cancelTol()
+			}
+		}
+		if taskService != nil {
+			taskService.SetTokenCommitmentObserver(billingSvc.ObserveVerifiedWorkerTokenBundle)
+		}
+		if orderPath != nil && orderPath.BillingTracker != nil {
+			// C6 §3.3: every D5 outcome enters the Worker x model anomaly window that drives the
+			// dispatcher's BillingDemoter.
+			feeder := billingcheck.NewOutcomeFeeder(orderPath.BillingTracker, func(sessionID, taskID string) (string, string, uint64, bool) {
+				sNorm, okS := hash32text.ToInternal(sessionID)
+				tNorm, okT := hash32text.ToInternal(taskID)
+				if !okS || !okT {
+					return "", "", 0, false
+				}
+				won, okA := attempts.Current(tNorm)
+				meta, okM := coord.LocalTaskMeta(sNorm, tNorm)
+				if !okA || !okM || won.Worker == "" {
+					return "", "", 0, false
+				}
+				return won.Worker, meta.ModelID, orderPath.Sessions.Head(), true
+			})
+			billingSvc.SubscribeOutcomes(feeder.Observe)
+		}
+		ingressOpts = append(ingressOpts, ingress.WithBillingCheck(billingSvc))
+		log.Info("billing check enabled", "audio_duration_tolerance_bps", billingSvc.AudioDurationToleranceBps())
+	}
+	var inlineRelay *inlinemedia.Relay
+	if cfg.InlineMedia.MaxOutputBytes > 0 {
+		inlineRelay = inlinemedia.New(cfg.InlineMedia, inlinemedia.Deps{
+			ChainID:       cfg.Chain.ChainID,
+			AddressPrefix: cfg.Identity.Bech32Prefix,
+			Attempts:      attempts,
+			ServiceKeys:   keyCache,
+			OnVerifiedAudio: func(sessionID, taskID string, proof wiredispatch.InlineMediaDeliveryProofV1, audioBytes []byte) {
+				if billingSvc != nil && billingSvc.Enabled() && proof.MeasuredAudioDurationMS > 0 {
+					billingSvc.ObserveAudioBilling(billingcheck.AudioVerifyJob{
+						SessionID:       sessionID,
+						TaskID:          taskID,
+						MinerReportedMS: proof.MeasuredAudioDurationMS,
+						InlineBytes:     audioBytes,
+					})
+				}
+			},
+			RequestAuth: inlinemedia.RequestAuthConfig{
+				Chain:                 userChain,
+				SessionKeys:           sessionKeys.cache,
+				MaxSessionGrantBlocks: sessionGrantBlocks,
+				ReplayCache:           sharedD5ReplayCache,
+				TaskOwner:             coord.TaskOwner,
+			},
+			APIKeys: cfg.Ingress.APIKeys,
+			Metrics: metrics,
+			Log:     log,
+		})
+		ingressOpts = append(ingressOpts, ingress.WithInlineMediaRelay(inlineRelay))
+		log.Info("inline media direct streaming enabled", "max_output_bytes", cfg.InlineMedia.MaxOutputBytes)
+	}
 	ing, err := ingress.New(log, cfg.Ingress, authParams, coord, ingressOpts...)
 	if err != nil {
 		if fastTrackHandler != nil {
@@ -933,6 +1101,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	for _, m := range adrRuntime.modules {
 		modules = insertBefore(modules, "ingress", m)
 	}
+	if billingSvc != nil {
+		modules = insertBefore(modules, "ingress", module{"billing-check", billingSvc.Start, billingSvc.Stop})
+	}
 	beginIngressStop := ing.BeginStop
 	if fastTrackHandler != nil {
 		beginIngressStop = func(ctx context.Context) error {
@@ -967,6 +1138,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		microbatcher:     adrRuntime.batcher,
 		aggregatorSvc:    adrRuntime.aggregator,
 		canarySched:      adrRuntime.canary,
+		billingSvc:       billingSvc,
+		inlineMedia:      inlineRelay,
 	}
 	if dispatchModule != nil {
 		app.dispatch = dispatch
@@ -1218,4 +1391,14 @@ func diffusionTiming(cfg config.Config) ingress.DiffusionTiming {
 		}
 	}
 	return timing
+}
+
+// dispatchStreamConfig is the stream hub's configuration: the identity a binding must name and
+// the inline offer input backlog bounds of the dispatch section.
+func dispatchStreamConfig(cfg config.Config, selfAddr string) dispatchstream.Config {
+	return dispatchstream.Config{
+		ChainID: cfg.Chain.ChainID, BuilderOperator: selfAddr,
+		MaxPendingInlineBytes:      int(cfg.Dispatch.InlineBacklogPerCortex()),
+		MaxPendingInlineBytesTotal: int(cfg.Dispatch.InlineBacklogTotal()),
+	}
 }

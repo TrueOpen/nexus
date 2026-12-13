@@ -64,6 +64,8 @@ func (c *Coordinator) LocalTaskMeta(sessionID, taskID string) (taskdata.LocalTas
 		TaskType:               order.GetTaskType(),
 		MaxOutputTokens:        order.GetGenerationParams().GetMaxOutputTokens(),
 		GenerationParamsDigest: genDigest,
+		StopSequences:          append([]string(nil), order.GetGenerationParams().GetDecodingParams().GetStopSequences()...),
+		StopTokenIDs:           append([]uint32(nil), order.GetGenerationParams().GetDecodingParams().GetStopTokenIds()...),
 	}, true
 }
 

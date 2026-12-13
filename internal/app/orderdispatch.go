@@ -17,6 +17,7 @@ import (
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/attempt"
+	"github.com/TrueOpen/nexus/internal/billingcheck"
 	"github.com/TrueOpen/nexus/internal/buildersync"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
@@ -56,6 +57,10 @@ type orderDispatch struct {
 	Dispatcher *dispatcher.Dispatcher
 	Recorder   *recorder.Recorder
 	Estimator  *quotaest.Estimator
+	// BillingTracker is the C6 §3.3 anomaly-rate tracker behind the dispatcher's BillingDemoter;
+	// nil unless dispatch.billing_demotion.enabled. It is fed from the D5 billing check outcomes
+	// (app.go wires billingcheck.OutcomeFeeder onto Service.SubscribeOutcomes).
+	BillingTracker *billingcheck.AnomalyTracker
 	// Keys reads this Builder's own service key binding; Gate extends it with the compensation
 	// account, and OpenTask refuses new orders while it shows a pending rotation.
 	Keys handraise.ChainServiceKeys
@@ -266,6 +271,14 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 		return nil, err
 	}
 	od.Estimator = quotaest.New(deps.Config.QuotaEstimate)
+	var billingDemoter dispatcher.BillingDemoter
+	if bd := deps.Config.BillingDemotion; bd.Enabled {
+		od.BillingTracker = billingcheck.NewAnomalyTracker(billingcheck.AnomalyTrackerConfig{
+			Enabled: true, MinSamples: bd.AnomalyMinSamples, WindowOrders: bd.WindowOrders,
+			ModelBreakerMinWorkers: bd.ModelBreakerMinWorkers, ModelBreakerShareBps: bd.ModelBreakerShareBps,
+		})
+		billingDemoter = od.BillingTracker
+	}
 	var precheckEstimator inflight.FeeEstimator
 	var dispatcherEstimator dispatcher.TokenEstimator
 	if od.Estimator != nil {
@@ -326,7 +339,7 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 		Inputs: storedInputs{deps.Inputs}, Recorder: od.Recorder, Observer: deps.Observer, Attempts: deps.Attempts, Evidence: od.Evidence,
 		Sync: od.Sync, Metrics: deps.Metrics, Draining: od.draining, Log: deps.Log,
 		Quota: dispatcherQuota, Pricing: pricing, BondFloor: bondFloor, BondMultiple: workerBondMultiple(deps, od), Liability: liabilityFilter,
-		Estimator: dispatcherEstimator,
+		Estimator: dispatcherEstimator, BillingDemoter: billingDemoter,
 	}, params.walk)
 	if err != nil {
 		return nil, err
@@ -382,6 +395,15 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 // resumes the dispatcher's orders and the takeovers, and keeps the params current.
 func (od *orderDispatch) Start(ctx context.Context) error {
 	od.Sessions.Prewarm()
+	if od.BillingTracker != nil {
+		// C6 §1/§3.1: a withdrawal requested while this Builder was down is read back from chain
+		// and checked before any new order is prechecked against the restored ledger.
+		resyncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		if err := od.Sessions.ResyncLedgerSessions(resyncCtx); err != nil {
+			od.log.Warn("pending-withdrawal resync of ledger sessions failed; sessions refresh on their next read", "err", err)
+		}
+		cancel()
+	}
 	if h, err := od.Sessions.CurrentHeight(ctx); err == nil && h > 0 {
 		od.Recorder.ObserveHeight(h)
 	}
