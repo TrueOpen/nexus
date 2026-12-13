@@ -32,8 +32,8 @@ message MinerProbeRefusalState {
 }
 
 // ProbeRootHoldState keeps the probe commitment roots that cover one issue
-// height bucket (key bucket = issue_height / probe_root_ttl_blocks of the
-// parameters the hold was written with) until hold_until_height. A hold is
+// height bucket (key bucket = issue_height / 4096; bucket_width is always
+// 4096) until hold_until_height. A hold is
 // written when a sampled V1 task was drawn so long after its issue height that
 // the regular retention of the roots that cover it would end before its last
 // possible reveal (C2 代码审计第三轮保留事项「新 2」).
@@ -47,6 +47,10 @@ message ProbeRootHoldState {
 message V1ProbeGenesisState {
   repeated MinerProbeRefusalState miner_probe_refusals = 1;
   repeated ProbeRootHoldState probe_root_holds = 2;
+  // The smallest retention (prune_height - valid_until_height) any probe root
+  // was committed with; 0 before the first root. It never rises, so a hold is
+  // decided against the shortest retention a covering root can have.
+  uint64 probe_root_retention_floor = 3;
 }
 
 // EventProbeRefusalRecorded is emitted when a refused probe order is entered

@@ -150,8 +150,8 @@ func (x *MinerProbeRefusalState) GetEntries() []*ProbeRefusalEntryV1 {
 }
 
 // ProbeRootHoldState keeps the probe commitment roots that cover one issue
-// height bucket (key bucket = issue_height / probe_root_ttl_blocks of the
-// parameters the hold was written with) until hold_until_height. A hold is
+// height bucket (key bucket = issue_height / 4096; bucket_width is always
+// 4096) until hold_until_height. A hold is
 // written when a sampled V1 task was drawn so long after its issue height that
 // the regular retention of the roots that cover it would end before its last
 // possible reveal (C2 代码审计第三轮保留事项「新 2」).
@@ -220,8 +220,12 @@ type V1ProbeGenesisState struct {
 	state              protoimpl.MessageState    `protogen:"open.v1"`
 	MinerProbeRefusals []*MinerProbeRefusalState `protobuf:"bytes,1,rep,name=miner_probe_refusals,json=minerProbeRefusals,proto3" json:"miner_probe_refusals,omitempty"`
 	ProbeRootHolds     []*ProbeRootHoldState     `protobuf:"bytes,2,rep,name=probe_root_holds,json=probeRootHolds,proto3" json:"probe_root_holds,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// The smallest retention (prune_height - valid_until_height) any probe root
+	// was committed with; 0 before the first root. It never rises, so a hold is
+	// decided against the shortest retention a covering root can have.
+	ProbeRootRetentionFloor uint64 `protobuf:"varint,3,opt,name=probe_root_retention_floor,json=probeRootRetentionFloor,proto3" json:"probe_root_retention_floor,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *V1ProbeGenesisState) Reset() {
@@ -266,6 +270,13 @@ func (x *V1ProbeGenesisState) GetProbeRootHolds() []*ProbeRootHoldState {
 		return x.ProbeRootHolds
 	}
 	return nil
+}
+
+func (x *V1ProbeGenesisState) GetProbeRootRetentionFloor() uint64 {
+	if x != nil {
+		return x.ProbeRootRetentionFloor
+	}
+	return 0
 }
 
 // EventProbeRefusalRecorded is emitted when a refused probe order is entered
@@ -366,10 +377,11 @@ const file_task_v1_v1_probe_proto_rawDesc = "" +
 	"\x12ProbeRootHoldState\x12\x16\n" +
 	"\x06bucket\x18\x01 \x01(\x04R\x06bucket\x12!\n" +
 	"\fbucket_width\x18\x02 \x01(\x04R\vbucketWidth\x12*\n" +
-	"\x11hold_until_height\x18\x03 \x01(\x04R\x0fholdUntilHeight\"\xaf\x01\n" +
+	"\x11hold_until_height\x18\x03 \x01(\x04R\x0fholdUntilHeight\"\xec\x01\n" +
 	"\x13V1ProbeGenesisState\x12Q\n" +
 	"\x14miner_probe_refusals\x18\x01 \x03(\v2\x1f.task.v1.MinerProbeRefusalStateR\x12minerProbeRefusals\x12E\n" +
-	"\x10probe_root_holds\x18\x02 \x03(\v2\x1b.task.v1.ProbeRootHoldStateR\x0eprobeRootHolds\"\xbe\x01\n" +
+	"\x10probe_root_holds\x18\x02 \x03(\v2\x1b.task.v1.ProbeRootHoldStateR\x0eprobeRootHolds\x12;\n" +
+	"\x1aprobe_root_retention_floor\x18\x03 \x01(\x04R\x17probeRootRetentionFloor\"\xbe\x01\n" +
 	"\x19EventProbeRefusalRecorded\x12\x16\n" +
 	"\x06worker\x18\x01 \x01(\tR\x06worker\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\fR\x06taskId\x12!\n" +

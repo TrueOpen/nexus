@@ -305,7 +305,7 @@ func TestBatchSettlementRevealsOnlyAbnormalProbes(t *testing.T) {
 }
 
 func TestRefusalFilterCountsOnlyDeliveredInvalidTicketRejects(t *testing.T) {
-	good := RejectObservation{Reason: RejectInvalidTicket, Signed: true, InputChecked: true, RoundZeroRankZero: true,
+	good := RejectObservation{Reason: RejectInvalidTicket, Signed: true, InputChecked: true, RoundZeroRankZero: true, TicketCheckedAtIssue: true,
 		Delivery: Delivery{InputRequested: true, ChunksTotal: 3, ChunksWritten: 3}}
 	if !JudgeReject(good).Report {
 		t.Fatal("a delivered INVALID_TICKET reject is reported")
@@ -316,18 +316,20 @@ func TestRefusalFilterCountsOnlyDeliveredInvalidTicketRejects(t *testing.T) {
 		t.Fatal("an inline-offer input counts as delivered")
 	}
 	cases := map[string]func(o *RejectObservation){
-		"no capacity":          func(o *RejectObservation) { o.Reason = RejectNoCapacity },
-		"profile unavailable":  func(o *RejectObservation) { o.Reason = RejectProfileUnavailable },
-		"liability exhausted":  func(o *RejectObservation) { o.Reason = RejectLiabilityExhausted },
-		"expired":              func(o *RejectObservation) { o.Reason = RejectExpired },
-		"unsigned":             func(o *RejectObservation) { o.Signed = false },
-		"chunk missing":        func(o *RejectObservation) { o.Delivery.ChunksWritten = 2 },
-		"never requested":      func(o *RejectObservation) { o.Delivery.InputRequested = false },
-		"write error":          func(o *RejectObservation) { o.Delivery.WriteError = true },
-		"connection lost":      func(o *RejectObservation) { o.Delivery.ConnectionLost = true },
-		"input not prechecked": func(o *RejectObservation) { o.InputChecked = false },
-		"backup ticket":        func(o *RejectObservation) { o.RoundZeroRankZero = false },
-		"outage":               func(o *RejectObservation) { o.Outage = true },
+		"no capacity":                  func(o *RejectObservation) { o.Reason = RejectNoCapacity },
+		"profile unavailable":          func(o *RejectObservation) { o.Reason = RejectProfileUnavailable },
+		"liability exhausted":          func(o *RejectObservation) { o.Reason = RejectLiabilityExhausted },
+		"expired":                      func(o *RejectObservation) { o.Reason = RejectExpired },
+		"unsigned":                     func(o *RejectObservation) { o.Signed = false },
+		"chunk missing":                func(o *RejectObservation) { o.Delivery.ChunksWritten = 2 },
+		"never requested":              func(o *RejectObservation) { o.Delivery.InputRequested = false },
+		"write error":                  func(o *RejectObservation) { o.Delivery.WriteError = true },
+		"connection lost":              func(o *RejectObservation) { o.Delivery.ConnectionLost = true },
+		"input not prechecked":         func(o *RejectObservation) { o.InputChecked = false },
+		"backup ticket":                func(o *RejectObservation) { o.RoundZeroRankZero = false },
+		"outage":                       func(o *RejectObservation) { o.Outage = true },
+		"ticket not checked at issue":  func(o *RejectObservation) { o.TicketCheckedAtIssue = false },
+		"input refused by another one": func(o *RejectObservation) { o.SameInputRejectedElsewhere = true },
 	}
 	for name, mutate := range cases {
 		o := good
@@ -659,5 +661,42 @@ func TestSettlementMessagesRevealBeforeTheyDeclare(t *testing.T) {
 	commit := CommitRootMsg(&RootCommit{Slot: 9, Root: Hash32{1}}, "builder")
 	if commit.SlotHeight != 9 || len(commit.CommitmentRoot) != 32 {
 		t.Fatal("commit message")
+	}
+}
+
+type retirer struct {
+	retired []string
+	fail    bool
+}
+
+func (r *retirer) Retire(s Session) error {
+	if r.fail {
+		return errors.New("wallet still funded")
+	}
+	r.retired = append(r.retired, s.ID)
+	return nil
+}
+
+func TestRefusalReportsRetireTheSessionFirstAndSkipDisputedInputs(t *testing.T) {
+	stats := NewRejectStats()
+	if stats.Note("template-1", "w1", "v1.2") {
+		t.Fatal("the first refusal of an input is not disputed")
+	}
+	if !stats.Note("template-1", "w2", "v1.3") {
+		t.Fatal("a second Worker refusing the same input marks it disputed")
+	}
+	if stats.Note("template-2", "w1", "v1.2") || stats.ByVersion("v1.2") != 2 || stats.ByVersion("v1.3") != 1 {
+		t.Fatal("per-version counts")
+	}
+	r := &retirer{}
+	msg, err := RetireThenReport(r, Session{ID: "d7", Kind: SessionDirect}, RefusalReport{Leaf: CommittedLeaf{Input: leafInput(1, "w1", KindGrayReview), RootID: 3}}, "builder")
+	if err != nil || msg == nil || len(r.retired) != 1 || r.retired[0] != "d7" {
+		t.Fatalf("retire then report: %v %v", err, r.retired)
+	}
+	if _, err := RetireThenReport(&retirer{fail: true}, Session{ID: "d8"}, RefusalReport{}, "builder"); !errors.Is(err, ErrNotRetired) {
+		t.Fatal("no report without a retired session")
+	}
+	if _, err := RetireThenReport(nil, Session{ID: "d9"}, RefusalReport{}, "builder"); !errors.Is(err, ErrNotRetired) {
+		t.Fatal("no report without a retirer")
 	}
 }

@@ -209,6 +209,11 @@ message V1LatePeriodEntryV1 {
   uint64 height = 2;
   // The 5% late slash was charged for this period.
   bool charged = 3;
+  // V1 protocol, C5: this entry is a booked probe refusal (MsgReportProbeRefusal),
+  // not a late material. Refusal entries count towards the free periods like
+  // every entry but are never merged per period, and a late material of the
+  // same period is not merged into one.
+  bool probe_refusal = 4;
 }
 
 // V1UnsubmittedEntryV1 is one audit whose material was never delivered.
@@ -368,6 +373,9 @@ message ProbeBatchRootState {
   string issuer = 4;
   uint64 committed_height = 5;
   uint64 valid_until_height = 6;
+  // V1 protocol, C5: the height the root is pruned at unless a hold keeps it,
+  // fixed with the parameters in force when it was committed.
+  uint64 prune_height = 7;
 }
 
 // ProbeUsedSaltState records that a probe leaf salt of one root was used

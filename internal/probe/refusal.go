@@ -1,7 +1,11 @@
 package probe
 
 import (
+	"errors"
+	"fmt"
 	"sync"
+
+	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 )
 
 // RejectReason is task.v1.DispatchRejectReasonV1.
@@ -60,6 +64,14 @@ type RejectObservation struct {
 	Outage bool
 	// RoundZeroRankZero: the reject is of the targeted probe ticket.
 	RoundZeroRankZero bool
+	// TicketCheckedAtIssue: the Cortex-equivalent CheckTicket ran on this
+	// ticket and its order when the order was issued, not only when the probe
+	// input was stored (C5 code audit round 1, C5-2).
+	TicketCheckedAtIssue bool
+	// SameInputRejectedElsewhere: another Worker already answered
+	// INVALID_TICKET for the same probe input or template (RejectStats); the
+	// rules of the Workers and the Builder disagree, so nobody is reported.
+	SameInputRejectedElsewhere bool
 }
 
 // RefusalVerdict says whether a reject is reported and why not.
@@ -84,6 +96,10 @@ func JudgeReject(obs RejectObservation) RefusalVerdict {
 		return RefusalVerdict{Reason: "not the targeted probe ticket"}
 	case !obs.InputChecked:
 		return RefusalVerdict{Reason: "probe input was not pre-checked"}
+	case !obs.TicketCheckedAtIssue:
+		return RefusalVerdict{Reason: "ticket and order were not checked at issue"}
+	case obs.SameInputRejectedElsewhere:
+		return RefusalVerdict{Reason: "another Worker refused the same input or template"}
 	case !obs.Delivery.Delivered():
 		return RefusalVerdict{Reason: "input delivery incomplete"}
 	case obs.Outage:
@@ -128,4 +144,69 @@ func (w *RefusalWindow) Note(worker string, issued uint64) (int, bool) {
 	}
 	w.heights[worker] = kept
 	return len(kept), false
+}
+
+// RejectStats is the Builder's record of INVALID_TICKET answers per probe
+// input or template and per declared Worker version (C5-2). An input or
+// template that any other Worker refused is never reported for anyone, and the
+// counts per Worker version show a version whose input rules differ from the
+// Builder's.
+type RejectStats struct {
+	mu       sync.Mutex
+	byInput  map[string]map[string]bool // input or template key -> workers
+	byVerion map[string]int             // declared Worker version -> refusals
+}
+
+func NewRejectStats() *RejectStats {
+	return &RejectStats{byInput: map[string]map[string]bool{}, byVerion: map[string]int{}}
+}
+
+// Note records one INVALID_TICKET of worker (running version) for key and
+// reports whether another Worker had already refused the same key.
+func (r *RejectStats) Note(key, worker, version string) (refusedElsewhere bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	workers := r.byInput[key]
+	if workers == nil {
+		workers = map[string]bool{}
+		r.byInput[key] = workers
+	}
+	for other := range workers {
+		if other != worker {
+			refusedElsewhere = true
+			break
+		}
+	}
+	workers[worker] = true
+	r.byVerion[version]++
+	return refusedElsewhere
+}
+
+// ByVersion is the refusal count of a declared Worker version.
+func (r *RejectStats) ByVersion(version string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.byVerion[version]
+}
+
+// SessionRetirer takes a probe session or wallet out of use for good.
+type SessionRetirer interface {
+	Retire(Session) error
+}
+
+// ErrNotRetired is returned when the session of a probe could not be retired:
+// the report must not be sent, because it publishes the probe order and with
+// it the session or wallet that paid for it (C5 code audit round 1, C5-3).
+var ErrNotRetired = errors.New("probe refusal: the probe's session was not retired")
+
+// RetireThenReport is the order the wiring must follow: retire the session or
+// wallet the probe order came from, and only then build the report.
+func RetireThenReport(retirer SessionRetirer, session Session, report RefusalReport, submitter string) (*taskv1.MsgReportProbeRefusal, error) {
+	if retirer == nil {
+		return nil, ErrNotRetired
+	}
+	if err := retirer.Retire(session); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrNotRetired, err)
+	}
+	return ReportRefusalMsg(report, submitter), nil
 }

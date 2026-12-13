@@ -1003,7 +1003,12 @@ type V1LatePeriodEntryV1 struct {
 	Period uint64                 `protobuf:"varint,1,opt,name=period,proto3" json:"period,omitempty"`
 	Height uint64                 `protobuf:"varint,2,opt,name=height,proto3" json:"height,omitempty"`
 	// The 5% late slash was charged for this period.
-	Charged       bool `protobuf:"varint,3,opt,name=charged,proto3" json:"charged,omitempty"`
+	Charged bool `protobuf:"varint,3,opt,name=charged,proto3" json:"charged,omitempty"`
+	// V1 protocol, C5: this entry is a booked probe refusal (MsgReportProbeRefusal),
+	// not a late material. Refusal entries count towards the free periods like
+	// every entry but are never merged per period, and a late material of the
+	// same period is not merged into one.
+	ProbeRefusal  bool `protobuf:"varint,4,opt,name=probe_refusal,json=probeRefusal,proto3" json:"probe_refusal,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1055,6 +1060,13 @@ func (x *V1LatePeriodEntryV1) GetHeight() uint64 {
 func (x *V1LatePeriodEntryV1) GetCharged() bool {
 	if x != nil {
 		return x.Charged
+	}
+	return false
+}
+
+func (x *V1LatePeriodEntryV1) GetProbeRefusal() bool {
+	if x != nil {
+		return x.ProbeRefusal
 	}
 	return false
 }
@@ -2077,8 +2089,11 @@ type ProbeBatchRootState struct {
 	Issuer           string                 `protobuf:"bytes,4,opt,name=issuer,proto3" json:"issuer,omitempty"`
 	CommittedHeight  uint64                 `protobuf:"varint,5,opt,name=committed_height,json=committedHeight,proto3" json:"committed_height,omitempty"`
 	ValidUntilHeight uint64                 `protobuf:"varint,6,opt,name=valid_until_height,json=validUntilHeight,proto3" json:"valid_until_height,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// V1 protocol, C5: the height the root is pruned at unless a hold keeps it,
+	// fixed with the parameters in force when it was committed.
+	PruneHeight   uint64 `protobuf:"varint,7,opt,name=prune_height,json=pruneHeight,proto3" json:"prune_height,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ProbeBatchRootState) Reset() {
@@ -2149,6 +2164,13 @@ func (x *ProbeBatchRootState) GetCommittedHeight() uint64 {
 func (x *ProbeBatchRootState) GetValidUntilHeight() uint64 {
 	if x != nil {
 		return x.ValidUntilHeight
+	}
+	return 0
+}
+
+func (x *ProbeBatchRootState) GetPruneHeight() uint64 {
+	if x != nil {
+		return x.PruneHeight
 	}
 	return 0
 }
@@ -4418,11 +4440,12 @@ const file_task_v1_v1_consequence_proto_rawDesc = "" +
 	"\x04tier\x18\x03 \x01(\rR\x04tier\"h\n" +
 	"\x16MinerCheatHistoryState\x12\x16\n" +
 	"\x06worker\x18\x01 \x01(\tR\x06worker\x126\n" +
-	"\aentries\x18\x02 \x03(\v2\x1c.task.v1.CheatHistoryEntryV1R\aentries\"_\n" +
+	"\aentries\x18\x02 \x03(\v2\x1c.task.v1.CheatHistoryEntryV1R\aentries\"\x84\x01\n" +
 	"\x13V1LatePeriodEntryV1\x12\x16\n" +
 	"\x06period\x18\x01 \x01(\x04R\x06period\x12\x16\n" +
 	"\x06height\x18\x02 \x01(\x04R\x06height\x12\x18\n" +
-	"\acharged\x18\x03 \x01(\bR\acharged\"d\n" +
+	"\acharged\x18\x03 \x01(\bR\acharged\x12#\n" +
+	"\rprobe_refusal\x18\x04 \x01(\bR\fprobeRefusal\"d\n" +
 	"\x14V1UnsubmittedEntryV1\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\x04R\beffectId\x12\x16\n" +
 	"\x06height\x18\x02 \x01(\x04R\x06height\x12\x17\n" +
@@ -4515,7 +4538,7 @@ const file_task_v1_v1_consequence_proto_rawDesc = "" +
 	"\x06worker\x18\x01 \x01(\tR\x06worker\x12\x16\n" +
 	"\x06period\x18\x02 \x01(\x04R\x06period\x12=\n" +
 	"\x11pool_subsidy_paid\x18\x03 \x01(\v2\x11.shared.v1.AmountR\x0fpoolSubsidyPaid\x12I\n" +
-	"\x17pool_subsidy_reimbursed\x18\x04 \x01(\v2\x11.shared.v1.AmountR\x15poolSubsidyReimbursed\"\xe9\x01\n" +
+	"\x17pool_subsidy_reimbursed\x18\x04 \x01(\v2\x11.shared.v1.AmountR\x15poolSubsidyReimbursed\"\x8c\x02\n" +
 	"\x13ProbeBatchRootState\x12\x17\n" +
 	"\aroot_id\x18\x01 \x01(\x04R\x06rootId\x12\x1f\n" +
 	"\vslot_height\x18\x02 \x01(\x04R\n" +
@@ -4523,7 +4546,8 @@ const file_task_v1_v1_consequence_proto_rawDesc = "" +
 	"\x0fcommitment_root\x18\x03 \x01(\fR\x0ecommitmentRoot\x12\x16\n" +
 	"\x06issuer\x18\x04 \x01(\tR\x06issuer\x12)\n" +
 	"\x10committed_height\x18\x05 \x01(\x04R\x0fcommittedHeight\x12,\n" +
-	"\x12valid_until_height\x18\x06 \x01(\x04R\x10validUntilHeight\"Z\n" +
+	"\x12valid_until_height\x18\x06 \x01(\x04R\x10validUntilHeight\x12!\n" +
+	"\fprune_height\x18\a \x01(\x04R\vpruneHeight\"Z\n" +
 	"\x12ProbeUsedSaltState\x12\x17\n" +
 	"\aroot_id\x18\x01 \x01(\x04R\x06rootId\x12\x12\n" +
 	"\x04salt\x18\x02 \x01(\fR\x04salt\x12\x17\n" +
