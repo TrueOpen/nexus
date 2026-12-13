@@ -429,13 +429,17 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 	if stored, ok := roundsBinding(st); !ok || stored != bound {
 		fresh = true
 	}
-	var sticky *taskv1.DispatchStickySnapshotV1
+	var stickyDec stickyDecision
 	if fresh {
-		var wait bool
-		sticky, wait = d.stickySnapshot(o, session)
-		if wait {
-			o.parked = true
-			return false, done{}
+		if d.cfg.Dispatch.EnableNonblockingSticky {
+			stickyDec = d.resolveSticky(o, session)
+		} else {
+			sticky, wait := d.stickySnapshot(o, session)
+			if wait {
+				o.parked = true
+				return false, done{}
+			}
+			stickyDec = stickyDecision{deterministic: sticky}
 		}
 	}
 	root, _ := d.cfg.Handraises.LatestRoot()
@@ -453,7 +457,16 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 			return false, d.fail(o, err)
 		}
 		if fresh {
-			ord, err := dispatchdraw.NewOrder(draw.Drawn, roster, sticky, params.Sticky, esh, st.Sequence)
+			var ord *dispatchdraw.Order
+			if d.cfg.Dispatch.EnablePrefixAffinity || stickyDec.preferredOp != "" {
+				prefs := d.affinityPreferences(ctx, o, draw.Pool, roster)
+				if stickyDec.preferredOp != "" {
+					prefs = append(prefs, stickyDec.preferredOp)
+				}
+				ord, err = dispatchdraw.NewOrderWithPreferences(draw.Drawn, nil, roster, stickyDec.deterministic, params.Sticky, esh, st.Sequence, prefs)
+			} else {
+				ord, err = dispatchdraw.NewOrder(draw.Drawn, roster, stickyDec.deterministic, params.Sticky, esh, st.Sequence)
+			}
 			if err != nil {
 				return false, d.fail(o, err)
 			}
@@ -481,7 +494,16 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 		if err != nil {
 			return false, d.fail(o, err)
 		}
-		ord, err := dispatchdraw.NewOrderForPool(draw.Drawn, draw.Pool, allRoster, sticky, params.Sticky, esh, st.Sequence)
+		var ord *dispatchdraw.Order
+		if d.cfg.Dispatch.EnablePrefixAffinity || stickyDec.preferredOp != "" {
+			prefs := d.affinityPreferences(ctx, o, draw.Pool, allRoster)
+			if stickyDec.preferredOp != "" {
+				prefs = append(prefs, stickyDec.preferredOp)
+			}
+			ord, err = dispatchdraw.NewOrderWithPreferences(draw.Drawn, draw.Pool, allRoster, stickyDec.deterministic, params.Sticky, esh, st.Sequence, prefs)
+		} else {
+			ord, err = dispatchdraw.NewOrderForPool(draw.Drawn, draw.Pool, allRoster, stickyDec.deterministic, params.Sticky, esh, st.Sequence)
+		}
 		if err != nil {
 			return false, d.fail(o, err)
 		}
@@ -497,6 +519,10 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 		o.draw = ord
 	}
 	orderVal, orderValKnown := d.exactOrderValue(ctx, signedOrder)
+	quotaVal := orderVal
+	if d.cfg.Estimator != nil {
+		quotaVal, _ = d.exactEstimatedOrderValue(ctx, signedOrder)
+	}
 	rankByOp := make(map[string]uint32, len(o.draw.Members))
 	for i, m := range o.draw.Members {
 		rankByOp[m.OperatorAddress] = uint32(i)
@@ -528,7 +554,7 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 					if d.cfg.Liability != nil && !d.cfg.Liability.CanTakeOrder(ctx, m.OperatorAddress, true, orderVal) {
 						return false
 					}
-					return !d.quotaExhausted(ctx, o, m.OperatorAddress, orderVal)
+					return !d.quotaExhausted(ctx, o, m.OperatorAddress, quotaVal)
 				case 2:
 					if !staked || !orderValKnown {
 						return false
@@ -536,7 +562,7 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 					if d.cfg.Liability != nil && !d.cfg.Liability.CanTakeOrder(ctx, m.OperatorAddress, true, orderVal) {
 						return false
 					}
-					return d.quotaExhausted(ctx, o, m.OperatorAddress, orderVal)
+					return d.quotaExhausted(ctx, o, m.OperatorAddress, quotaVal)
 				case 3:
 					if staked {
 						return false

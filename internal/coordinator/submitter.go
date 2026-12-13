@@ -641,6 +641,9 @@ func (s *defaultSubmitter) submitBuiltLocked(ctx context.Context, kind, typeURL 
 		return res, err
 	}
 	if res.Code != 0 {
+		if isSequenceMismatch(res) {
+			s.seqValid = false
+		}
 		return res, definitiveSubmissionError(kind, res, "rejected after sequence refresh")
 	}
 	s.sequence++

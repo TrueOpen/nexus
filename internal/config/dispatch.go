@@ -115,6 +115,32 @@ type DispatchConfig struct {
 	// raised it: it bounds what one record transaction can cost with chain.gas_price. A batch
 	// still out of gas at the cap is split. 0 is DefaultRecordGasMax (RecordGasCap).
 	RecordGasMax uint64 `yaml:"record_gas_max"`
+	// RecordBatchIntervalMs is how often the Recorder proactively packs and broadcasts waiting
+	// dispatch entries into MsgRecordDispatch transactions without waiting for a new-block event;
+	// 0 takes DefaultRecordBatchIntervalMs (200 ms).
+	RecordBatchIntervalMs uint64 `yaml:"record_batch_interval_ms"`
+	// RecordBatchMaxEntries caps the entries packed into one MsgRecordDispatch transaction (0 uses
+	// the chain's max_dispatch_entries_per_record; when positive, min(this, chain limit) applies,
+	// and reaching the cap wakes the Recorder immediately before the timer tick).
+	RecordBatchMaxEntries uint32 `yaml:"record_batch_max_entries"`
+	// RecordBatchMaxBytes caps the encoded bytes of one MsgRecordDispatch transaction (0 uses the
+	// chain's max_dispatch_record_bytes; when positive, min(this, chain limit) applies, and
+	// reaching the cap wakes the Recorder immediately before the timer tick).
+	RecordBatchMaxBytes uint64 `yaml:"record_batch_max_bytes"`
+	// EnableNonblockingSticky turns on experimental zero-wait same-session stickiness resolution.
+	// Default false: must stay off until on-chain task C7 updates MsgChallengeDispatchDraw and
+	// validateDispatchSticky, because non-blocking new-run fallback and busy-worker skipping
+	// otherwise produce dispatch records challengeable under current chain rules.
+	EnableNonblockingSticky bool `yaml:"enable_nonblocking_sticky"`
+	// EnablePrefixAffinity turns on experimental prefix cache affinity promotion in formal VRF
+	// dispatch. Default false: must stay off until on-chain task C7 updates MsgChallengeDispatchDraw,
+	// because promoting a non-sticky cache-warm candidate ahead of VRF rank 0 is otherwise
+	// challengeable under current chain rules.
+	EnablePrefixAffinity bool `yaml:"enable_prefix_affinity"`
+	// QuotaEstimate configures experimental output-token estimation for in-memory session and Worker
+	// quota pre-reservation. Disabled by default (Enabled=false) so Nexus reserves 100% full MaxFee
+	// and OrderValue matching current on-chain admission until chain task C7 lands.
+	QuotaEstimate QuotaEstimateConfig `yaml:"quota_estimate"`
 	// AnswerGasBase and AnswerGasPerByte give a compensation rebuttal or dispatch challenge
 	// response its gas limit: AnswerGasBase + AnswerGasPerByte for each encoded byte of the Msg
 	// (it carries a whole record or roster). An answer that runs out of gas goes again with more.
@@ -139,7 +165,51 @@ const (
 	DefaultOfferInputMaxBytes = 8 << 20
 	DefaultInputRefusalLimit  = 2
 	maxOfferInputBytes        = 64 << 20
+
+	// DefaultRecordBatchIntervalMs is the default 200 ms timer interval for Recorder batch packing.
+	DefaultRecordBatchIntervalMs = 200
+	// MinRecordBatchIntervalMs bounds non-zero RecordBatchIntervalMs so a misconfigured sub-20ms
+	// interval cannot spin-loop transaction packing and mempool checks.
+	MinRecordBatchIntervalMs = 20
+
+	// DefaultQuotaEstimateOutputTokens, DefaultQuotaEstimateMinTokens,
+	// DefaultQuotaEstimateSafetyFactorBps and DefaultQuotaEstimateWindowSamples are the default
+	// in-memory quota estimation parameters when quota_estimate.enabled is explicitly turned on.
+	DefaultQuotaEstimateOutputTokens    = 512
+	DefaultQuotaEstimateMinTokens       = 64
+	DefaultQuotaEstimateSafetyFactorBps = 12500
+	DefaultQuotaEstimateWindowSamples   = 64
 )
+
+// QuotaEstimateConfig configures experimental in-memory session and Worker quota pre-reservation
+// estimation. Disabled by default (Enabled=false) because current on-chain admission freezes full
+// MaxFee and reserves full OrderValue; must not be enabled until on-chain task C7 lands.
+type QuotaEstimateConfig struct {
+	// Enabled turns on estimated in-memory reservation; false (default) reserves full MaxFee and
+	// full OrderValue matching current on-chain admission rules.
+	Enabled bool `yaml:"enabled"`
+	// DefaultOutputTokens is the initial estimated output token count before runtime samples arrive
+	// (0 takes DefaultQuotaEstimateOutputTokens = 512), always clamped to the order's max_output_tokens.
+	DefaultOutputTokens uint64 `yaml:"default_output_tokens"`
+	// MinOutputTokens is the floor applied to the rolling sample estimate (0 takes
+	// DefaultQuotaEstimateMinTokens = 64), still clamped to the order's max_output_tokens.
+	MinOutputTokens uint64 `yaml:"min_output_tokens"`
+	// SafetyFactorBps scales the observed rolling mean output tokens in basis points (10000 = 1.0x;
+	// 0 takes DefaultQuotaEstimateSafetyFactorBps = 12500 = 1.25x).
+	SafetyFactorBps uint32 `yaml:"safety_factor_bps"`
+	// WindowSamples is the per-(model, profile) rolling window capacity of completed orders
+	// (0 takes DefaultQuotaEstimateWindowSamples = 64).
+	WindowSamples uint32 `yaml:"window_samples"`
+}
+
+func defaultQuotaEstimate() QuotaEstimateConfig {
+	return QuotaEstimateConfig{
+		DefaultOutputTokens: DefaultQuotaEstimateOutputTokens,
+		MinOutputTokens:     DefaultQuotaEstimateMinTokens,
+		SafetyFactorBps:     DefaultQuotaEstimateSafetyFactorBps,
+		WindowSamples:       DefaultQuotaEstimateWindowSamples,
+	}
+}
 
 func defaultDispatch() DispatchConfig {
 	return DispatchConfig{
@@ -168,6 +238,8 @@ func defaultDispatch() DispatchConfig {
 		RecordGasPerEntry:                    150_000,
 		RecordGasPerByte:                     150,
 		RecordGasMax:                         DefaultRecordGasMax,
+		RecordBatchIntervalMs:                DefaultRecordBatchIntervalMs,
+		QuotaEstimate:                        defaultQuotaEstimate(),
 		AnswerGasBase:                        300_000,
 		AnswerGasPerByte:                     30,
 		FailedOrderRetention:                 DefaultFailedOrderRetention,
@@ -192,6 +264,16 @@ func (c DispatchConfig) RecordGasCap() uint64 {
 	return c.RecordGasMax
 }
 
+// RecordBatchInterval returns the Recorder batch timer interval: RecordBatchIntervalMs, or
+// DefaultRecordBatchIntervalMs (200 ms) when 0.
+func (c DispatchConfig) RecordBatchInterval() time.Duration {
+	ms := c.RecordBatchIntervalMs
+	if ms == 0 {
+		ms = DefaultRecordBatchIntervalMs
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
 // Upper bounds of the dispatch windows: a value beyond them is a unit mistake (seconds for
 // milliseconds, a height for a block count), not a deliberate choice.
 const (
@@ -203,6 +285,9 @@ const (
 	maxAcceptTimeoutMsByRTTTier = 60_000
 	maxRecordGas                = 100_000_000
 	maxRecordGasPerByte         = 100_000
+	maxRecordBatchBytes         = 4 << 20
+	maxSafetyFactorBps          = 100_000
+	maxEstimateWindowSamples    = 16_384
 )
 
 // RejectRateExemptBounds are the reject-rate exemption bounds of one Profile version; 0 leaves
@@ -312,6 +397,17 @@ func (c DispatchConfig) Validate() error {
 		return fmt.Errorf("dispatch answer_gas_base and answer_gas_per_byte must be between 1 and %d", maxRecordGas)
 	case c.OfferInputMaxBytes > maxOfferInputBytes:
 		return fmt.Errorf("dispatch offer_input_max_bytes must not exceed %d", maxOfferInputBytes)
+	case c.RecordBatchIntervalMs != 0 && (c.RecordBatchIntervalMs < MinRecordBatchIntervalMs || c.RecordBatchIntervalMs > maxDispatchIntervalMs):
+		return fmt.Errorf("dispatch record_batch_interval_ms must be 0 or between %d and %d", MinRecordBatchIntervalMs, maxDispatchIntervalMs)
+	case c.RecordBatchMaxBytes > maxRecordBatchBytes:
+		return fmt.Errorf("dispatch record_batch_max_bytes must not exceed %d", maxRecordBatchBytes)
+	case c.QuotaEstimate.SafetyFactorBps != 0 && (c.QuotaEstimate.SafetyFactorBps < 10_000 || c.QuotaEstimate.SafetyFactorBps > maxSafetyFactorBps):
+		return fmt.Errorf("dispatch quota_estimate.safety_factor_bps must be between 10000 and %d (0 = %d)", maxSafetyFactorBps, DefaultQuotaEstimateSafetyFactorBps)
+	case c.QuotaEstimate.WindowSamples > maxEstimateWindowSamples:
+		return fmt.Errorf("dispatch quota_estimate.window_samples must not exceed %d", maxEstimateWindowSamples)
+	case c.QuotaEstimate.DefaultOutputTokens != 0 && c.QuotaEstimate.MinOutputTokens > c.QuotaEstimate.DefaultOutputTokens:
+		return fmt.Errorf("dispatch quota_estimate.min_output_tokens %d must not exceed default_output_tokens %d",
+			c.QuotaEstimate.MinOutputTokens, c.QuotaEstimate.DefaultOutputTokens)
 	case c.FailedOrderRetention <= 0 || c.FailedOrderRetention > maxFailedOrderRetention:
 		return fmt.Errorf("dispatch failed_order_retention must be positive and not exceed %s", maxFailedOrderRetention)
 	}
@@ -417,6 +513,16 @@ func applyDispatchEnv(c *DispatchConfig) {
 	c.OfferInputMaxBytes = envUint64("NEXUS_DISPATCH_OFFER_INPUT_MAX_BYTES", c.OfferInputMaxBytes)
 	c.InputRefusalLimit = envUint32Clamped("NEXUS_DISPATCH_INPUT_REFUSAL_LIMIT", c.InputRefusalLimit)
 	c.HandraiseIssuedHeightToleranceBlocks = envUint64("NEXUS_DISPATCH_HANDRAISE_ISSUED_HEIGHT_TOLERANCE_BLOCKS", c.HandraiseIssuedHeightToleranceBlocks)
+	c.RecordBatchIntervalMs = envUint64("NEXUS_DISPATCH_RECORD_BATCH_INTERVAL_MS", c.RecordBatchIntervalMs)
+	c.RecordBatchMaxEntries = envUint32Clamped("NEXUS_DISPATCH_RECORD_BATCH_MAX_ENTRIES", c.RecordBatchMaxEntries)
+	c.RecordBatchMaxBytes = envUint64("NEXUS_DISPATCH_RECORD_BATCH_MAX_BYTES", c.RecordBatchMaxBytes)
+	c.EnableNonblockingSticky = envBool("NEXUS_DISPATCH_ENABLE_NONBLOCKING_STICKY", c.EnableNonblockingSticky)
+	c.EnablePrefixAffinity = envBool("NEXUS_DISPATCH_ENABLE_PREFIX_AFFINITY", c.EnablePrefixAffinity)
+	c.QuotaEstimate.Enabled = envBool("NEXUS_DISPATCH_QUOTA_ESTIMATE_ENABLED", c.QuotaEstimate.Enabled)
+	c.QuotaEstimate.DefaultOutputTokens = envUint64("NEXUS_DISPATCH_QUOTA_ESTIMATE_DEFAULT_TOKENS", c.QuotaEstimate.DefaultOutputTokens)
+	c.QuotaEstimate.MinOutputTokens = envUint64("NEXUS_DISPATCH_QUOTA_ESTIMATE_MIN_TOKENS", c.QuotaEstimate.MinOutputTokens)
+	c.QuotaEstimate.SafetyFactorBps = envUint32Clamped("NEXUS_DISPATCH_QUOTA_ESTIMATE_SAFETY_FACTOR_BPS", c.QuotaEstimate.SafetyFactorBps)
+	c.QuotaEstimate.WindowSamples = envUint32Clamped("NEXUS_DISPATCH_QUOTA_ESTIMATE_WINDOW_SAMPLES", c.QuotaEstimate.WindowSamples)
 }
 
 func envFloat64(key string, def float64) float64 {

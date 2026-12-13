@@ -200,6 +200,21 @@ func (c *SessionCache) BoundTo(builder string) int {
 	return n
 }
 
+// CachedNextExpectedSequence returns the session's cached on-chain next_expected_sequence without
+// performing any chain RPC, or (0, false) when no live state is currently cached.
+func (c *SessionCache) CachedNextExpectedSequence(sessionID string) (uint64, bool) {
+	if c == nil {
+		return 0, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.sessions[sessionID]
+	if s == nil || !s.have || !s.state.Found {
+		return 0, false
+	}
+	return s.state.NextExpectedSequence, true
+}
+
 // Head returns the latest height seen, 0 before any.
 func (c *SessionCache) Head() uint64 { return c.head.Load() }
 

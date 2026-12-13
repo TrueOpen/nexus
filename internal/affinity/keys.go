@@ -70,10 +70,12 @@ func TextPrimaryKey(salt [32]byte, tenantID, model string, systemPromptHash [32]
 
 // TextSessionKey derives the Level-2 multi-turn session affinity key:
 //
-//	k2 = HMAC_SHA256(K_nexus, conversation_id || root_response_id)
+//	k2 = HMAC_SHA256(K_nexus, tenant_id || conversation_id || root_response_id)
 //
+// Including tenant_id prevents cross-tenant conversation_id collisions or anchor hijacking.
 // Returns (zero, false) when both conversationID and rootResponseID are empty.
-func TextSessionKey(salt [32]byte, conversationID, rootResponseID string) ([32]byte, bool) {
+func TextSessionKey(salt [32]byte, tenantID, conversationID, rootResponseID string) ([32]byte, bool) {
+	tenantID = strings.TrimSpace(tenantID)
 	conversationID = strings.TrimSpace(conversationID)
 	rootResponseID = strings.TrimSpace(rootResponseID)
 	if conversationID == "" && rootResponseID == "" {
@@ -81,6 +83,7 @@ func TextSessionKey(salt [32]byte, conversationID, rootResponseID string) ([32]b
 	}
 	mac := hmac.New(sha256.New, salt[:])
 	writeFramedString(mac, domainTextSessionV1)
+	writeFramedString(mac, tenantID)
 	writeFramedString(mac, conversationID)
 	writeFramedString(mac, rootResponseID)
 	var out [32]byte

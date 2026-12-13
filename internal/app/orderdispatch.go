@@ -29,6 +29,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/inflight"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
+	"github.com/TrueOpen/nexus/internal/quotaest"
 	"github.com/TrueOpen/nexus/internal/recorder"
 	"github.com/TrueOpen/nexus/internal/servicekey"
 	"github.com/TrueOpen/nexus/internal/takeover"
@@ -54,6 +55,7 @@ type orderDispatch struct {
 	Precheck   *inflight.Prechecker
 	Dispatcher *dispatcher.Dispatcher
 	Recorder   *recorder.Recorder
+	Estimator  *quotaest.Estimator
 	// Keys reads this Builder's own service key binding; Gate extends it with the compensation
 	// account, and OpenTask refuses new orders while it shows a pending rotation.
 	Keys handraise.ChainServiceKeys
@@ -263,8 +265,16 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 	if err != nil {
 		return nil, err
 	}
+	od.Estimator = quotaest.New(deps.Config.QuotaEstimate)
+	var precheckEstimator inflight.FeeEstimator
+	var dispatcherEstimator dispatcher.TokenEstimator
+	if od.Estimator != nil {
+		precheckEstimator = od.Estimator
+		dispatcherEstimator = od.Estimator
+	}
 	od.Precheck, err = inflight.NewPrechecker(inflight.PrecheckConfig{
 		Builder: deps.BuilderAddress, Params: params.precheck, Sessions: od.Sessions, Ledger: od.Ledger,
+		Estimator: precheckEstimator,
 	})
 	if err != nil {
 		return nil, err
@@ -287,8 +297,9 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 		return nil, err
 	}
 	od.Recorder, err = recorder.New(recorder.Config{
-		ChainID: deps.ChainID, Builder: deps.BuilderAddress, Signer: deps.Signer, Store: deps.Store, Ledger: od.Ledger,
+		ChainID: deps.ChainID, Builder: deps.BuilderAddress, Signer: deps.Signer, Store: deps.Store, Ledger: od.Ledger, Sessions: od.Sessions,
 		GasBase: deps.Config.RecordGasBase, GasPerEntry: deps.Config.RecordGasPerEntry, GasPerByte: deps.Config.RecordGasPerByte, GasMax: deps.Config.RecordGasCap(),
+		BatchInterval: deps.Config.RecordBatchInterval(), BatchMaxEntries: deps.Config.RecordBatchMaxEntries, BatchMaxBytes: deps.Config.RecordBatchMaxBytes,
 		Chain: recordChain{deps.TaskChain, txs}, Tx: deps.Records, Tasks: deps.Tasks, Attempts: syncedAttempts{deps.Attempts, od.Sync},
 		Streams: deps.Direct.Streams, Gate: od.Gate, Evidence: od.Evidence, Metrics: deps.Metrics, Log: deps.Log,
 	}, params.record)
@@ -315,6 +326,7 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 		Inputs: storedInputs{deps.Inputs}, Recorder: od.Recorder, Observer: deps.Observer, Attempts: deps.Attempts, Evidence: od.Evidence,
 		Sync: od.Sync, Metrics: deps.Metrics, Draining: od.draining, Log: deps.Log,
 		Quota: dispatcherQuota, Pricing: pricing, BondFloor: bondFloor, BondMultiple: workerBondMultiple(deps, od), Liability: liabilityFilter,
+		Estimator: dispatcherEstimator,
 	}, params.walk)
 	if err != nil {
 		return nil, err
@@ -370,6 +382,9 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 // resumes the dispatcher's orders and the takeovers, and keeps the params current.
 func (od *orderDispatch) Start(ctx context.Context) error {
 	od.Sessions.Prewarm()
+	if h, err := od.Sessions.CurrentHeight(ctx); err == nil && h > 0 {
+		od.Recorder.ObserveHeight(h)
+	}
 	if err := od.Gate.Refresh(ctx); err != nil {
 		od.log.Warn("compensation account not read; no order is taken until it is", "err", err)
 	}
@@ -468,6 +483,25 @@ func builderSetAt(chain chaincli.Client) func(context.Context, uint64) (taskgrou
 // draining reports the operator's drain to the dispatcher and the takeovers, which are built before
 // it.
 func (od *orderDispatch) draining() bool { return od.Drain != nil && od.Drain.Draining() }
+
+// ObserveOutputTokens reconciles in-memory session and Worker quota pre-reservations (and updates
+// the rolling output-token estimator on final recorded completion) when quota_estimate.enabled is
+// turned on. When Estimator is nil (default), it is a zero-cost no-op.
+func (od *orderDispatch) ObserveOutputTokens(ctx context.Context, sessionID, taskID string, tokens uint64, final bool) {
+	if od == nil || od.Estimator == nil {
+		return
+	}
+	if od.Ledger != nil {
+		if final {
+			od.Ledger.ReconcileOrderTokens(sessionID, taskID, tokens)
+		} else {
+			od.Ledger.ObserveStreamTokens(sessionID, taskID, tokens)
+		}
+	}
+	if od.Dispatcher != nil {
+		od.Dispatcher.ObserveTaskTokens(ctx, sessionID, taskID, tokens, final)
+	}
+}
 
 // syncPending is the group sync's outstanding work as the drain lists it.
 func syncPending(out []buildersync.Outstanding) []drain.SyncPending {

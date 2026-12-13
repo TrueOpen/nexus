@@ -176,6 +176,9 @@ type Coordinator struct {
 	attempts *attempt.Book
 	// attemptRetention is how many blocks a terminal or dropped task's attempt is kept.
 	attemptRetention uint64
+	// outputTokenObserver reconciles in-memory session/Worker quota reservations and rolling token
+	// estimates when a Worker's signed InferReceipt reports final generated token count.
+	outputTokenObserver func(ctx context.Context, sessionID, taskID string, tokens uint64, final bool)
 
 	active *activeSet // active BuilderSet roster + this node's identity (currently stub-fed, see activeset.go)
 	// builderSetRefresh is held while a stale order reads the BuilderSet; builderSetRefreshedAt is
@@ -965,7 +968,7 @@ func (c *Coordinator) retryPayloadCleanup(ctx context.Context) error {
 // receives output_cid, sealed keys or inline plaintext: actual output/evidence content is persisted via
 // UploadTaskResultData and fetched via FetchTaskData.
 // Accepting the receipt neither waits for output/evidence upload to finish nor implies on-chain acceptance.
-func (c *Coordinator) OnInferReceipt(_ context.Context, receipt types.InferReceiptSubmission) error {
+func (c *Coordinator) OnInferReceipt(ctx context.Context, receipt types.InferReceiptSubmission) error {
 	c.log.Info("infer receipt received", "session_id", receipt.SessionID, "task_id", receipt.TaskID,
 		"worker", receipt.WorkerAddress)
 	if err := validateInferReceiptShape(receipt); err != nil {
@@ -980,6 +983,12 @@ func (c *Coordinator) OnInferReceipt(_ context.Context, receipt types.InferRecei
 			return err
 		}
 		if staged, err := fsm.stageInferReceipt(c.kv, receipt); staged || err != nil {
+			if err == nil && staged && c.outputTokenObserver != nil {
+				// Pre-record staged receipts have not passed on-chain admission yet: ratchet upward only
+				// (final=false) so unrecorded tasks never shrink local reservations or feed the rolling
+				// estimator window until releaseStagedReceipt replays the receipt after DispatchRecorded.
+				c.outputTokenObserver(ctx, receipt.SessionID, receipt.TaskID, receipt.GeneratedTokenCount, false)
+			}
 			return err
 		}
 	}
@@ -995,7 +1004,16 @@ func (c *Coordinator) OnInferReceipt(_ context.Context, receipt types.InferRecei
 	if _, err := fsm.acceptInferReceipt(receipt); err != nil {
 		return err
 	}
+	if c.outputTokenObserver != nil {
+		c.outputTokenObserver(ctx, receipt.SessionID, receipt.TaskID, receipt.GeneratedTokenCount, true)
+	}
 	return nil
+}
+
+// SetOutputTokenObserver registers an optional callback invoked when a validated InferReceipt
+// reports actual generated token counts (staged pre-record or accepted post-record).
+func (c *Coordinator) SetOutputTokenObserver(fn func(ctx context.Context, sessionID, taskID string, tokens uint64, final bool)) {
+	c.outputTokenObserver = fn
 }
 
 // OnVerifyCommit relays a verify commit signed by a selected Verifier: a Verifier of round 1, or a

@@ -11,8 +11,10 @@ import (
 	"github.com/TrueOpen/wire/dispatch"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
+	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/kv"
+	"github.com/TrueOpen/nexus/internal/quotaest"
 	"github.com/TrueOpen/nexus/internal/registeredkey"
 )
 
@@ -56,7 +58,14 @@ type Order struct {
 	TaskHash  string
 	User      string // the order's user_address
 	// MaxFee is the order's max_fee in atomic units.
-	MaxFee               uint64
+	MaxFee uint64
+	// Optional pricing/profile inputs for reasonable in-memory fee pre-reservation estimation when
+	// PrecheckConfig.Estimator is set. On-chain single-order MaxFee admission bounds still hold.
+	ModelID              string
+	ProfileVersion       uint32
+	TaskType             sharedv1.TaskType
+	MaxOutputTokens      uint64
+	TxFeeReserve         uint64
 	EarliestSubmitHeight uint64
 	ExpireHeight         uint64
 	SessionAnchorHeight  uint64
@@ -117,6 +126,11 @@ func (s State) OpenTaskStatus() nexusv1.OpenTaskStatusV1 {
 	return nexusv1.OpenTaskStatusV1_OPEN_TASK_STATUS_V1_UNSPECIFIED
 }
 
+// FeeEstimator estimates reasonable output token counts for in-memory session pre-reservation.
+type FeeEstimator interface {
+	EstimateOutputTokens(modelID string, profileVersion uint32, taskType sharedv1.TaskType, maxOutputTokens uint64) uint64
+}
+
 // PrecheckConfig configures a Prechecker.
 type PrecheckConfig struct {
 	// Builder is this Builder's operator address.
@@ -124,6 +138,10 @@ type PrecheckConfig struct {
 	Params   Params
 	Sessions *SessionCache
 	Ledger   *Ledger
+	// Estimator optionally estimates reasonable output token counts so in-memory session balance and
+	// registered-key spend-cap pre-reservations are not locked by full max_output_tokens ceilings.
+	// When nil, full MaxFee is reserved in memory.
+	Estimator FeeEstimator
 }
 
 // Prechecker is the OpenTask precheck of the dispatching Builder. It reads the session state and
@@ -195,6 +213,11 @@ func NewPrechecker(cfg PrecheckConfig) (*Prechecker, error) {
 		return nil, err
 	}
 	return &Prechecker{cfg: cfg, params: cfg.Params}, nil
+}
+
+// EstimatesQuota reports whether dynamic fee/quota estimation is enabled on this prechecker.
+func (p *Prechecker) EstimatesQuota() bool {
+	return p != nil && p.cfg.Estimator != nil
 }
 
 // SetParams replaces the params, after a params change on chain. Params with a zero in-flight
@@ -301,6 +324,16 @@ func (p *Prechecker) attempt(ctx context.Context, o Order, reserve bool) (Result
 	}
 }
 
+// estimatedReservation returns (reservedFee, reservedTokens, estimated) for o.
+func (p *Prechecker) estimatedReservation(o Order) (uint64, uint64, bool) {
+	if p.cfg.Estimator == nil || o.MaxOutputTokens == 0 {
+		return o.MaxFee, o.MaxOutputTokens, false
+	}
+	estTokens := p.cfg.Estimator.EstimateOutputTokens(o.ModelID, o.ProfileVersion, o.TaskType, o.MaxOutputTokens)
+	estFee := quotaest.EstimateFee(o.MaxFee, o.TxFeeReserve, o.MaxOutputTokens, estTokens)
+	return estFee, estTokens, true
+}
+
 // judgeLocked evaluates the order and, for Reserve, enters it; the caller holds the ledger lock.
 func (p *Prechecker) judgeLocked(o Order, session Session, head uint64, params Params, reserve bool) (Result, error) {
 	l := p.cfg.Ledger
@@ -312,8 +345,11 @@ func (p *Prechecker) judgeLocked(o Order, session Session, head uint64, params P
 	if err != nil || !reserve || res.Binding != BoundHere || res.Existing != nil {
 		return res, err
 	}
+	reservedFee, reservedTokens, estimated := p.estimatedReservation(o)
 	entry := Entry{
 		Sequence: o.Sequence, TaskID: o.TaskID, TaskHash: o.TaskHash, MaxFee: o.MaxFee,
+		FeeEstimated: estimated, ReservedFee: reservedFee, ReservedTokens: reservedTokens,
+		MaxOutputTokens: o.MaxOutputTokens, TxFeeReserve: o.TxFeeReserve,
 		SessionKey: o.SessionKey != nil, Deadline: res.Deadline, DeadlineBlocks: session.FrozenDispatch.GetRecordDeadlineBlocks(),
 		State: StateDispatching, Takeover: o.Takeover,
 	}
@@ -372,20 +408,39 @@ func (p *Prechecker) evaluate(o Order, s Session, head uint64, params Params, ls
 		keyDeadline = head + 1
 	}
 	inFlight := ls.inFlight(s.NextExpectedSequence)
+	reservedFee, _, estimated := p.estimatedReservation(o)
 	if o.SessionKey != nil {
 		// An exact resend of a key order held here is among the in-flight orders already: its own
-		// max_fee is not counted twice, so it reaches the idempotency answer below.
+		// reserved fee is not counted twice, so it reaches the idempotency answer below.
 		keyInFlight := inFlight.sessionKeyMaxFee
 		if e := ls.orders[o.Sequence]; e != nil && e.TaskHash == o.TaskHash && e.SessionKey && e.State.live() && o.Sequence >= s.NextExpectedSequence {
-			keyInFlight = new(big.Int).Sub(keyInFlight, new(big.Int).SetUint64(e.MaxFee))
+			keyInFlight = new(big.Int).Sub(keyInFlight, new(big.Int).SetUint64(e.effectiveReservedFee()))
 		}
-		err := registeredkey.CheckDispatchOrder(keyState(s), registeredkey.DispatchOrder{
+		ks := keyState(s)
+		// First enforce the chain's single-order spend cap bound (Spent + o.MaxFee <= SpendCap) as
+		// well as key ownership, anchor height and expiry.
+		singleInFlight := keyInFlight
+		if estimated {
+			singleInFlight = new(big.Int)
+		}
+		err := registeredkey.CheckDispatchOrder(ks, registeredkey.DispatchOrder{
 			User: o.User, Recovered: *o.SessionKey, AnchorHeight: o.SessionAnchorHeight,
 			MaxFee: fmt.Sprint(o.MaxFee), Height: head, Deadline: keyDeadline,
-			InFlight: keyInFlight.String(),
+			InFlight: singleInFlight.String(),
 		})
 		if err != nil {
 			return Result{}, err
+		}
+		if estimated {
+			// Then enforce cumulative in-memory estimated reservation across concurrent key orders.
+			err = registeredkey.CheckDispatchOrder(ks, registeredkey.DispatchOrder{
+				User: o.User, Recovered: *o.SessionKey, AnchorHeight: o.SessionAnchorHeight,
+				MaxFee: fmt.Sprint(reservedFee), Height: head, Deadline: keyDeadline,
+				InFlight: keyInFlight.String(),
+			})
+			if err != nil {
+				return Result{}, err
+			}
 		}
 	}
 	if !bound {
@@ -467,13 +522,18 @@ func (p *Prechecker) evaluate(o Order, s Session, head uint64, params Params, ls
 	if s.PendingWithdrawKind == taskv1.SessionWithdrawKindV1_SESSION_WITHDRAW_KIND_V1_CLOSE {
 		return Result{}, fmt.Errorf("%w: a close of session %s takes effect at height %d", ErrSessionClosing, o.SessionID, s.PendingWithdrawEffectiveHeight)
 	}
-	available, err := availableFunds(s, inFlight.maxFee)
+	rawAvailable, err := availableFunds(s, new(big.Int))
 	if err != nil {
 		return Result{}, err
 	}
-	if available.Cmp(new(big.Int).SetUint64(o.MaxFee)) < 0 {
-		return Result{}, fmt.Errorf("%w: %s available after frozen, pending withdrawal and %d in-flight orders, max_fee %d",
-			ErrSessionBalanceInsufficient, available, inFlight.count, o.MaxFee)
+	if rawAvailable.Cmp(new(big.Int).SetUint64(o.MaxFee)) < 0 {
+		return Result{}, fmt.Errorf("%w: %s available after frozen and pending withdrawal, max_fee %d",
+			ErrSessionBalanceInsufficient, rawAvailable, o.MaxFee)
+	}
+	available := new(big.Int).Sub(rawAvailable, inFlight.maxFee)
+	if available.Cmp(new(big.Int).SetUint64(reservedFee)) < 0 {
+		return Result{}, fmt.Errorf("%w: %s available after frozen, pending withdrawal and %d in-flight orders, reserved_fee %d (max_fee %d)",
+			ErrSessionBalanceInsufficient, available, inFlight.count, reservedFee, o.MaxFee)
 	}
 	return res, nil
 }

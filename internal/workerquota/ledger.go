@@ -241,6 +241,26 @@ func (l *Ledger) Settle(orderKey string) {
 	}
 }
 
+// Reconcile updates the local pre-reserved value of an active reservation for orderKey. While the
+// order is still unrecorded on chain (r.settledAt.IsZero()) or ratchetOnly is true (mid-stream
+// progress), the held value only increases so pre-record receipts cannot shrink local quota before
+// chain admission; once recorded (Settle called) and ratchetOnly is false, it reconciles to value.
+func (l *Ledger) Reconcile(orderKey string, value uint64, ratchetOnly bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	r, ok := l.res[orderKey]
+	if !ok {
+		return
+	}
+	if (ratchetOnly || r.settledAt.IsZero()) && value <= r.value {
+		return
+	}
+	r.value = value
+}
+
 // View is one Worker's state for the public statistics.
 type View struct {
 	Operator      string `json:"operator"`

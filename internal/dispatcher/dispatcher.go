@@ -23,6 +23,7 @@
 package dispatcher
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -35,6 +36,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
+	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/attempt"
 	"github.com/TrueOpen/nexus/internal/config"
@@ -162,6 +164,13 @@ type LiabilityFilter interface {
 // Pricing reads PricingProfile.verify_ratio_bps of a Profile version.
 type Pricing interface {
 	VerifyRatioBps(ctx context.Context, modelID []byte, profileVersion uint32) (uint32, error)
+}
+
+// TokenEstimator estimates reasonable output token counts for in-memory Worker quota pre-reservation
+// and records actual output token completions for adaptive rolling estimation.
+type TokenEstimator interface {
+	EstimateOutputTokens(modelID string, profileVersion uint32, taskType sharedv1.TaskType, maxOutputTokens uint64) uint64
+	ObserveCompletion(modelID string, profileVersion uint32, taskType sharedv1.TaskType, actualTokens uint64)
 }
 
 // Handraises is the standing handraise registry.
@@ -331,6 +340,9 @@ type Config struct {
 	// Liability filters candidates before offering tickets under stakeless admission based on live
 	// ServiceBond available bond (bonded) or CortexNode in-flight duty count (unbonded). nil checks nothing.
 	Liability LiabilityFilter
+	// Estimator, when set, sizes in-memory Worker quota pre-reservations by reasonable estimated
+	// output tokens instead of full max_output_tokens, and reconciles on completion.
+	Estimator TokenEstimator
 	// Metrics takes the stage timings, skips and Worker outcomes of the walk; nil keeps none.
 	Metrics *opsmetrics.Registry
 	// Draining reports the operator's drain: no new order is taken and no ticket issued,
@@ -340,6 +352,9 @@ type Config struct {
 	Draining func() bool
 	// Clock is nil for the system clock.
 	Clock Clock
+	// AffinitySalt optionally pins the 256-bit HMAC salt K_nexus for prefix cache affinity routing
+	// (e.g. deterministic unit tests); when all-zero, a fresh cryptographic salt is generated.
+	AffinitySalt [32]byte
 	// Background runs order work off the caller's goroutine; nil runs it on a new goroutine.
 	Background func(func())
 	Log        *slog.Logger
@@ -352,6 +367,14 @@ type Dispatcher struct {
 	clock  Clock
 	params atomic.Pointer[Params]
 	slots  slotBook
+
+	affinityMu      sync.Mutex
+	affinitySalt    [32]byte
+	affinityRouters map[dispatchdraw.Profile]*profileAffinityRouter
+
+	quotaTasksMu   sync.Mutex
+	quotaTasks     map[string]*trackedQuotaTask
+	quotaTaskOrder *list.List
 
 	mu      sync.Mutex
 	stopped bool
@@ -396,7 +419,8 @@ type order struct {
 	ticketAt time.Time
 	// eshWaitSince is when the order started waiting for the head to reach its
 	// earliest_submit_height minus one (zero while it does not wait).
-	eshWaitSince time.Time
+	eshWaitSince   time.Time
+	affinityAnchor *orderAffinityAnchor
 }
 
 func (o *order) key() string { return stateKey(o.st.SessionID, o.st.Sequence) }
@@ -424,6 +448,11 @@ func New(cfg Config, params Params) (*Dispatcher, error) {
 		d.clock = systemClock{}
 	}
 	d.slots.used = map[string]slotUse{}
+	d.quotaTasks = map[string]*trackedQuotaTask{}
+	d.quotaTaskOrder = list.New()
+	if err := d.initAffinity(); err != nil {
+		return nil, err
+	}
 	d.SetParams(params)
 	return d, nil
 }
@@ -506,6 +535,7 @@ func (d *Dispatcher) register(o *order) {
 			d.tickets[string(a.Hash)] = o
 		}
 	}
+	d.trackQuotaTask(o)
 }
 
 func (d *Dispatcher) indexTicket(o *order, hash [32]byte) {
@@ -599,6 +629,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, o types.Order) error {
 		d.mu.Lock()
 		d.byTask[o.TaskID] = existing
 		d.mu.Unlock()
+		d.trackQuotaTask(existing)
 	} else {
 		st := &orderState{
 			SessionID: o.SessionID, Sequence: o.OrderSequence, TaskID: o.TaskID, TaskHash: o.TaskHash,

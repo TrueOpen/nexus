@@ -2,6 +2,7 @@ package ingress
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -27,6 +28,10 @@ type orderAdmission struct {
 	Takeover *takeover.Admission
 }
 
+type quotaEstimatingPrechecker interface {
+	EstimatesQuota() bool
+}
+
 // precheckOrder runs the dispatching Builder's precheck on an authenticated OpenTask order, before
 // the request nonce is used or the input stored, and reserves an admitted new order in the
 // in-flight ledger (Result.Reservation; the caller releases it if the order fails later). signer
@@ -46,10 +51,23 @@ func (s *service) precheckOrder(
 	if err != nil {
 		return orderAdmission{}, mapTaskDataError(fmt.Errorf("%w: order max_fee is not a uint64 amount", taskdata.ErrRequestMalformed))
 	}
+	var txFeeReserve uint64
+	if est, ok := s.auth.Precheck.(quotaEstimatingPrechecker); ok && est.EstimatesQuota() {
+		if rawReserve := signed.GetTxFeeReserve().GetAtomicUnits(); rawReserve != "" {
+			txFeeReserve, err = strconv.ParseUint(rawReserve, 10, 64)
+			if err != nil {
+				return orderAdmission{}, mapTaskDataError(fmt.Errorf("%w: order tx_fee_reserve is not a uint64 amount", taskdata.ErrRequestMalformed))
+			}
+		}
+	}
 	o := inflight.Order{
 		SessionID: order.SessionID, Sequence: order.OrderSequence, TaskID: order.TaskID, TaskHash: order.TaskHash,
-		User: order.User, MaxFee: maxFee, EarliestSubmitHeight: signed.GetEarliestSubmitHeight(),
-		ExpireHeight: signed.GetOrderExpireHeight(), SessionAnchorHeight: signed.GetSessionAnchorHeight(),
+		User: order.User, MaxFee: maxFee,
+		ModelID: hex.EncodeToString(signed.GetModelId()), ProfileVersion: signed.GetProfileVersion(),
+		TaskType: signed.GetTaskType(), MaxOutputTokens: signed.GetGenerationParams().GetMaxOutputTokens(),
+		TxFeeReserve:         txFeeReserve,
+		EarliestSubmitHeight: signed.GetEarliestSubmitHeight(),
+		ExpireHeight:         signed.GetOrderExpireHeight(), SessionAnchorHeight: signed.GetSessionAnchorHeight(),
 	}
 	if !signer.Wallet {
 		key := signer.Recovered

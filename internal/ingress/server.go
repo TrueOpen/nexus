@@ -107,6 +107,7 @@ type Server struct {
 	httpMaxBytes         int64
 	taskData             taskDataAPI
 	outputStream         *outputStreamRuntime
+	outputTokenObserver  func(ctx context.Context, sessionID, taskID string, tokens uint64, final bool)
 	dispatchStream       dispatchStreamServer
 	dispatchRosters      DispatchRosters
 	supportRelay         SupportRelay
@@ -229,7 +230,11 @@ func (s *Server) handler() http.Handler {
 		serviceOptions = append(serviceOptions, withTaskDataAPI(s.taskData))
 	}
 	if s.outputStream != nil {
-		serviceOptions = append(serviceOptions, withOutputStream(s.outputStream))
+		rt := *s.outputStream
+		if rt.tokenObserver == nil {
+			rt.tokenObserver = s.outputTokenObserver
+		}
+		serviceOptions = append(serviceOptions, withOutputStream(&rt))
 	}
 	if s.dispatchRosters != nil {
 		serviceOptions = append(serviceOptions, withDispatchRosters(s.dispatchRosters))
