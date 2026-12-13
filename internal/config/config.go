@@ -37,6 +37,7 @@ type Config struct {
 	Microbatch     MicrobatchConfig     `yaml:"microbatch"`
 	Aggregator     AggregatorConfig     `yaml:"aggregator"`
 	Canary         CanaryConfig         `yaml:"canary"`
+	Probe          ProbeConfig          `yaml:"probe"`
 }
 
 // DiffusionConfig covers diffusion order handling that is local to this Builder.
