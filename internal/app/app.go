@@ -1219,7 +1219,7 @@ func diffusionTiming(cfg config.Config) ingress.DiffusionTiming {
 func dispatchStreamConfig(cfg config.Config, selfAddr string) dispatchstream.Config {
 	return dispatchstream.Config{
 		ChainID: cfg.Chain.ChainID, BuilderOperator: selfAddr,
-		MaxPendingInlineBytes:      int(cfg.Dispatch.InlineBacklogMaxBytesPerCortex),
-		MaxPendingInlineBytesTotal: int(cfg.Dispatch.InlineBacklogMaxBytesTotal),
+		MaxPendingInlineBytes:      int(cfg.Dispatch.InlineBacklogPerCortex()),
+		MaxPendingInlineBytesTotal: int(cfg.Dispatch.InlineBacklogTotal()),
 	}
 }

@@ -101,9 +101,9 @@ type DispatchConfig struct {
 	// accept. A Cortex acknowledges an offer within milliseconds, so only one that stopped
 	// acknowledging reaches its bound. The memory held is at most twice the total (the stored
 	// bytes of each offer and, until it is written, its queued frame) and the disk at most the
-	// total. Defaults: 4 MiB (16 offers of the recommended bound) and 256 MiB. Each must be at
-	// least inline_input_max_bytes, or no offer of the largest allowed input could carry it, and
-	// the total at least the per-Cortex bound.
+	// total. Defaults: 4 MiB (16 offers of the recommended bound) and 256 MiB; 0 takes the
+	// default. Each must be at least inline_input_max_bytes, or no offer of the largest allowed
+	// input could carry it, and the total at least the per-Cortex bound.
 	InlineBacklogMaxBytesPerCortex uint64 `yaml:"inline_backlog_max_bytes_per_cortex"`
 	InlineBacklogMaxBytesTotal     uint64 `yaml:"inline_backlog_max_bytes_total"`
 	// InputRefusalLimit ends an order without a winner once Workers of this many distinct operators
@@ -178,6 +178,22 @@ const (
 	maxOfferInputBytes                    = 64 << 20
 	maxInlineInputBytes                   = dispatch.MaxInlineInputBytes
 )
+
+// InlineBacklogPerCortex and InlineBacklogTotal are the inline backlog bounds in force: the
+// configured values, or the defaults where a value is 0.
+func (c DispatchConfig) InlineBacklogPerCortex() uint64 {
+	if c.InlineBacklogMaxBytesPerCortex == 0 {
+		return DefaultInlineBacklogMaxBytesPerCortex
+	}
+	return c.InlineBacklogMaxBytesPerCortex
+}
+
+func (c DispatchConfig) InlineBacklogTotal() uint64 {
+	if c.InlineBacklogMaxBytesTotal == 0 {
+		return DefaultInlineBacklogMaxBytesTotal
+	}
+	return c.InlineBacklogMaxBytesTotal
+}
 
 func defaultDispatch() DispatchConfig {
 	return DispatchConfig{
@@ -356,10 +372,12 @@ func (c DispatchConfig) Validate() error {
 		return fmt.Errorf("dispatch offer_input_max_bytes must not exceed %d", maxOfferInputBytes)
 	case c.InlineInputMaxBytes > maxInlineInputBytes:
 		return fmt.Errorf("dispatch inline_input_max_bytes must not exceed %d", maxInlineInputBytes)
-	case c.InlineBacklogMaxBytesPerCortex == 0 || c.InlineBacklogMaxBytesPerCortex < c.InlineInputMaxBytes:
-		return fmt.Errorf("dispatch inline_backlog_max_bytes_per_cortex must be positive and at least inline_input_max_bytes (%d)", c.InlineInputMaxBytes)
-	case c.InlineBacklogMaxBytesTotal < c.InlineBacklogMaxBytesPerCortex:
-		return fmt.Errorf("dispatch inline_backlog_max_bytes_total must be at least inline_backlog_max_bytes_per_cortex (%d)", c.InlineBacklogMaxBytesPerCortex)
+	case c.InlineBacklogPerCortex() < c.InlineInputMaxBytes:
+		return fmt.Errorf("dispatch inline_backlog_max_bytes_per_cortex must be at least inline_input_max_bytes (%d); 0 takes the default %d",
+			c.InlineInputMaxBytes, uint64(DefaultInlineBacklogMaxBytesPerCortex))
+	case c.InlineBacklogTotal() < c.InlineBacklogPerCortex():
+		return fmt.Errorf("dispatch inline_backlog_max_bytes_total must be at least inline_backlog_max_bytes_per_cortex (%d); 0 takes the default %d",
+			c.InlineBacklogPerCortex(), uint64(DefaultInlineBacklogMaxBytesTotal))
 	case c.InlineBacklogMaxBytesTotal > maxInlineBacklogBytes:
 		return fmt.Errorf("dispatch inline_backlog_max_bytes_total must not exceed %d", uint64(maxInlineBacklogBytes))
 	case c.FailedOrderRetention <= 0 || c.FailedOrderRetention > maxFailedOrderRetention:

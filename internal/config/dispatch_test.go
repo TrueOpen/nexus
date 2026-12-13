@@ -26,6 +26,23 @@ func TestDispatchDefaultsAreValid(t *testing.T) {
 	}
 }
 
+// A config built without the inline backlog bounds (0) is valid and takes the defaults.
+func TestDispatchInlineBacklogZeroTakesTheDefaults(t *testing.T) {
+	c := defaultDispatch()
+	c.InlineInputMaxBytes = RecommendedInlineInputMaxBytes
+	c.InlineBacklogMaxBytesPerCortex, c.InlineBacklogMaxBytesTotal = 0, 0
+	if err := c.Validate(); err != nil {
+		t.Fatalf("zero inline backlog bounds rejected: %v", err)
+	}
+	if c.InlineBacklogPerCortex() != 4<<20 || c.InlineBacklogTotal() != 256<<20 {
+		t.Fatalf("bounds in force = %d/%d, want the defaults", c.InlineBacklogPerCortex(), c.InlineBacklogTotal())
+	}
+	c.InlineBacklogMaxBytesTotal = 1 << 20 // below the default per-Cortex bound in force
+	if err := c.Validate(); err == nil {
+		t.Fatal("a total below the per-Cortex bound in force was accepted")
+	}
+}
+
 func TestDispatchValidateRejectsInvalidCombinations(t *testing.T) {
 	cases := map[string]func(*DispatchConfig){
 		"zero heartbeat":             func(c *DispatchConfig) { c.HandraiseHeartbeatMs = 0 },
@@ -48,16 +65,15 @@ func TestDispatchValidateRejectsInvalidCombinations(t *testing.T) {
 		"accept timeout too long": func(c *DispatchConfig) {
 			c.AcceptTimeoutMsByRTTTier[2].AcceptTimeoutMs = maxAcceptTimeoutMsByRTTTier + 1
 		},
-		"zero accept timeout":            func(c *DispatchConfig) { c.AcceptTimeoutMsByRTTTier[0].AcceptTimeoutMs = 0 },
-		"zero record gas base":           func(c *DispatchConfig) { c.RecordGasBase = 0 },
-		"zero record gas per entry":      func(c *DispatchConfig) { c.RecordGasPerEntry = 0 },
-		"record gas too large":           func(c *DispatchConfig) { c.RecordGasPerEntry = maxRecordGas + 1 },
-		"record gas per byte large":      func(c *DispatchConfig) { c.RecordGasPerByte = maxRecordGasPerByte + 1 },
-		"zero answer gas base":           func(c *DispatchConfig) { c.AnswerGasBase = 0 },
-		"zero answer gas per byte":       func(c *DispatchConfig) { c.AnswerGasPerByte = 0 },
-		"answer gas too large":           func(c *DispatchConfig) { c.AnswerGasBase = maxRecordGas + 1 },
-		"inline input max too large":     func(c *DispatchConfig) { c.InlineInputMaxBytes = maxInlineInputBytes + 1 },
-		"zero inline backlog per cortex": func(c *DispatchConfig) { c.InlineBacklogMaxBytesPerCortex = 0 },
+		"zero accept timeout":        func(c *DispatchConfig) { c.AcceptTimeoutMsByRTTTier[0].AcceptTimeoutMs = 0 },
+		"zero record gas base":       func(c *DispatchConfig) { c.RecordGasBase = 0 },
+		"zero record gas per entry":  func(c *DispatchConfig) { c.RecordGasPerEntry = 0 },
+		"record gas too large":       func(c *DispatchConfig) { c.RecordGasPerEntry = maxRecordGas + 1 },
+		"record gas per byte large":  func(c *DispatchConfig) { c.RecordGasPerByte = maxRecordGasPerByte + 1 },
+		"zero answer gas base":       func(c *DispatchConfig) { c.AnswerGasBase = 0 },
+		"zero answer gas per byte":   func(c *DispatchConfig) { c.AnswerGasPerByte = 0 },
+		"answer gas too large":       func(c *DispatchConfig) { c.AnswerGasBase = maxRecordGas + 1 },
+		"inline input max too large": func(c *DispatchConfig) { c.InlineInputMaxBytes = maxInlineInputBytes + 1 },
 		"inline backlog per cortex below the inline bound": func(c *DispatchConfig) {
 			c.InlineInputMaxBytes, c.InlineBacklogMaxBytesPerCortex = 262144, 262143
 		},
