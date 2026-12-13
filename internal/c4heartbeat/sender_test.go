@@ -370,3 +370,74 @@ func TestRunlogLinesAreSignedAndAppendOnly(t *testing.T) {
 		t.Fatal("no runlog line")
 	}
 }
+
+// H3: once the Builder is healthy again it lifts the outage it declared, so
+// the pause does not run on to its expiry; a failed lift is retried.
+func TestRecoveryLiftsTheDeclaredOutage(t *testing.T) {
+	r := newRig(t)
+	r.advance(t, 20)
+	r.health.probe = false
+	r.advance(t, 10)
+	if len(r.tx.outages) != 1 || !r.tx.outages[0].GetActive() {
+		t.Fatalf("declarations %v", r.tx.outages)
+	}
+	r.health.probe = true
+	r.tx.failTx = true
+	r.advance(t, 1)
+	if st := r.s.Stats(); st.LiftErrors != 1 || st.Lifts != 0 {
+		t.Fatalf("stats %+v", st)
+	}
+	r.tx.failTx = false
+	r.advance(t, liftRetryBlocks)
+	last := r.tx.outages[len(r.tx.outages)-1]
+	if last.GetActive() || last.GetSubmitterAddress() != "trueopen1builder" || last.GetRetroactiveFromHeight() != 0 || last.GetMaxDurationBlocks() != 0 {
+		t.Fatalf("lift %v", last)
+	}
+	if st := r.s.Stats(); st.Lifts != 1 {
+		t.Fatalf("stats %+v", st)
+	}
+	n := len(r.tx.outages)
+	r.advance(t, 50)
+	if len(r.tx.outages) != n {
+		t.Fatal("lifted more than once")
+	}
+	if beatsAfter(r, r.chain.head-50) == 0 {
+		t.Fatal("heartbeats did not resume")
+	}
+}
+
+// A Builder that never declared an outage never lifts one, and an outage
+// that already expired is not lifted.
+func TestNoLiftWithoutALiveDeclaration(t *testing.T) {
+	r := newRig(t)
+	r.advance(t, 100)
+	for _, o := range r.tx.outages {
+		if !o.GetActive() {
+			t.Fatal("lift without a declaration")
+		}
+	}
+	r.health.probe = false
+	r.advance(t, 1)
+	r.s.mu.Lock()
+	r.s.declaredAt = r.chain.head - OutageDurationBlocks // expired
+	r.s.mu.Unlock()
+	r.health.probe = true
+	r.advance(t, 1)
+	if r.s.Stats().Lifts != 0 {
+		t.Fatal("an expired declaration was lifted")
+	}
+}
+
+// H3: slow blocks (the head stands still, the network is not ahead) never
+// trip the chain gate.
+func TestSlowBlocksDoNotTripTheChainGate(t *testing.T) {
+	r := newRig(t)
+	r.advance(t, 20)
+	for i := 0; i < 120; i++ { // two minutes without a new block
+		r.now = r.now.Add(time.Second)
+		_ = r.s.Tick(context.Background(), r.now)
+	}
+	if len(r.tx.outages) != 0 || !r.s.Stats().Healthy {
+		t.Fatalf("slow blocks tripped the gate: %v", r.tx.outages)
+	}
+}

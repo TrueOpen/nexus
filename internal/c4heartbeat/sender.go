@@ -33,8 +33,10 @@ const (
 
 // ChainView is the chain as the Builder's node sees it.
 type ChainView interface {
-	// Head is the node's latest height and how many blocks the node is
-	// behind the network (estimated; 0 when in sync).
+	// Head is the local node's latest height and how many blocks it is
+	// behind the network (the highest height other nodes report, or more
+	// than MaxChainLagBlocks while the node is catching up; 0 when in sync).
+	// It is never inferred from how long the head has not moved.
 	Head(ctx context.Context) (height, lagBlocks uint64, err error)
 	// HeartbeatIntervalBlocks is builder_heartbeat_interval_blocks of the
 	// task parameters in force; 0 when unset.
@@ -94,14 +96,18 @@ type Sender struct {
 	firstBad      uint64 // height the current unhealthy period began
 	reason        string
 	declaredAt    uint64 // height of the last outage declaration (0 none)
-	stats         Stats
+	// liftPending is set when the Builder recovered while an outage it
+	// declared may still be in force; liftTriedAt is the last attempt.
+	liftPending bool
+	liftTriedAt uint64
+	stats       Stats
 }
 
 // Stats are counters for tests and the operator status.
 type Stats struct {
-	Heartbeats, HeartbeatErrors, Outages, OutageErrors int
-	Healthy                                            bool
-	LastReason                                         string
+	Heartbeats, HeartbeatErrors, Outages, OutageErrors, Lifts, LiftErrors int
+	Healthy                                                               bool
+	LastReason                                                            string
 }
 
 // New builds a sender. health may be nil.
@@ -168,6 +174,7 @@ func (s *Sender) Tick(ctx context.Context, now time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if reason != "" {
+		s.liftPending = false
 		if !s.unhealthy {
 			s.unhealthy, s.firstBad, s.reason = true, firstBad, reason
 			s.log.Warn("builder self-check failed; heartbeats stop", "reason", reason, "first_bad_height", firstBad, "height", head)
@@ -181,9 +188,36 @@ func (s *Sender) Tick(ctx context.Context, now time.Time) error {
 	if s.unhealthy {
 		s.log.Info("builder self-checks pass again; heartbeats resume", "height", head)
 	}
+	if s.declaredAt != 0 && head < s.declaredAt+OutageDurationBlocks {
+		// The outage this Builder declared is still in force: lift it.
+		s.liftPending, s.liftTriedAt = true, 0
+	}
 	s.unhealthy, s.firstBad, s.reason, s.declaredAt = false, 0, "", 0
 	s.stats.Healthy, s.stats.LastReason = true, ""
+	s.liftLocked(ctx, head)
 	return s.heartbeatLocked(ctx, head, interval)
+}
+
+// liftRetryBlocks spaces the retries of a failed lift.
+const liftRetryBlocks = 5
+
+// liftLocked sends MsgSetInfraOutage(active=false) once the Builder that
+// declared the outage is healthy again (C4 code audit H3), so that the pause
+// it started does not run on to its expiry. A failed send is retried every
+// liftRetryBlocks blocks.
+func (s *Sender) liftLocked(ctx context.Context, head uint64) {
+	if !s.liftPending || (s.liftTriedAt != 0 && head < s.liftTriedAt+liftRetryBlocks) {
+		return
+	}
+	s.liftTriedAt = head
+	msg := &taskv1.MsgSetInfraOutage{Active: false, Reason: "RECOVERED", SubmitterAddress: s.tx.BuilderAddress()}
+	if err := s.tx.SendInfraOutage(ctx, msg); err != nil {
+		s.stats.LiftErrors++
+		s.log.Warn("infra outage lift failed; retrying", "error", err)
+		return
+	}
+	s.liftPending = false
+	s.stats.Lifts++
 }
 
 func (s *Sender) heartbeatLocked(ctx context.Context, head, interval uint64) error {
