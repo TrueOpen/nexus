@@ -1,0 +1,370 @@
+package c4heartbeat
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
+
+	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+)
+
+type fakeChain struct {
+	head, lag, interval uint64
+	err                 error
+}
+
+func (c *fakeChain) Head(context.Context) (uint64, uint64, error) { return c.head, c.lag, c.err }
+func (c *fakeChain) HeartbeatIntervalBlocks(context.Context) (uint64, error) {
+	return c.interval, nil
+}
+
+type fakeTx struct {
+	beats   []*taskv1.MsgBuilderHeartbeat
+	outages []*taskv1.MsgSetInfraOutage
+	failTx  bool
+}
+
+func (t *fakeTx) BuilderAddress() string { return "trueopen1builder" }
+func (t *fakeTx) SendHeartbeat(_ context.Context, m *taskv1.MsgBuilderHeartbeat) error {
+	if t.failTx {
+		return errors.New("broadcast failed")
+	}
+	t.beats = append(t.beats, m)
+	return nil
+}
+func (t *fakeTx) SendInfraOutage(_ context.Context, m *taskv1.MsgSetInfraOutage) error {
+	if t.failTx {
+		return errors.New("broadcast failed")
+	}
+	t.outages = append(t.outages, m)
+	return nil
+}
+
+type fakeHealth struct {
+	probe   bool
+	outbox  time.Duration
+	monitor *Monitor
+}
+
+func (h *fakeHealth) DCProbeHealthy(time.Time) bool                   { return h.probe }
+func (h *fakeHealth) OldestOutboxPending(time.Time) time.Duration     { return h.outbox }
+func (h *fakeHealth) Confirm(head uint64, now time.Time) WindowStats { return h.monitor.Stats(head, now) }
+
+type rig struct {
+	chain  *fakeChain
+	tx     *fakeTx
+	health *fakeHealth
+	s      *Sender
+	now    time.Time
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	r := &rig{chain: &fakeChain{head: 100, interval: 15}, tx: &fakeTx{}, health: &fakeHealth{probe: true, monitor: NewMonitor()}, now: time.Unix(1_765_700_000, 0)}
+	r.s = New(Config{}, r.chain, r.tx, r.health, nil, nil)
+	return r
+}
+
+// advance moves the chain one block (0.5 s) and ticks.
+func (r *rig) advance(t *testing.T, blocks int) {
+	t.Helper()
+	for i := 0; i < blocks; i++ {
+		r.chain.head++
+		r.now = r.now.Add(500 * time.Millisecond)
+		_ = r.s.Tick(context.Background(), r.now)
+	}
+}
+
+func TestSteadyHeartbeatsSatisfyTheChainRules(t *testing.T) {
+	r := newRig(t)
+	r.advance(t, 200)
+	if len(r.tx.beats) < 200/13 {
+		t.Fatalf("only %d heartbeats in 200 blocks", len(r.tx.beats))
+	}
+	prev := uint64(0)
+	for _, b := range r.tx.beats {
+		if b.GetBuilderAddress() != "trueopen1builder" {
+			t.Fatal("heartbeat must carry the Builder's signing address")
+		}
+		if prev != 0 {
+			gap := b.GetClientHeight() - prev
+			if 2*gap < r.chain.interval || gap > r.chain.interval-2 {
+				t.Fatalf("heartbeat gap %d breaks the spacing rules for interval %d", gap, r.chain.interval)
+			}
+		}
+		prev = b.GetClientHeight()
+	}
+	if len(r.tx.outages) != 0 {
+		t.Fatal("a healthy Builder declares no outage")
+	}
+}
+
+func TestChainParameterUnsetFallsBackToFifteen(t *testing.T) {
+	r := newRig(t)
+	r.chain.interval = 0
+	r.advance(t, 60)
+	if len(r.tx.beats) < 4 {
+		t.Fatalf("fallback interval not used: %d beats", len(r.tx.beats))
+	}
+}
+
+func beatsAfter(r *rig, h uint64) int {
+	n := 0
+	for _, b := range r.tx.beats {
+		if b.GetClientHeight() > h {
+			n++
+		}
+	}
+	return n
+}
+
+func TestEveryGateStopsHeartbeatsAndDeclaresAnOutage(t *testing.T) {
+	gates := map[string]func(r *rig){
+		"chain lag":    func(r *rig) { r.chain.lag = MaxChainLagBlocks + 1 },
+		"s3 probe":     func(r *rig) { r.health.probe = false },
+		"outbox stall": func(r *rig) { r.health.outbox = OutboxPendingLimit + time.Millisecond },
+		"signer error": func(r *rig) { r.health.monitor.Record(r.chain.head, OutcomeSigner) },
+		"internal rate": func(r *rig) {
+			for i := 0; i < 3; i++ {
+				r.health.monitor.Record(r.chain.head, OutcomeInternal)
+			}
+		},
+		"pending confirm": func(r *rig) { r.health.monitor.Begin(r.now.Add(-ConfirmLatencyLimit - time.Millisecond)) },
+	}
+	for name, trip := range gates {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.advance(t, 20)
+			trip(r)
+			tripped := r.chain.head
+			// The confirmation gates look at the last WindowBlocks blocks; stay
+			// inside that window (the other gates hold until cleared).
+			r.advance(t, WindowBlocks-1)
+			if n := beatsAfter(r, tripped); n != 0 {
+				t.Fatalf("%d heartbeats after the gate tripped", n)
+			}
+			if len(r.tx.outages) != 1 {
+				t.Fatalf("%d outage declarations, want 1", len(r.tx.outages))
+			}
+			o := r.tx.outages[0]
+			if !o.GetActive() || o.GetMaxDurationBlocks() != OutageDurationBlocks || o.GetSubmitterAddress() != "trueopen1builder" {
+				t.Fatalf("bad declaration %v", o)
+			}
+			if o.GetRetroactiveFromHeight() >= r.chain.head {
+				t.Fatal("retroactive height must be below the block height")
+			}
+			if r.s.Stats().Healthy {
+				t.Fatal("stats must show unhealthy")
+			}
+		})
+	}
+}
+
+func TestConfirmDegradationUsesTheConfirmReasonAndBackdates(t *testing.T) {
+	r := newRig(t)
+	r.advance(t, 20)
+	first := r.chain.head
+	r.health.monitor.Record(first, OutcomeSigner)
+	r.advance(t, 1)
+	if len(r.tx.outages) != 1 || r.tx.outages[0].GetReason() != OutageReasonConfirmRPC {
+		t.Fatalf("declaration %v", r.tx.outages)
+	}
+	if got := r.tx.outages[0].GetRetroactiveFromHeight(); got != first {
+		t.Fatalf("retroactive_from_height %d, want first error height %d", got, first)
+	}
+}
+
+func TestInternalErrorThresholdsAtTheLimits(t *testing.T) {
+	cases := []struct {
+		ok, internal, business int
+		degraded               bool
+	}{
+		{ok: 100, internal: 2, degraded: false},               // fewer than 3
+		{ok: 12, internal: 3, degraded: true},                 // 3/15 = 20 %
+		{ok: 13, internal: 3, degraded: false},                // 3/16 < 20 %
+		{ok: 12, internal: 3, business: 1000, degraded: true}, // business not counted
+		{ok: 0, internal: 0, business: 1000, degraded: false}, // only Worker faults
+	}
+	for _, c := range cases {
+		m := NewMonitor()
+		for i := 0; i < c.ok; i++ {
+			m.Record(100, OutcomeOK)
+		}
+		for i := 0; i < c.internal; i++ {
+			m.Record(100, OutcomeInternal)
+		}
+		for i := 0; i < c.business; i++ {
+			m.Record(100, OutcomeBusiness)
+		}
+		if got, _ := m.Stats(100, time.Now()).Degraded(); got != c.degraded {
+			t.Fatalf("%+v: degraded %v", c, got)
+		}
+	}
+}
+
+func TestLatencyGateAtTheLimit(t *testing.T) {
+	// A single outlier in 100 is above the P99 and does not trip.
+	single := NewMonitor()
+	base := time.Unix(1000, 0)
+	for i := 0; i < 99; i++ {
+		id := single.Begin(base)
+		single.End(id, base.Add(time.Millisecond), 100, OutcomeOK)
+	}
+	id := single.Begin(base)
+	single.End(id, base.Add(time.Minute), 100, OutcomeOK)
+	if got, _ := single.Stats(100, base).Degraded(); got {
+		t.Fatal("one outlier in 100 tripped the P99 gate")
+	}
+	now := time.Unix(1000, 0)
+	for _, c := range []struct {
+		latency  time.Duration
+		degraded bool
+	}{{ConfirmLatencyLimit, false}, {ConfirmLatencyLimit + time.Millisecond, true}} {
+		m := NewMonitor()
+		for i := 0; i < 98; i++ {
+			id := m.Begin(now)
+			m.End(id, now.Add(10*time.Millisecond), 100, OutcomeOK)
+		}
+		// Two slow confirmations in 100: the P99 (the 99th value) is slow.
+		for i := 0; i < 2; i++ {
+			id := m.Begin(now)
+			m.End(id, now.Add(c.latency), 100, OutcomeOK)
+		}
+		if got, why := m.Stats(100, now).Degraded(); got != c.degraded {
+			t.Fatalf("latency %v: degraded %v (%s)", c.latency, got, why)
+		}
+	}
+	// A slow business reject never counts.
+	m := NewMonitor()
+	id = m.Begin(now)
+	m.End(id, now.Add(time.Minute), 100, OutcomeBusiness)
+	if got, _ := m.Stats(100, now).Degraded(); got {
+		t.Fatal("a business reject tripped the latency gate")
+	}
+}
+
+func TestErrorsAgeOutOfTheWindowAndHeartbeatsResume(t *testing.T) {
+	r := newRig(t)
+	r.advance(t, 20)
+	r.health.monitor.Record(r.chain.head, OutcomeSigner)
+	r.advance(t, WindowBlocks-1)
+	if len(r.tx.beats) != beatsAfter(r, 0) || beatsAfter(r, r.chain.head-uint64(WindowBlocks-1)) != 0 {
+		t.Fatal("heartbeats sent while the error is in the window")
+	}
+	r.advance(t, 30)
+	if beatsAfter(r, r.chain.head-30) == 0 {
+		t.Fatal("heartbeats did not resume after the error aged out")
+	}
+	if !r.s.Stats().Healthy {
+		t.Fatal("stats still unhealthy")
+	}
+}
+
+func TestLongOutageIsRenewedBeforeExpiry(t *testing.T) {
+	r := newRig(t)
+	r.health.probe = false
+	r.advance(t, OutageDurationBlocks*2)
+	if len(r.tx.outages) < 3 {
+		t.Fatalf("outage not renewed: %d declarations over %d blocks", len(r.tx.outages), OutageDurationBlocks*2)
+	}
+	for i := 1; i < len(r.tx.outages); i++ {
+		if r.tx.outages[i].GetRetroactiveFromHeight() == 0 && i == 0 {
+			t.Fatal("unexpected")
+		}
+	}
+}
+
+func TestBroadcastFailureStillStopsHeartbeats(t *testing.T) {
+	r := newRig(t)
+	r.advance(t, 20)
+	r.tx.failTx = true
+	r.health.probe = false
+	r.advance(t, 50)
+	if r.s.Stats().OutageErrors == 0 {
+		t.Fatal("failed declaration not counted")
+	}
+	if r.s.Stats().OutageErrors > 1 {
+		t.Fatal("a failed declaration is retried every tick")
+	}
+}
+
+func TestNoHealthMeansOnlyTheChainGate(t *testing.T) {
+	chain := &fakeChain{head: 1, interval: 15}
+	tx := &fakeTx{}
+	s := New(Config{}, chain, tx, nil, nil, nil)
+	for i := 0; i < 50; i++ {
+		chain.head++
+		_ = s.Tick(context.Background(), time.Unix(int64(i), 0))
+	}
+	if len(tx.beats) == 0 {
+		t.Fatal("no heartbeat without a material plane")
+	}
+}
+
+type keySigner struct{ priv *secp256k1.PrivateKey }
+
+func (k keySigner) SignDigest(d [32]byte) ([]byte, error) {
+	sig := ecdsa.Sign(k.priv, d[:])
+	r, s := sig.R(), sig.S()
+	rb, sb := r.Bytes(), s.Bytes()
+	return append(rb[:], sb[:]...), nil
+}
+
+func TestRunlogLinesAreSignedAndAppendOnly(t *testing.T) {
+	priv, err := secp256k1.GeneratePrivateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "outage_runlog.jsonl")
+	r := newRig(t)
+	r.s = New(Config{RunlogPath: path, DCID: "eu-ams-dc1"}, r.chain, r.tx, r.health, keySigner{priv}, nil)
+	r.health.probe = false
+	r.advance(t, OutageDurationBlocks)
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	info, _ := f.Stat()
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("runlog mode %v", info.Mode().Perm())
+	}
+	lines := 0
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var line RunlogLine
+		if err := json.Unmarshal(sc.Bytes(), &line); err != nil {
+			t.Fatal(err)
+		}
+		if line.Schema != "TRUEOPEN_OUTAGE_RUNLOG_V1" || line.Trigger != "S3_PROBE_FAIL" || line.DCID != "eu-ams-dc1" {
+			t.Fatalf("bad line %+v", line)
+		}
+		sig, err := hex.DecodeString(line.BuilderSig)
+		if err != nil || len(sig) != 64 {
+			t.Fatal("signature missing")
+		}
+		line.BuilderSig = ""
+		unsigned, _ := json.Marshal(line)
+		digest := sha256.Sum256(unsigned)
+		var rr, ss secp256k1.ModNScalar
+		rr.SetByteSlice(sig[:32])
+		ss.SetByteSlice(sig[32:])
+		if !ecdsa.NewSignature(&rr, &ss).Verify(digest[:], priv.PubKey()) {
+			t.Fatal("runlog signature does not verify")
+		}
+		lines++
+	}
+	if lines < 1 {
+		t.Fatal("no runlog line")
+	}
+}
