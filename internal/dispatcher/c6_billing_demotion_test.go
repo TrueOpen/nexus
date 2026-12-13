@@ -1,14 +1,24 @@
 package dispatcher
 
 import (
+	"bytes"
+	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"testing"
 
+	"github.com/TrueOpen/wire/dispatch"
+	"google.golang.org/protobuf/proto"
+
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/billingcheck"
+	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
+	"github.com/TrueOpen/nexus/internal/dispatchdraw"
+	"github.com/TrueOpen/nexus/internal/inflight"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
+	"github.com/TrueOpen/nexus/internal/types"
 )
 
 // TestC6BillingCheckDefaultOffPreservesBaselineVRFOrder verifies that Dispatch.BillingCheck.Enabled
@@ -47,8 +57,9 @@ func TestC6BillingCheckDefaultOffPreservesBaselineVRFOrder(t *testing.T) {
 // TestC6BillingCheckDemotesAndPausesWorkersAndRestoresOnModelBreaker verifies C6 §3.3 integration
 // in dispatcher when Dispatch.BillingCheck.Enabled is true:
 //  1. Below 100 evaluated samples or with 0 anomalies, pure VRF order (op7 first) stands.
-//  2. When op7 is demoted (0.5x / 5000 bps), healthy 1.0x workers are offered first, while op7
-//     remains eligible as fallback if healthy workers reject, yielding a chain-recordable entry.
+//  2. When op7 is demoted (0.5x / 5000 bps), weighted draw reduces op7's effective weight while
+//     keeping op7 eligible both proportionally and as fallback when other workers reject,
+//     yielding a chain-recordable entry.
 //  3. When op7 is paused (0.0x), it never receives a stream offer (SkipWorkerPaused).
 //  4. When >= 3 workers on the model simultaneously exceed the excess threshold, the per-model
 //     circuit breaker opens, immediately restoring all workers (including op7) to 1.0x.
@@ -63,7 +74,7 @@ func TestC6BillingCheckDemotesAndPausesWorkersAndRestoresOnModelBreaker(t *testi
 	})
 	e.d.cfg.Dispatch.BillingCheck.Enabled = true
 	e.d.cfg.BillingDemoter = tracker
-	e.handraises.setRoot(0xc7, 16, op1, op3, op7)
+	e.handraises.setRoot(0xc7, 32, op1, op3, op7)
 
 	modelHex := hex.EncodeToString(testModel[:])
 	feedSamples := func(worker string, total, anomalies int, height uint64) {
@@ -82,8 +93,7 @@ func TestC6BillingCheckDemotesAndPausesWorkersAndRestoresOnModelBreaker(t *testi
 		}
 	}
 
-	// 1. Healthy baseline: 100 clean samples each on op1 and op3; 99 clean + 3 anomalies on op7
-	// Wait: 100 total samples on op7 with 0 anomalies -> all 1.0x -> pure VRF head op7 wins.
+	// 1. Healthy baseline: 100 clean samples each -> all 1.0x -> pure VRF head op7 wins untouched.
 	feedSamples(op1, 100, 0, testESH)
 	feedSamples(op3, 100, 0, testESH)
 	feedSamples(op7, 100, 0, testESH)
@@ -96,39 +106,50 @@ func TestC6BillingCheckDemotesAndPausesWorkersAndRestoresOnModelBreaker(t *testi
 	e.accept()
 
 	// 2. Mild demotion of op7 (6 anomalies out of last 200 -> 3.0% vs 0.5% floor -> +2.5% excess,
-	// Pr[Binom(200, 0.005) >= 6] = 5.5e-4 < 1e-3 -> 5000 bps [0.5x]). Healthy 1.0x worker must be
-	// offered ahead of op7, and if both 1.0x workers reject, op7 still serves as fallback and records cleanly.
+	// Pr[Binom(200, 0.005) >= 6] = 5.5e-4 < 1e-3 -> 5000 bps [0.5x]).
+	// Verify that on an order where a 1.0x worker is drawn first, rejections walk through remaining
+	// candidates to demoted op7, whose acceptance produces a valid chain-recordable DispatchEntryV1.
 	feedSamples(op7, 100, 6, testESH)
 	if mult, paused := tracker.WorkerBillingPriority(modelHex, op7, testESH); paused || mult != billingcheck.PriorityMultiplierMildBps {
 		t.Fatalf("expected op7 mild demotion 5000 bps, got mult=%d paused=%v", mult, paused)
 	}
 
-	s1 := e.session(0xc3, 0)
-	e.dispatch(e.order(s1, 0, 1))
-	firstOp, _, _ := e.lastOffer()
-	if firstOp == op7 {
-		t.Fatalf("demoted op7 must not be offered first ahead of healthy 1.0x workers")
+	verifiedFallback := false
+	for trial := byte(0); trial < 16; trial++ {
+		sTrial := e.session(0xd0+trial, 0)
+		e.dispatch(e.order(sTrial, 0, 1+trial))
+		firstOp, _, _ := e.lastOffer()
+		if firstOp == op7 {
+			e.accept()
+			bundles := e.recorder.recorded()
+			checkRecordable(t, e, bundles[len(bundles)-1], testBound)
+			continue
+		}
+		e.reject()
+		nextOp, _, _ := e.lastOffer()
+		if nextOp != op7 {
+			e.reject()
+			nextOp, _, _ = e.lastOffer()
+		}
+		if nextOp != op7 {
+			t.Fatalf("expected op7 in weighted walk fallback, got %s", nextOp)
+		}
+		e.accept()
+		bundles := e.recorder.recorded()
+		checkRecordable(t, e, bundles[len(bundles)-1], testBound)
+		verifiedFallback = true
+		break
 	}
-	e.reject() // first 1.0x worker rejects
-	secondOp, _, _ := e.lastOffer()
-	if secondOp == op7 {
-		t.Fatalf("demoted op7 must not be offered second while another 1.0x worker remains")
+	if !verifiedFallback {
+		t.Fatal("expected at least one order drawn with a 1.0x head to exercise fallback to 0.5x op7")
 	}
-	e.reject() // second 1.0x worker rejects
-	thirdOp, _, _ := e.lastOffer()
-	if thirdOp != op7 {
-		t.Fatalf("after both 1.0x workers rejected, fallback offer went to %s, want op7", thirdOp)
-	}
-	e.accept()
-	bundles := e.recorder.recorded()
-	checkRecordable(t, e, bundles[len(bundles)-1], testBound)
 
 	// 3. Pause op7 (3 confirmed billing HARD_REJECTs within 15 min window -> 0.0x paused).
 	tracker.OnAuditConcluded(modelHex, op7, "hr-1", taskv1.AuditConclusionV1_AUDIT_CONCLUSION_V1_HARD_REJECT, true, testESH)
 	tracker.OnAuditConcluded(modelHex, op7, "hr-2", taskv1.AuditConclusionV1_AUDIT_CONCLUSION_V1_HARD_REJECT, true, testESH)
 	tracker.OnAuditConcluded(modelHex, op7, "hr-3", taskv1.AuditConclusionV1_AUDIT_CONCLUSION_V1_HARD_REJECT, true, testESH)
 	if _, paused := tracker.WorkerBillingPriority(modelHex, op7, testESH); !paused {
-		t.Fatal("expected op7 to be paused after 2 confirmed billing HARD_REJECTs")
+		t.Fatal("expected op7 to be paused after 3 confirmed billing HARD_REJECTs")
 	}
 
 	beforeOffers := len(e.streams.offers())
@@ -163,5 +184,114 @@ func TestC6BillingCheckDemotesAndPausesWorkersAndRestoresOnModelBreaker(t *testi
 	e.dispatch(e.order(s3, 0, 1))
 	if gotOp, _, _ := e.lastOffer(); gotOp != op7 {
 		t.Fatalf("with model breaker open, order 0 offered to %s, want restored VRF head op7", gotOp)
+	}
+}
+
+type fixedPriorityDemoter map[string]struct {
+	multBps uint32
+	paused  bool
+}
+
+func (f fixedPriorityDemoter) WorkerBillingPriority(_, worker string, _ uint64) (uint32, bool) {
+	if p, ok := f[worker]; ok {
+		return p.multBps, p.paused
+	}
+	return billingcheck.PriorityMultiplierNormalBps, false
+}
+
+// TestC6BillingCheckProportionalWeightedDispatchShareUnderSpareCapacity verifies Issue 8:
+// 1.0x (10000 bps), 0.5x (5000 bps), and 0.1x (1000 bps) act as true scheduling weights
+// multiplying candidate weights rather than strict tiering that starves demoted workers
+// when spare capacity exists.
+func TestC6BillingCheckProportionalWeightedDispatchShareUnderSpareCapacity(t *testing.T) {
+	e := newEnv(t)
+	equalMembers := []dispatch.RosterMember{
+		{Slot: 1, SlotVersion: 1, OperatorAddress: op1, CandidateWeight: 100},
+		{Slot: 3, SlotVersion: 1, OperatorAddress: op3, CandidateWeight: 100},
+		{Slot: 7, SlotVersion: 1, OperatorAddress: op7, CandidateWeight: 100},
+	}
+	e.drawer.pool = dispatchdraw.NewPool(testEpoch, testProfile, equalMembers)
+	e.drawer.drawn = append([]dispatch.RosterMember(nil), equalMembers...)
+
+	// Issue an abundant-capacity handraise root matching equalMembers' slots and weights.
+	e.handraises.setRoot(0xe2, 4096, op1, op3, op7)
+	p := e.params
+	p.Sticky.MaxOrders = 0
+	e.d.SetParams(p)
+
+	e.d.cfg.Dispatch.BillingCheck.Enabled = true
+	e.d.cfg.BillingDemoter = fixedPriorityDemoter{
+		op1: {multBps: billingcheck.PriorityMultiplierNormalBps}, // 1.0x -> effective weight 1,000,000 (10/16 = 62.50%)
+		op3: {multBps: billingcheck.PriorityMultiplierMildBps},   // 0.5x -> effective weight   500,000 ( 5/16 = 31.25%)
+		op7: {multBps: billingcheck.PriorityMultiplierHeavyBps},  // 0.1x -> effective weight   100,000 ( 1/16 =  6.25%)
+	}
+
+	const totalOrders = 800
+	wins := map[string]int{}
+	for i := 0; i < totalOrders; i++ {
+		var sid [32]byte
+		sid[0] = 0x99
+		binary.BigEndian.PutUint64(sid[24:], uint64(i+1))
+		sessionID := hex.EncodeToString(sid[:])
+		e.chain.update(sessionID, func(s *chaincli.SessionState) {
+			*s = chaincli.SessionState{
+				SessionID: sessionID, Owner: testUser, NextExpectedSequence: 0, Balance: "1000000", FrozenTotal: "0",
+				PendingWithdrawAmount: "0", BoundBuilder: e.builder, BoundChangeHeight: testBound, SpendCap: "0", Spent: "0",
+				FrozenDispatch: &taskv1.DispatchParamsV1{RecordDeadlineBlocks: 20, MaxOrderLifetimeBlocks: dispatch.MaxOrderLifetimeBlocksV1},
+			}
+		})
+
+		inputHash := fill32(byte(0x20 + (i % 200)))
+		signed := &taskv1.SignedOrderV2{
+			Order: &taskv1.TaskOrderV3{
+				ChainId: testChainID, UserAddress: testUser, SessionId: sid[:], OrderSequence: 0,
+				ModelId: testModel[:], ProfileVersion: 1, InputHash: inputHash[:], EarliestSubmitHeight: testESH,
+				OrderExpireHeight: testESH + dispatch.MaxOrderLifetimeBlocksV1,
+			},
+			UserSignature: bytes.Repeat([]byte{0x33}, 65),
+		}
+		raw, err := proto.Marshal(signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		taskID := fmt.Sprintf("99%062x", i+1)
+		taskHash := fmt.Sprintf("aa%062x", i+1)
+		e.inputs.data[taskHash] = []byte("weighted share payload")
+		res, err := e.precheck.Reserve(context.Background(), inflight.Order{
+			SessionID: sessionID, Sequence: 0, TaskID: taskID, TaskHash: taskHash, User: testUser, MaxFee: 10,
+			EarliestSubmitHeight: testESH, ExpireHeight: testESH + dispatch.MaxOrderLifetimeBlocksV1,
+		})
+		if err != nil || res.Reservation == nil {
+			t.Fatalf("reserve order %d: err=%v res=%+v", i, err, res)
+		}
+		e.dispatch(types.Order{
+			SessionID: sessionID, TaskID: taskID, OrderSequence: 0, TaskHash: taskHash, SignedOrder: raw,
+		})
+		// Every worker has spare capacity -> first offered worker accepts immediately!
+		winner, _ := e.accept()
+		wins[winner]++
+	}
+
+	if wins[op1]+wins[op3]+wins[op7] != totalOrders {
+		t.Fatalf("unexpected total wins: %v", wins)
+	}
+	// Under strict tiering (old buggy behavior), wins[op3] == 0 and wins[op7] == 0 under spare capacity!
+	// Under true 1.0x : 0.5x : 0.1x (10 : 5 : 1) weights over 800 orders, expectations are 500 : 250 : 50.
+	ratioMild := float64(wins[op3]) / float64(wins[op1])
+	ratioHeavy := float64(wins[op7]) / float64(wins[op1])
+	if ratioMild < 0.40 || ratioMild > 0.60 {
+		t.Fatalf("expected 0.5x worker win share ~0.50 of 1.0x worker under spare capacity, got wins=%v (mild/normal=%.3f)", wins, ratioMild)
+	}
+	if ratioHeavy < 0.05 || ratioHeavy > 0.16 {
+		t.Fatalf("expected 0.1x worker win share ~0.10 of 1.0x worker under spare capacity, got wins=%v (heavy/normal=%.3f)", wins, ratioHeavy)
+	}
+
+	// Verify recorded entries remain valid and chain-recordable.
+	bundles := e.recorder.recorded()
+	if len(bundles) != totalOrders {
+		t.Fatalf("recorded %d bundles, want %d", len(bundles), totalOrders)
+	}
+	for _, idx := range []int{0, totalOrders / 2, totalOrders - 1} {
+		checkRecordable(t, e, bundles[idx], testBound)
 	}
 }

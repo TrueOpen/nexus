@@ -465,11 +465,12 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 			if stickyDec.preferredOp != "" {
 				prefs = append(prefs, stickyDec.preferredOp)
 			}
-			prefs, hasBillingOrder := d.applyBillingPriorityPreferences(o, draw.Drawn, roster, prefs, stickyDec.deterministic.GetLastRecordWinner())
+			stickySnap := stickyDec.deterministic
+			prefs, stickySnap, hasBillingOrder := d.applyBillingPriorityPreferences(o, draw, roster, prefs, stickySnap, params.Sticky, esh)
 			if d.cfg.Dispatch.EnablePrefixAffinity || stickyDec.preferredOp != "" || hasBillingOrder {
-				ord, err = dispatchdraw.NewOrderWithPreferences(draw.Drawn, nil, roster, stickyDec.deterministic, params.Sticky, esh, st.Sequence, prefs)
+				ord, err = dispatchdraw.NewOrderWithPreferences(draw.Drawn, nil, roster, stickySnap, params.Sticky, esh, st.Sequence, prefs)
 			} else {
-				ord, err = dispatchdraw.NewOrder(draw.Drawn, roster, stickyDec.deterministic, params.Sticky, esh, st.Sequence)
+				ord, err = dispatchdraw.NewOrder(draw.Drawn, roster, stickySnap, params.Sticky, esh, st.Sequence)
 			}
 			if err != nil {
 				return false, d.fail(o, err)
@@ -506,11 +507,12 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 		if stickyDec.preferredOp != "" {
 			prefs = append(prefs, stickyDec.preferredOp)
 		}
-		prefs, hasBillingOrder := d.applyBillingPriorityPreferences(o, draw.Drawn, allRoster, prefs, stickyDec.deterministic.GetLastRecordWinner())
+		stickySnap := stickyDec.deterministic
+		prefs, stickySnap, hasBillingOrder := d.applyBillingPriorityPreferences(o, draw, allRoster, prefs, stickySnap, params.Sticky, esh)
 		if d.cfg.Dispatch.EnablePrefixAffinity || stickyDec.preferredOp != "" || hasBillingOrder {
-			ord, err = dispatchdraw.NewOrderWithPreferences(draw.Drawn, draw.Pool, allRoster, stickyDec.deterministic, params.Sticky, esh, st.Sequence, prefs)
+			ord, err = dispatchdraw.NewOrderWithPreferences(draw.Drawn, draw.Pool, allRoster, stickySnap, params.Sticky, esh, st.Sequence, prefs)
 		} else {
-			ord, err = dispatchdraw.NewOrderForPool(draw.Drawn, draw.Pool, allRoster, stickyDec.deterministic, params.Sticky, esh, st.Sequence)
+			ord, err = dispatchdraw.NewOrderForPool(draw.Drawn, draw.Pool, allRoster, stickySnap, params.Sticky, esh, st.Sequence)
 		}
 		if err != nil {
 			return false, d.fail(o, err)
