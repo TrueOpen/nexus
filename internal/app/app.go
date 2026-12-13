@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/TrueOpen/wire/dispatch"
+	wiredispatch "github.com/TrueOpen/wire/dispatch"
 
 	"github.com/TrueOpen/nexus/internal/aggregator"
 	"github.com/TrueOpen/nexus/internal/attempt"
@@ -921,7 +921,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			AddressPrefix: cfg.Identity.Bech32Prefix,
 			Attempts:      attempts,
 			ServiceKeys:   keyCache,
-			OnVerifiedAudio: func(sessionID, taskID string, proof dispatch.InlineMediaDeliveryProofV1, audioBytes []byte) {
+			OnVerifiedAudio: func(sessionID, taskID string, proof wiredispatch.InlineMediaDeliveryProofV1, audioBytes []byte) {
 				if billingSvc != nil && billingSvc.Enabled() && proof.MeasuredAudioDurationMS > 0 {
 					billingSvc.ObserveAudioBilling(billingcheck.AudioVerifyJob{
 						SessionID:       sessionID,
