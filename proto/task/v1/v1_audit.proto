@@ -1,0 +1,31 @@
+syntax = "proto3";
+package task.v1;
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
+
+// BillingCheckStatusV1 is the Task Builder's billing check of one receipt.
+enum BillingCheckStatusV1 {
+  BILLING_CHECK_STATUS_V1_UNSPECIFIED = 0;
+  BILLING_CHECK_STATUS_V1_VERIFIED = 1;
+  BILLING_CHECK_STATUS_V1_PENDING = 2;
+  BILLING_CHECK_STATUS_V1_UNCHECKED_SLOW = 3;
+}
+
+// BillingAnomalyClassV1 distinguishes why a Task Builder reported a receipt as
+// BILLING_CHECK_STATUS_V1_PENDING (C6).
+enum BillingAnomalyClassV1 {
+  BILLING_ANOMALY_CLASS_V1_UNSPECIFIED = 0;
+  BILLING_ANOMALY_CLASS_V1_SUSPECTED_MISMATCH = 1;
+  BILLING_ANOMALY_CLASS_V1_RULE_UNCOVERED = 2;
+}
+
+// AuditConclusionV1 is the final conclusion of one task's audit.
+enum AuditConclusionV1 {
+  AUDIT_CONCLUSION_V1_UNSPECIFIED = 0;
+  AUDIT_CONCLUSION_V1_UNSELECTED_PASS = 1;
+  AUDIT_CONCLUSION_V1_PASS = 2;
+  AUDIT_CONCLUSION_V1_GRAY = 3;
+  AUDIT_CONCLUSION_V1_HARD_REJECT = 4;
+  AUDIT_CONCLUSION_V1_WORKER_MATERIAL_EXPIRED = 5;
+  AUDIT_CONCLUSION_V1_UNVERIFIED_TIMEOUT = 6;
+}

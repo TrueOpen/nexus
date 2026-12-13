@@ -9,6 +9,7 @@ import "task/v1/evidence.proto";
 import "task/v1/infer_receipt.proto";
 import "task/v1/open_verify.proto";
 import "task/v1/result.proto";
+import "task/v1/v1_audit.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
 
@@ -58,6 +59,50 @@ message MsgSubmitInferReceiptResponse {
   bytes infer_receipt_hash = 2;
   uint64 verify_open_deadline_height = 3;
   shared.v1.MutationStatusV1 status = 4;
+}
+
+// BatchReceiptEntryV1 is one receipt a Task Builder submits together with its
+// billing check (C1 tags 1-4, C6 tags 5-6).
+message BatchReceiptEntryV1 {
+  InferReceiptV3 receipt = 1;
+  bool ops_force_audit = 2;
+  BillingCheckStatusV1 billing_status = 3;
+  uint64 attested_billing_units = 4;
+  bytes attested_billing_digest = 5;
+  BillingAnomalyClassV1 billing_anomaly_class = 6;
+}
+
+// MsgBatchSubmitInferReceipts submits receipts with Task Builder billing checks under V1.
+message MsgBatchSubmitInferReceipts {
+  repeated BatchReceiptEntryV1 entries = 1;
+  string submitter_address = 2;
+}
+
+// MsgBatchSubmitInferReceiptsResponse reports one result per entry, in order.
+message MsgBatchSubmitInferReceiptsResponse {
+  repeated BatchItemResultV1 results = 1;
+}
+
+// SlowReceiptAttestationV1 is the Task Builder's billing check of one slow-channel
+// receipt (C1 tags 1-4, C6 tags 10-11).
+message SlowReceiptAttestationV1 {
+  bytes task_id = 1;
+  BillingCheckStatusV1 billing_status = 2;
+  bool ops_force_audit = 3;
+  uint64 attested_billing_units = 4;
+  bytes attested_billing_digest = 10;
+  BillingAnomalyClassV1 billing_anomaly_class = 11;
+}
+
+// MsgAttestSlowReceipts checks slow-channel receipts under V1.
+message MsgAttestSlowReceipts {
+  repeated SlowReceiptAttestationV1 items = 1;
+  string submitter_address = 2;
+}
+
+// MsgAttestSlowReceiptsResponse reports one result per item, in order.
+message MsgAttestSlowReceiptsResponse {
+  repeated BatchItemResultV1 results = 1;
 }
 
 // MsgSubmitWorkerEvidence accepts exact strict-encoded WorkerEvidenceV1 bytes.

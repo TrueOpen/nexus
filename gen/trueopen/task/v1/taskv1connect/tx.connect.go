@@ -44,6 +44,11 @@ const (
 	MsgCancelOrderProcedure = "/task.v1.Msg/CancelOrder"
 	// MsgSubmitInferReceiptProcedure is the fully-qualified name of the Msg's SubmitInferReceipt RPC.
 	MsgSubmitInferReceiptProcedure = "/task.v1.Msg/SubmitInferReceipt"
+	// MsgBatchSubmitInferReceiptsProcedure is the fully-qualified name of the Msg's
+	// BatchSubmitInferReceipts RPC.
+	MsgBatchSubmitInferReceiptsProcedure = "/task.v1.Msg/BatchSubmitInferReceipts"
+	// MsgAttestSlowReceiptsProcedure is the fully-qualified name of the Msg's AttestSlowReceipts RPC.
+	MsgAttestSlowReceiptsProcedure = "/task.v1.Msg/AttestSlowReceipts"
 	// MsgSubmitWorkerEvidenceProcedure is the fully-qualified name of the Msg's SubmitWorkerEvidence
 	// RPC.
 	MsgSubmitWorkerEvidenceProcedure = "/task.v1.Msg/SubmitWorkerEvidence"
@@ -184,6 +189,10 @@ type MsgClient interface {
 	// replaces the deleted MsgInferReceiptCommitOnly.
 	// SubmitInferReceipt executes the SubmitInferReceipt operation.
 	SubmitInferReceipt(context.Context, *connect.Request[v1.MsgSubmitInferReceipt]) (*connect.Response[v1.MsgSubmitInferReceiptResponse], error)
+	// BatchSubmitInferReceipts submits receipts with Task Builder billing checks under V1.
+	BatchSubmitInferReceipts(context.Context, *connect.Request[v1.MsgBatchSubmitInferReceipts]) (*connect.Response[v1.MsgBatchSubmitInferReceiptsResponse], error)
+	// AttestSlowReceipts checks slow-channel receipts under V1.
+	AttestSlowReceipts(context.Context, *connect.Request[v1.MsgAttestSlowReceipts]) (*connect.Response[v1.MsgAttestSlowReceiptsResponse], error)
 	// SubmitWorkerEvidence accepts one strict-encoded objective Worker proof.
 	SubmitWorkerEvidence(context.Context, *connect.Request[v1.MsgSubmitWorkerEvidence]) (*connect.Response[v1.MsgSubmitWorkerEvidenceResponse], error)
 	// SubmitVerifierValueEvidence accepts bounded committed-value contradictions.
@@ -323,6 +332,18 @@ func NewMsgClient(httpClient connect.HTTPClient, baseURL string, opts ...connect
 			httpClient,
 			baseURL+MsgSubmitInferReceiptProcedure,
 			connect.WithSchema(msgMethods.ByName("SubmitInferReceipt")),
+			connect.WithClientOptions(opts...),
+		),
+		batchSubmitInferReceipts: connect.NewClient[v1.MsgBatchSubmitInferReceipts, v1.MsgBatchSubmitInferReceiptsResponse](
+			httpClient,
+			baseURL+MsgBatchSubmitInferReceiptsProcedure,
+			connect.WithSchema(msgMethods.ByName("BatchSubmitInferReceipts")),
+			connect.WithClientOptions(opts...),
+		),
+		attestSlowReceipts: connect.NewClient[v1.MsgAttestSlowReceipts, v1.MsgAttestSlowReceiptsResponse](
+			httpClient,
+			baseURL+MsgAttestSlowReceiptsProcedure,
+			connect.WithSchema(msgMethods.ByName("AttestSlowReceipts")),
 			connect.WithClientOptions(opts...),
 		),
 		submitWorkerEvidence: connect.NewClient[v1.MsgSubmitWorkerEvidence, v1.MsgSubmitWorkerEvidenceResponse](
@@ -605,6 +626,8 @@ type msgClient struct {
 	updateSessionKey                *connect.Client[v1.MsgUpdateSessionKey, v1.MsgUpdateSessionKeyResponse]
 	cancelOrder                     *connect.Client[v1.MsgCancelOrder, v1.MsgCancelOrderResponse]
 	submitInferReceipt              *connect.Client[v1.MsgSubmitInferReceipt, v1.MsgSubmitInferReceiptResponse]
+	batchSubmitInferReceipts        *connect.Client[v1.MsgBatchSubmitInferReceipts, v1.MsgBatchSubmitInferReceiptsResponse]
+	attestSlowReceipts              *connect.Client[v1.MsgAttestSlowReceipts, v1.MsgAttestSlowReceiptsResponse]
 	submitWorkerEvidence            *connect.Client[v1.MsgSubmitWorkerEvidence, v1.MsgSubmitWorkerEvidenceResponse]
 	submitVerifierValueEvidence     *connect.Client[v1.MsgSubmitVerifierValueEvidence, v1.MsgSubmitVerifierValueEvidenceResponse]
 	submitVerifierHandraises        *connect.Client[v1.MsgSubmitVerifierHandraises, v1.MsgSubmitVerifierHandraisesResponse]
@@ -675,6 +698,16 @@ func (c *msgClient) CancelOrder(ctx context.Context, req *connect.Request[v1.Msg
 // SubmitInferReceipt calls task.v1.Msg.SubmitInferReceipt.
 func (c *msgClient) SubmitInferReceipt(ctx context.Context, req *connect.Request[v1.MsgSubmitInferReceipt]) (*connect.Response[v1.MsgSubmitInferReceiptResponse], error) {
 	return c.submitInferReceipt.CallUnary(ctx, req)
+}
+
+// BatchSubmitInferReceipts calls task.v1.Msg.BatchSubmitInferReceipts.
+func (c *msgClient) BatchSubmitInferReceipts(ctx context.Context, req *connect.Request[v1.MsgBatchSubmitInferReceipts]) (*connect.Response[v1.MsgBatchSubmitInferReceiptsResponse], error) {
+	return c.batchSubmitInferReceipts.CallUnary(ctx, req)
+}
+
+// AttestSlowReceipts calls task.v1.Msg.AttestSlowReceipts.
+func (c *msgClient) AttestSlowReceipts(ctx context.Context, req *connect.Request[v1.MsgAttestSlowReceipts]) (*connect.Response[v1.MsgAttestSlowReceiptsResponse], error) {
+	return c.attestSlowReceipts.CallUnary(ctx, req)
 }
 
 // SubmitWorkerEvidence calls task.v1.Msg.SubmitWorkerEvidence.
@@ -916,6 +949,10 @@ type MsgHandler interface {
 	// replaces the deleted MsgInferReceiptCommitOnly.
 	// SubmitInferReceipt executes the SubmitInferReceipt operation.
 	SubmitInferReceipt(context.Context, *connect.Request[v1.MsgSubmitInferReceipt]) (*connect.Response[v1.MsgSubmitInferReceiptResponse], error)
+	// BatchSubmitInferReceipts submits receipts with Task Builder billing checks under V1.
+	BatchSubmitInferReceipts(context.Context, *connect.Request[v1.MsgBatchSubmitInferReceipts]) (*connect.Response[v1.MsgBatchSubmitInferReceiptsResponse], error)
+	// AttestSlowReceipts checks slow-channel receipts under V1.
+	AttestSlowReceipts(context.Context, *connect.Request[v1.MsgAttestSlowReceipts]) (*connect.Response[v1.MsgAttestSlowReceiptsResponse], error)
 	// SubmitWorkerEvidence accepts one strict-encoded objective Worker proof.
 	SubmitWorkerEvidence(context.Context, *connect.Request[v1.MsgSubmitWorkerEvidence]) (*connect.Response[v1.MsgSubmitWorkerEvidenceResponse], error)
 	// SubmitVerifierValueEvidence accepts bounded committed-value contradictions.
@@ -1051,6 +1088,18 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 		MsgSubmitInferReceiptProcedure,
 		svc.SubmitInferReceipt,
 		connect.WithSchema(msgMethods.ByName("SubmitInferReceipt")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgBatchSubmitInferReceiptsHandler := connect.NewUnaryHandler(
+		MsgBatchSubmitInferReceiptsProcedure,
+		svc.BatchSubmitInferReceipts,
+		connect.WithSchema(msgMethods.ByName("BatchSubmitInferReceipts")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgAttestSlowReceiptsHandler := connect.NewUnaryHandler(
+		MsgAttestSlowReceiptsProcedure,
+		svc.AttestSlowReceipts,
+		connect.WithSchema(msgMethods.ByName("AttestSlowReceipts")),
 		connect.WithHandlerOptions(opts...),
 	)
 	msgSubmitWorkerEvidenceHandler := connect.NewUnaryHandler(
@@ -1335,6 +1384,10 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 			msgCancelOrderHandler.ServeHTTP(w, r)
 		case MsgSubmitInferReceiptProcedure:
 			msgSubmitInferReceiptHandler.ServeHTTP(w, r)
+		case MsgBatchSubmitInferReceiptsProcedure:
+			msgBatchSubmitInferReceiptsHandler.ServeHTTP(w, r)
+		case MsgAttestSlowReceiptsProcedure:
+			msgAttestSlowReceiptsHandler.ServeHTTP(w, r)
 		case MsgSubmitWorkerEvidenceProcedure:
 			msgSubmitWorkerEvidenceHandler.ServeHTTP(w, r)
 		case MsgSubmitVerifierValueEvidenceProcedure:
@@ -1452,6 +1505,14 @@ func (UnimplementedMsgHandler) CancelOrder(context.Context, *connect.Request[v1.
 
 func (UnimplementedMsgHandler) SubmitInferReceipt(context.Context, *connect.Request[v1.MsgSubmitInferReceipt]) (*connect.Response[v1.MsgSubmitInferReceiptResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitInferReceipt is not implemented"))
+}
+
+func (UnimplementedMsgHandler) BatchSubmitInferReceipts(context.Context, *connect.Request[v1.MsgBatchSubmitInferReceipts]) (*connect.Response[v1.MsgBatchSubmitInferReceiptsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.BatchSubmitInferReceipts is not implemented"))
+}
+
+func (UnimplementedMsgHandler) AttestSlowReceipts(context.Context, *connect.Request[v1.MsgAttestSlowReceipts]) (*connect.Response[v1.MsgAttestSlowReceiptsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.AttestSlowReceipts is not implemented"))
 }
 
 func (UnimplementedMsgHandler) SubmitWorkerEvidence(context.Context, *connect.Request[v1.MsgSubmitWorkerEvidence]) (*connect.Response[v1.MsgSubmitWorkerEvidenceResponse], error) {

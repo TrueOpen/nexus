@@ -211,6 +211,9 @@ message VerificationParamsV1 {
   // recorded, that are aggregated for the position draw. At least 2 whenever
   // anchor_list_window_blocks is set; at most 256.
   uint32 anchor_position_beacon_blocks = 43;
+  bool v1_protocol_enabled = 44;
+  uint32 audio_duration_header_tolerance_bps = 126;
+  uint64 billing_attest_max_hold_blocks = 151;
 }
 
 // EvidenceLimitParamsV1 bounds evidence payloads and supported version catalogs.

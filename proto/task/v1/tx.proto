@@ -35,6 +35,10 @@ service Msg {
   // replaces the deleted MsgInferReceiptCommitOnly.
   // SubmitInferReceipt executes the SubmitInferReceipt operation.
   rpc SubmitInferReceipt(MsgSubmitInferReceipt) returns (MsgSubmitInferReceiptResponse);
+  // BatchSubmitInferReceipts submits receipts with Task Builder billing checks under V1.
+  rpc BatchSubmitInferReceipts(MsgBatchSubmitInferReceipts) returns (MsgBatchSubmitInferReceiptsResponse);
+  // AttestSlowReceipts checks slow-channel receipts under V1.
+  rpc AttestSlowReceipts(MsgAttestSlowReceipts) returns (MsgAttestSlowReceiptsResponse);
   // SubmitWorkerEvidence accepts one strict-encoded objective Worker proof.
   rpc SubmitWorkerEvidence(MsgSubmitWorkerEvidence) returns (MsgSubmitWorkerEvidenceResponse);
   // SubmitVerifierValueEvidence accepts bounded committed-value contradictions.

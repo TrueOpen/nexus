@@ -849,9 +849,12 @@ type VerificationParamsV1 struct {
 	// Number of consecutive block beacons, all produced after the list was
 	// recorded, that are aggregated for the position draw. At least 2 whenever
 	// anchor_list_window_blocks is set; at most 256.
-	AnchorPositionBeaconBlocks uint32 `protobuf:"varint,43,opt,name=anchor_position_beacon_blocks,json=anchorPositionBeaconBlocks,proto3" json:"anchor_position_beacon_blocks,omitempty"`
-	unknownFields              protoimpl.UnknownFields
-	sizeCache                  protoimpl.SizeCache
+	AnchorPositionBeaconBlocks      uint32 `protobuf:"varint,43,opt,name=anchor_position_beacon_blocks,json=anchorPositionBeaconBlocks,proto3" json:"anchor_position_beacon_blocks,omitempty"`
+	V1ProtocolEnabled               bool   `protobuf:"varint,44,opt,name=v1_protocol_enabled,json=v1ProtocolEnabled,proto3" json:"v1_protocol_enabled,omitempty"`
+	AudioDurationHeaderToleranceBps uint32 `protobuf:"varint,126,opt,name=audio_duration_header_tolerance_bps,json=audioDurationHeaderToleranceBps,proto3" json:"audio_duration_header_tolerance_bps,omitempty"`
+	BillingAttestMaxHoldBlocks      uint64 `protobuf:"varint,151,opt,name=billing_attest_max_hold_blocks,json=billingAttestMaxHoldBlocks,proto3" json:"billing_attest_max_hold_blocks,omitempty"`
+	unknownFields                   protoimpl.UnknownFields
+	sizeCache                       protoimpl.SizeCache
 }
 
 func (x *VerificationParamsV1) Reset() {
@@ -1138,6 +1141,27 @@ func (x *VerificationParamsV1) GetAnchorListWindowBlocks() uint64 {
 func (x *VerificationParamsV1) GetAnchorPositionBeaconBlocks() uint32 {
 	if x != nil {
 		return x.AnchorPositionBeaconBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetV1ProtocolEnabled() bool {
+	if x != nil {
+		return x.V1ProtocolEnabled
+	}
+	return false
+}
+
+func (x *VerificationParamsV1) GetAudioDurationHeaderToleranceBps() uint32 {
+	if x != nil {
+		return x.AudioDurationHeaderToleranceBps
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetBillingAttestMaxHoldBlocks() uint64 {
+	if x != nil {
+		return x.BillingAttestMaxHoldBlocks
 	}
 	return 0
 }
@@ -2261,7 +2285,7 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"\ak_stake\x18\t \x01(\rR\x06kStake\x127\n" +
 	"\x18candidate_weight_ppm_max\x18\n" +
 	" \x01(\rR\x15candidateWeightPpmMax\x12U\n" +
-	"(max_weighted_draw_attempts_per_selection\x18\v \x01(\rR#maxWeightedDrawAttemptsPerSelection\"\xc9\x13\n" +
+	"(max_weighted_draw_attempts_per_selection\x18\v \x01(\rR#maxWeightedDrawAttemptsPerSelection\"\x8c\x15\n" +
 	"\x14VerificationParamsV1\x12B\n" +
 	"\x1eworker_infer_timeout_slash_bps\x18\x01 \x01(\rR\x1aworkerInferTimeoutSlashBps\x12D\n" +
 	"\x1fresult_reveal_missing_slash_bps\x18\x04 \x01(\rR\x1bresultRevealMissingSlashBps\x125\n" +
@@ -2299,7 +2323,10 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"%logprob_verifier_wrong_vote_slash_bps\x18( \x01(\rR logprobVerifierWrongVoteSlashBps\x122\n" +
 	"\x15input_token_tolerance\x18) \x01(\x04R\x13inputTokenTolerance\x129\n" +
 	"\x19anchor_list_window_blocks\x18* \x01(\x04R\x16anchorListWindowBlocks\x12A\n" +
-	"\x1danchor_position_beacon_blocks\x18+ \x01(\rR\x1aanchorPositionBeaconBlocksJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x06\x10\aR\x19verifier_miss_jail_blocksR#verifier_result_missing_jail_blocksR!verifier_miss_clear_success_count\"\xc0\b\n" +
+	"\x1danchor_position_beacon_blocks\x18+ \x01(\rR\x1aanchorPositionBeaconBlocks\x12.\n" +
+	"\x13v1_protocol_enabled\x18, \x01(\bR\x11v1ProtocolEnabled\x12L\n" +
+	"#audio_duration_header_tolerance_bps\x18~ \x01(\rR\x1faudioDurationHeaderToleranceBps\x12C\n" +
+	"\x1ebilling_attest_max_hold_blocks\x18\x97\x01 \x01(\x04R\x1abillingAttestMaxHoldBlocksJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x06\x10\aR\x19verifier_miss_jail_blocksR#verifier_result_missing_jail_blocksR!verifier_miss_clear_success_count\"\xc0\b\n" +
 	"\x15EvidenceLimitParamsV1\x12A\n" +
 	"\x1dmax_evidence_retention_blocks\x18\x02 \x01(\x04R\x1amaxEvidenceRetentionBlocks\x12Y\n" +
 	"*max_infer_evidence_commitments_per_receipt\x18\x03 \x01(\rR%maxInferEvidenceCommitmentsPerReceipt\x12J\n" +

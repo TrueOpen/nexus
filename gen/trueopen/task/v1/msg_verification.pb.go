@@ -305,6 +305,374 @@ func (x *MsgSubmitInferReceiptResponse) GetStatus() v1.MutationStatusV1 {
 	return v1.MutationStatusV1(0)
 }
 
+// BatchReceiptEntryV1 is one receipt a Task Builder submits together with its
+// billing check (C1 tags 1-4, C6 tags 5-6).
+type BatchReceiptEntryV1 struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	Receipt               *InferReceiptV3        `protobuf:"bytes,1,opt,name=receipt,proto3" json:"receipt,omitempty"`
+	OpsForceAudit         bool                   `protobuf:"varint,2,opt,name=ops_force_audit,json=opsForceAudit,proto3" json:"ops_force_audit,omitempty"`
+	BillingStatus         BillingCheckStatusV1   `protobuf:"varint,3,opt,name=billing_status,json=billingStatus,proto3,enum=task.v1.BillingCheckStatusV1" json:"billing_status,omitempty"`
+	AttestedBillingUnits  uint64                 `protobuf:"varint,4,opt,name=attested_billing_units,json=attestedBillingUnits,proto3" json:"attested_billing_units,omitempty"`
+	AttestedBillingDigest []byte                 `protobuf:"bytes,5,opt,name=attested_billing_digest,json=attestedBillingDigest,proto3" json:"attested_billing_digest,omitempty"`
+	BillingAnomalyClass   BillingAnomalyClassV1  `protobuf:"varint,6,opt,name=billing_anomaly_class,json=billingAnomalyClass,proto3,enum=task.v1.BillingAnomalyClassV1" json:"billing_anomaly_class,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *BatchReceiptEntryV1) Reset() {
+	*x = BatchReceiptEntryV1{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BatchReceiptEntryV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BatchReceiptEntryV1) ProtoMessage() {}
+
+func (x *BatchReceiptEntryV1) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BatchReceiptEntryV1.ProtoReflect.Descriptor instead.
+func (*BatchReceiptEntryV1) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *BatchReceiptEntryV1) GetReceipt() *InferReceiptV3 {
+	if x != nil {
+		return x.Receipt
+	}
+	return nil
+}
+
+func (x *BatchReceiptEntryV1) GetOpsForceAudit() bool {
+	if x != nil {
+		return x.OpsForceAudit
+	}
+	return false
+}
+
+func (x *BatchReceiptEntryV1) GetBillingStatus() BillingCheckStatusV1 {
+	if x != nil {
+		return x.BillingStatus
+	}
+	return BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_UNSPECIFIED
+}
+
+func (x *BatchReceiptEntryV1) GetAttestedBillingUnits() uint64 {
+	if x != nil {
+		return x.AttestedBillingUnits
+	}
+	return 0
+}
+
+func (x *BatchReceiptEntryV1) GetAttestedBillingDigest() []byte {
+	if x != nil {
+		return x.AttestedBillingDigest
+	}
+	return nil
+}
+
+func (x *BatchReceiptEntryV1) GetBillingAnomalyClass() BillingAnomalyClassV1 {
+	if x != nil {
+		return x.BillingAnomalyClass
+	}
+	return BillingAnomalyClassV1_BILLING_ANOMALY_CLASS_V1_UNSPECIFIED
+}
+
+// MsgBatchSubmitInferReceipts submits receipts with Task Builder billing checks under V1.
+type MsgBatchSubmitInferReceipts struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Entries          []*BatchReceiptEntryV1 `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	SubmitterAddress string                 `protobuf:"bytes,2,opt,name=submitter_address,json=submitterAddress,proto3" json:"submitter_address,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *MsgBatchSubmitInferReceipts) Reset() {
+	*x = MsgBatchSubmitInferReceipts{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgBatchSubmitInferReceipts) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgBatchSubmitInferReceipts) ProtoMessage() {}
+
+func (x *MsgBatchSubmitInferReceipts) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgBatchSubmitInferReceipts.ProtoReflect.Descriptor instead.
+func (*MsgBatchSubmitInferReceipts) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *MsgBatchSubmitInferReceipts) GetEntries() []*BatchReceiptEntryV1 {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+func (x *MsgBatchSubmitInferReceipts) GetSubmitterAddress() string {
+	if x != nil {
+		return x.SubmitterAddress
+	}
+	return ""
+}
+
+// MsgBatchSubmitInferReceiptsResponse reports one result per entry, in order.
+type MsgBatchSubmitInferReceiptsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Results       []*BatchItemResultV1   `protobuf:"bytes,1,rep,name=results,proto3" json:"results,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgBatchSubmitInferReceiptsResponse) Reset() {
+	*x = MsgBatchSubmitInferReceiptsResponse{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgBatchSubmitInferReceiptsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgBatchSubmitInferReceiptsResponse) ProtoMessage() {}
+
+func (x *MsgBatchSubmitInferReceiptsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgBatchSubmitInferReceiptsResponse.ProtoReflect.Descriptor instead.
+func (*MsgBatchSubmitInferReceiptsResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *MsgBatchSubmitInferReceiptsResponse) GetResults() []*BatchItemResultV1 {
+	if x != nil {
+		return x.Results
+	}
+	return nil
+}
+
+// SlowReceiptAttestationV1 is the Task Builder's billing check of one slow-channel
+// receipt (C1 tags 1-4, C6 tags 10-11).
+type SlowReceiptAttestationV1 struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	TaskId                []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	BillingStatus         BillingCheckStatusV1   `protobuf:"varint,2,opt,name=billing_status,json=billingStatus,proto3,enum=task.v1.BillingCheckStatusV1" json:"billing_status,omitempty"`
+	OpsForceAudit         bool                   `protobuf:"varint,3,opt,name=ops_force_audit,json=opsForceAudit,proto3" json:"ops_force_audit,omitempty"`
+	AttestedBillingUnits  uint64                 `protobuf:"varint,4,opt,name=attested_billing_units,json=attestedBillingUnits,proto3" json:"attested_billing_units,omitempty"`
+	AttestedBillingDigest []byte                 `protobuf:"bytes,10,opt,name=attested_billing_digest,json=attestedBillingDigest,proto3" json:"attested_billing_digest,omitempty"`
+	BillingAnomalyClass   BillingAnomalyClassV1  `protobuf:"varint,11,opt,name=billing_anomaly_class,json=billingAnomalyClass,proto3,enum=task.v1.BillingAnomalyClassV1" json:"billing_anomaly_class,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *SlowReceiptAttestationV1) Reset() {
+	*x = SlowReceiptAttestationV1{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SlowReceiptAttestationV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SlowReceiptAttestationV1) ProtoMessage() {}
+
+func (x *SlowReceiptAttestationV1) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SlowReceiptAttestationV1.ProtoReflect.Descriptor instead.
+func (*SlowReceiptAttestationV1) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *SlowReceiptAttestationV1) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *SlowReceiptAttestationV1) GetBillingStatus() BillingCheckStatusV1 {
+	if x != nil {
+		return x.BillingStatus
+	}
+	return BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_UNSPECIFIED
+}
+
+func (x *SlowReceiptAttestationV1) GetOpsForceAudit() bool {
+	if x != nil {
+		return x.OpsForceAudit
+	}
+	return false
+}
+
+func (x *SlowReceiptAttestationV1) GetAttestedBillingUnits() uint64 {
+	if x != nil {
+		return x.AttestedBillingUnits
+	}
+	return 0
+}
+
+func (x *SlowReceiptAttestationV1) GetAttestedBillingDigest() []byte {
+	if x != nil {
+		return x.AttestedBillingDigest
+	}
+	return nil
+}
+
+func (x *SlowReceiptAttestationV1) GetBillingAnomalyClass() BillingAnomalyClassV1 {
+	if x != nil {
+		return x.BillingAnomalyClass
+	}
+	return BillingAnomalyClassV1_BILLING_ANOMALY_CLASS_V1_UNSPECIFIED
+}
+
+// MsgAttestSlowReceipts checks slow-channel receipts under V1.
+type MsgAttestSlowReceipts struct {
+	state            protoimpl.MessageState      `protogen:"open.v1"`
+	Items            []*SlowReceiptAttestationV1 `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	SubmitterAddress string                      `protobuf:"bytes,2,opt,name=submitter_address,json=submitterAddress,proto3" json:"submitter_address,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *MsgAttestSlowReceipts) Reset() {
+	*x = MsgAttestSlowReceipts{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgAttestSlowReceipts) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgAttestSlowReceipts) ProtoMessage() {}
+
+func (x *MsgAttestSlowReceipts) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgAttestSlowReceipts.ProtoReflect.Descriptor instead.
+func (*MsgAttestSlowReceipts) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *MsgAttestSlowReceipts) GetItems() []*SlowReceiptAttestationV1 {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
+func (x *MsgAttestSlowReceipts) GetSubmitterAddress() string {
+	if x != nil {
+		return x.SubmitterAddress
+	}
+	return ""
+}
+
+// MsgAttestSlowReceiptsResponse reports one result per item, in order.
+type MsgAttestSlowReceiptsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Results       []*BatchItemResultV1   `protobuf:"bytes,1,rep,name=results,proto3" json:"results,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgAttestSlowReceiptsResponse) Reset() {
+	*x = MsgAttestSlowReceiptsResponse{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgAttestSlowReceiptsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgAttestSlowReceiptsResponse) ProtoMessage() {}
+
+func (x *MsgAttestSlowReceiptsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgAttestSlowReceiptsResponse.ProtoReflect.Descriptor instead.
+func (*MsgAttestSlowReceiptsResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *MsgAttestSlowReceiptsResponse) GetResults() []*BatchItemResultV1 {
+	if x != nil {
+		return x.Results
+	}
+	return nil
+}
+
 // MsgSubmitWorkerEvidence accepts exact strict-encoded WorkerEvidenceV1 bytes.
 // The submitter is only the transaction signer; evidence authority is derived
 // from the accepted receipt and its retained service-key responsibility.
@@ -319,7 +687,7 @@ type MsgSubmitWorkerEvidence struct {
 
 func (x *MsgSubmitWorkerEvidence) Reset() {
 	*x = MsgSubmitWorkerEvidence{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[3]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -331,7 +699,7 @@ func (x *MsgSubmitWorkerEvidence) String() string {
 func (*MsgSubmitWorkerEvidence) ProtoMessage() {}
 
 func (x *MsgSubmitWorkerEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[3]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -344,7 +712,7 @@ func (x *MsgSubmitWorkerEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSubmitWorkerEvidence.ProtoReflect.Descriptor instead.
 func (*MsgSubmitWorkerEvidence) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{3}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *MsgSubmitWorkerEvidence) GetEvidenceBytes() []byte {
@@ -375,7 +743,7 @@ type MsgSubmitWorkerEvidenceResponse struct {
 
 func (x *MsgSubmitWorkerEvidenceResponse) Reset() {
 	*x = MsgSubmitWorkerEvidenceResponse{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[4]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -387,7 +755,7 @@ func (x *MsgSubmitWorkerEvidenceResponse) String() string {
 func (*MsgSubmitWorkerEvidenceResponse) ProtoMessage() {}
 
 func (x *MsgSubmitWorkerEvidenceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[4]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -400,7 +768,7 @@ func (x *MsgSubmitWorkerEvidenceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSubmitWorkerEvidenceResponse.ProtoReflect.Descriptor instead.
 func (*MsgSubmitWorkerEvidenceResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{4}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *MsgSubmitWorkerEvidenceResponse) GetTaskId() []byte {
@@ -450,7 +818,7 @@ type MsgSubmitVerifierValueEvidence struct {
 
 func (x *MsgSubmitVerifierValueEvidence) Reset() {
 	*x = MsgSubmitVerifierValueEvidence{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[5]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -462,7 +830,7 @@ func (x *MsgSubmitVerifierValueEvidence) String() string {
 func (*MsgSubmitVerifierValueEvidence) ProtoMessage() {}
 
 func (x *MsgSubmitVerifierValueEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[5]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -475,7 +843,7 @@ func (x *MsgSubmitVerifierValueEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSubmitVerifierValueEvidence.ProtoReflect.Descriptor instead.
 func (*MsgSubmitVerifierValueEvidence) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{5}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *MsgSubmitVerifierValueEvidence) GetEvidenceBytes() []byte {
@@ -508,7 +876,7 @@ type MsgSubmitVerifierValueEvidenceResponse struct {
 
 func (x *MsgSubmitVerifierValueEvidenceResponse) Reset() {
 	*x = MsgSubmitVerifierValueEvidenceResponse{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[6]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -520,7 +888,7 @@ func (x *MsgSubmitVerifierValueEvidenceResponse) String() string {
 func (*MsgSubmitVerifierValueEvidenceResponse) ProtoMessage() {}
 
 func (x *MsgSubmitVerifierValueEvidenceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[6]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -533,7 +901,7 @@ func (x *MsgSubmitVerifierValueEvidenceResponse) ProtoReflect() protoreflect.Mes
 
 // Deprecated: Use MsgSubmitVerifierValueEvidenceResponse.ProtoReflect.Descriptor instead.
 func (*MsgSubmitVerifierValueEvidenceResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{6}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *MsgSubmitVerifierValueEvidenceResponse) GetEvidenceDigest() []byte {
@@ -610,7 +978,7 @@ type MsgSubmitVerifierHandraises struct {
 
 func (x *MsgSubmitVerifierHandraises) Reset() {
 	*x = MsgSubmitVerifierHandraises{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[7]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -622,7 +990,7 @@ func (x *MsgSubmitVerifierHandraises) String() string {
 func (*MsgSubmitVerifierHandraises) ProtoMessage() {}
 
 func (x *MsgSubmitVerifierHandraises) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[7]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -635,7 +1003,7 @@ func (x *MsgSubmitVerifierHandraises) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSubmitVerifierHandraises.ProtoReflect.Descriptor instead.
 func (*MsgSubmitVerifierHandraises) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{7}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *MsgSubmitVerifierHandraises) GetTaskId() []byte {
@@ -685,7 +1053,7 @@ type MsgSubmitVerifierHandraisesResponse struct {
 
 func (x *MsgSubmitVerifierHandraisesResponse) Reset() {
 	*x = MsgSubmitVerifierHandraisesResponse{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[8]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -697,7 +1065,7 @@ func (x *MsgSubmitVerifierHandraisesResponse) String() string {
 func (*MsgSubmitVerifierHandraisesResponse) ProtoMessage() {}
 
 func (x *MsgSubmitVerifierHandraisesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[8]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -710,7 +1078,7 @@ func (x *MsgSubmitVerifierHandraisesResponse) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use MsgSubmitVerifierHandraisesResponse.ProtoReflect.Descriptor instead.
 func (*MsgSubmitVerifierHandraisesResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{8}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *MsgSubmitVerifierHandraisesResponse) GetTaskId() []byte {
@@ -765,7 +1133,7 @@ type MsgReportDataUnavailable struct {
 
 func (x *MsgReportDataUnavailable) Reset() {
 	*x = MsgReportDataUnavailable{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[9]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -777,7 +1145,7 @@ func (x *MsgReportDataUnavailable) String() string {
 func (*MsgReportDataUnavailable) ProtoMessage() {}
 
 func (x *MsgReportDataUnavailable) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[9]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -790,7 +1158,7 @@ func (x *MsgReportDataUnavailable) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgReportDataUnavailable.ProtoReflect.Descriptor instead.
 func (*MsgReportDataUnavailable) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{9}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *MsgReportDataUnavailable) GetTaskId() []byte {
@@ -847,7 +1215,7 @@ type MsgReportDataUnavailableResponse struct {
 
 func (x *MsgReportDataUnavailableResponse) Reset() {
 	*x = MsgReportDataUnavailableResponse{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[10]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -859,7 +1227,7 @@ func (x *MsgReportDataUnavailableResponse) String() string {
 func (*MsgReportDataUnavailableResponse) ProtoMessage() {}
 
 func (x *MsgReportDataUnavailableResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[10]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -872,7 +1240,7 @@ func (x *MsgReportDataUnavailableResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgReportDataUnavailableResponse.ProtoReflect.Descriptor instead.
 func (*MsgReportDataUnavailableResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{10}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *MsgReportDataUnavailableResponse) GetReportDigest() []byte {
@@ -905,7 +1273,7 @@ type MsgSubmitVerifyCommit struct {
 
 func (x *MsgSubmitVerifyCommit) Reset() {
 	*x = MsgSubmitVerifyCommit{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[11]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -917,7 +1285,7 @@ func (x *MsgSubmitVerifyCommit) String() string {
 func (*MsgSubmitVerifyCommit) ProtoMessage() {}
 
 func (x *MsgSubmitVerifyCommit) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[11]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -930,7 +1298,7 @@ func (x *MsgSubmitVerifyCommit) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSubmitVerifyCommit.ProtoReflect.Descriptor instead.
 func (*MsgSubmitVerifyCommit) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{11}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *MsgSubmitVerifyCommit) GetCommit() *VerifyCommitV1 {
@@ -961,7 +1329,7 @@ type MsgSubmitVerifyCommitResponse struct {
 
 func (x *MsgSubmitVerifyCommitResponse) Reset() {
 	*x = MsgSubmitVerifyCommitResponse{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[12]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -973,7 +1341,7 @@ func (x *MsgSubmitVerifyCommitResponse) String() string {
 func (*MsgSubmitVerifyCommitResponse) ProtoMessage() {}
 
 func (x *MsgSubmitVerifyCommitResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[12]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -986,7 +1354,7 @@ func (x *MsgSubmitVerifyCommitResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSubmitVerifyCommitResponse.ProtoReflect.Descriptor instead.
 func (*MsgSubmitVerifyCommitResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{12}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *MsgSubmitVerifyCommitResponse) GetCommitKey() []byte {
@@ -1025,7 +1393,7 @@ type MsgBatchSubmitVerifyCommit struct {
 
 func (x *MsgBatchSubmitVerifyCommit) Reset() {
 	*x = MsgBatchSubmitVerifyCommit{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[13]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1037,7 +1405,7 @@ func (x *MsgBatchSubmitVerifyCommit) String() string {
 func (*MsgBatchSubmitVerifyCommit) ProtoMessage() {}
 
 func (x *MsgBatchSubmitVerifyCommit) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[13]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1050,7 +1418,7 @@ func (x *MsgBatchSubmitVerifyCommit) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgBatchSubmitVerifyCommit.ProtoReflect.Descriptor instead.
 func (*MsgBatchSubmitVerifyCommit) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{13}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *MsgBatchSubmitVerifyCommit) GetCommits() []*VerifyCommitV1 {
@@ -1080,7 +1448,7 @@ type MsgBatchSubmitVerifyCommitResponse struct {
 
 func (x *MsgBatchSubmitVerifyCommitResponse) Reset() {
 	*x = MsgBatchSubmitVerifyCommitResponse{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[14]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1092,7 +1460,7 @@ func (x *MsgBatchSubmitVerifyCommitResponse) String() string {
 func (*MsgBatchSubmitVerifyCommitResponse) ProtoMessage() {}
 
 func (x *MsgBatchSubmitVerifyCommitResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[14]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1105,7 +1473,7 @@ func (x *MsgBatchSubmitVerifyCommitResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use MsgBatchSubmitVerifyCommitResponse.ProtoReflect.Descriptor instead.
 func (*MsgBatchSubmitVerifyCommitResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{14}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *MsgBatchSubmitVerifyCommitResponse) GetResults() []*BatchItemResultV1 {
@@ -1138,7 +1506,7 @@ type MsgSubmitVerifyResult struct {
 
 func (x *MsgSubmitVerifyResult) Reset() {
 	*x = MsgSubmitVerifyResult{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[15]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1150,7 +1518,7 @@ func (x *MsgSubmitVerifyResult) String() string {
 func (*MsgSubmitVerifyResult) ProtoMessage() {}
 
 func (x *MsgSubmitVerifyResult) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[15]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1163,7 +1531,7 @@ func (x *MsgSubmitVerifyResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSubmitVerifyResult.ProtoReflect.Descriptor instead.
 func (*MsgSubmitVerifyResult) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{15}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *MsgSubmitVerifyResult) GetReceipt() *ResultReceiptV3 {
@@ -1194,7 +1562,7 @@ type MsgSubmitVerifyResultResponse struct {
 
 func (x *MsgSubmitVerifyResultResponse) Reset() {
 	*x = MsgSubmitVerifyResultResponse{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[16]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1206,7 +1574,7 @@ func (x *MsgSubmitVerifyResultResponse) String() string {
 func (*MsgSubmitVerifyResultResponse) ProtoMessage() {}
 
 func (x *MsgSubmitVerifyResultResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[16]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1219,7 +1587,7 @@ func (x *MsgSubmitVerifyResultResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSubmitVerifyResultResponse.ProtoReflect.Descriptor instead.
 func (*MsgSubmitVerifyResultResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{16}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *MsgSubmitVerifyResultResponse) GetResultReceiptSigningDigest() []byte {
@@ -1257,7 +1625,7 @@ type MsgBatchSubmitVerifyResult struct {
 
 func (x *MsgBatchSubmitVerifyResult) Reset() {
 	*x = MsgBatchSubmitVerifyResult{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[17]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1269,7 +1637,7 @@ func (x *MsgBatchSubmitVerifyResult) String() string {
 func (*MsgBatchSubmitVerifyResult) ProtoMessage() {}
 
 func (x *MsgBatchSubmitVerifyResult) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[17]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1282,7 +1650,7 @@ func (x *MsgBatchSubmitVerifyResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgBatchSubmitVerifyResult.ProtoReflect.Descriptor instead.
 func (*MsgBatchSubmitVerifyResult) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{17}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *MsgBatchSubmitVerifyResult) GetReceipts() []*ResultReceiptV3 {
@@ -1311,7 +1679,7 @@ type MsgBatchSubmitVerifyResultResponse struct {
 
 func (x *MsgBatchSubmitVerifyResultResponse) Reset() {
 	*x = MsgBatchSubmitVerifyResultResponse{}
-	mi := &file_task_v1_msg_verification_proto_msgTypes[18]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1323,7 +1691,7 @@ func (x *MsgBatchSubmitVerifyResultResponse) String() string {
 func (*MsgBatchSubmitVerifyResultResponse) ProtoMessage() {}
 
 func (x *MsgBatchSubmitVerifyResultResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_msg_verification_proto_msgTypes[18]
+	mi := &file_task_v1_msg_verification_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1336,7 +1704,7 @@ func (x *MsgBatchSubmitVerifyResultResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use MsgBatchSubmitVerifyResultResponse.ProtoReflect.Descriptor instead.
 func (*MsgBatchSubmitVerifyResultResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{18}
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *MsgBatchSubmitVerifyResultResponse) GetResults() []*BatchItemResultV1 {
@@ -1357,7 +1725,7 @@ var File_task_v1_msg_verification_proto protoreflect.FileDescriptor
 
 const file_task_v1_msg_verification_proto_rawDesc = "" +
 	"\n" +
-	"\x1etask/v1/msg_verification.proto\x12\atask.v1\x1a\x16shared/v1/common.proto\x1a\x18shared/v1/evidence.proto\x1a\x14task/v1/commit.proto\x1a\x16task/v1/dispatch.proto\x1a\x16task/v1/evidence.proto\x1a\x1btask/v1/infer_receipt.proto\x1a\x19task/v1/open_verify.proto\x1a\x14task/v1/result.proto\"\xc4\x01\n" +
+	"\x1etask/v1/msg_verification.proto\x12\atask.v1\x1a\x16shared/v1/common.proto\x1a\x18shared/v1/evidence.proto\x1a\x14task/v1/commit.proto\x1a\x16task/v1/dispatch.proto\x1a\x16task/v1/evidence.proto\x1a\x1btask/v1/infer_receipt.proto\x1a\x19task/v1/open_verify.proto\x1a\x14task/v1/result.proto\x1a\x16task/v1/v1_audit.proto\"\xc4\x01\n" +
 	"\x11BatchItemResultV1\x12\x1d\n" +
 	"\n" +
 	"item_index\x18\x01 \x01(\rR\titemIndex\x12\x1b\n" +
@@ -1372,7 +1740,32 @@ const file_task_v1_msg_verification_proto_rawDesc = "" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12,\n" +
 	"\x12infer_receipt_hash\x18\x02 \x01(\fR\x10inferReceiptHash\x12=\n" +
 	"\x1bverify_open_deadline_height\x18\x03 \x01(\x04R\x18verifyOpenDeadlineHeight\x123\n" +
-	"\x06status\x18\x04 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06status\"m\n" +
+	"\x06status\x18\x04 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06status\"\xf8\x02\n" +
+	"\x13BatchReceiptEntryV1\x121\n" +
+	"\areceipt\x18\x01 \x01(\v2\x17.task.v1.InferReceiptV3R\areceipt\x12&\n" +
+	"\x0fops_force_audit\x18\x02 \x01(\bR\ropsForceAudit\x12D\n" +
+	"\x0ebilling_status\x18\x03 \x01(\x0e2\x1d.task.v1.BillingCheckStatusV1R\rbillingStatus\x124\n" +
+	"\x16attested_billing_units\x18\x04 \x01(\x04R\x14attestedBillingUnits\x126\n" +
+	"\x17attested_billing_digest\x18\x05 \x01(\fR\x15attestedBillingDigest\x12R\n" +
+	"\x15billing_anomaly_class\x18\x06 \x01(\x0e2\x1e.task.v1.BillingAnomalyClassV1R\x13billingAnomalyClass\"\x82\x01\n" +
+	"\x1bMsgBatchSubmitInferReceipts\x126\n" +
+	"\aentries\x18\x01 \x03(\v2\x1c.task.v1.BatchReceiptEntryV1R\aentries\x12+\n" +
+	"\x11submitter_address\x18\x02 \x01(\tR\x10submitterAddress\"[\n" +
+	"#MsgBatchSubmitInferReceiptsResponse\x124\n" +
+	"\aresults\x18\x01 \x03(\v2\x1a.task.v1.BatchItemResultV1R\aresults\"\xe3\x02\n" +
+	"\x18SlowReceiptAttestationV1\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12D\n" +
+	"\x0ebilling_status\x18\x02 \x01(\x0e2\x1d.task.v1.BillingCheckStatusV1R\rbillingStatus\x12&\n" +
+	"\x0fops_force_audit\x18\x03 \x01(\bR\ropsForceAudit\x124\n" +
+	"\x16attested_billing_units\x18\x04 \x01(\x04R\x14attestedBillingUnits\x126\n" +
+	"\x17attested_billing_digest\x18\n" +
+	" \x01(\fR\x15attestedBillingDigest\x12R\n" +
+	"\x15billing_anomaly_class\x18\v \x01(\x0e2\x1e.task.v1.BillingAnomalyClassV1R\x13billingAnomalyClass\"}\n" +
+	"\x15MsgAttestSlowReceipts\x127\n" +
+	"\x05items\x18\x01 \x03(\v2!.task.v1.SlowReceiptAttestationV1R\x05items\x12+\n" +
+	"\x11submitter_address\x18\x02 \x01(\tR\x10submitterAddress\"U\n" +
+	"\x1dMsgAttestSlowReceiptsResponse\x124\n" +
+	"\aresults\x18\x01 \x03(\v2\x1a.task.v1.BatchItemResultV1R\aresults\"m\n" +
 	"\x17MsgSubmitWorkerEvidence\x12%\n" +
 	"\x0eevidence_bytes\x18\x01 \x01(\fR\revidenceBytes\x12+\n" +
 	"\x11submitter_address\x18\x02 \x01(\tR\x10submitterAddress\"\xeb\x01\n" +
@@ -1461,62 +1854,79 @@ func file_task_v1_msg_verification_proto_rawDescGZIP() []byte {
 }
 
 var file_task_v1_msg_verification_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_task_v1_msg_verification_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_task_v1_msg_verification_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
 var file_task_v1_msg_verification_proto_goTypes = []any{
 	(DataUnavailableReasonV1)(0),                   // 0: task.v1.DataUnavailableReasonV1
 	(*BatchItemResultV1)(nil),                      // 1: task.v1.BatchItemResultV1
 	(*MsgSubmitInferReceipt)(nil),                  // 2: task.v1.MsgSubmitInferReceipt
 	(*MsgSubmitInferReceiptResponse)(nil),          // 3: task.v1.MsgSubmitInferReceiptResponse
-	(*MsgSubmitWorkerEvidence)(nil),                // 4: task.v1.MsgSubmitWorkerEvidence
-	(*MsgSubmitWorkerEvidenceResponse)(nil),        // 5: task.v1.MsgSubmitWorkerEvidenceResponse
-	(*MsgSubmitVerifierValueEvidence)(nil),         // 6: task.v1.MsgSubmitVerifierValueEvidence
-	(*MsgSubmitVerifierValueEvidenceResponse)(nil), // 7: task.v1.MsgSubmitVerifierValueEvidenceResponse
-	(*MsgSubmitVerifierHandraises)(nil),            // 8: task.v1.MsgSubmitVerifierHandraises
-	(*MsgSubmitVerifierHandraisesResponse)(nil),    // 9: task.v1.MsgSubmitVerifierHandraisesResponse
-	(*MsgReportDataUnavailable)(nil),               // 10: task.v1.MsgReportDataUnavailable
-	(*MsgReportDataUnavailableResponse)(nil),       // 11: task.v1.MsgReportDataUnavailableResponse
-	(*MsgSubmitVerifyCommit)(nil),                  // 12: task.v1.MsgSubmitVerifyCommit
-	(*MsgSubmitVerifyCommitResponse)(nil),          // 13: task.v1.MsgSubmitVerifyCommitResponse
-	(*MsgBatchSubmitVerifyCommit)(nil),             // 14: task.v1.MsgBatchSubmitVerifyCommit
-	(*MsgBatchSubmitVerifyCommitResponse)(nil),     // 15: task.v1.MsgBatchSubmitVerifyCommitResponse
-	(*MsgSubmitVerifyResult)(nil),                  // 16: task.v1.MsgSubmitVerifyResult
-	(*MsgSubmitVerifyResultResponse)(nil),          // 17: task.v1.MsgSubmitVerifyResultResponse
-	(*MsgBatchSubmitVerifyResult)(nil),             // 18: task.v1.MsgBatchSubmitVerifyResult
-	(*MsgBatchSubmitVerifyResultResponse)(nil),     // 19: task.v1.MsgBatchSubmitVerifyResultResponse
-	(v1.MutationStatusV1)(0),                       // 20: shared.v1.MutationStatusV1
-	(DispatchRejectCodeV1)(0),                      // 21: task.v1.DispatchRejectCodeV1
-	(*InferReceiptV3)(nil),                         // 22: task.v1.InferReceiptV3
-	(v1.Duty)(0),                                   // 23: shared.v1.Duty
-	(*VerifierHandraiseV1)(nil),                    // 24: task.v1.VerifierHandraiseV1
-	(v1.EvidenceKind)(0),                           // 25: shared.v1.EvidenceKind
-	(*VerifyCommitV1)(nil),                         // 26: task.v1.VerifyCommitV1
-	(*ResultReceiptV3)(nil),                        // 27: task.v1.ResultReceiptV3
+	(*BatchReceiptEntryV1)(nil),                    // 4: task.v1.BatchReceiptEntryV1
+	(*MsgBatchSubmitInferReceipts)(nil),            // 5: task.v1.MsgBatchSubmitInferReceipts
+	(*MsgBatchSubmitInferReceiptsResponse)(nil),    // 6: task.v1.MsgBatchSubmitInferReceiptsResponse
+	(*SlowReceiptAttestationV1)(nil),               // 7: task.v1.SlowReceiptAttestationV1
+	(*MsgAttestSlowReceipts)(nil),                  // 8: task.v1.MsgAttestSlowReceipts
+	(*MsgAttestSlowReceiptsResponse)(nil),          // 9: task.v1.MsgAttestSlowReceiptsResponse
+	(*MsgSubmitWorkerEvidence)(nil),                // 10: task.v1.MsgSubmitWorkerEvidence
+	(*MsgSubmitWorkerEvidenceResponse)(nil),        // 11: task.v1.MsgSubmitWorkerEvidenceResponse
+	(*MsgSubmitVerifierValueEvidence)(nil),         // 12: task.v1.MsgSubmitVerifierValueEvidence
+	(*MsgSubmitVerifierValueEvidenceResponse)(nil), // 13: task.v1.MsgSubmitVerifierValueEvidenceResponse
+	(*MsgSubmitVerifierHandraises)(nil),            // 14: task.v1.MsgSubmitVerifierHandraises
+	(*MsgSubmitVerifierHandraisesResponse)(nil),    // 15: task.v1.MsgSubmitVerifierHandraisesResponse
+	(*MsgReportDataUnavailable)(nil),               // 16: task.v1.MsgReportDataUnavailable
+	(*MsgReportDataUnavailableResponse)(nil),       // 17: task.v1.MsgReportDataUnavailableResponse
+	(*MsgSubmitVerifyCommit)(nil),                  // 18: task.v1.MsgSubmitVerifyCommit
+	(*MsgSubmitVerifyCommitResponse)(nil),          // 19: task.v1.MsgSubmitVerifyCommitResponse
+	(*MsgBatchSubmitVerifyCommit)(nil),             // 20: task.v1.MsgBatchSubmitVerifyCommit
+	(*MsgBatchSubmitVerifyCommitResponse)(nil),     // 21: task.v1.MsgBatchSubmitVerifyCommitResponse
+	(*MsgSubmitVerifyResult)(nil),                  // 22: task.v1.MsgSubmitVerifyResult
+	(*MsgSubmitVerifyResultResponse)(nil),          // 23: task.v1.MsgSubmitVerifyResultResponse
+	(*MsgBatchSubmitVerifyResult)(nil),             // 24: task.v1.MsgBatchSubmitVerifyResult
+	(*MsgBatchSubmitVerifyResultResponse)(nil),     // 25: task.v1.MsgBatchSubmitVerifyResultResponse
+	(v1.MutationStatusV1)(0),                       // 26: shared.v1.MutationStatusV1
+	(DispatchRejectCodeV1)(0),                      // 27: task.v1.DispatchRejectCodeV1
+	(*InferReceiptV3)(nil),                         // 28: task.v1.InferReceiptV3
+	(BillingCheckStatusV1)(0),                      // 29: task.v1.BillingCheckStatusV1
+	(BillingAnomalyClassV1)(0),                     // 30: task.v1.BillingAnomalyClassV1
+	(v1.Duty)(0),                                   // 31: shared.v1.Duty
+	(*VerifierHandraiseV1)(nil),                    // 32: task.v1.VerifierHandraiseV1
+	(v1.EvidenceKind)(0),                           // 33: shared.v1.EvidenceKind
+	(*VerifyCommitV1)(nil),                         // 34: task.v1.VerifyCommitV1
+	(*ResultReceiptV3)(nil),                        // 35: task.v1.ResultReceiptV3
 }
 var file_task_v1_msg_verification_proto_depIdxs = []int32{
-	20, // 0: task.v1.BatchItemResultV1.status:type_name -> shared.v1.MutationStatusV1
-	21, // 1: task.v1.BatchItemResultV1.reject_code:type_name -> task.v1.DispatchRejectCodeV1
-	22, // 2: task.v1.MsgSubmitInferReceipt.receipt:type_name -> task.v1.InferReceiptV3
-	20, // 3: task.v1.MsgSubmitInferReceiptResponse.status:type_name -> shared.v1.MutationStatusV1
-	20, // 4: task.v1.MsgSubmitWorkerEvidenceResponse.status:type_name -> shared.v1.MutationStatusV1
-	20, // 5: task.v1.MsgSubmitVerifierValueEvidenceResponse.status:type_name -> shared.v1.MutationStatusV1
-	23, // 6: task.v1.MsgSubmitVerifierValueEvidenceResponse.faulted_duty:type_name -> shared.v1.Duty
-	24, // 7: task.v1.MsgSubmitVerifierHandraises.handraises:type_name -> task.v1.VerifierHandraiseV1
-	25, // 8: task.v1.MsgReportDataUnavailable.evidence_kind:type_name -> shared.v1.EvidenceKind
-	0,  // 9: task.v1.MsgReportDataUnavailable.reason:type_name -> task.v1.DataUnavailableReasonV1
-	20, // 10: task.v1.MsgReportDataUnavailableResponse.status:type_name -> shared.v1.MutationStatusV1
-	26, // 11: task.v1.MsgSubmitVerifyCommit.commit:type_name -> task.v1.VerifyCommitV1
-	20, // 12: task.v1.MsgSubmitVerifyCommitResponse.status:type_name -> shared.v1.MutationStatusV1
-	26, // 13: task.v1.MsgBatchSubmitVerifyCommit.commits:type_name -> task.v1.VerifyCommitV1
-	1,  // 14: task.v1.MsgBatchSubmitVerifyCommitResponse.results:type_name -> task.v1.BatchItemResultV1
-	27, // 15: task.v1.MsgSubmitVerifyResult.receipt:type_name -> task.v1.ResultReceiptV3
-	20, // 16: task.v1.MsgSubmitVerifyResultResponse.status:type_name -> shared.v1.MutationStatusV1
-	27, // 17: task.v1.MsgBatchSubmitVerifyResult.receipts:type_name -> task.v1.ResultReceiptV3
-	1,  // 18: task.v1.MsgBatchSubmitVerifyResultResponse.results:type_name -> task.v1.BatchItemResultV1
-	19, // [19:19] is the sub-list for method output_type
-	19, // [19:19] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	26, // 0: task.v1.BatchItemResultV1.status:type_name -> shared.v1.MutationStatusV1
+	27, // 1: task.v1.BatchItemResultV1.reject_code:type_name -> task.v1.DispatchRejectCodeV1
+	28, // 2: task.v1.MsgSubmitInferReceipt.receipt:type_name -> task.v1.InferReceiptV3
+	26, // 3: task.v1.MsgSubmitInferReceiptResponse.status:type_name -> shared.v1.MutationStatusV1
+	28, // 4: task.v1.BatchReceiptEntryV1.receipt:type_name -> task.v1.InferReceiptV3
+	29, // 5: task.v1.BatchReceiptEntryV1.billing_status:type_name -> task.v1.BillingCheckStatusV1
+	30, // 6: task.v1.BatchReceiptEntryV1.billing_anomaly_class:type_name -> task.v1.BillingAnomalyClassV1
+	4,  // 7: task.v1.MsgBatchSubmitInferReceipts.entries:type_name -> task.v1.BatchReceiptEntryV1
+	1,  // 8: task.v1.MsgBatchSubmitInferReceiptsResponse.results:type_name -> task.v1.BatchItemResultV1
+	29, // 9: task.v1.SlowReceiptAttestationV1.billing_status:type_name -> task.v1.BillingCheckStatusV1
+	30, // 10: task.v1.SlowReceiptAttestationV1.billing_anomaly_class:type_name -> task.v1.BillingAnomalyClassV1
+	7,  // 11: task.v1.MsgAttestSlowReceipts.items:type_name -> task.v1.SlowReceiptAttestationV1
+	1,  // 12: task.v1.MsgAttestSlowReceiptsResponse.results:type_name -> task.v1.BatchItemResultV1
+	26, // 13: task.v1.MsgSubmitWorkerEvidenceResponse.status:type_name -> shared.v1.MutationStatusV1
+	26, // 14: task.v1.MsgSubmitVerifierValueEvidenceResponse.status:type_name -> shared.v1.MutationStatusV1
+	31, // 15: task.v1.MsgSubmitVerifierValueEvidenceResponse.faulted_duty:type_name -> shared.v1.Duty
+	32, // 16: task.v1.MsgSubmitVerifierHandraises.handraises:type_name -> task.v1.VerifierHandraiseV1
+	33, // 17: task.v1.MsgReportDataUnavailable.evidence_kind:type_name -> shared.v1.EvidenceKind
+	0,  // 18: task.v1.MsgReportDataUnavailable.reason:type_name -> task.v1.DataUnavailableReasonV1
+	26, // 19: task.v1.MsgReportDataUnavailableResponse.status:type_name -> shared.v1.MutationStatusV1
+	34, // 20: task.v1.MsgSubmitVerifyCommit.commit:type_name -> task.v1.VerifyCommitV1
+	26, // 21: task.v1.MsgSubmitVerifyCommitResponse.status:type_name -> shared.v1.MutationStatusV1
+	34, // 22: task.v1.MsgBatchSubmitVerifyCommit.commits:type_name -> task.v1.VerifyCommitV1
+	1,  // 23: task.v1.MsgBatchSubmitVerifyCommitResponse.results:type_name -> task.v1.BatchItemResultV1
+	35, // 24: task.v1.MsgSubmitVerifyResult.receipt:type_name -> task.v1.ResultReceiptV3
+	26, // 25: task.v1.MsgSubmitVerifyResultResponse.status:type_name -> shared.v1.MutationStatusV1
+	35, // 26: task.v1.MsgBatchSubmitVerifyResult.receipts:type_name -> task.v1.ResultReceiptV3
+	1,  // 27: task.v1.MsgBatchSubmitVerifyResultResponse.results:type_name -> task.v1.BatchItemResultV1
+	28, // [28:28] is the sub-list for method output_type
+	28, // [28:28] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_msg_verification_proto_init() }
@@ -1530,13 +1940,14 @@ func file_task_v1_msg_verification_proto_init() {
 	file_task_v1_infer_receipt_proto_init()
 	file_task_v1_open_verify_proto_init()
 	file_task_v1_result_proto_init()
+	file_task_v1_v1_audit_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_msg_verification_proto_rawDesc), len(file_task_v1_msg_verification_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   19,
+			NumMessages:   25,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -141,6 +141,11 @@ type DispatchConfig struct {
 	// quota pre-reservation. Disabled by default (Enabled=false) so Nexus reserves 100% full MaxFee
 	// and OrderValue matching current on-chain admission until chain task C7 lands.
 	QuotaEstimate QuotaEstimateConfig `yaml:"quota_estimate"`
+	// BillingCheck configures V1 C6 off-chain billing verification, >8 MiB/>2 MiB audio header
+	// scanning, binomial worker anomaly-rate demotion, model-level rule circuit breaker, and
+	// cross-restart pending-withdrawal snapshot validation. Disabled by default (Enabled=false)
+	// so baseline dispatch behavior is unchanged until V1 protocol activation.
+	BillingCheck BillingCheckConfig `yaml:"billing_check"`
 	// AnswerGasBase and AnswerGasPerByte give a compensation rebuttal or dispatch challenge
 	// response its gas limit: AnswerGasBase + AnswerGasPerByte for each encoded byte of the Msg
 	// (it carries a whole record or roster). An answer that runs out of gas goes again with more.
@@ -179,7 +184,44 @@ const (
 	DefaultQuotaEstimateMinTokens       = 64
 	DefaultQuotaEstimateSafetyFactorBps = 12500
 	DefaultQuotaEstimateWindowSamples   = 64
+
+	// DefaultBillingAnomalyMinSamples, DefaultBillingAnomalyWindowOrders and related constants are
+	// the C6 §2.3 / §3.3 recommended off-chain billing check and binomial demotion parameters when
+	// dispatch.billing_check.enabled is turned on.
+	DefaultBillingAnomalyMinSamples          = uint32(100)
+	DefaultBillingAnomalyWindowOrders        = uint32(500)
+	DefaultBillingModelBreakerMinWorkers     = uint32(3)
+	DefaultBillingModelBreakerShareBps       = uint32(2500)
+	DefaultBillingAudioDurationToleranceBps  = uint32(200)
+	DefaultBillingInlineInputMaxBytes        = uint64(8 << 20)
+	DefaultBillingInlineOutputMaxBytes       = uint64(2 << 20)
 )
+
+// BillingCheckConfig configures V1 C6 off-chain billing verification, large-audio Range header
+// scanning, binomial anomaly-rate worker demotion and model-level rule circuit breaking. Disabled
+// by default (Enabled=false) so baseline behavior is byte-identical when V1 is off.
+type BillingCheckConfig struct {
+	Enabled                   bool   `yaml:"enabled"`
+	AnomalyMinSamples         uint32 `yaml:"billing_anomaly_min_samples"`
+	WindowOrders              uint32 `yaml:"window_orders"`
+	ModelBreakerMinWorkers    uint32 `yaml:"model_breaker_min_workers"`
+	ModelBreakerShareBps      uint32 `yaml:"model_breaker_share_bps"`
+	AudioDurationToleranceBps uint32 `yaml:"audio_duration_header_tolerance_bps"`
+	InlineInputMaxBytes       uint64 `yaml:"inline_input_max_bytes"`
+	InlineOutputMaxBytes      uint64 `yaml:"inline_output_max_bytes"`
+}
+
+func defaultBillingCheck() BillingCheckConfig {
+	return BillingCheckConfig{
+		AnomalyMinSamples:         DefaultBillingAnomalyMinSamples,
+		WindowOrders:              DefaultBillingAnomalyWindowOrders,
+		ModelBreakerMinWorkers:    DefaultBillingModelBreakerMinWorkers,
+		ModelBreakerShareBps:      DefaultBillingModelBreakerShareBps,
+		AudioDurationToleranceBps: DefaultBillingAudioDurationToleranceBps,
+		InlineInputMaxBytes:       DefaultBillingInlineInputMaxBytes,
+		InlineOutputMaxBytes:      DefaultBillingInlineOutputMaxBytes,
+	}
+}
 
 // QuotaEstimateConfig configures experimental in-memory session and Worker quota pre-reservation
 // estimation. Disabled by default (Enabled=false) because current on-chain admission freezes full
@@ -240,6 +282,7 @@ func defaultDispatch() DispatchConfig {
 		RecordGasMax:                         DefaultRecordGasMax,
 		RecordBatchIntervalMs:                DefaultRecordBatchIntervalMs,
 		QuotaEstimate:                        defaultQuotaEstimate(),
+		BillingCheck:                         defaultBillingCheck(),
 		AnswerGasBase:                        300_000,
 		AnswerGasPerByte:                     30,
 		FailedOrderRetention:                 DefaultFailedOrderRetention,
@@ -408,6 +451,15 @@ func (c DispatchConfig) Validate() error {
 	case c.QuotaEstimate.DefaultOutputTokens != 0 && c.QuotaEstimate.MinOutputTokens > c.QuotaEstimate.DefaultOutputTokens:
 		return fmt.Errorf("dispatch quota_estimate.min_output_tokens %d must not exceed default_output_tokens %d",
 			c.QuotaEstimate.MinOutputTokens, c.QuotaEstimate.DefaultOutputTokens)
+	case c.BillingCheck.WindowOrders != 0 && c.BillingCheck.WindowOrders > maxEstimateWindowSamples:
+		return fmt.Errorf("dispatch billing_check.window_orders must not exceed %d", maxEstimateWindowSamples)
+	case c.BillingCheck.WindowOrders != 0 && c.BillingCheck.AnomalyMinSamples > c.BillingCheck.WindowOrders:
+		return fmt.Errorf("dispatch billing_check.billing_anomaly_min_samples %d must not exceed window_orders %d",
+			c.BillingCheck.AnomalyMinSamples, c.BillingCheck.WindowOrders)
+	case c.BillingCheck.ModelBreakerShareBps > 10_000:
+		return fmt.Errorf("dispatch billing_check.model_breaker_share_bps must not exceed 10000")
+	case c.BillingCheck.AudioDurationToleranceBps != 0 && (c.BillingCheck.AudioDurationToleranceBps < 10 || c.BillingCheck.AudioDurationToleranceBps > 2_000):
+		return fmt.Errorf("dispatch billing_check.audio_duration_header_tolerance_bps must be 0 or in [10, 2000]")
 	case c.FailedOrderRetention <= 0 || c.FailedOrderRetention > maxFailedOrderRetention:
 		return fmt.Errorf("dispatch failed_order_retention must be positive and not exceed %s", maxFailedOrderRetention)
 	}
@@ -523,6 +575,14 @@ func applyDispatchEnv(c *DispatchConfig) {
 	c.QuotaEstimate.MinOutputTokens = envUint64("NEXUS_DISPATCH_QUOTA_ESTIMATE_MIN_TOKENS", c.QuotaEstimate.MinOutputTokens)
 	c.QuotaEstimate.SafetyFactorBps = envUint32Clamped("NEXUS_DISPATCH_QUOTA_ESTIMATE_SAFETY_FACTOR_BPS", c.QuotaEstimate.SafetyFactorBps)
 	c.QuotaEstimate.WindowSamples = envUint32Clamped("NEXUS_DISPATCH_QUOTA_ESTIMATE_WINDOW_SAMPLES", c.QuotaEstimate.WindowSamples)
+	c.BillingCheck.Enabled = envBool("NEXUS_DISPATCH_BILLING_CHECK_ENABLED", c.BillingCheck.Enabled)
+	c.BillingCheck.AnomalyMinSamples = envUint32Clamped("NEXUS_DISPATCH_BILLING_ANOMALY_MIN_SAMPLES", c.BillingCheck.AnomalyMinSamples)
+	c.BillingCheck.WindowOrders = envUint32Clamped("NEXUS_DISPATCH_BILLING_WINDOW_ORDERS", c.BillingCheck.WindowOrders)
+	c.BillingCheck.ModelBreakerMinWorkers = envUint32Clamped("NEXUS_DISPATCH_BILLING_MODEL_BREAKER_MIN_WORKERS", c.BillingCheck.ModelBreakerMinWorkers)
+	c.BillingCheck.ModelBreakerShareBps = envUint32Clamped("NEXUS_DISPATCH_BILLING_MODEL_BREAKER_SHARE_BPS", c.BillingCheck.ModelBreakerShareBps)
+	c.BillingCheck.AudioDurationToleranceBps = envUint32Clamped("NEXUS_DISPATCH_AUDIO_DURATION_TOLERANCE_BPS", c.BillingCheck.AudioDurationToleranceBps)
+	c.BillingCheck.InlineInputMaxBytes = envUint64("NEXUS_DISPATCH_INLINE_INPUT_MAX_BYTES", c.BillingCheck.InlineInputMaxBytes)
+	c.BillingCheck.InlineOutputMaxBytes = envUint64("NEXUS_DISPATCH_INLINE_OUTPUT_MAX_BYTES", c.BillingCheck.InlineOutputMaxBytes)
 }
 
 func envFloat64(key string, def float64) float64 {

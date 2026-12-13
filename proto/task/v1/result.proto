@@ -25,6 +25,14 @@ enum MetricSampleVerdictV1 {
   METRIC_SAMPLE_VERDICT_V1_INCONCLUSIVE = 3;
 }
 
+// BillingCheckVerdictV1 is the Verifier's billing quantity check outcome under V1 (C3, C6).
+enum BillingCheckVerdictV1 {
+  BILLING_CHECK_VERDICT_V1_UNSPECIFIED = 0;
+  BILLING_CHECK_VERDICT_V1_PASSED = 1;
+  BILLING_CHECK_VERDICT_V1_MISMATCH = 2;
+  BILLING_CHECK_VERDICT_V1_DIGEST_CLUE_REFER_ARB = 3;
+}
+
 // MetricSummaryV1 is the typed canonical verification summary. Field numbers and
 // order are frozen because they are part of both
 // metric_summary_hash = H_FIELDS_V1("TRUEOPEN_METRIC_SUMMARY_V1", canonical
