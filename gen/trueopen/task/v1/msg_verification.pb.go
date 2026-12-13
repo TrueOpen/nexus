@@ -3106,11 +3106,862 @@ func (x *MsgResolvePendingCheatEffectResponse) GetResolved() uint32 {
 	return 0
 }
 
+// MsgSubmitReferenceVerdict is the reference group's arbitration of a V1
+// task (C3). Any active reference Verifier covering the task's model and
+// environment class may submit it while the task is with the reference
+// group and its material is locked; the first valid one concludes the task.
+// A step-sampled profile carries step_primary_metrics_fp_1e6 and an empty
+// metric_summary; a logprob profile the reverse.
+type MsgSubmitReferenceVerdict struct {
+	state                    protoimpl.MessageState `protogen:"open.v1"`
+	TaskId                   []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	ReferenceOperator        string                 `protobuf:"bytes,2,opt,name=reference_operator,json=referenceOperator,proto3" json:"reference_operator,omitempty"`
+	MetricSummary            *MetricSummaryV1       `protobuf:"bytes,3,opt,name=metric_summary,json=metricSummary,proto3" json:"metric_summary,omitempty"`
+	StepPrimaryMetricsFp_1E6 []uint32               `protobuf:"varint,4,rep,packed,name=step_primary_metrics_fp_1e6,json=stepPrimaryMetricsFp1e6,proto3" json:"step_primary_metrics_fp_1e6,omitempty"`
+	IsolatedPositionBreach   bool                   `protobuf:"varint,5,opt,name=isolated_position_breach,json=isolatedPositionBreach,proto3" json:"isolated_position_breach,omitempty"`
+	BillingCheckVerdict      BillingCheckVerdictV1  `protobuf:"varint,6,opt,name=billing_check_verdict,json=billingCheckVerdict,proto3,enum=task.v1.BillingCheckVerdictV1" json:"billing_check_verdict,omitempty"`
+	VerifiedBillingUnits     uint64                 `protobuf:"varint,7,opt,name=verified_billing_units,json=verifiedBillingUnits,proto3" json:"verified_billing_units,omitempty"`
+	// Digest of the reference group's evidence package, kept off chain.
+	EvidenceDigest []byte `protobuf:"bytes,8,opt,name=evidence_digest,json=evidenceDigest,proto3" json:"evidence_digest,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *MsgSubmitReferenceVerdict) Reset() {
+	*x = MsgSubmitReferenceVerdict{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSubmitReferenceVerdict) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSubmitReferenceVerdict) ProtoMessage() {}
+
+func (x *MsgSubmitReferenceVerdict) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSubmitReferenceVerdict.ProtoReflect.Descriptor instead.
+func (*MsgSubmitReferenceVerdict) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *MsgSubmitReferenceVerdict) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *MsgSubmitReferenceVerdict) GetReferenceOperator() string {
+	if x != nil {
+		return x.ReferenceOperator
+	}
+	return ""
+}
+
+func (x *MsgSubmitReferenceVerdict) GetMetricSummary() *MetricSummaryV1 {
+	if x != nil {
+		return x.MetricSummary
+	}
+	return nil
+}
+
+func (x *MsgSubmitReferenceVerdict) GetStepPrimaryMetricsFp_1E6() []uint32 {
+	if x != nil {
+		return x.StepPrimaryMetricsFp_1E6
+	}
+	return nil
+}
+
+func (x *MsgSubmitReferenceVerdict) GetIsolatedPositionBreach() bool {
+	if x != nil {
+		return x.IsolatedPositionBreach
+	}
+	return false
+}
+
+func (x *MsgSubmitReferenceVerdict) GetBillingCheckVerdict() BillingCheckVerdictV1 {
+	if x != nil {
+		return x.BillingCheckVerdict
+	}
+	return BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_UNSPECIFIED
+}
+
+func (x *MsgSubmitReferenceVerdict) GetVerifiedBillingUnits() uint64 {
+	if x != nil {
+		return x.VerifiedBillingUnits
+	}
+	return 0
+}
+
+func (x *MsgSubmitReferenceVerdict) GetEvidenceDigest() []byte {
+	if x != nil {
+		return x.EvidenceDigest
+	}
+	return nil
+}
+
+// MsgSubmitReferenceVerdictResponse reports the conclusion.
+type MsgSubmitReferenceVerdictResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Conclusion    AuditConclusionV1      `protobuf:"varint,1,opt,name=conclusion,proto3,enum=task.v1.AuditConclusionV1" json:"conclusion,omitempty"`
+	Status        v1.MutationStatusV1    `protobuf:"varint,2,opt,name=status,proto3,enum=shared.v1.MutationStatusV1" json:"status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgSubmitReferenceVerdictResponse) Reset() {
+	*x = MsgSubmitReferenceVerdictResponse{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSubmitReferenceVerdictResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSubmitReferenceVerdictResponse) ProtoMessage() {}
+
+func (x *MsgSubmitReferenceVerdictResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSubmitReferenceVerdictResponse.ProtoReflect.Descriptor instead.
+func (*MsgSubmitReferenceVerdictResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *MsgSubmitReferenceVerdictResponse) GetConclusion() AuditConclusionV1 {
+	if x != nil {
+		return x.Conclusion
+	}
+	return AuditConclusionV1_AUDIT_CONCLUSION_V1_UNSPECIFIED
+}
+
+func (x *MsgSubmitReferenceVerdictResponse) GetStatus() v1.MutationStatusV1 {
+	if x != nil {
+		return x.Status
+	}
+	return v1.MutationStatusV1(0)
+}
+
+// ReferenceVerifierEntry registers or updates one reference Verifier.
+type ReferenceVerifierEntry struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	OperatorAddress string                 `protobuf:"bytes,1,opt,name=operator_address,json=operatorAddress,proto3" json:"operator_address,omitempty"`
+	Active          bool                   `protobuf:"varint,2,opt,name=active,proto3" json:"active,omitempty"`
+	ModelIds        [][]byte               `protobuf:"bytes,3,rep,name=model_ids,json=modelIds,proto3" json:"model_ids,omitempty"`
+	EnvClassIds     []string               `protobuf:"bytes,4,rep,name=env_class_ids,json=envClassIds,proto3" json:"env_class_ids,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ReferenceVerifierEntry) Reset() {
+	*x = ReferenceVerifierEntry{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReferenceVerifierEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReferenceVerifierEntry) ProtoMessage() {}
+
+func (x *ReferenceVerifierEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReferenceVerifierEntry.ProtoReflect.Descriptor instead.
+func (*ReferenceVerifierEntry) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *ReferenceVerifierEntry) GetOperatorAddress() string {
+	if x != nil {
+		return x.OperatorAddress
+	}
+	return ""
+}
+
+func (x *ReferenceVerifierEntry) GetActive() bool {
+	if x != nil {
+		return x.Active
+	}
+	return false
+}
+
+func (x *ReferenceVerifierEntry) GetModelIds() [][]byte {
+	if x != nil {
+		return x.ModelIds
+	}
+	return nil
+}
+
+func (x *ReferenceVerifierEntry) GetEnvClassIds() []string {
+	if x != nil {
+		return x.EnvClassIds
+	}
+	return nil
+}
+
+// MsgSetReferenceVerifiers is governance's registration of the operator's
+// reference Verifier group (C3). An entry replaces the operator's row; an
+// inactive entry with no models removes it.
+type MsgSetReferenceVerifiers struct {
+	state         protoimpl.MessageState    `protogen:"open.v1"`
+	Entries       []*ReferenceVerifierEntry `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries,omitempty"`
+	Authority     string                    `protobuf:"bytes,2,opt,name=authority,proto3" json:"authority,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgSetReferenceVerifiers) Reset() {
+	*x = MsgSetReferenceVerifiers{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSetReferenceVerifiers) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSetReferenceVerifiers) ProtoMessage() {}
+
+func (x *MsgSetReferenceVerifiers) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSetReferenceVerifiers.ProtoReflect.Descriptor instead.
+func (*MsgSetReferenceVerifiers) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{50}
+}
+
+func (x *MsgSetReferenceVerifiers) GetEntries() []*ReferenceVerifierEntry {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
+func (x *MsgSetReferenceVerifiers) GetAuthority() string {
+	if x != nil {
+		return x.Authority
+	}
+	return ""
+}
+
+// MsgSetReferenceVerifiersResponse reports the number of rows written.
+type MsgSetReferenceVerifiersResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Updated       uint32                 `protobuf:"varint,1,opt,name=updated,proto3" json:"updated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgSetReferenceVerifiersResponse) Reset() {
+	*x = MsgSetReferenceVerifiersResponse{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSetReferenceVerifiersResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSetReferenceVerifiersResponse) ProtoMessage() {}
+
+func (x *MsgSetReferenceVerifiersResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSetReferenceVerifiersResponse.ProtoReflect.Descriptor instead.
+func (*MsgSetReferenceVerifiersResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *MsgSetReferenceVerifiersResponse) GetUpdated() uint32 {
+	if x != nil {
+		return x.Updated
+	}
+	return 0
+}
+
+// MsgSetOperatorExemptValidators is governance's registration (or removal)
+// of validators the operator runs, exempt from the third-party Worker
+// separation (C3).
+type MsgSetOperatorExemptValidators struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Validator operator addresses (valoper bech32).
+	ValidatorAddresses []string `protobuf:"bytes,1,rep,name=validator_addresses,json=validatorAddresses,proto3" json:"validator_addresses,omitempty"`
+	Exempt             bool     `protobuf:"varint,2,opt,name=exempt,proto3" json:"exempt,omitempty"`
+	Authority          string   `protobuf:"bytes,3,opt,name=authority,proto3" json:"authority,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *MsgSetOperatorExemptValidators) Reset() {
+	*x = MsgSetOperatorExemptValidators{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSetOperatorExemptValidators) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSetOperatorExemptValidators) ProtoMessage() {}
+
+func (x *MsgSetOperatorExemptValidators) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSetOperatorExemptValidators.ProtoReflect.Descriptor instead.
+func (*MsgSetOperatorExemptValidators) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *MsgSetOperatorExemptValidators) GetValidatorAddresses() []string {
+	if x != nil {
+		return x.ValidatorAddresses
+	}
+	return nil
+}
+
+func (x *MsgSetOperatorExemptValidators) GetExempt() bool {
+	if x != nil {
+		return x.Exempt
+	}
+	return false
+}
+
+func (x *MsgSetOperatorExemptValidators) GetAuthority() string {
+	if x != nil {
+		return x.Authority
+	}
+	return ""
+}
+
+// MsgSetOperatorExemptValidatorsResponse reports the number of rows changed.
+type MsgSetOperatorExemptValidatorsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Updated       uint32                 `protobuf:"varint,1,opt,name=updated,proto3" json:"updated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgSetOperatorExemptValidatorsResponse) Reset() {
+	*x = MsgSetOperatorExemptValidatorsResponse{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgSetOperatorExemptValidatorsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgSetOperatorExemptValidatorsResponse) ProtoMessage() {}
+
+func (x *MsgSetOperatorExemptValidatorsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgSetOperatorExemptValidatorsResponse.ProtoReflect.Descriptor instead.
+func (*MsgSetOperatorExemptValidatorsResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *MsgSetOperatorExemptValidatorsResponse) GetUpdated() uint32 {
+	if x != nil {
+		return x.Updated
+	}
+	return 0
+}
+
+// MsgDeclareOperatorEnvClass declares the GPU or CPU environment class of a
+// Worker or Verifier node (C3).
+type MsgDeclareOperatorEnvClass struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	OperatorAddress string                 `protobuf:"bytes,1,opt,name=operator_address,json=operatorAddress,proto3" json:"operator_address,omitempty"`
+	EnvClassId      string                 `protobuf:"bytes,2,opt,name=env_class_id,json=envClassId,proto3" json:"env_class_id,omitempty"`
+	// A model whose audit configuration allows env_class_id (S1).
+	ModelId       []byte `protobuf:"bytes,3,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgDeclareOperatorEnvClass) Reset() {
+	*x = MsgDeclareOperatorEnvClass{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgDeclareOperatorEnvClass) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgDeclareOperatorEnvClass) ProtoMessage() {}
+
+func (x *MsgDeclareOperatorEnvClass) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgDeclareOperatorEnvClass.ProtoReflect.Descriptor instead.
+func (*MsgDeclareOperatorEnvClass) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *MsgDeclareOperatorEnvClass) GetOperatorAddress() string {
+	if x != nil {
+		return x.OperatorAddress
+	}
+	return ""
+}
+
+func (x *MsgDeclareOperatorEnvClass) GetEnvClassId() string {
+	if x != nil {
+		return x.EnvClassId
+	}
+	return ""
+}
+
+func (x *MsgDeclareOperatorEnvClass) GetModelId() []byte {
+	if x != nil {
+		return x.ModelId
+	}
+	return nil
+}
+
+// MsgDeclareOperatorEnvClassResponse is empty.
+type MsgDeclareOperatorEnvClassResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgDeclareOperatorEnvClassResponse) Reset() {
+	*x = MsgDeclareOperatorEnvClassResponse{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[55]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgDeclareOperatorEnvClassResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgDeclareOperatorEnvClassResponse) ProtoMessage() {}
+
+func (x *MsgDeclareOperatorEnvClassResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[55]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgDeclareOperatorEnvClassResponse.ProtoReflect.Descriptor instead.
+func (*MsgDeclareOperatorEnvClassResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{55}
+}
+
+// MsgResolveVerifierPenalty acts on pending Verifier penalties inside their
+// publication window (C3, LEAD_DECISIONS 7): x/gov may CANCEL, HOLD or
+// APPLY; the cheat review authority (verification.cheat_review_authority)
+// may only CANCEL or HOLD. CANCEL removes the penalty and the fault ledger
+// entry it belongs to and shortens the Verifier's automatic suspension to
+// what its remaining findings impose. A ledger entry is a whole settlement
+// period's finding: cancelling the penalty of a period's first wrong vote
+// also forgives the wrong votes of that period merged into it, which are not
+// charged again; to keep the period charged, HOLD instead.
+type MsgResolveVerifierPenalty struct {
+	state         protoimpl.MessageState         `protogen:"open.v1"`
+	PenaltyIds    []uint64                       `protobuf:"varint,1,rep,packed,name=penalty_ids,json=penaltyIds,proto3" json:"penalty_ids,omitempty"`
+	Action        PendingCheatResolutionActionV1 `protobuf:"varint,2,opt,name=action,proto3,enum=task.v1.PendingCheatResolutionActionV1" json:"action,omitempty"`
+	Reason        string                         `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	Authority     string                         `protobuf:"bytes,4,opt,name=authority,proto3" json:"authority,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgResolveVerifierPenalty) Reset() {
+	*x = MsgResolveVerifierPenalty{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[56]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgResolveVerifierPenalty) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgResolveVerifierPenalty) ProtoMessage() {}
+
+func (x *MsgResolveVerifierPenalty) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[56]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgResolveVerifierPenalty.ProtoReflect.Descriptor instead.
+func (*MsgResolveVerifierPenalty) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{56}
+}
+
+func (x *MsgResolveVerifierPenalty) GetPenaltyIds() []uint64 {
+	if x != nil {
+		return x.PenaltyIds
+	}
+	return nil
+}
+
+func (x *MsgResolveVerifierPenalty) GetAction() PendingCheatResolutionActionV1 {
+	if x != nil {
+		return x.Action
+	}
+	return PendingCheatResolutionActionV1_PENDING_CHEAT_RESOLUTION_ACTION_V1_UNSPECIFIED
+}
+
+func (x *MsgResolveVerifierPenalty) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *MsgResolveVerifierPenalty) GetAuthority() string {
+	if x != nil {
+		return x.Authority
+	}
+	return ""
+}
+
+// MsgResolveVerifierPenaltyResponse reports how many penalties changed.
+type MsgResolveVerifierPenaltyResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Resolved      uint32                 `protobuf:"varint,1,opt,name=resolved,proto3" json:"resolved,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgResolveVerifierPenaltyResponse) Reset() {
+	*x = MsgResolveVerifierPenaltyResponse{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[57]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgResolveVerifierPenaltyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgResolveVerifierPenaltyResponse) ProtoMessage() {}
+
+func (x *MsgResolveVerifierPenaltyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[57]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgResolveVerifierPenaltyResponse.ProtoReflect.Descriptor instead.
+func (*MsgResolveVerifierPenaltyResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{57}
+}
+
+func (x *MsgResolveVerifierPenaltyResponse) GetResolved() uint32 {
+	if x != nil {
+		return x.Resolved
+	}
+	return 0
+}
+
+// MsgResumeModelEnvDispatch is x/gov lifting the dispatch pause of a
+// (model, environment class) (C3, M2).
+type MsgResumeModelEnvDispatch struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ModelId       []byte                 `protobuf:"bytes,1,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
+	EnvClassId    string                 `protobuf:"bytes,2,opt,name=env_class_id,json=envClassId,proto3" json:"env_class_id,omitempty"`
+	Authority     string                 `protobuf:"bytes,3,opt,name=authority,proto3" json:"authority,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgResumeModelEnvDispatch) Reset() {
+	*x = MsgResumeModelEnvDispatch{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[58]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgResumeModelEnvDispatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgResumeModelEnvDispatch) ProtoMessage() {}
+
+func (x *MsgResumeModelEnvDispatch) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[58]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgResumeModelEnvDispatch.ProtoReflect.Descriptor instead.
+func (*MsgResumeModelEnvDispatch) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{58}
+}
+
+func (x *MsgResumeModelEnvDispatch) GetModelId() []byte {
+	if x != nil {
+		return x.ModelId
+	}
+	return nil
+}
+
+func (x *MsgResumeModelEnvDispatch) GetEnvClassId() string {
+	if x != nil {
+		return x.EnvClassId
+	}
+	return ""
+}
+
+func (x *MsgResumeModelEnvDispatch) GetAuthority() string {
+	if x != nil {
+		return x.Authority
+	}
+	return ""
+}
+
+// MsgResumeModelEnvDispatchResponse is empty.
+type MsgResumeModelEnvDispatchResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgResumeModelEnvDispatchResponse) Reset() {
+	*x = MsgResumeModelEnvDispatchResponse{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[59]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgResumeModelEnvDispatchResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgResumeModelEnvDispatchResponse) ProtoMessage() {}
+
+func (x *MsgResumeModelEnvDispatchResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[59]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgResumeModelEnvDispatchResponse.ProtoReflect.Descriptor instead.
+func (*MsgResumeModelEnvDispatchResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{59}
+}
+
+// MsgPruneEnvPoolMember removes an operator from its environment class pool
+// once it can no longer serve (no bond row, bond exited or tombstoned, or no
+// longer locked to the Verifier role); anyone may submit it (C3, M3).
+type MsgPruneEnvPoolMember struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	OperatorAddress  string                 `protobuf:"bytes,1,opt,name=operator_address,json=operatorAddress,proto3" json:"operator_address,omitempty"`
+	SubmitterAddress string                 `protobuf:"bytes,2,opt,name=submitter_address,json=submitterAddress,proto3" json:"submitter_address,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *MsgPruneEnvPoolMember) Reset() {
+	*x = MsgPruneEnvPoolMember{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[60]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgPruneEnvPoolMember) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgPruneEnvPoolMember) ProtoMessage() {}
+
+func (x *MsgPruneEnvPoolMember) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[60]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgPruneEnvPoolMember.ProtoReflect.Descriptor instead.
+func (*MsgPruneEnvPoolMember) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{60}
+}
+
+func (x *MsgPruneEnvPoolMember) GetOperatorAddress() string {
+	if x != nil {
+		return x.OperatorAddress
+	}
+	return ""
+}
+
+func (x *MsgPruneEnvPoolMember) GetSubmitterAddress() string {
+	if x != nil {
+		return x.SubmitterAddress
+	}
+	return ""
+}
+
+// MsgPruneEnvPoolMemberResponse is empty.
+type MsgPruneEnvPoolMemberResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MsgPruneEnvPoolMemberResponse) Reset() {
+	*x = MsgPruneEnvPoolMemberResponse{}
+	mi := &file_task_v1_msg_verification_proto_msgTypes[61]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgPruneEnvPoolMemberResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgPruneEnvPoolMemberResponse) ProtoMessage() {}
+
+func (x *MsgPruneEnvPoolMemberResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_msg_verification_proto_msgTypes[61]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgPruneEnvPoolMemberResponse.ProtoReflect.Descriptor instead.
+func (*MsgPruneEnvPoolMemberResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{61}
+}
+
 var File_task_v1_msg_verification_proto protoreflect.FileDescriptor
 
 const file_task_v1_msg_verification_proto_rawDesc = "" +
 	"\n" +
-	"\x1etask/v1/msg_verification.proto\x12\atask.v1\x1a\x16shared/v1/common.proto\x1a\x18shared/v1/evidence.proto\x1a\x14task/v1/commit.proto\x1a\x16task/v1/dispatch.proto\x1a\x16task/v1/evidence.proto\x1a\x1btask/v1/infer_receipt.proto\x1a\x19task/v1/open_verify.proto\x1a\x14task/v1/result.proto\x1a\x16task/v1/v1_audit.proto\x1a\x1ctask/v1/v1_consequence.proto\"\xc4\x01\n" +
+	"\x1etask/v1/msg_verification.proto\x12\atask.v1\x1a\x16shared/v1/common.proto\x1a\x18shared/v1/evidence.proto\x1a\x14task/v1/commit.proto\x1a\x16task/v1/dispatch.proto\x1a\x16task/v1/evidence.proto\x1a\x1btask/v1/infer_receipt.proto\x1a\x19task/v1/open_verify.proto\x1a\x14task/v1/result.proto\x1a\x16task/v1/v1_audit.proto\x1a\x1ctask/v1/v1_consequence.proto\x1a\x16task/v1/v1_panel.proto\"\xc4\x01\n" +
 	"\x11BatchItemResultV1\x12\x1d\n" +
 	"\n" +
 	"item_index\x18\x01 \x01(\rR\titemIndex\x12\x1b\n" +
@@ -3314,7 +4165,61 @@ const file_task_v1_msg_verification_proto_rawDesc = "" +
 	"\x06reason\x18\x03 \x01(\tR\x06reason\x12\x1c\n" +
 	"\tauthority\x18\x04 \x01(\tR\tauthority\"B\n" +
 	"$MsgResolvePendingCheatEffectResponse\x12\x1a\n" +
-	"\bresolved\x18\x01 \x01(\rR\bresolved*\xb1\x01\n" +
+	"\bresolved\x18\x01 \x01(\rR\bresolved\"\xcf\x03\n" +
+	"\x19MsgSubmitReferenceVerdict\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12-\n" +
+	"\x12reference_operator\x18\x02 \x01(\tR\x11referenceOperator\x12?\n" +
+	"\x0emetric_summary\x18\x03 \x01(\v2\x18.task.v1.MetricSummaryV1R\rmetricSummary\x12<\n" +
+	"\x1bstep_primary_metrics_fp_1e6\x18\x04 \x03(\rR\x17stepPrimaryMetricsFp1e6\x128\n" +
+	"\x18isolated_position_breach\x18\x05 \x01(\bR\x16isolatedPositionBreach\x12R\n" +
+	"\x15billing_check_verdict\x18\x06 \x01(\x0e2\x1e.task.v1.BillingCheckVerdictV1R\x13billingCheckVerdict\x124\n" +
+	"\x16verified_billing_units\x18\a \x01(\x04R\x14verifiedBillingUnits\x12'\n" +
+	"\x0fevidence_digest\x18\b \x01(\fR\x0eevidenceDigest\"\x94\x01\n" +
+	"!MsgSubmitReferenceVerdictResponse\x12:\n" +
+	"\n" +
+	"conclusion\x18\x01 \x01(\x0e2\x1a.task.v1.AuditConclusionV1R\n" +
+	"conclusion\x123\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06status\"\x9c\x01\n" +
+	"\x16ReferenceVerifierEntry\x12)\n" +
+	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\x12\x16\n" +
+	"\x06active\x18\x02 \x01(\bR\x06active\x12\x1b\n" +
+	"\tmodel_ids\x18\x03 \x03(\fR\bmodelIds\x12\"\n" +
+	"\renv_class_ids\x18\x04 \x03(\tR\venvClassIds\"s\n" +
+	"\x18MsgSetReferenceVerifiers\x129\n" +
+	"\aentries\x18\x01 \x03(\v2\x1f.task.v1.ReferenceVerifierEntryR\aentries\x12\x1c\n" +
+	"\tauthority\x18\x02 \x01(\tR\tauthority\"<\n" +
+	" MsgSetReferenceVerifiersResponse\x12\x18\n" +
+	"\aupdated\x18\x01 \x01(\rR\aupdated\"\x87\x01\n" +
+	"\x1eMsgSetOperatorExemptValidators\x12/\n" +
+	"\x13validator_addresses\x18\x01 \x03(\tR\x12validatorAddresses\x12\x16\n" +
+	"\x06exempt\x18\x02 \x01(\bR\x06exempt\x12\x1c\n" +
+	"\tauthority\x18\x03 \x01(\tR\tauthority\"B\n" +
+	"&MsgSetOperatorExemptValidatorsResponse\x12\x18\n" +
+	"\aupdated\x18\x01 \x01(\rR\aupdated\"\x84\x01\n" +
+	"\x1aMsgDeclareOperatorEnvClass\x12)\n" +
+	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\x12 \n" +
+	"\fenv_class_id\x18\x02 \x01(\tR\n" +
+	"envClassId\x12\x19\n" +
+	"\bmodel_id\x18\x03 \x01(\fR\amodelId\"$\n" +
+	"\"MsgDeclareOperatorEnvClassResponse\"\xb3\x01\n" +
+	"\x19MsgResolveVerifierPenalty\x12\x1f\n" +
+	"\vpenalty_ids\x18\x01 \x03(\x04R\n" +
+	"penaltyIds\x12?\n" +
+	"\x06action\x18\x02 \x01(\x0e2'.task.v1.PendingCheatResolutionActionV1R\x06action\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\x12\x1c\n" +
+	"\tauthority\x18\x04 \x01(\tR\tauthority\"?\n" +
+	"!MsgResolveVerifierPenaltyResponse\x12\x1a\n" +
+	"\bresolved\x18\x01 \x01(\rR\bresolved\"v\n" +
+	"\x19MsgResumeModelEnvDispatch\x12\x19\n" +
+	"\bmodel_id\x18\x01 \x01(\fR\amodelId\x12 \n" +
+	"\fenv_class_id\x18\x02 \x01(\tR\n" +
+	"envClassId\x12\x1c\n" +
+	"\tauthority\x18\x03 \x01(\tR\tauthority\"#\n" +
+	"!MsgResumeModelEnvDispatchResponse\"o\n" +
+	"\x15MsgPruneEnvPoolMember\x12)\n" +
+	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\x12+\n" +
+	"\x11submitter_address\x18\x02 \x01(\tR\x10submitterAddress\"\x1f\n" +
+	"\x1dMsgPruneEnvPoolMemberResponse*\xb1\x01\n" +
 	"\x17DataUnavailableReasonV1\x12*\n" +
 	"&DATA_UNAVAILABLE_REASON_V1_UNSPECIFIED\x10\x00\x122\n" +
 	".DATA_UNAVAILABLE_REASON_V1_BUILDER_UNAVAILABLE\x10\x01\x126\n" +
@@ -3333,7 +4238,7 @@ func file_task_v1_msg_verification_proto_rawDescGZIP() []byte {
 }
 
 var file_task_v1_msg_verification_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_task_v1_msg_verification_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
+var file_task_v1_msg_verification_proto_msgTypes = make([]protoimpl.MessageInfo, 62)
 var file_task_v1_msg_verification_proto_goTypes = []any{
 	(DataUnavailableReasonV1)(0),                   // 0: task.v1.DataUnavailableReasonV1
 	(*BatchItemResultV1)(nil),                      // 1: task.v1.BatchItemResultV1
@@ -3383,61 +4288,85 @@ var file_task_v1_msg_verification_proto_goTypes = []any{
 	(*MsgDeclareProbeBatchResponse)(nil),           // 45: task.v1.MsgDeclareProbeBatchResponse
 	(*MsgResolvePendingCheatEffect)(nil),           // 46: task.v1.MsgResolvePendingCheatEffect
 	(*MsgResolvePendingCheatEffectResponse)(nil),   // 47: task.v1.MsgResolvePendingCheatEffectResponse
-	(v1.MutationStatusV1)(0),                       // 48: shared.v1.MutationStatusV1
-	(DispatchRejectCodeV1)(0),                      // 49: task.v1.DispatchRejectCodeV1
-	(*InferReceiptV3)(nil),                         // 50: task.v1.InferReceiptV3
-	(BillingCheckStatusV1)(0),                      // 51: task.v1.BillingCheckStatusV1
-	(V1QueueKindV1)(0),                             // 52: task.v1.V1QueueKindV1
-	(v1.Duty)(0),                                   // 53: shared.v1.Duty
-	(*VerifierHandraiseV1)(nil),                    // 54: task.v1.VerifierHandraiseV1
-	(v1.EvidenceKind)(0),                           // 55: shared.v1.EvidenceKind
-	(*VerifyCommitV1)(nil),                         // 56: task.v1.VerifyCommitV1
-	(*ResultReceiptV3)(nil),                        // 57: task.v1.ResultReceiptV3
-	(MaterialDisputeOutcomeV1)(0),                  // 58: task.v1.MaterialDisputeOutcomeV1
-	(ProbeKindV1)(0),                               // 59: task.v1.ProbeKindV1
-	(PendingCheatResolutionActionV1)(0),            // 60: task.v1.PendingCheatResolutionActionV1
+	(*MsgSubmitReferenceVerdict)(nil),              // 48: task.v1.MsgSubmitReferenceVerdict
+	(*MsgSubmitReferenceVerdictResponse)(nil),      // 49: task.v1.MsgSubmitReferenceVerdictResponse
+	(*ReferenceVerifierEntry)(nil),                 // 50: task.v1.ReferenceVerifierEntry
+	(*MsgSetReferenceVerifiers)(nil),               // 51: task.v1.MsgSetReferenceVerifiers
+	(*MsgSetReferenceVerifiersResponse)(nil),       // 52: task.v1.MsgSetReferenceVerifiersResponse
+	(*MsgSetOperatorExemptValidators)(nil),         // 53: task.v1.MsgSetOperatorExemptValidators
+	(*MsgSetOperatorExemptValidatorsResponse)(nil), // 54: task.v1.MsgSetOperatorExemptValidatorsResponse
+	(*MsgDeclareOperatorEnvClass)(nil),             // 55: task.v1.MsgDeclareOperatorEnvClass
+	(*MsgDeclareOperatorEnvClassResponse)(nil),     // 56: task.v1.MsgDeclareOperatorEnvClassResponse
+	(*MsgResolveVerifierPenalty)(nil),              // 57: task.v1.MsgResolveVerifierPenalty
+	(*MsgResolveVerifierPenaltyResponse)(nil),      // 58: task.v1.MsgResolveVerifierPenaltyResponse
+	(*MsgResumeModelEnvDispatch)(nil),              // 59: task.v1.MsgResumeModelEnvDispatch
+	(*MsgResumeModelEnvDispatchResponse)(nil),      // 60: task.v1.MsgResumeModelEnvDispatchResponse
+	(*MsgPruneEnvPoolMember)(nil),                  // 61: task.v1.MsgPruneEnvPoolMember
+	(*MsgPruneEnvPoolMemberResponse)(nil),          // 62: task.v1.MsgPruneEnvPoolMemberResponse
+	(v1.MutationStatusV1)(0),                       // 63: shared.v1.MutationStatusV1
+	(DispatchRejectCodeV1)(0),                      // 64: task.v1.DispatchRejectCodeV1
+	(*InferReceiptV3)(nil),                         // 65: task.v1.InferReceiptV3
+	(BillingCheckStatusV1)(0),                      // 66: task.v1.BillingCheckStatusV1
+	(V1QueueKindV1)(0),                             // 67: task.v1.V1QueueKindV1
+	(v1.Duty)(0),                                   // 68: shared.v1.Duty
+	(*VerifierHandraiseV1)(nil),                    // 69: task.v1.VerifierHandraiseV1
+	(v1.EvidenceKind)(0),                           // 70: shared.v1.EvidenceKind
+	(*VerifyCommitV1)(nil),                         // 71: task.v1.VerifyCommitV1
+	(*ResultReceiptV3)(nil),                        // 72: task.v1.ResultReceiptV3
+	(MaterialDisputeOutcomeV1)(0),                  // 73: task.v1.MaterialDisputeOutcomeV1
+	(ProbeKindV1)(0),                               // 74: task.v1.ProbeKindV1
+	(PendingCheatResolutionActionV1)(0),            // 75: task.v1.PendingCheatResolutionActionV1
+	(*MetricSummaryV1)(nil),                        // 76: task.v1.MetricSummaryV1
+	(BillingCheckVerdictV1)(0),                     // 77: task.v1.BillingCheckVerdictV1
+	(AuditConclusionV1)(0),                         // 78: task.v1.AuditConclusionV1
 }
 var file_task_v1_msg_verification_proto_depIdxs = []int32{
-	48, // 0: task.v1.BatchItemResultV1.status:type_name -> shared.v1.MutationStatusV1
-	49, // 1: task.v1.BatchItemResultV1.reject_code:type_name -> task.v1.DispatchRejectCodeV1
-	50, // 2: task.v1.MsgSubmitInferReceipt.receipt:type_name -> task.v1.InferReceiptV3
-	48, // 3: task.v1.MsgSubmitInferReceiptResponse.status:type_name -> shared.v1.MutationStatusV1
-	50, // 4: task.v1.BatchReceiptEntryV1.receipt:type_name -> task.v1.InferReceiptV3
-	51, // 5: task.v1.BatchReceiptEntryV1.billing_status:type_name -> task.v1.BillingCheckStatusV1
+	63, // 0: task.v1.BatchItemResultV1.status:type_name -> shared.v1.MutationStatusV1
+	64, // 1: task.v1.BatchItemResultV1.reject_code:type_name -> task.v1.DispatchRejectCodeV1
+	65, // 2: task.v1.MsgSubmitInferReceipt.receipt:type_name -> task.v1.InferReceiptV3
+	63, // 3: task.v1.MsgSubmitInferReceiptResponse.status:type_name -> shared.v1.MutationStatusV1
+	65, // 4: task.v1.BatchReceiptEntryV1.receipt:type_name -> task.v1.InferReceiptV3
+	66, // 5: task.v1.BatchReceiptEntryV1.billing_status:type_name -> task.v1.BillingCheckStatusV1
 	4,  // 6: task.v1.MsgBatchSubmitInferReceipts.entries:type_name -> task.v1.BatchReceiptEntryV1
 	1,  // 7: task.v1.MsgBatchSubmitInferReceiptsResponse.results:type_name -> task.v1.BatchItemResultV1
-	51, // 8: task.v1.SlowReceiptAttestationV1.billing_status:type_name -> task.v1.BillingCheckStatusV1
+	66, // 8: task.v1.SlowReceiptAttestationV1.billing_status:type_name -> task.v1.BillingCheckStatusV1
 	7,  // 9: task.v1.MsgAttestSlowReceipts.items:type_name -> task.v1.SlowReceiptAttestationV1
 	1,  // 10: task.v1.MsgAttestSlowReceiptsResponse.results:type_name -> task.v1.BatchItemResultV1
-	52, // 11: task.v1.MsgRetryV1Quarantined.queue:type_name -> task.v1.V1QueueKindV1
-	48, // 12: task.v1.MsgSubmitWorkerEvidenceResponse.status:type_name -> shared.v1.MutationStatusV1
-	48, // 13: task.v1.MsgSubmitVerifierValueEvidenceResponse.status:type_name -> shared.v1.MutationStatusV1
-	53, // 14: task.v1.MsgSubmitVerifierValueEvidenceResponse.faulted_duty:type_name -> shared.v1.Duty
-	54, // 15: task.v1.MsgSubmitVerifierHandraises.handraises:type_name -> task.v1.VerifierHandraiseV1
-	55, // 16: task.v1.MsgReportDataUnavailable.evidence_kind:type_name -> shared.v1.EvidenceKind
+	67, // 11: task.v1.MsgRetryV1Quarantined.queue:type_name -> task.v1.V1QueueKindV1
+	63, // 12: task.v1.MsgSubmitWorkerEvidenceResponse.status:type_name -> shared.v1.MutationStatusV1
+	63, // 13: task.v1.MsgSubmitVerifierValueEvidenceResponse.status:type_name -> shared.v1.MutationStatusV1
+	68, // 14: task.v1.MsgSubmitVerifierValueEvidenceResponse.faulted_duty:type_name -> shared.v1.Duty
+	69, // 15: task.v1.MsgSubmitVerifierHandraises.handraises:type_name -> task.v1.VerifierHandraiseV1
+	70, // 16: task.v1.MsgReportDataUnavailable.evidence_kind:type_name -> shared.v1.EvidenceKind
 	0,  // 17: task.v1.MsgReportDataUnavailable.reason:type_name -> task.v1.DataUnavailableReasonV1
-	48, // 18: task.v1.MsgReportDataUnavailableResponse.status:type_name -> shared.v1.MutationStatusV1
-	56, // 19: task.v1.MsgSubmitVerifyCommit.commit:type_name -> task.v1.VerifyCommitV1
-	48, // 20: task.v1.MsgSubmitVerifyCommitResponse.status:type_name -> shared.v1.MutationStatusV1
-	56, // 21: task.v1.MsgBatchSubmitVerifyCommit.commits:type_name -> task.v1.VerifyCommitV1
+	63, // 18: task.v1.MsgReportDataUnavailableResponse.status:type_name -> shared.v1.MutationStatusV1
+	71, // 19: task.v1.MsgSubmitVerifyCommit.commit:type_name -> task.v1.VerifyCommitV1
+	63, // 20: task.v1.MsgSubmitVerifyCommitResponse.status:type_name -> shared.v1.MutationStatusV1
+	71, // 21: task.v1.MsgBatchSubmitVerifyCommit.commits:type_name -> task.v1.VerifyCommitV1
 	1,  // 22: task.v1.MsgBatchSubmitVerifyCommitResponse.results:type_name -> task.v1.BatchItemResultV1
-	57, // 23: task.v1.MsgSubmitVerifyResult.receipt:type_name -> task.v1.ResultReceiptV3
-	48, // 24: task.v1.MsgSubmitVerifyResultResponse.status:type_name -> shared.v1.MutationStatusV1
-	57, // 25: task.v1.MsgBatchSubmitVerifyResult.receipts:type_name -> task.v1.ResultReceiptV3
+	72, // 23: task.v1.MsgSubmitVerifyResult.receipt:type_name -> task.v1.ResultReceiptV3
+	63, // 24: task.v1.MsgSubmitVerifyResultResponse.status:type_name -> shared.v1.MutationStatusV1
+	72, // 25: task.v1.MsgBatchSubmitVerifyResult.receipts:type_name -> task.v1.ResultReceiptV3
 	1,  // 26: task.v1.MsgBatchSubmitVerifyResultResponse.results:type_name -> task.v1.BatchItemResultV1
 	32, // 27: task.v1.MsgBatchAttestMaterialReceipts.items:type_name -> task.v1.MaterialReceiptAttestationV1
 	1,  // 28: task.v1.MsgBatchAttestMaterialReceiptsResponse.results:type_name -> task.v1.BatchItemResultV1
 	35, // 29: task.v1.MsgSubmitSignedMaterialReceipt.receipt:type_name -> task.v1.SignedMaterialReceiptV1
-	48, // 30: task.v1.MsgSubmitSignedMaterialReceiptResponse.status:type_name -> shared.v1.MutationStatusV1
-	58, // 31: task.v1.MsgResolveMaterialDispute.outcome:type_name -> task.v1.MaterialDisputeOutcomeV1
-	59, // 32: task.v1.MsgRevealProbeTask.probe_kind:type_name -> task.v1.ProbeKindV1
-	59, // 33: task.v1.MsgDeclareProbeBatch.probe_kind:type_name -> task.v1.ProbeKindV1
-	60, // 34: task.v1.MsgResolvePendingCheatEffect.action:type_name -> task.v1.PendingCheatResolutionActionV1
-	35, // [35:35] is the sub-list for method output_type
-	35, // [35:35] is the sub-list for method input_type
-	35, // [35:35] is the sub-list for extension type_name
-	35, // [35:35] is the sub-list for extension extendee
-	0,  // [0:35] is the sub-list for field type_name
+	63, // 30: task.v1.MsgSubmitSignedMaterialReceiptResponse.status:type_name -> shared.v1.MutationStatusV1
+	73, // 31: task.v1.MsgResolveMaterialDispute.outcome:type_name -> task.v1.MaterialDisputeOutcomeV1
+	74, // 32: task.v1.MsgRevealProbeTask.probe_kind:type_name -> task.v1.ProbeKindV1
+	74, // 33: task.v1.MsgDeclareProbeBatch.probe_kind:type_name -> task.v1.ProbeKindV1
+	75, // 34: task.v1.MsgResolvePendingCheatEffect.action:type_name -> task.v1.PendingCheatResolutionActionV1
+	76, // 35: task.v1.MsgSubmitReferenceVerdict.metric_summary:type_name -> task.v1.MetricSummaryV1
+	77, // 36: task.v1.MsgSubmitReferenceVerdict.billing_check_verdict:type_name -> task.v1.BillingCheckVerdictV1
+	78, // 37: task.v1.MsgSubmitReferenceVerdictResponse.conclusion:type_name -> task.v1.AuditConclusionV1
+	63, // 38: task.v1.MsgSubmitReferenceVerdictResponse.status:type_name -> shared.v1.MutationStatusV1
+	50, // 39: task.v1.MsgSetReferenceVerifiers.entries:type_name -> task.v1.ReferenceVerifierEntry
+	75, // 40: task.v1.MsgResolveVerifierPenalty.action:type_name -> task.v1.PendingCheatResolutionActionV1
+	41, // [41:41] is the sub-list for method output_type
+	41, // [41:41] is the sub-list for method input_type
+	41, // [41:41] is the sub-list for extension type_name
+	41, // [41:41] is the sub-list for extension extendee
+	0,  // [0:41] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_msg_verification_proto_init() }
@@ -3453,13 +4382,14 @@ func file_task_v1_msg_verification_proto_init() {
 	file_task_v1_result_proto_init()
 	file_task_v1_v1_audit_proto_init()
 	file_task_v1_v1_consequence_proto_init()
+	file_task_v1_v1_panel_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_msg_verification_proto_rawDesc), len(file_task_v1_msg_verification_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   47,
+			NumMessages:   62,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

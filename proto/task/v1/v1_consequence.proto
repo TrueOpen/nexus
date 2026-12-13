@@ -3,6 +3,7 @@ package task.v1;
 
 import "shared/v1/amount.proto";
 import "task/v1/v1_audit.proto";
+import "task/v1/v1_panel.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
 
@@ -426,6 +427,10 @@ message V1ConsequenceGenesisState {
   repeated V1DeadlineRetryState deadline_retries = 17;
   repeated V1BatchPruneState batch_prunes = 18;
   repeated MinerV1GateState miner_v1_gates = 19;
+  // V1 protocol, C3: the Verifier panel state, nested here so that C3 needs no
+  // new task.v1.GenesisState field number. Numbers from 100 on are C3's; C2
+  // keeps the numbers below.
+  V1PanelGenesisState v1_panel = 100;
 }
 
 // ---- Events ----------------------------------------------------------------

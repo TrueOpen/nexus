@@ -86,6 +86,63 @@ func (MetricSampleVerdictV1) EnumDescriptor() ([]byte, []int) {
 	return file_task_v1_result_proto_rawDescGZIP(), []int{0}
 }
 
+// BillingCheckVerdictV1 is a Verifier's explicit check of the billed work
+// quantity of a V1 audited task (C3). It is carried next to the recomputed
+// metrics, takes part in the panel aggregation and never in the metric
+// deviation comparison.
+type BillingCheckVerdictV1 int32
+
+const (
+	// Never written on a valid V1 reveal.
+	BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_UNSPECIFIED BillingCheckVerdictV1 = 0
+	// The billed quantity matches the audit material.
+	BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_PASSED BillingCheckVerdictV1 = 1
+	// The audit material proves the billed quantity inflated or invalid: the
+	// sample is a hard reject.
+	BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_MISMATCH BillingCheckVerdictV1 = 2
+)
+
+// Enum value maps for BillingCheckVerdictV1.
+var (
+	BillingCheckVerdictV1_name = map[int32]string{
+		0: "BILLING_CHECK_VERDICT_V1_UNSPECIFIED",
+		1: "BILLING_CHECK_VERDICT_V1_PASSED",
+		2: "BILLING_CHECK_VERDICT_V1_MISMATCH",
+	}
+	BillingCheckVerdictV1_value = map[string]int32{
+		"BILLING_CHECK_VERDICT_V1_UNSPECIFIED": 0,
+		"BILLING_CHECK_VERDICT_V1_PASSED":      1,
+		"BILLING_CHECK_VERDICT_V1_MISMATCH":    2,
+	}
+)
+
+func (x BillingCheckVerdictV1) Enum() *BillingCheckVerdictV1 {
+	p := new(BillingCheckVerdictV1)
+	*p = x
+	return p
+}
+
+func (x BillingCheckVerdictV1) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (BillingCheckVerdictV1) Descriptor() protoreflect.EnumDescriptor {
+	return file_task_v1_result_proto_enumTypes[1].Descriptor()
+}
+
+func (BillingCheckVerdictV1) Type() protoreflect.EnumType {
+	return &file_task_v1_result_proto_enumTypes[1]
+}
+
+func (x BillingCheckVerdictV1) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use BillingCheckVerdictV1.Descriptor instead.
+func (BillingCheckVerdictV1) EnumDescriptor() ([]byte, []int) {
+	return file_task_v1_result_proto_rawDescGZIP(), []int{1}
+}
+
 // MetricSummaryV1 is the typed canonical verification summary. Field numbers and
 // order are frozen because they are part of both
 // metric_summary_hash = H_FIELDS_V1("TRUEOPEN_METRIC_SUMMARY_V1", canonical
@@ -259,9 +316,18 @@ type ResultReceiptV3 struct {
 	// verifier_evidence_bundle_hash are then all-zero Hash32, metric_summary is
 	// empty, the size and leaf count are 0, and verifier_value_root is the
 	// digest defined on ProofVerdictResultV1. Absent on every logprob round.
-	ProofVerdict  *ProofVerdictResultV1 `protobuf:"bytes,20,opt,name=proof_verdict,json=proofVerdict,proto3" json:"proof_verdict,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ProofVerdict *ProofVerdictResultV1 `protobuf:"bytes,20,opt,name=proof_verdict,json=proofVerdict,proto3" json:"proof_verdict,omitempty"`
+	// V1 protocol, C3. Set only on a V1 panel reveal, whose schema_version is 4;
+	// absent (zero) on every schema_version 3 receipt. Both are framed at the
+	// end of the TRUEOPEN_RESULT_V3 signing digest of a schema_version 4
+	// receipt and are bound into the commitment through verifier_value_root
+	// (TRUEOPEN_V1_PANEL_RESULT_V1).
+	BillingCheckVerdict BillingCheckVerdictV1 `protobuf:"varint,21,opt,name=billing_check_verdict,json=billingCheckVerdict,proto3,enum=task.v1.BillingCheckVerdictV1" json:"billing_check_verdict,omitempty"`
+	// Billed units the Verifier measured in the material (output tokens, audio
+	// duration units or image/video specification units).
+	VerifiedBillingUnits uint64 `protobuf:"varint,22,opt,name=verified_billing_units,json=verifiedBillingUnits,proto3" json:"verified_billing_units,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *ResultReceiptV3) Reset() {
@@ -427,6 +493,20 @@ func (x *ResultReceiptV3) GetProofVerdict() *ProofVerdictResultV1 {
 	return nil
 }
 
+func (x *ResultReceiptV3) GetBillingCheckVerdict() BillingCheckVerdictV1 {
+	if x != nil {
+		return x.BillingCheckVerdict
+	}
+	return BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_UNSPECIFIED
+}
+
+func (x *ResultReceiptV3) GetVerifiedBillingUnits() uint64 {
+	if x != nil {
+		return x.VerifiedBillingUnits
+	}
+	return 0
+}
+
 // ProofVerdictResultV1 is the result a Verifier reveals on a round of the
 // anchor-audit panel, in place of a logprob metric summary: the verdict it
 // reached by checking the Worker's proof.
@@ -470,8 +550,17 @@ type ProofVerdictResultV1 struct {
 	Verdicts []*AnchorPositionVerdictV1 `protobuf:"bytes,4,rep,name=verdicts,proto3" json:"verdicts,omitempty"`
 	// Set exactly when verdict is NO_VERDICT.
 	AbstainReason AnchorAbstainReasonV1 `protobuf:"varint,5,opt,name=abstain_reason,json=abstainReason,proto3,enum=task.v1.AnchorAbstainReasonV1" json:"abstain_reason,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// V1 protocol, C3. Used only on a V1 panel reveal of a step-sampled
+	// (image, video, continuous audio) profile, where fields 1-5 stay empty:
+	// the measured primary metrics, at most four, in the slot order of the
+	// model's step_slot_thresholds, fixed point 1e-6.
+	PrimaryMetricsFp_1E6 []uint32 `protobuf:"varint,6,rep,packed,name=primary_metrics_fp_1e6,json=primaryMetricsFp1e6,proto3" json:"primary_metrics_fp_1e6,omitempty"`
+	// Every primary slot passes but an isolated position (single pixel L-inf,
+	// phoneme, frame or edge box) is out of bounds: the sample is capped at
+	// GRAY.
+	IsolatedPositionBreach bool `protobuf:"varint,7,opt,name=isolated_position_breach,json=isolatedPositionBreach,proto3" json:"isolated_position_breach,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *ProofVerdictResultV1) Reset() {
@@ -537,6 +626,20 @@ func (x *ProofVerdictResultV1) GetAbstainReason() AnchorAbstainReasonV1 {
 		return x.AbstainReason
 	}
 	return AnchorAbstainReasonV1_ANCHOR_ABSTAIN_REASON_V1_UNSPECIFIED
+}
+
+func (x *ProofVerdictResultV1) GetPrimaryMetricsFp_1E6() []uint32 {
+	if x != nil {
+		return x.PrimaryMetricsFp_1E6
+	}
+	return nil
+}
+
+func (x *ProofVerdictResultV1) GetIsolatedPositionBreach() bool {
+	if x != nil {
+		return x.IsolatedPositionBreach
+	}
+	return false
 }
 
 // ResultReceiptState is the first accepted verifier result credential keyed by
@@ -764,7 +867,7 @@ const file_task_v1_result_proto_rawDesc = "" +
 	"\x13compared_rank_count\x18\n" +
 	" \x01(\rR\x11comparedRankCountB\x1b\n" +
 	"\x19_topk_jaccard_mean_fp_1e6B\x16\n" +
-	"\x14_union_js_p99_fp_1e6\"\xc3\a\n" +
+	"\x14_union_js_p99_fp_1e6\"\xcd\b\n" +
 	"\x0fResultReceiptV3\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x19\n" +
 	"\bchain_id\x18\x02 \x01(\tR\achainId\x12\x17\n" +
@@ -786,14 +889,18 @@ const file_task_v1_result_proto_rawDesc = "" +
 	"\x13verifier_value_root\x18\x10 \x01(\fR\x11verifierValueRoot\x12*\n" +
 	"\x11metric_leaf_count\x18\x11 \x01(\rR\x0fmetricLeafCount\x12G\n" +
 	" verifier_evidence_key_commitment\x18\x12 \x01(\fR\x1dverifierEvidenceKeyCommitment\x12B\n" +
-	"\rproof_verdict\x18\x14 \x01(\v2\x1d.task.v1.ProofVerdictResultV1R\fproofVerdictJ\x04\b\x13\x10\x14\"\x91\x02\n" +
+	"\rproof_verdict\x18\x14 \x01(\v2\x1d.task.v1.ProofVerdictResultV1R\fproofVerdict\x12R\n" +
+	"\x15billing_check_verdict\x18\x15 \x01(\x0e2\x1e.task.v1.BillingCheckVerdictV1R\x13billingCheckVerdict\x124\n" +
+	"\x16verified_billing_units\x18\x16 \x01(\x04R\x14verifiedBillingUnitsJ\x04\b\x13\x10\x14\"\x80\x03\n" +
 	"\x14ProofVerdictResultV1\x12!\n" +
 	"\fopening_hash\x18\x01 \x01(\fR\vopeningHash\x12\x1d\n" +
 	"\n" +
 	"proof_hash\x18\x02 \x01(\fR\tproofHash\x122\n" +
 	"\averdict\x18\x03 \x01(\x0e2\x18.task.v1.AnchorVerdictV1R\averdict\x12<\n" +
 	"\bverdicts\x18\x04 \x03(\v2 .task.v1.AnchorPositionVerdictV1R\bverdicts\x12E\n" +
-	"\x0eabstain_reason\x18\x05 \x01(\x0e2\x1e.task.v1.AnchorAbstainReasonV1R\rabstainReason\"\x80\b\n" +
+	"\x0eabstain_reason\x18\x05 \x01(\x0e2\x1e.task.v1.AnchorAbstainReasonV1R\rabstainReason\x123\n" +
+	"\x16primary_metrics_fp_1e6\x18\x06 \x03(\rR\x13primaryMetricsFp1e6\x128\n" +
+	"\x18isolated_position_breach\x18\a \x01(\bR\x16isolatedPositionBreach\"\x80\b\n" +
 	"\x12ResultReceiptState\x12\x1d\n" +
 	"\n" +
 	"commit_key\x18\x01 \x01(\fR\tcommitKey\x12\x17\n" +
@@ -822,7 +929,11 @@ const file_task_v1_result_proto_rawDesc = "" +
 	"$METRIC_SAMPLE_VERDICT_V1_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dMETRIC_SAMPLE_VERDICT_V1_PASS\x10\x01\x12#\n" +
 	"\x1fMETRIC_SAMPLE_VERDICT_V1_REJECT\x10\x02\x12)\n" +
-	"%METRIC_SAMPLE_VERDICT_V1_INCONCLUSIVE\x10\x03B7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
+	"%METRIC_SAMPLE_VERDICT_V1_INCONCLUSIVE\x10\x03*\x8d\x01\n" +
+	"\x15BillingCheckVerdictV1\x12(\n" +
+	"$BILLING_CHECK_VERDICT_V1_UNSPECIFIED\x10\x00\x12#\n" +
+	"\x1fBILLING_CHECK_VERDICT_V1_PASSED\x10\x01\x12%\n" +
+	"!BILLING_CHECK_VERDICT_V1_MISMATCH\x10\x02B7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
 
 var (
 	file_task_v1_result_proto_rawDescOnce sync.Once
@@ -836,31 +947,33 @@ func file_task_v1_result_proto_rawDescGZIP() []byte {
 	return file_task_v1_result_proto_rawDescData
 }
 
-var file_task_v1_result_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_task_v1_result_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_task_v1_result_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_task_v1_result_proto_goTypes = []any{
 	(MetricSampleVerdictV1)(0),      // 0: task.v1.MetricSampleVerdictV1
-	(*MetricSummaryV1)(nil),         // 1: task.v1.MetricSummaryV1
-	(*ResultReceiptV3)(nil),         // 2: task.v1.ResultReceiptV3
-	(*ProofVerdictResultV1)(nil),    // 3: task.v1.ProofVerdictResultV1
-	(*ResultReceiptState)(nil),      // 4: task.v1.ResultReceiptState
-	(AnchorVerdictV1)(0),            // 5: task.v1.AnchorVerdictV1
-	(*AnchorPositionVerdictV1)(nil), // 6: task.v1.AnchorPositionVerdictV1
-	(AnchorAbstainReasonV1)(0),      // 7: task.v1.AnchorAbstainReasonV1
+	(BillingCheckVerdictV1)(0),      // 1: task.v1.BillingCheckVerdictV1
+	(*MetricSummaryV1)(nil),         // 2: task.v1.MetricSummaryV1
+	(*ResultReceiptV3)(nil),         // 3: task.v1.ResultReceiptV3
+	(*ProofVerdictResultV1)(nil),    // 4: task.v1.ProofVerdictResultV1
+	(*ResultReceiptState)(nil),      // 5: task.v1.ResultReceiptState
+	(AnchorVerdictV1)(0),            // 6: task.v1.AnchorVerdictV1
+	(*AnchorPositionVerdictV1)(nil), // 7: task.v1.AnchorPositionVerdictV1
+	(AnchorAbstainReasonV1)(0),      // 8: task.v1.AnchorAbstainReasonV1
 }
 var file_task_v1_result_proto_depIdxs = []int32{
-	1, // 0: task.v1.ResultReceiptV3.metric_summary:type_name -> task.v1.MetricSummaryV1
-	3, // 1: task.v1.ResultReceiptV3.proof_verdict:type_name -> task.v1.ProofVerdictResultV1
-	5, // 2: task.v1.ProofVerdictResultV1.verdict:type_name -> task.v1.AnchorVerdictV1
-	6, // 3: task.v1.ProofVerdictResultV1.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
-	7, // 4: task.v1.ProofVerdictResultV1.abstain_reason:type_name -> task.v1.AnchorAbstainReasonV1
-	1, // 5: task.v1.ResultReceiptState.metric_summary:type_name -> task.v1.MetricSummaryV1
-	3, // 6: task.v1.ResultReceiptState.proof_verdict:type_name -> task.v1.ProofVerdictResultV1
-	7, // [7:7] is the sub-list for method output_type
-	7, // [7:7] is the sub-list for method input_type
-	7, // [7:7] is the sub-list for extension type_name
-	7, // [7:7] is the sub-list for extension extendee
-	0, // [0:7] is the sub-list for field type_name
+	2, // 0: task.v1.ResultReceiptV3.metric_summary:type_name -> task.v1.MetricSummaryV1
+	4, // 1: task.v1.ResultReceiptV3.proof_verdict:type_name -> task.v1.ProofVerdictResultV1
+	1, // 2: task.v1.ResultReceiptV3.billing_check_verdict:type_name -> task.v1.BillingCheckVerdictV1
+	6, // 3: task.v1.ProofVerdictResultV1.verdict:type_name -> task.v1.AnchorVerdictV1
+	7, // 4: task.v1.ProofVerdictResultV1.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
+	8, // 5: task.v1.ProofVerdictResultV1.abstain_reason:type_name -> task.v1.AnchorAbstainReasonV1
+	2, // 6: task.v1.ResultReceiptState.metric_summary:type_name -> task.v1.MetricSummaryV1
+	4, // 7: task.v1.ResultReceiptState.proof_verdict:type_name -> task.v1.ProofVerdictResultV1
+	8, // [8:8] is the sub-list for method output_type
+	8, // [8:8] is the sub-list for method input_type
+	8, // [8:8] is the sub-list for extension type_name
+	8, // [8:8] is the sub-list for extension extendee
+	0, // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_result_proto_init() }
@@ -875,7 +988,7 @@ func file_task_v1_result_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_result_proto_rawDesc), len(file_task_v1_result_proto_rawDesc)),
-			NumEnums:      1,
+			NumEnums:      2,
 			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,

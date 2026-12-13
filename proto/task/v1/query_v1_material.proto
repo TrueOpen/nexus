@@ -3,6 +3,7 @@ package task.v1;
 
 import "task/v1/v1_audit.proto";
 import "task/v1/v1_consequence.proto";
+import "task/v1/v1_panel.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
 
@@ -35,6 +36,14 @@ message V1AuditMaterialViewV1 {
   bool material_known = 8;
   // The material row, when material_known.
   MaterialLockState material = 9;
+  // The C3 Verifier panel of a sampled task, once drawn. The Task Builder
+  // serves a version-pinned download only to a current seat occupant, or to an
+  // active reference Verifier of the model and environment class while the
+  // reference stage is open.
+  V1PanelAssignmentState panel = 10;
+  // Active reference Verifiers registered for the panel's model and
+  // environment class (at most 64), when a panel exists.
+  repeated string reference_verifiers = 11;
 }
 
 // QueryV1AuditMaterialResponse answers QueryV1AuditMaterialRequest. An unknown

@@ -74,6 +74,26 @@ const (
 	// MsgResolvePendingCheatEffectProcedure is the fully-qualified name of the Msg's
 	// ResolvePendingCheatEffect RPC.
 	MsgResolvePendingCheatEffectProcedure = "/task.v1.Msg/ResolvePendingCheatEffect"
+	// MsgSubmitReferenceVerdictProcedure is the fully-qualified name of the Msg's
+	// SubmitReferenceVerdict RPC.
+	MsgSubmitReferenceVerdictProcedure = "/task.v1.Msg/SubmitReferenceVerdict"
+	// MsgSetReferenceVerifiersProcedure is the fully-qualified name of the Msg's SetReferenceVerifiers
+	// RPC.
+	MsgSetReferenceVerifiersProcedure = "/task.v1.Msg/SetReferenceVerifiers"
+	// MsgSetOperatorExemptValidatorsProcedure is the fully-qualified name of the Msg's
+	// SetOperatorExemptValidators RPC.
+	MsgSetOperatorExemptValidatorsProcedure = "/task.v1.Msg/SetOperatorExemptValidators"
+	// MsgDeclareOperatorEnvClassProcedure is the fully-qualified name of the Msg's
+	// DeclareOperatorEnvClass RPC.
+	MsgDeclareOperatorEnvClassProcedure = "/task.v1.Msg/DeclareOperatorEnvClass"
+	// MsgResolveVerifierPenaltyProcedure is the fully-qualified name of the Msg's
+	// ResolveVerifierPenalty RPC.
+	MsgResolveVerifierPenaltyProcedure = "/task.v1.Msg/ResolveVerifierPenalty"
+	// MsgResumeModelEnvDispatchProcedure is the fully-qualified name of the Msg's
+	// ResumeModelEnvDispatch RPC.
+	MsgResumeModelEnvDispatchProcedure = "/task.v1.Msg/ResumeModelEnvDispatch"
+	// MsgPruneEnvPoolMemberProcedure is the fully-qualified name of the Msg's PruneEnvPoolMember RPC.
+	MsgPruneEnvPoolMemberProcedure = "/task.v1.Msg/PruneEnvPoolMember"
 	// MsgSubmitWorkerEvidenceProcedure is the fully-qualified name of the Msg's SubmitWorkerEvidence
 	// RPC.
 	MsgSubmitWorkerEvidenceProcedure = "/task.v1.Msg/SubmitWorkerEvidence"
@@ -238,6 +258,20 @@ type MsgClient interface {
 	DeclareProbeBatch(context.Context, *connect.Request[v1.MsgDeclareProbeBatch]) (*connect.Response[v1.MsgDeclareProbeBatchResponse], error)
 	// ResolvePendingCheatEffect cancels, holds or applies pending cheat effects.
 	ResolvePendingCheatEffect(context.Context, *connect.Request[v1.MsgResolvePendingCheatEffect]) (*connect.Response[v1.MsgResolvePendingCheatEffectResponse], error)
+	// SubmitReferenceVerdict concludes a V1 task with the reference group.
+	SubmitReferenceVerdict(context.Context, *connect.Request[v1.MsgSubmitReferenceVerdict]) (*connect.Response[v1.MsgSubmitReferenceVerdictResponse], error)
+	// SetReferenceVerifiers registers the reference Verifier group (x/gov).
+	SetReferenceVerifiers(context.Context, *connect.Request[v1.MsgSetReferenceVerifiers]) (*connect.Response[v1.MsgSetReferenceVerifiersResponse], error)
+	// SetOperatorExemptValidators registers the operator's own validators (x/gov).
+	SetOperatorExemptValidators(context.Context, *connect.Request[v1.MsgSetOperatorExemptValidators]) (*connect.Response[v1.MsgSetOperatorExemptValidatorsResponse], error)
+	// DeclareOperatorEnvClass declares a node's environment class.
+	DeclareOperatorEnvClass(context.Context, *connect.Request[v1.MsgDeclareOperatorEnvClass]) (*connect.Response[v1.MsgDeclareOperatorEnvClassResponse], error)
+	// ResolveVerifierPenalty cancels, holds or applies pending Verifier penalties.
+	ResolveVerifierPenalty(context.Context, *connect.Request[v1.MsgResolveVerifierPenalty]) (*connect.Response[v1.MsgResolveVerifierPenaltyResponse], error)
+	// ResumeModelEnvDispatch lifts a (model, environment class) dispatch pause (x/gov).
+	ResumeModelEnvDispatch(context.Context, *connect.Request[v1.MsgResumeModelEnvDispatch]) (*connect.Response[v1.MsgResumeModelEnvDispatchResponse], error)
+	// PruneEnvPoolMember removes an operator that can no longer serve from its pool.
+	PruneEnvPoolMember(context.Context, *connect.Request[v1.MsgPruneEnvPoolMember]) (*connect.Response[v1.MsgPruneEnvPoolMemberResponse], error)
 	// SubmitWorkerEvidence accepts one strict-encoded objective Worker proof.
 	SubmitWorkerEvidence(context.Context, *connect.Request[v1.MsgSubmitWorkerEvidence]) (*connect.Response[v1.MsgSubmitWorkerEvidenceResponse], error)
 	// SubmitVerifierValueEvidence accepts bounded committed-value contradictions.
@@ -449,6 +483,48 @@ func NewMsgClient(httpClient connect.HTTPClient, baseURL string, opts ...connect
 			httpClient,
 			baseURL+MsgResolvePendingCheatEffectProcedure,
 			connect.WithSchema(msgMethods.ByName("ResolvePendingCheatEffect")),
+			connect.WithClientOptions(opts...),
+		),
+		submitReferenceVerdict: connect.NewClient[v1.MsgSubmitReferenceVerdict, v1.MsgSubmitReferenceVerdictResponse](
+			httpClient,
+			baseURL+MsgSubmitReferenceVerdictProcedure,
+			connect.WithSchema(msgMethods.ByName("SubmitReferenceVerdict")),
+			connect.WithClientOptions(opts...),
+		),
+		setReferenceVerifiers: connect.NewClient[v1.MsgSetReferenceVerifiers, v1.MsgSetReferenceVerifiersResponse](
+			httpClient,
+			baseURL+MsgSetReferenceVerifiersProcedure,
+			connect.WithSchema(msgMethods.ByName("SetReferenceVerifiers")),
+			connect.WithClientOptions(opts...),
+		),
+		setOperatorExemptValidators: connect.NewClient[v1.MsgSetOperatorExemptValidators, v1.MsgSetOperatorExemptValidatorsResponse](
+			httpClient,
+			baseURL+MsgSetOperatorExemptValidatorsProcedure,
+			connect.WithSchema(msgMethods.ByName("SetOperatorExemptValidators")),
+			connect.WithClientOptions(opts...),
+		),
+		declareOperatorEnvClass: connect.NewClient[v1.MsgDeclareOperatorEnvClass, v1.MsgDeclareOperatorEnvClassResponse](
+			httpClient,
+			baseURL+MsgDeclareOperatorEnvClassProcedure,
+			connect.WithSchema(msgMethods.ByName("DeclareOperatorEnvClass")),
+			connect.WithClientOptions(opts...),
+		),
+		resolveVerifierPenalty: connect.NewClient[v1.MsgResolveVerifierPenalty, v1.MsgResolveVerifierPenaltyResponse](
+			httpClient,
+			baseURL+MsgResolveVerifierPenaltyProcedure,
+			connect.WithSchema(msgMethods.ByName("ResolveVerifierPenalty")),
+			connect.WithClientOptions(opts...),
+		),
+		resumeModelEnvDispatch: connect.NewClient[v1.MsgResumeModelEnvDispatch, v1.MsgResumeModelEnvDispatchResponse](
+			httpClient,
+			baseURL+MsgResumeModelEnvDispatchProcedure,
+			connect.WithSchema(msgMethods.ByName("ResumeModelEnvDispatch")),
+			connect.WithClientOptions(opts...),
+		),
+		pruneEnvPoolMember: connect.NewClient[v1.MsgPruneEnvPoolMember, v1.MsgPruneEnvPoolMemberResponse](
+			httpClient,
+			baseURL+MsgPruneEnvPoolMemberProcedure,
+			connect.WithSchema(msgMethods.ByName("PruneEnvPoolMember")),
 			connect.WithClientOptions(opts...),
 		),
 		submitWorkerEvidence: connect.NewClient[v1.MsgSubmitWorkerEvidence, v1.MsgSubmitWorkerEvidenceResponse](
@@ -743,6 +819,13 @@ type msgClient struct {
 	revealProbeTask                 *connect.Client[v1.MsgRevealProbeTask, v1.MsgRevealProbeTaskResponse]
 	declareProbeBatch               *connect.Client[v1.MsgDeclareProbeBatch, v1.MsgDeclareProbeBatchResponse]
 	resolvePendingCheatEffect       *connect.Client[v1.MsgResolvePendingCheatEffect, v1.MsgResolvePendingCheatEffectResponse]
+	submitReferenceVerdict          *connect.Client[v1.MsgSubmitReferenceVerdict, v1.MsgSubmitReferenceVerdictResponse]
+	setReferenceVerifiers           *connect.Client[v1.MsgSetReferenceVerifiers, v1.MsgSetReferenceVerifiersResponse]
+	setOperatorExemptValidators     *connect.Client[v1.MsgSetOperatorExemptValidators, v1.MsgSetOperatorExemptValidatorsResponse]
+	declareOperatorEnvClass         *connect.Client[v1.MsgDeclareOperatorEnvClass, v1.MsgDeclareOperatorEnvClassResponse]
+	resolveVerifierPenalty          *connect.Client[v1.MsgResolveVerifierPenalty, v1.MsgResolveVerifierPenaltyResponse]
+	resumeModelEnvDispatch          *connect.Client[v1.MsgResumeModelEnvDispatch, v1.MsgResumeModelEnvDispatchResponse]
+	pruneEnvPoolMember              *connect.Client[v1.MsgPruneEnvPoolMember, v1.MsgPruneEnvPoolMemberResponse]
 	submitWorkerEvidence            *connect.Client[v1.MsgSubmitWorkerEvidence, v1.MsgSubmitWorkerEvidenceResponse]
 	submitVerifierValueEvidence     *connect.Client[v1.MsgSubmitVerifierValueEvidence, v1.MsgSubmitVerifierValueEvidenceResponse]
 	submitVerifierHandraises        *connect.Client[v1.MsgSubmitVerifierHandraises, v1.MsgSubmitVerifierHandraisesResponse]
@@ -873,6 +956,41 @@ func (c *msgClient) DeclareProbeBatch(ctx context.Context, req *connect.Request[
 // ResolvePendingCheatEffect calls task.v1.Msg.ResolvePendingCheatEffect.
 func (c *msgClient) ResolvePendingCheatEffect(ctx context.Context, req *connect.Request[v1.MsgResolvePendingCheatEffect]) (*connect.Response[v1.MsgResolvePendingCheatEffectResponse], error) {
 	return c.resolvePendingCheatEffect.CallUnary(ctx, req)
+}
+
+// SubmitReferenceVerdict calls task.v1.Msg.SubmitReferenceVerdict.
+func (c *msgClient) SubmitReferenceVerdict(ctx context.Context, req *connect.Request[v1.MsgSubmitReferenceVerdict]) (*connect.Response[v1.MsgSubmitReferenceVerdictResponse], error) {
+	return c.submitReferenceVerdict.CallUnary(ctx, req)
+}
+
+// SetReferenceVerifiers calls task.v1.Msg.SetReferenceVerifiers.
+func (c *msgClient) SetReferenceVerifiers(ctx context.Context, req *connect.Request[v1.MsgSetReferenceVerifiers]) (*connect.Response[v1.MsgSetReferenceVerifiersResponse], error) {
+	return c.setReferenceVerifiers.CallUnary(ctx, req)
+}
+
+// SetOperatorExemptValidators calls task.v1.Msg.SetOperatorExemptValidators.
+func (c *msgClient) SetOperatorExemptValidators(ctx context.Context, req *connect.Request[v1.MsgSetOperatorExemptValidators]) (*connect.Response[v1.MsgSetOperatorExemptValidatorsResponse], error) {
+	return c.setOperatorExemptValidators.CallUnary(ctx, req)
+}
+
+// DeclareOperatorEnvClass calls task.v1.Msg.DeclareOperatorEnvClass.
+func (c *msgClient) DeclareOperatorEnvClass(ctx context.Context, req *connect.Request[v1.MsgDeclareOperatorEnvClass]) (*connect.Response[v1.MsgDeclareOperatorEnvClassResponse], error) {
+	return c.declareOperatorEnvClass.CallUnary(ctx, req)
+}
+
+// ResolveVerifierPenalty calls task.v1.Msg.ResolveVerifierPenalty.
+func (c *msgClient) ResolveVerifierPenalty(ctx context.Context, req *connect.Request[v1.MsgResolveVerifierPenalty]) (*connect.Response[v1.MsgResolveVerifierPenaltyResponse], error) {
+	return c.resolveVerifierPenalty.CallUnary(ctx, req)
+}
+
+// ResumeModelEnvDispatch calls task.v1.Msg.ResumeModelEnvDispatch.
+func (c *msgClient) ResumeModelEnvDispatch(ctx context.Context, req *connect.Request[v1.MsgResumeModelEnvDispatch]) (*connect.Response[v1.MsgResumeModelEnvDispatchResponse], error) {
+	return c.resumeModelEnvDispatch.CallUnary(ctx, req)
+}
+
+// PruneEnvPoolMember calls task.v1.Msg.PruneEnvPoolMember.
+func (c *msgClient) PruneEnvPoolMember(ctx context.Context, req *connect.Request[v1.MsgPruneEnvPoolMember]) (*connect.Response[v1.MsgPruneEnvPoolMemberResponse], error) {
+	return c.pruneEnvPoolMember.CallUnary(ctx, req)
 }
 
 // SubmitWorkerEvidence calls task.v1.Msg.SubmitWorkerEvidence.
@@ -1138,6 +1256,20 @@ type MsgHandler interface {
 	DeclareProbeBatch(context.Context, *connect.Request[v1.MsgDeclareProbeBatch]) (*connect.Response[v1.MsgDeclareProbeBatchResponse], error)
 	// ResolvePendingCheatEffect cancels, holds or applies pending cheat effects.
 	ResolvePendingCheatEffect(context.Context, *connect.Request[v1.MsgResolvePendingCheatEffect]) (*connect.Response[v1.MsgResolvePendingCheatEffectResponse], error)
+	// SubmitReferenceVerdict concludes a V1 task with the reference group.
+	SubmitReferenceVerdict(context.Context, *connect.Request[v1.MsgSubmitReferenceVerdict]) (*connect.Response[v1.MsgSubmitReferenceVerdictResponse], error)
+	// SetReferenceVerifiers registers the reference Verifier group (x/gov).
+	SetReferenceVerifiers(context.Context, *connect.Request[v1.MsgSetReferenceVerifiers]) (*connect.Response[v1.MsgSetReferenceVerifiersResponse], error)
+	// SetOperatorExemptValidators registers the operator's own validators (x/gov).
+	SetOperatorExemptValidators(context.Context, *connect.Request[v1.MsgSetOperatorExemptValidators]) (*connect.Response[v1.MsgSetOperatorExemptValidatorsResponse], error)
+	// DeclareOperatorEnvClass declares a node's environment class.
+	DeclareOperatorEnvClass(context.Context, *connect.Request[v1.MsgDeclareOperatorEnvClass]) (*connect.Response[v1.MsgDeclareOperatorEnvClassResponse], error)
+	// ResolveVerifierPenalty cancels, holds or applies pending Verifier penalties.
+	ResolveVerifierPenalty(context.Context, *connect.Request[v1.MsgResolveVerifierPenalty]) (*connect.Response[v1.MsgResolveVerifierPenaltyResponse], error)
+	// ResumeModelEnvDispatch lifts a (model, environment class) dispatch pause (x/gov).
+	ResumeModelEnvDispatch(context.Context, *connect.Request[v1.MsgResumeModelEnvDispatch]) (*connect.Response[v1.MsgResumeModelEnvDispatchResponse], error)
+	// PruneEnvPoolMember removes an operator that can no longer serve from its pool.
+	PruneEnvPoolMember(context.Context, *connect.Request[v1.MsgPruneEnvPoolMember]) (*connect.Response[v1.MsgPruneEnvPoolMemberResponse], error)
 	// SubmitWorkerEvidence accepts one strict-encoded objective Worker proof.
 	SubmitWorkerEvidence(context.Context, *connect.Request[v1.MsgSubmitWorkerEvidence]) (*connect.Response[v1.MsgSubmitWorkerEvidenceResponse], error)
 	// SubmitVerifierValueEvidence accepts bounded committed-value contradictions.
@@ -1345,6 +1477,48 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 		MsgResolvePendingCheatEffectProcedure,
 		svc.ResolvePendingCheatEffect,
 		connect.WithSchema(msgMethods.ByName("ResolvePendingCheatEffect")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSubmitReferenceVerdictHandler := connect.NewUnaryHandler(
+		MsgSubmitReferenceVerdictProcedure,
+		svc.SubmitReferenceVerdict,
+		connect.WithSchema(msgMethods.ByName("SubmitReferenceVerdict")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSetReferenceVerifiersHandler := connect.NewUnaryHandler(
+		MsgSetReferenceVerifiersProcedure,
+		svc.SetReferenceVerifiers,
+		connect.WithSchema(msgMethods.ByName("SetReferenceVerifiers")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSetOperatorExemptValidatorsHandler := connect.NewUnaryHandler(
+		MsgSetOperatorExemptValidatorsProcedure,
+		svc.SetOperatorExemptValidators,
+		connect.WithSchema(msgMethods.ByName("SetOperatorExemptValidators")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgDeclareOperatorEnvClassHandler := connect.NewUnaryHandler(
+		MsgDeclareOperatorEnvClassProcedure,
+		svc.DeclareOperatorEnvClass,
+		connect.WithSchema(msgMethods.ByName("DeclareOperatorEnvClass")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgResolveVerifierPenaltyHandler := connect.NewUnaryHandler(
+		MsgResolveVerifierPenaltyProcedure,
+		svc.ResolveVerifierPenalty,
+		connect.WithSchema(msgMethods.ByName("ResolveVerifierPenalty")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgResumeModelEnvDispatchHandler := connect.NewUnaryHandler(
+		MsgResumeModelEnvDispatchProcedure,
+		svc.ResumeModelEnvDispatch,
+		connect.WithSchema(msgMethods.ByName("ResumeModelEnvDispatch")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgPruneEnvPoolMemberHandler := connect.NewUnaryHandler(
+		MsgPruneEnvPoolMemberProcedure,
+		svc.PruneEnvPoolMember,
+		connect.WithSchema(msgMethods.ByName("PruneEnvPoolMember")),
 		connect.WithHandlerOptions(opts...),
 	)
 	msgSubmitWorkerEvidenceHandler := connect.NewUnaryHandler(
@@ -1653,6 +1827,20 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 			msgDeclareProbeBatchHandler.ServeHTTP(w, r)
 		case MsgResolvePendingCheatEffectProcedure:
 			msgResolvePendingCheatEffectHandler.ServeHTTP(w, r)
+		case MsgSubmitReferenceVerdictProcedure:
+			msgSubmitReferenceVerdictHandler.ServeHTTP(w, r)
+		case MsgSetReferenceVerifiersProcedure:
+			msgSetReferenceVerifiersHandler.ServeHTTP(w, r)
+		case MsgSetOperatorExemptValidatorsProcedure:
+			msgSetOperatorExemptValidatorsHandler.ServeHTTP(w, r)
+		case MsgDeclareOperatorEnvClassProcedure:
+			msgDeclareOperatorEnvClassHandler.ServeHTTP(w, r)
+		case MsgResolveVerifierPenaltyProcedure:
+			msgResolveVerifierPenaltyHandler.ServeHTTP(w, r)
+		case MsgResumeModelEnvDispatchProcedure:
+			msgResumeModelEnvDispatchHandler.ServeHTTP(w, r)
+		case MsgPruneEnvPoolMemberProcedure:
+			msgPruneEnvPoolMemberHandler.ServeHTTP(w, r)
 		case MsgSubmitWorkerEvidenceProcedure:
 			msgSubmitWorkerEvidenceHandler.ServeHTTP(w, r)
 		case MsgSubmitVerifierValueEvidenceProcedure:
@@ -1818,6 +2006,34 @@ func (UnimplementedMsgHandler) DeclareProbeBatch(context.Context, *connect.Reque
 
 func (UnimplementedMsgHandler) ResolvePendingCheatEffect(context.Context, *connect.Request[v1.MsgResolvePendingCheatEffect]) (*connect.Response[v1.MsgResolvePendingCheatEffectResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.ResolvePendingCheatEffect is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SubmitReferenceVerdict(context.Context, *connect.Request[v1.MsgSubmitReferenceVerdict]) (*connect.Response[v1.MsgSubmitReferenceVerdictResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitReferenceVerdict is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SetReferenceVerifiers(context.Context, *connect.Request[v1.MsgSetReferenceVerifiers]) (*connect.Response[v1.MsgSetReferenceVerifiersResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SetReferenceVerifiers is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SetOperatorExemptValidators(context.Context, *connect.Request[v1.MsgSetOperatorExemptValidators]) (*connect.Response[v1.MsgSetOperatorExemptValidatorsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SetOperatorExemptValidators is not implemented"))
+}
+
+func (UnimplementedMsgHandler) DeclareOperatorEnvClass(context.Context, *connect.Request[v1.MsgDeclareOperatorEnvClass]) (*connect.Response[v1.MsgDeclareOperatorEnvClassResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.DeclareOperatorEnvClass is not implemented"))
+}
+
+func (UnimplementedMsgHandler) ResolveVerifierPenalty(context.Context, *connect.Request[v1.MsgResolveVerifierPenalty]) (*connect.Response[v1.MsgResolveVerifierPenaltyResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.ResolveVerifierPenalty is not implemented"))
+}
+
+func (UnimplementedMsgHandler) ResumeModelEnvDispatch(context.Context, *connect.Request[v1.MsgResumeModelEnvDispatch]) (*connect.Response[v1.MsgResumeModelEnvDispatchResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.ResumeModelEnvDispatch is not implemented"))
+}
+
+func (UnimplementedMsgHandler) PruneEnvPoolMember(context.Context, *connect.Request[v1.MsgPruneEnvPoolMember]) (*connect.Response[v1.MsgPruneEnvPoolMemberResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.PruneEnvPoolMember is not implemented"))
 }
 
 func (UnimplementedMsgHandler) SubmitWorkerEvidence(context.Context, *connect.Request[v1.MsgSubmitWorkerEvidence]) (*connect.Response[v1.MsgSubmitWorkerEvidenceResponse], error) {

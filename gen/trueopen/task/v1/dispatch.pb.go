@@ -605,6 +605,18 @@ const (
 	// A dispatch attempt's reject_reason does not match its outcome: a
 	// rejected attempt must carry a reason and every other outcome must not.
 	DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID DispatchRejectCodeV1 = 39
+	// V1 protocol, C3. New dispatch of the order's (model, environment class)
+	// is paused for the reference backlog; retry after the resume event.
+	DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_MODEL_ENV_BACKLOG_PAUSED DispatchRejectCodeV1 = 41
+	// No active reference Verifier covers the (model, environment class), or
+	// none ever did.
+	DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_MODEL_ENV_UNCOVERED DispatchRejectCodeV1 = 42
+	// The winner is locked to the Verifier role.
+	DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_WORKER_ROLE_LOCKED DispatchRejectCodeV1 = 43
+	// The winner is linked to a bonded third-party validator.
+	DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_THIRD_PARTY_VALIDATOR DispatchRejectCodeV1 = 44
+	// The winner's environment class is not allowed for the model.
+	DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_ENV_CLASS_NOT_ALLOWED DispatchRejectCodeV1 = 45
 	// V1 protocol (C4): with V1 on, the task's model is not registered as able
 	// to deliver V1 audit material (ModelAuditConfigState.v1_audit_material_supported),
 	// so no Worker could upload the material of a sampled task.
@@ -653,6 +665,11 @@ var (
 		36: "DISPATCH_REJECT_CODE_V1_CHALLENGE_DUPLICATE",
 		38: "DISPATCH_REJECT_CODE_V1_SEQUENCE_NOT_NEXT",
 		39: "DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID",
+		41: "DISPATCH_REJECT_CODE_V1_MODEL_ENV_BACKLOG_PAUSED",
+		42: "DISPATCH_REJECT_CODE_V1_MODEL_ENV_UNCOVERED",
+		43: "DISPATCH_REJECT_CODE_V1_WORKER_ROLE_LOCKED",
+		44: "DISPATCH_REJECT_CODE_V1_THIRD_PARTY_VALIDATOR",
+		45: "DISPATCH_REJECT_CODE_V1_ENV_CLASS_NOT_ALLOWED",
 		46: "DISPATCH_REJECT_CODE_V1_MODEL_V1_AUDIT_UNSUPPORTED",
 	}
 	DispatchRejectCodeV1_value = map[string]int32{
@@ -695,6 +712,11 @@ var (
 		"DISPATCH_REJECT_CODE_V1_CHALLENGE_DUPLICATE":                 36,
 		"DISPATCH_REJECT_CODE_V1_SEQUENCE_NOT_NEXT":                   38,
 		"DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID":               39,
+		"DISPATCH_REJECT_CODE_V1_MODEL_ENV_BACKLOG_PAUSED":            41,
+		"DISPATCH_REJECT_CODE_V1_MODEL_ENV_UNCOVERED":                 42,
+		"DISPATCH_REJECT_CODE_V1_WORKER_ROLE_LOCKED":                  43,
+		"DISPATCH_REJECT_CODE_V1_THIRD_PARTY_VALIDATOR":               44,
+		"DISPATCH_REJECT_CODE_V1_ENV_CLASS_NOT_ALLOWED":               45,
 		"DISPATCH_REJECT_CODE_V1_MODEL_V1_AUDIT_UNSUPPORTED":          46,
 	}
 )
@@ -2659,7 +2681,7 @@ const file_task_v1_dispatch_proto_rawDesc = "" +
 	";DISPATCH_WINNER_INELIGIBLE_REASON_V1_LIABILITY_INSUFFICIENT\x10\x02\x122\n" +
 	".DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNBONDING\x10\x03\x123\n" +
 	"/DISPATCH_WINNER_INELIGIBLE_REASON_V1_TOMBSTONED\x10\x04\x12?\n" +
-	";DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNSTAKED_INFLIGHT_FULL\x10\x05*\xd6\x10\n" +
+	";DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNSTAKED_INFLIGHT_FULL\x10\x05*\xd3\x12\n" +
 	"\x14DispatchRejectCodeV1\x12'\n" +
 	"#DISPATCH_REJECT_CODE_V1_UNSPECIFIED\x10\x00\x12-\n" +
 	")DISPATCH_REJECT_CODE_V1_BUILDER_NOT_BOUND\x10\x01\x123\n" +
@@ -2700,7 +2722,12 @@ const file_task_v1_dispatch_proto_rawDesc = "" +
 	"4DISPATCH_REJECT_CODE_V1_LIABILITY_RESERVATION_FAILED\x10#\x12/\n" +
 	"+DISPATCH_REJECT_CODE_V1_CHALLENGE_DUPLICATE\x10$\x12-\n" +
 	")DISPATCH_REJECT_CODE_V1_SEQUENCE_NOT_NEXT\x10&\x121\n" +
-	"-DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID\x10'\x126\n" +
+	"-DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID\x10'\x124\n" +
+	"0DISPATCH_REJECT_CODE_V1_MODEL_ENV_BACKLOG_PAUSED\x10)\x12/\n" +
+	"+DISPATCH_REJECT_CODE_V1_MODEL_ENV_UNCOVERED\x10*\x12.\n" +
+	"*DISPATCH_REJECT_CODE_V1_WORKER_ROLE_LOCKED\x10+\x121\n" +
+	"-DISPATCH_REJECT_CODE_V1_THIRD_PARTY_VALIDATOR\x10,\x121\n" +
+	"-DISPATCH_REJECT_CODE_V1_ENV_CLASS_NOT_ALLOWED\x10-\x126\n" +
 	"2DISPATCH_REJECT_CODE_V1_MODEL_V1_AUDIT_UNSUPPORTED\x10.\"\x04\b%\x10%*4DISPATCH_REJECT_CODE_V1_SERVICE_KEY_ROTATION_PENDINGB7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
 
 var (

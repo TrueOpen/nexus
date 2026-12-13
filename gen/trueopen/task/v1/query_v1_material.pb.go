@@ -84,9 +84,17 @@ type V1AuditMaterialViewV1 struct {
 	// True when a material row exists (sampled V1 audits only).
 	MaterialKnown bool `protobuf:"varint,8,opt,name=material_known,json=materialKnown,proto3" json:"material_known,omitempty"`
 	// The material row, when material_known.
-	Material      *MaterialLockState `protobuf:"bytes,9,opt,name=material,proto3" json:"material,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Material *MaterialLockState `protobuf:"bytes,9,opt,name=material,proto3" json:"material,omitempty"`
+	// The C3 Verifier panel of a sampled task, once drawn. The Task Builder
+	// serves a version-pinned download only to a current seat occupant, or to an
+	// active reference Verifier of the model and environment class while the
+	// reference stage is open.
+	Panel *V1PanelAssignmentState `protobuf:"bytes,10,opt,name=panel,proto3" json:"panel,omitempty"`
+	// Active reference Verifiers registered for the panel's model and
+	// environment class (at most 64), when a panel exists.
+	ReferenceVerifiers []string `protobuf:"bytes,11,rep,name=reference_verifiers,json=referenceVerifiers,proto3" json:"reference_verifiers,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *V1AuditMaterialViewV1) Reset() {
@@ -178,6 +186,20 @@ func (x *V1AuditMaterialViewV1) GetMaterialKnown() bool {
 func (x *V1AuditMaterialViewV1) GetMaterial() *MaterialLockState {
 	if x != nil {
 		return x.Material
+	}
+	return nil
+}
+
+func (x *V1AuditMaterialViewV1) GetPanel() *V1PanelAssignmentState {
+	if x != nil {
+		return x.Panel
+	}
+	return nil
+}
+
+func (x *V1AuditMaterialViewV1) GetReferenceVerifiers() []string {
+	if x != nil {
+		return x.ReferenceVerifiers
 	}
 	return nil
 }
@@ -324,9 +346,9 @@ var File_task_v1_query_v1_material_proto protoreflect.FileDescriptor
 
 const file_task_v1_query_v1_material_proto_rawDesc = "" +
 	"\n" +
-	"\x1ftask/v1/query_v1_material.proto\x12\atask.v1\x1a\x16task/v1/v1_audit.proto\x1a\x1ctask/v1/v1_consequence.proto\"6\n" +
+	"\x1ftask/v1/query_v1_material.proto\x12\atask.v1\x1a\x16task/v1/v1_audit.proto\x1a\x1ctask/v1/v1_consequence.proto\x1a\x16task/v1/v1_panel.proto\"6\n" +
 	"\x1bQueryV1AuditMaterialRequest\x12\x17\n" +
-	"\atask_id\x18\x01 \x01(\fR\x06taskId\"\xe4\x02\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\"\xcc\x03\n" +
 	"\x15V1AuditMaterialViewV1\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x1f\n" +
 	"\vaudit_known\x18\x02 \x01(\bR\n" +
@@ -340,7 +362,10 @@ const file_task_v1_query_v1_material_proto_rawDesc = "" +
 	"\ranchor_height\x18\x06 \x01(\x04R\fanchorHeight\x12\x16\n" +
 	"\x06worker\x18\a \x01(\tR\x06worker\x12%\n" +
 	"\x0ematerial_known\x18\b \x01(\bR\rmaterialKnown\x126\n" +
-	"\bmaterial\x18\t \x01(\v2\x1a.task.v1.MaterialLockStateR\bmaterial\"R\n" +
+	"\bmaterial\x18\t \x01(\v2\x1a.task.v1.MaterialLockStateR\bmaterial\x125\n" +
+	"\x05panel\x18\n" +
+	" \x01(\v2\x1f.task.v1.V1PanelAssignmentStateR\x05panel\x12/\n" +
+	"\x13reference_verifiers\x18\v \x03(\tR\x12referenceVerifiers\"R\n" +
 	"\x1cQueryV1AuditMaterialResponse\x122\n" +
 	"\x04view\x18\x01 \x01(\v2\x1e.task.v1.V1AuditMaterialViewV1R\x04view\"C\n" +
 	"\x1cQueryV1DrawHeightSeedRequest\x12#\n" +
@@ -369,18 +394,20 @@ var file_task_v1_query_v1_material_proto_goTypes = []any{
 	(*QueryV1DrawHeightSeedResponse)(nil), // 4: task.v1.QueryV1DrawHeightSeedResponse
 	(AuditConclusionV1)(0),                // 5: task.v1.AuditConclusionV1
 	(*MaterialLockState)(nil),             // 6: task.v1.MaterialLockState
-	(*DrawHeightSeedState)(nil),           // 7: task.v1.DrawHeightSeedState
+	(*V1PanelAssignmentState)(nil),        // 7: task.v1.V1PanelAssignmentState
+	(*DrawHeightSeedState)(nil),           // 8: task.v1.DrawHeightSeedState
 }
 var file_task_v1_query_v1_material_proto_depIdxs = []int32{
 	5, // 0: task.v1.V1AuditMaterialViewV1.conclusion:type_name -> task.v1.AuditConclusionV1
 	6, // 1: task.v1.V1AuditMaterialViewV1.material:type_name -> task.v1.MaterialLockState
-	1, // 2: task.v1.QueryV1AuditMaterialResponse.view:type_name -> task.v1.V1AuditMaterialViewV1
-	7, // 3: task.v1.QueryV1DrawHeightSeedResponse.seed:type_name -> task.v1.DrawHeightSeedState
-	4, // [4:4] is the sub-list for method output_type
-	4, // [4:4] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	7, // 2: task.v1.V1AuditMaterialViewV1.panel:type_name -> task.v1.V1PanelAssignmentState
+	1, // 3: task.v1.QueryV1AuditMaterialResponse.view:type_name -> task.v1.V1AuditMaterialViewV1
+	8, // 4: task.v1.QueryV1DrawHeightSeedResponse.seed:type_name -> task.v1.DrawHeightSeedState
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_query_v1_material_proto_init() }
@@ -390,6 +417,7 @@ func file_task_v1_query_v1_material_proto_init() {
 	}
 	file_task_v1_v1_audit_proto_init()
 	file_task_v1_v1_consequence_proto_init()
+	file_task_v1_v1_panel_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

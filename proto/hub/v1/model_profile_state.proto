@@ -162,9 +162,49 @@ message ModelAuditConfigState {
   uint32 gray_probe_trigger_count = 6;
   uint32 gray_watch_trigger_count = 7;
   uint32 panel_verify_ratio_bps = 8;
-  // Fields 9-11 are assigned to C3.
+  // V1 protocol, C3. Environment classes a Worker or Verifier of the model may
+  // declare; a Worker is dispatched in one only while a reference Verifier
+  // covers it.
+  repeated string allowed_env_class_ids = 9;
+  // Deviation tolerances between two Verifiers' recomputed metrics.
+  VerifierDeviationConfigV1 deviation_config = 10;
+  // Primary metric slots of a step-sampled profile, at most four; empty for a
+  // logprob profile.
+  repeated StepSlotThresholdV1 step_slot_thresholds = 11;
   // V1 protocol, C4: Workers and Task Builders can produce and check the V1
   // audit material of this model's profiles. With the V1 protocol on, the
   // dispatch of an order of a model without it is refused.
   bool v1_audit_material_supported = 12;
+}
+
+// VerifierDeviationConfigV1 is the largest difference two honest Verifiers'
+// metrics may show (V1 protocol, C3). A logprob profile compares the capped
+// mean of MetricSummaryV1 field 3 and, when non-zero, fields 6 and 7; the
+// fields with isolated batching spikes (4, 5, 8) are never compared. A
+// step-sampled profile compares each primary slot.
+message VerifierDeviationConfigV1 {
+  // MetricSummaryV1.mean_abs_logprob_diff_fp_1e6.
+  uint32 tol_mean_logprob_diff_fp_1e6 = 1;
+  // MetricSummaryV1.rank_delta_nonzero_rate_fp_1e6; 0 skips the comparison.
+  uint32 tol_rank_delta_rate_fp_1e6 = 2;
+  // MetricSummaryV1.topk_jaccard_mean_fp_1e6; 0 skips the comparison.
+  uint32 tol_topk_jaccard_mean_fp_1e6 = 3;
+  // One tolerance per primary slot of a step-sampled profile.
+  repeated uint32 step_primary_tolerances_fp_1e6 = 4;
+  // Largest difference of two Verifiers' measured billed units; 0 requires
+  // the same count.
+  uint64 tol_verified_billing_units = 5;
+}
+
+// StepSlotThresholdV1 is the pass and hard-reject line of one primary metric
+// slot of a step-sampled profile (V1 protocol, C3).
+message StepSlotThresholdV1 {
+  // 0..3, the index into ProofVerdictResultV1.primary_metrics_fp_1e6.
+  uint32 slot_index = 1;
+  // Informational name, e.g. "den_crmse".
+  string metric_name = 2;
+  // At most this value the slot passes.
+  uint32 pass_max_fp_1e6 = 3;
+  // At least this value the slot is a hard reject; in between it is GRAY.
+  uint32 hard_reject_min_fp_1e6 = 4;
 }
