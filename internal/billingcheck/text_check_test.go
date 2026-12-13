@@ -511,3 +511,39 @@ func TestCrossRepoGoldenVectorsThroughBuilderPath(t *testing.T) {
 		t.Fatalf("generated token ids hash %x", ids0)
 	}
 }
+
+// apiUsageRequestAuth is the Trueopen-Request-Auth header the api gateway's real signer and encoder
+// produce for GetBillingUsage on (0x11.., 0x22..) with wallet key 0x31.., nonce 0x07.., expiry
+// 2100-01-01 (api src/sessions/billing-usage-auth.spec.ts pins the same string).
+const apiUsageRequestAuth = "eyJyZXF1ZXN0X2RvbWFpbiI6IlRSVUVPUEVOX1NES19SRVFVRVNUX1YyIiwiY2hhaW5faWQiOiJ0cnVlb3Blbi0xIiwibWV0aG9kIjoiR2V0QmlsbGluZ1VzYWdlIiwiZW5kcG9pbnQiOiIvbmV4dXMudjEuSW5ncmVzc0FQSS9HZXRCaWxsaW5nVXNhZ2UiLCJzZXNzaW9uX2lkIjoiMHgxMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExIiwidGFza19pZCI6IjB4MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMiIsInJlcXVlc3Rfbm9uY2UiOiIwNzA3MDcwNzA3MDcwNzA3MDcwNzA3MDcwNzA3MDcwNzA3MDcwNzA3MDcwNzA3MDcwNzA3MDcwNzA3MDcwNzA3IiwiZXhwaXJ5X2hlaWdodF9vcl90aW1lIjo0MTAyNDQ0ODAwMDAwLCJib2R5X2RpZ2VzdCI6IjUwMWVmMzJiMzIwNTBmMWRlYTI0NTU3NGU2ZDZhYzhiNzlkOTBiMzViMmMzNjUzMzA5MWI1YzIyMmM3MDcyNDYiLCJzaWduZXJfYWRkcmVzcyI6InRydWVvcGVuMXc3MmplNnB1NTA5ZG5hYWRlNzQ3bTJ6bTZ0Y2wyZ3FnNHBtMDJtIiwic2lnbmF0dXJlIjoiZWFlOTkwYjk1OGRlMWE5NDNjNWM3OGI0NzY2NTBjNTE4NjQ2Yzg1ZWM3N2ViMDE1NjU0ZmUzYzZhYWU5YTk4ZTdlODdmODFmNmY1YWYwZTJjMDY0MjhiMjgwOGE5MGEwMjg5ZmQ1OGQ4MTcwNTg1ODE0MDUzY2NhMDVjMDY2YzQxYyIsInNpZ25hdHVyZV9jaGFpbl9pZCI6MX0"
+
+// The header the api builds is accepted by this Builder's real verification, and only for the
+// task, chain and owner it names.
+func TestAPISignedUsageHeaderVerifiesInNexus(t *testing.T) {
+	user := sdkauthtest.NewUser(0x31, "trueopen")
+	if user.Address != "trueopen1w72je6pu509dnaade747m2zm6tcl2gqg4pm02m" {
+		t.Fatalf("fixture wallet address %s", user.Address)
+	}
+	s, tk := strings.Repeat("11", 32), strings.Repeat("22", 32)
+	sid, _ := dispatch.ParseHexHash32(s)
+	tid, _ := dispatch.ParseHexHash32(tk)
+	verify := func(owner, chainID string) int {
+		r := httptest.NewRequest(http.MethodGet, "/v1/billing/usage/0x"+s+"/0x"+tk, nil)
+		r.Header.Set(dispatch.RequestAuthHeader, apiUsageRequestAuth)
+		code, _ := sdkauth.VerifyHTTPRequest(context.Background(), r, s, tk, sdkauth.VerifyOpts{
+			ChainID: chainID, Method: dispatch.MethodGetBillingUsage, NowMS: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli(),
+			Body: dispatch.GetBillingUsageBodyDigest(sid, tid), Bech32Prefix: "trueopen", ReplayCache: sdkauth.NewMemoryReplayCache(),
+			Chain: sdkauthtest.Chain{Height: 100, Keys: map[string][]byte{user.Address: user.PubKey}},
+		}, func(context.Context, string, string) (string, error) { return owner, nil })
+		return code
+	}
+	if code := verify(user.Address, "trueopen-1"); code != http.StatusOK {
+		t.Fatalf("api-signed usage header refused: %d", code)
+	}
+	if code := verify("trueopen1someoneelse", "trueopen-1"); code != http.StatusForbidden {
+		t.Fatalf("api-signed header for another owner answered %d", code)
+	}
+	if code := verify(user.Address, "trueopen-2"); code != http.StatusUnauthorized {
+		t.Fatalf("api-signed header on another chain answered %d", code)
+	}
+}
