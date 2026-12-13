@@ -249,7 +249,12 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 		p.evidence = dispatchevidence.ParamsFromChain(dispatch)
 		return p, nil
 	}
-	params, err := od.params(ctx)
+	var params orderParams
+	err := retryStartupRead(ctx, deps.Log, "task dispatch params", func(ctx context.Context) error {
+		var err error
+		params, err = od.params(ctx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

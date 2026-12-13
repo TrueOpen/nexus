@@ -589,7 +589,12 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	var feeDenom string
 	if serviceSG != nil {
 		denomCtx, cancelDenom := context.WithTimeout(context.Background(), 30*time.Second)
-		denom, denomErr := registrationChain.QueryBusinessDenom(denomCtx)
+		var denom string
+		denomErr := retryStartupRead(denomCtx, log, "hub business denom", func(ctx context.Context) error {
+			var err error
+			denom, err = registrationChain.QueryBusinessDenom(ctx)
+			return err
+		})
 		cancelDenom()
 		if denomErr != nil {
 			_ = store.Close()
@@ -620,7 +625,12 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		// A Task data request may expire up to service.max_service_material_expiry_blocks above the
 		// current height; the value is read once at startup.
 		expiryCtx, cancelExpiry := context.WithTimeout(context.Background(), 30*time.Second)
-		requestExpiryBlocks, expiryErr := registrationChain.QueryServiceMaterialExpiryBlocks(expiryCtx)
+		var requestExpiryBlocks uint64
+		expiryErr := retryStartupRead(expiryCtx, log, "hub service material expiry", func(ctx context.Context) error {
+			var err error
+			requestExpiryBlocks, err = registrationChain.QueryServiceMaterialExpiryBlocks(ctx)
+			return err
+		})
 		cancelExpiry()
 		if expiryErr != nil {
 			_ = store.Close()
@@ -693,7 +703,12 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			// enabled by default (cortex only streams); when disabled the three RPCs return Unimplemented.
 			// The frame count limit and the minimum frame size are genesis-only task params, read once at startup.
 			limitsCtx, cancelLimits := context.WithTimeout(context.Background(), 30*time.Second)
-			limits, limitsErr := taskChain.QueryOutputStreamLimits(limitsCtx)
+			var limits chaincli.OutputStreamLimits
+			limitsErr := retryStartupRead(limitsCtx, log, "task output stream limits", func(ctx context.Context) error {
+				var err error
+				limits, err = taskChain.QueryOutputStreamLimits(ctx)
+				return err
+			})
 			cancelLimits()
 			if limitsErr != nil {
 				_ = store.Close()
