@@ -595,60 +595,39 @@ func TestStickyPromotionStaysOnTheRecordWhenThePromotedWorkerRejects(t *testing.
 	}
 }
 
-// An order dispatched while an earlier order of the session is still dispatching does NOT block
-// waiting for the earlier order (zero-wait non-blocking sticky resolution): both offers go out
-// immediately in parallel. Once an earlier order IS accepted (but not yet recorded on chain), a
-// later order dispatched after that accept predicts sticky continuation immediately without
-// waiting for the chain record.
+// An order dispatched while an earlier order of the session is accepted but unrecorded predicts the
+// sticky state from that order's winner ticket: a new run started by it has no known anchor height
+// yet. That anchor is the earlier order's record height, at least the head, so earliest_submit_height
+// is at most one block past it; with a window of at least one block the order is promoted at once,
+// without waiting for the record or a later head. While the earlier order still dispatches, the
+// next waits.
 func TestStickyPredictionFromAnEarlierUnrecordedOrder(t *testing.T) {
 	e := newEnv(t)
 	s := e.session(0xaa, 0)
 	e.dispatch(e.order(s, 0, 1))
 	e.dispatch(e.order(s, 1, 1))
+	if n := len(e.streams.offers()); n != 1 {
+		t.Fatalf("%d offers: the second order must wait for the first", n)
+	}
+	e.accept() // order 0 won by op7, a new run
 	offers := e.streams.offers()
 	if len(offers) != 2 {
-		t.Fatalf("%d offers: concurrent same-session orders must dispatch immediately without blocking", len(offers))
+		t.Fatalf("%d offers: the second order must go out once the first is accepted", len(offers))
 	}
-	// Accept order 0 (op7) and order 1 (op7) in flight; both start fresh runs (0,1) and (1,1) since
-	// order 1 opened round 0 before order 0 had a winner.
-	for i := 0; i < 2; i++ {
-		tk := offers[i].frame.GetOffer().GetTicket()
-		raw, err := marshal(tk)
-		if err != nil {
-			t.Fatal(err)
-		}
-		hash, err := dispatch.SigningDigest(ticketName, raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		m, from := e.acceptMsg(tk, hash)
-		if err := e.d.HandleDispatchAccept(context.Background(), from, m); err != nil {
-			t.Fatalf("accept order %d: %v", i, err)
-		}
-	}
-	// Give operators fresh slots and dispatch order 2 while orders 0 and 1 are accepted-but-unrecorded:
-	// order 2 immediately predicts sticky continuation from order 1's accepted winner (op7, anchor 1, run 2).
-	e.handraises.setRoot(0xd2, 4, op1, op3, op7)
-	e.dispatch(e.order(s, 2, 1))
-	offers = e.streams.offers()
-	if len(offers) != 3 {
-		t.Fatalf("%d offers: third order must dispatch immediately", len(offers))
-	}
-	third := offers[2].frame.GetOffer().GetTicket()
-	if offers[2].operator != op7 || third.GetOrderSequence() != 2 || third.GetStickyAnchorSequence() != 1 || third.GetStickyRunCount() != 2 {
-		t.Fatalf("third order ticket to %s: %v", offers[2].operator, third)
+	second := offers[1].frame.GetOffer().GetTicket()
+	if offers[1].operator != op7 || second.GetOrderSequence() != 1 || second.GetStickyAnchorSequence() != 0 || second.GetStickyRunCount() != 2 {
+		t.Fatalf("second order ticket to %s: %v", offers[1].operator, second)
 	}
 	e.accept()
 	bundles := e.recorder.recorded()
 	if rec := checkRecordable(t, e, bundles[len(bundles)-1], testBound); !rec.GetStickyApplied() {
-		t.Fatal("third order not recorded as sticky")
+		t.Fatal("second order not recorded as sticky")
 	}
 }
 
-// With sticky_window_blocks 0 an unknown anchor from an unrecorded predecessor may land at head
-// below earliest_submit_height; instead of parking until a new block arrives, the dispatcher
-// dispatches immediately on a zero-wait new-run commitment (orderSequence, 1) while still
-// preferring the last known session worker when it has a free slot.
+// With sticky_window_blocks 0 an unknown anchor is no longer surely inside the window: the earlier
+// order may be recorded at the head, one block below earliest_submit_height. The order waits until
+// the head passes its earliest_submit_height; the anchor then lies above it, at distance 0.
 func TestStickyPredictionWithAZeroWindowWaitsForTheHead(t *testing.T) {
 	e := newEnv(t)
 	params := e.params
@@ -656,22 +635,20 @@ func TestStickyPredictionWithAZeroWindowWaitsForTheHead(t *testing.T) {
 	e.d.SetParams(params)
 	s := e.session(0xaa, 0)
 	e.dispatch(e.order(s, 0, 1))
-	e.reject() // op7 rejects
-	e.reject() // op1 rejects
-	e.accept() // order 0 won by op3 (unrecorded), op3 still has 1 free slot out of 2
 	e.dispatch(e.order(s, 1, 1))
+	e.accept() // order 0 won by op7, a new run
+	if n := len(e.streams.offers()); n != 1 {
+		t.Fatalf("%d offers: with a zero window the second order must wait for the head", n)
+	}
+	e.sessions.ObserveHeight(testESH + 1)
+	e.d.HandleChainEvent(chaincli.ChainEvent{Type: chaincli.EventNewBlock, Height: testESH + 1})
 	offers := e.streams.offers()
-	if len(offers) != 4 {
-		t.Fatalf("%d offers: with a zero window the second order must dispatch immediately without waiting for head", len(offers))
+	if len(offers) != 2 {
+		t.Fatalf("%d offers once the head passed earliest_submit_height", len(offers))
 	}
-	second := offers[3].frame.GetOffer().GetTicket()
-	if offers[3].operator != op3 || second.GetRank() != 0 || second.GetStickyAnchorSequence() != 1 || second.GetStickyRunCount() != 1 {
-		t.Fatalf("second order ticket to %s: %v", offers[3].operator, second)
-	}
-	e.accept()
-	bundles := e.recorder.recorded()
-	if rec := checkRecordable(t, e, bundles[len(bundles)-1], testBound); rec.GetStickyApplied() {
-		t.Fatal("zero-window unrecorded fallback must commit new-run (StickyApplied=false)")
+	second := offers[1].frame.GetOffer().GetTicket()
+	if offers[1].operator != op7 || second.GetStickyAnchorSequence() != 0 || second.GetStickyRunCount() != 2 {
+		t.Fatalf("second order ticket to %s: %v", offers[1].operator, second)
 	}
 }
 

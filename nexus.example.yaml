@@ -223,17 +223,18 @@ dispatch:
   record_gas_per_entry: 150000
   record_gas_per_byte: 150
   record_gas_max: 20000000
-  # Proactive MsgRecordDispatch batch packing interval (ms); 0 uses 200 ms.
+  # Proactive MsgRecordDispatch batch packing interval (ms); 0 uses 200 ms, non-zero must be >= 20 ms.
   # record_batch_max_entries / record_batch_max_bytes (0 = chain limits) cap one batch and wake
   # packing immediately when reached before the timer tick.
   record_batch_interval_ms: 200
   record_batch_max_entries: 0
   record_batch_max_bytes: 0
-  # In-memory session and Worker quota pre-reservation estimation (on-chain MaxFee reservation is
-  # unchanged). Estimates reasonable output tokens from recent completions (clamped by each order's
-  # max_output_tokens) and reconciles exact usage when InferReceipt / OutputFin arrives.
+  # Experimental D2 dispatch switches; ALL THREE MUST STAY false until on-chain task C7 updates
+  # MsgChallengeDispatchDraw, validateDispatchSticky, session MaxFee escrow, and Worker quota rules.
+  enable_nonblocking_sticky: false
+  enable_prefix_affinity: false
   quota_estimate:
-    disabled: false
+    enabled: false
     default_output_tokens: 512
     min_output_tokens: 64
     safety_factor_bps: 12500

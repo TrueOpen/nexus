@@ -639,15 +639,34 @@ func (g *graceBenchBook) Replayable(string) (attempt.Attempt, bool) { return g.r
 func (g *graceBenchBook) Watch(string) (<-chan struct{}, func())    { return nil, func() {} }
 func (g *graceBenchBook) MaxPrerecordTokens() uint64                { return 0 }
 
-// Under V1 DefaultMaxPrerecordOutputTokens (131072), pre-record chunks well past the legacy 32-token
-// ceiling stream immediately without stalling for MsgRecordDispatch, while a subsequent chain
-// RECORD_REJECTED immediately pushes the REJECTED header and terminates the subscription.
-func TestV1DefaultPrerecordCeilingStreamsBeyond32TokensAndStopsOnRejected(t *testing.T) {
-	s := newSubscription(t)
-	s.book.SetMaxPrerecordTokens(attempt.DefaultMaxPrerecordOutputTokens)
-	if got := s.book.MaxPrerecordTokens(); got != 131_072 {
-		t.Fatalf("DefaultMaxPrerecordOutputTokens = %d, want 131072", got)
+// DefaultMaxPrerecordOutputTokens (0) fails closed before chain params load (holding pre-record
+// chunks); once chain governance params load max_prerecord_output_tokens = 131072, chunks well past
+// the legacy 32-token cap stream immediately and RECORD_REJECTED terminates delivery cleanly.
+func TestV1PrerecordFailClosedDefaultAndGovernance131072Streaming(t *testing.T) {
+	// 1. Newly constructed Book defaults to 0 (fail-closed before chain params load).
+	sClosed := newSubscription(t)
+	sClosed.book.SetMaxPrerecordTokens(attempt.DefaultMaxPrerecordOutputTokens)
+	if got := sClosed.book.MaxPrerecordTokens(); got != 0 {
+		t.Fatalf("DefaultMaxPrerecordOutputTokens = %d, want 0 (fail-closed)", got)
 	}
+	tkClosed := sClosed.accept(0)
+	rClosed := sClosed.serve(context.Background(), sClosed.owner, nil, nil)
+	rClosed.header(attempt.Pending, tkClosed)
+	sClosed.push(chunkOf(tkClosed, 0, 8))
+	rClosed.quiet()
+	sClosed.book.Recorded(sClosed.task, tkClosed)
+	rClosed.header(attempt.Recorded, tkClosed)
+	rClosed.chunk(0, 8)
+	sClosed.push(finOf(tkClosed, 0))
+	rClosed.fin(0)
+	if err := rClosed.end(); err != nil {
+		t.Fatalf("after record release: %v", err)
+	}
+
+	// 2. Once chain governance sets max_prerecord_output_tokens = 131072, pre-record chunks > 32
+	// tokens stream without stalling, and chain refusal immediately terminates with errRecordRejected.
+	s := newSubscription(t)
+	s.book.SetMaxPrerecordTokens(131_072)
 	ticket := s.accept(0)
 	r := s.serve(context.Background(), s.owner, nil, nil)
 	r.header(attempt.Pending, ticket)

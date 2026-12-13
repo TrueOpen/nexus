@@ -46,16 +46,19 @@ func splitWithChainCap(base int, sizes []int, maxEntries uint32, batchMaxBytes, 
 }
 
 // pack sends the waiting entries: not sent yet, not held until their sequence is the
-// session's next (release) and still recordable after height, sorted by (session_id,
-// order_sequence) and split by the effective batch and chain params. Nothing goes out while the
-// compensation account is known to be below its minimum: the chain would refuse the whole
-// transaction.
+// session's next (release), not ahead of an unready earlier sequence of the same session, and
+// still recordable after height, sorted by (session_id, order_sequence) and split by the effective
+// batch and chain params. Nothing goes out while the compensation account is known to be below its
+// minimum: the chain would refuse the whole transaction.
 func (r *Recorder) pack(ctx context.Context, height uint64) {
 	r.packMu.Lock()
 	defer r.packMu.Unlock()
 	params := r.params.Load()
 	if until, why := r.stopped(height); until != 0 {
-		r.log.Warn("dispatch records stopped after a refusal sending again cannot fix", "until_height", until, "reason", why)
+		if suppressed, ok := r.stopWarn.Allow(time.Now()); ok {
+			r.log.Warn("dispatch records stopped after a refusal sending again cannot fix",
+				"until_height", until, "reason", why, "suppressed", suppressed)
+		}
 		return
 	}
 	capEntries := params.MaxEntries
@@ -67,11 +70,110 @@ func (r *Recorder) pack(ctx context.Context, height uint64) {
 	if r.cfg.BatchMaxBytes > 0 && r.cfg.BatchMaxBytes < batchMaxBytes {
 		batchMaxBytes = r.cfg.BatchMaxBytes
 	}
+
+	var maxSeqBySession map[string]uint64
+	seqChecker, hasSeqChecker := r.cfg.Ledger.(sessionSequenceChecker)
+	if hasSeqChecker {
+		r.mu.Lock()
+		for _, e := range r.entries {
+			if !e.Takeover && e.Tx == "" && !e.Withdrawn && r.deadlineLocked(e) > height &&
+				!e.Held && !r.outOfGas[e.ObjectID] && !r.tooLarge[e.ObjectID] && e.Sequence > 0 {
+				if maxSeqBySession == nil {
+					maxSeqBySession = make(map[string]uint64)
+				}
+				if e.Sequence > maxSeqBySession[e.SessionID] {
+					maxSeqBySession[e.SessionID] = e.Sequence
+				}
+			}
+		}
+		r.mu.Unlock()
+	}
+
+	var unrecordedBySession map[string][]uint64
+	if len(maxSeqBySession) > 0 {
+		unrecordedBySession = make(map[string][]uint64, len(maxSeqBySession))
+		for sid, maxSeq := range maxSeqBySession {
+			if earlier := seqChecker.UnrecordedBefore(sid, maxSeq); len(earlier) > 0 {
+				unrecordedBySession[sid] = earlier
+			}
+		}
+	}
+
 	r.mu.Lock()
-	var waiting []*entry
+	var candidates []*entry
+	inFlightSeqs := make(map[string]map[uint64]bool)
+	unreadyMinSeq := make(map[string]uint64)
 	for _, e := range r.entries {
-		if e.Tx == "" && !e.Withdrawn && r.deadlineLocked(e) > height && !e.Held && !r.outOfGas[e.ObjectID] {
+		if e.Withdrawn {
+			continue
+		}
+		if e.Takeover {
+			if e.Tx == "" && r.deadlineLocked(e) > height && !e.Held && !r.outOfGas[e.ObjectID] && !r.tooLarge[e.ObjectID] {
+				candidates = append(candidates, e)
+			}
+			continue
+		}
+		if e.Tx != "" {
+			m := inFlightSeqs[e.SessionID]
+			if m == nil {
+				m = make(map[uint64]bool)
+				inFlightSeqs[e.SessionID] = m
+			}
+			m[e.Sequence] = true
+			continue
+		}
+		if r.deadlineLocked(e) > height && !e.Held && !r.outOfGas[e.ObjectID] && !r.tooLarge[e.ObjectID] {
+			candidates = append(candidates, e)
+			continue
+		}
+		if cur, exists := unreadyMinSeq[e.SessionID]; !exists || e.Sequence < cur {
+			unreadyMinSeq[e.SessionID] = e.Sequence
+		}
+	}
+	sortEntries(candidates)
+	var waiting []*entry
+	if len(candidates) > 0 {
+		blockedSession := make(map[string]bool)
+		packedSeqs := make(map[string]map[uint64]bool)
+		for _, e := range candidates {
+			if e.Takeover {
+				e.packing = true
+				r.syncWaitingLocked(e)
+				waiting = append(waiting, e)
+				continue
+			}
+			sid := e.SessionID
+			if blockedSession[sid] {
+				continue
+			}
+			if minUnready, hasUnready := unreadyMinSeq[sid]; hasUnready && e.Sequence > minUnready {
+				blockedSession[sid] = true
+				continue
+			}
+			missingEarlier := false
+			admitted := r.admittedNext[sid]
+			for _, q := range unrecordedBySession[sid] {
+				if q >= e.Sequence {
+					break
+				}
+				if q < admitted || inFlightSeqs[sid][q] || packedSeqs[sid][q] {
+					continue
+				}
+				missingEarlier = true
+				break
+			}
+			if missingEarlier {
+				blockedSession[sid] = true
+				continue
+			}
 			e.packing = true
+			r.syncWaitingLocked(e)
+			m := packedSeqs[sid]
+			if m == nil {
+				m = make(map[uint64]bool)
+				packedSeqs[sid] = m
+			}
+			m[e.Sequence] = true
 			waiting = append(waiting, e)
 		}
 	}
@@ -86,6 +188,8 @@ func (r *Recorder) pack(ctx context.Context, height uint64) {
 			e.packing = false
 			if e.Withdrawn && e.Tx == "" && r.entries[e.ObjectID] == e {
 				r.removeLocked(e, &ops)
+			} else {
+				r.syncWaitingLocked(e)
 			}
 		}
 		r.writeLocked(ops)
@@ -94,18 +198,27 @@ func (r *Recorder) pack(ctx context.Context, height uint64) {
 		return
 	}
 	if r.cfg.Gate.belowMin() {
-		r.log.Warn("dispatch entries not recorded: the compensation account is below its minimum", "entries", len(waiting))
+		if suppressed, ok := r.belowMinWarn.Allow(time.Now()); ok {
+			r.log.Warn("dispatch entries not recorded: the compensation account is below its minimum",
+				"entries", len(waiting), "suppressed", suppressed)
+		}
 		return
 	}
-	sortEntries(waiting)
 	msgs := make([]*taskv1.DispatchRecordEntryV1, 0, len(waiting))
 	sizes := make([]int, 0, len(waiting))
 	var kept []*entry
 	atts := make([]*taskv1.OrderInputTokensAttestationV1, 0, len(waiting))
+	decodeBlocked := make(map[string]bool)
 	for _, e := range waiting {
+		if !e.Takeover && decodeBlocked[e.SessionID] {
+			continue
+		}
 		var m taskv1.DispatchRecordEntryV1
 		if err := proto.Unmarshal(e.Entry, &m); err != nil {
 			r.log.Error("stored dispatch entry does not decode", "session_id", e.SessionID, "order_sequence", e.Sequence, "err", err)
+			if !e.Takeover {
+				decodeBlocked[e.SessionID] = true
+			}
 			continue
 		}
 		one := &taskv1.MsgRecordDispatch{Entries: []*taskv1.DispatchRecordEntryV1{&m}}
@@ -131,29 +244,75 @@ func (r *Recorder) pack(ctx context.Context, height uint64) {
 		sizes = append(sizes, proto.Size(one))
 	}
 	base := proto.Size(&taskv1.MsgRecordDispatch{SubmitterAddress: r.cfg.Signer.Address()})
-	batches, tooLarge := splitWithChainCap(base, sizes, maxEntries, batchMaxBytes, params.MaxBytes)
-	for _, i := range tooLarge {
-		if e := kept[i]; !r.tooLarge[e.ObjectID] {
-			r.tooLarge[e.ObjectID] = true
-			r.log.Error("dispatch entry larger than max_dispatch_record_bytes; it cannot be recorded", "session_id", e.SessionID,
-				"order_sequence", e.Sequence, "bytes", base+sizes[i], "max_dispatch_record_bytes", params.MaxBytes)
+	_, tooLarge := splitWithChainCap(base, sizes, maxEntries, batchMaxBytes, params.MaxBytes)
+	if len(tooLarge) > 0 {
+		tooLargeBlocked := make(map[string]uint64)
+		r.mu.Lock()
+		for _, i := range tooLarge {
+			e := kept[i]
+			if !e.Takeover {
+				if cur, exists := tooLargeBlocked[e.SessionID]; !exists || e.Sequence < cur {
+					tooLargeBlocked[e.SessionID] = e.Sequence
+				}
+			}
+			if !r.tooLarge[e.ObjectID] {
+				r.tooLarge[e.ObjectID] = true
+				r.syncWaitingLocked(e)
+				r.log.Error("dispatch entry larger than max_dispatch_record_bytes; it cannot be recorded", "session_id", e.SessionID,
+					"order_sequence", e.Sequence, "bytes", base+sizes[i], "max_dispatch_record_bytes", params.MaxBytes)
+			}
+		}
+		r.mu.Unlock()
+		if len(tooLargeBlocked) > 0 {
+			fKept := kept[:0]
+			fMsgs := msgs[:0]
+			fAtts := atts[:0]
+			fSizes := sizes[:0]
+			for i, e := range kept {
+				if !e.Takeover {
+					if blockedSeq, blocked := tooLargeBlocked[e.SessionID]; blocked && e.Sequence >= blockedSeq {
+						continue
+					}
+				}
+				fKept = append(fKept, e)
+				fMsgs = append(fMsgs, msgs[i])
+				fAtts = append(fAtts, atts[i])
+				fSizes = append(fSizes, sizes[i])
+			}
+			kept, msgs, atts, sizes = fKept, fMsgs, fAtts, fSizes
 		}
 	}
+	batches, _ := splitWithChainCap(base, sizes, maxEntries, batchMaxBytes, params.MaxBytes)
+	submitBlocked := make(map[string]bool)
 	for _, batch := range batches {
-		entries := make([]*entry, len(batch))
+		entries := make([]*entry, 0, len(batch))
 		msg := &taskv1.MsgRecordDispatch{SubmitterAddress: r.cfg.Signer.Address()}
-		for j, i := range batch {
-			entries[j] = kept[i]
+		for _, i := range batch {
+			e := kept[i]
+			if !e.Takeover && submitBlocked[e.SessionID] {
+				continue
+			}
+			entries = append(entries, e)
 			msg.Entries = append(msg.Entries, msgs[i])
 			if atts[i] != nil {
 				msg.InputTokensAttestations = append(msg.InputTokensAttestations, atts[i])
 			}
+		}
+		if len(entries) == 0 {
+			continue
 		}
 		gas := gasFactor * r.recordGas(msg)
 		if r.cfg.GasMax != 0 {
 			gas = min(gas, r.cfg.GasMax)
 		}
 		r.submit(ctx, height, msg, entries, gas, gasFactor)
+		r.mu.Lock()
+		for _, e := range entries {
+			if !e.Takeover && e.Tx == "" {
+				submitBlocked[e.SessionID] = true
+			}
+		}
+		r.mu.Unlock()
 	}
 }
 
@@ -207,6 +366,7 @@ func (r *Recorder) submit(ctx context.Context, height uint64, msg *taskv1.MsgRec
 		r.txs[tx.Hash] = tx
 		for _, e := range carried {
 			e.Tx, e.Held = tx.Hash, false
+			r.syncWaitingLocked(e)
 		}
 		current = tx.Hash
 		return nil

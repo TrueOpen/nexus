@@ -78,10 +78,10 @@ type Estimator struct {
 	windows map[profileKey]*sampleWindow
 }
 
-// New constructs an Estimator from cfg. When cfg.Disabled is true, New returns nil so callers fall
-// back to full max_output_tokens / MaxFee reservation.
+// New constructs an Estimator from cfg. When cfg.Enabled is false (the default until on-chain task
+// C7 lands), New returns nil so callers reserve 100% full max_output_tokens / MaxFee.
 func New(cfg config.QuotaEstimateConfig) *Estimator {
-	if cfg.Disabled {
+	if !cfg.Enabled {
 		return nil
 	}
 	defTokens := cfg.DefaultOutputTokens

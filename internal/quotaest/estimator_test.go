@@ -11,6 +11,7 @@ import (
 
 func TestEstimatorColdStartAndTaskTypeFiltering(t *testing.T) {
 	est := New(config.QuotaEstimateConfig{
+		Enabled:             true,
 		DefaultOutputTokens: 512,
 		MinOutputTokens:     64,
 		SafetyFactorBps:     12500,
@@ -45,10 +46,10 @@ func TestEstimatorColdStartAndTaskTypeFiltering(t *testing.T) {
 		}
 	}
 
-	// Disabled estimator returns nil and falls back to full maxOutputTokens.
-	disabled := New(config.QuotaEstimateConfig{Disabled: true})
+	// Default (Enabled: false) returns nil and falls back to full maxOutputTokens.
+	disabled := New(config.QuotaEstimateConfig{})
 	if disabled != nil {
-		t.Fatal("disabled config must return nil estimator")
+		t.Fatal("default disabled config must return nil estimator")
 	}
 	if got := disabled.EstimateOutputTokens("0xAABB", 1, sharedv1.TaskType_TASK_TYPE_CHAT, 16384); got != 16384 {
 		t.Fatalf("nil estimator = %d, want 16384", got)
@@ -57,6 +58,7 @@ func TestEstimatorColdStartAndTaskTypeFiltering(t *testing.T) {
 
 func TestEstimatorRollingWindowAdaptationFloorAndEviction(t *testing.T) {
 	est := New(config.QuotaEstimateConfig{
+		Enabled:             true,
 		DefaultOutputTokens: 512,
 		MinOutputTokens:     64,
 		SafetyFactorBps:     12500, // 1.25x
@@ -94,6 +96,7 @@ func TestEstimatorRollingWindowAdaptationFloorAndEviction(t *testing.T) {
 
 func TestEstimator128BitOverflowAndConcurrentSafety(t *testing.T) {
 	est := New(config.QuotaEstimateConfig{
+		Enabled:             true,
 		DefaultOutputTokens: 512,
 		MinOutputTokens:     64,
 		SafetyFactorBps:     10000,

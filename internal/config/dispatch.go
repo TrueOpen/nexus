@@ -127,14 +127,19 @@ type DispatchConfig struct {
 	// chain's max_dispatch_record_bytes; when positive, min(this, chain limit) applies, and
 	// reaching the cap wakes the Recorder immediately before the timer tick).
 	RecordBatchMaxBytes uint64 `yaml:"record_batch_max_bytes"`
-	// MinPrerecordOutputTokens is an optional local floor for max_prerecord_output_tokens when
-	// streaming output before MsgRecordDispatch lands on chain (0 follows the chain parameter; a
-	// chain parameter of 0 always remains an emergency brake holding pre-record chunks).
-	MinPrerecordOutputTokens uint64 `yaml:"min_prerecord_output_tokens"`
-	// DisablePrefixAffinity turns off prefix cache affinity promotion in formal VRF dispatch.
-	DisablePrefixAffinity bool `yaml:"disable_prefix_affinity"`
-	// QuotaEstimate configures reasonable output-token estimation for in-memory session and Worker
-	// quota pre-reservation so large max_output_tokens ceilings do not deadlock concurrent orders.
+	// EnableNonblockingSticky turns on experimental zero-wait same-session stickiness resolution.
+	// Default false: must stay off until on-chain task C7 updates MsgChallengeDispatchDraw and
+	// validateDispatchSticky, because non-blocking new-run fallback and busy-worker skipping
+	// otherwise produce dispatch records challengeable under current chain rules.
+	EnableNonblockingSticky bool `yaml:"enable_nonblocking_sticky"`
+	// EnablePrefixAffinity turns on experimental prefix cache affinity promotion in formal VRF
+	// dispatch. Default false: must stay off until on-chain task C7 updates MsgChallengeDispatchDraw,
+	// because promoting a non-sticky cache-warm candidate ahead of VRF rank 0 is otherwise
+	// challengeable under current chain rules.
+	EnablePrefixAffinity bool `yaml:"enable_prefix_affinity"`
+	// QuotaEstimate configures experimental output-token estimation for in-memory session and Worker
+	// quota pre-reservation. Disabled by default (Enabled=false) so Nexus reserves 100% full MaxFee
+	// and OrderValue matching current on-chain admission until chain task C7 lands.
 	QuotaEstimate QuotaEstimateConfig `yaml:"quota_estimate"`
 	// AnswerGasBase and AnswerGasPerByte give a compensation rebuttal or dispatch challenge
 	// response its gas limit: AnswerGasBase + AnswerGasPerByte for each encoded byte of the Msg
@@ -163,21 +168,26 @@ const (
 
 	// DefaultRecordBatchIntervalMs is the default 200 ms timer interval for Recorder batch packing.
 	DefaultRecordBatchIntervalMs = 200
+	// MinRecordBatchIntervalMs bounds non-zero RecordBatchIntervalMs so a misconfigured sub-20ms
+	// interval cannot spin-loop transaction packing and mempool checks.
+	MinRecordBatchIntervalMs = 20
 
 	// DefaultQuotaEstimateOutputTokens, DefaultQuotaEstimateMinTokens,
 	// DefaultQuotaEstimateSafetyFactorBps and DefaultQuotaEstimateWindowSamples are the default
-	// in-memory quota estimation parameters.
+	// in-memory quota estimation parameters when quota_estimate.enabled is explicitly turned on.
 	DefaultQuotaEstimateOutputTokens    = 512
 	DefaultQuotaEstimateMinTokens       = 64
 	DefaultQuotaEstimateSafetyFactorBps = 12500
 	DefaultQuotaEstimateWindowSamples   = 64
 )
 
-// QuotaEstimateConfig configures in-memory session and Worker quota pre-reservation estimation.
-// On-chain MaxFee freezing is unchanged; this governs only Nexus in-memory concurrency pre-checks.
+// QuotaEstimateConfig configures experimental in-memory session and Worker quota pre-reservation
+// estimation. Disabled by default (Enabled=false) because current on-chain admission freezes full
+// MaxFee and reserves full OrderValue; must not be enabled until on-chain task C7 lands.
 type QuotaEstimateConfig struct {
-	// Disabled restores full max_output_tokens / MaxFee in-memory reservation when true.
-	Disabled bool `yaml:"disabled"`
+	// Enabled turns on estimated in-memory reservation; false (default) reserves full MaxFee and
+	// full OrderValue matching current on-chain admission rules.
+	Enabled bool `yaml:"enabled"`
 	// DefaultOutputTokens is the initial estimated output token count before runtime samples arrive
 	// (0 takes DefaultQuotaEstimateOutputTokens = 512), always clamped to the order's max_output_tokens.
 	DefaultOutputTokens uint64 `yaml:"default_output_tokens"`
@@ -387,8 +397,8 @@ func (c DispatchConfig) Validate() error {
 		return fmt.Errorf("dispatch answer_gas_base and answer_gas_per_byte must be between 1 and %d", maxRecordGas)
 	case c.OfferInputMaxBytes > maxOfferInputBytes:
 		return fmt.Errorf("dispatch offer_input_max_bytes must not exceed %d", maxOfferInputBytes)
-	case c.RecordBatchIntervalMs > maxDispatchIntervalMs:
-		return fmt.Errorf("dispatch record_batch_interval_ms must not exceed %d", maxDispatchIntervalMs)
+	case c.RecordBatchIntervalMs != 0 && (c.RecordBatchIntervalMs < MinRecordBatchIntervalMs || c.RecordBatchIntervalMs > maxDispatchIntervalMs):
+		return fmt.Errorf("dispatch record_batch_interval_ms must be 0 or between %d and %d", MinRecordBatchIntervalMs, maxDispatchIntervalMs)
 	case c.RecordBatchMaxBytes > maxRecordBatchBytes:
 		return fmt.Errorf("dispatch record_batch_max_bytes must not exceed %d", maxRecordBatchBytes)
 	case c.QuotaEstimate.SafetyFactorBps != 0 && (c.QuotaEstimate.SafetyFactorBps < 10_000 || c.QuotaEstimate.SafetyFactorBps > maxSafetyFactorBps):
@@ -506,9 +516,9 @@ func applyDispatchEnv(c *DispatchConfig) {
 	c.RecordBatchIntervalMs = envUint64("NEXUS_DISPATCH_RECORD_BATCH_INTERVAL_MS", c.RecordBatchIntervalMs)
 	c.RecordBatchMaxEntries = envUint32Clamped("NEXUS_DISPATCH_RECORD_BATCH_MAX_ENTRIES", c.RecordBatchMaxEntries)
 	c.RecordBatchMaxBytes = envUint64("NEXUS_DISPATCH_RECORD_BATCH_MAX_BYTES", c.RecordBatchMaxBytes)
-	c.MinPrerecordOutputTokens = envUint64("NEXUS_DISPATCH_MIN_PRERECORD_OUTPUT_TOKENS", c.MinPrerecordOutputTokens)
-	c.DisablePrefixAffinity = envBool("NEXUS_DISPATCH_DISABLE_PREFIX_AFFINITY", c.DisablePrefixAffinity)
-	c.QuotaEstimate.Disabled = envBool("NEXUS_DISPATCH_QUOTA_ESTIMATE_DISABLED", c.QuotaEstimate.Disabled)
+	c.EnableNonblockingSticky = envBool("NEXUS_DISPATCH_ENABLE_NONBLOCKING_STICKY", c.EnableNonblockingSticky)
+	c.EnablePrefixAffinity = envBool("NEXUS_DISPATCH_ENABLE_PREFIX_AFFINITY", c.EnablePrefixAffinity)
+	c.QuotaEstimate.Enabled = envBool("NEXUS_DISPATCH_QUOTA_ESTIMATE_ENABLED", c.QuotaEstimate.Enabled)
 	c.QuotaEstimate.DefaultOutputTokens = envUint64("NEXUS_DISPATCH_QUOTA_ESTIMATE_DEFAULT_TOKENS", c.QuotaEstimate.DefaultOutputTokens)
 	c.QuotaEstimate.MinOutputTokens = envUint64("NEXUS_DISPATCH_QUOTA_ESTIMATE_MIN_TOKENS", c.QuotaEstimate.MinOutputTokens)
 	c.QuotaEstimate.SafetyFactorBps = envUint32Clamped("NEXUS_DISPATCH_QUOTA_ESTIMATE_SAFETY_FACTOR_BPS", c.QuotaEstimate.SafetyFactorBps)

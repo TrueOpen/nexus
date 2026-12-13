@@ -347,9 +347,14 @@ func (l *Ledger) MarkFailed(sessionID string, seq uint64) error {
 	return l.setState(sessionID, seq, StateFailed)
 }
 
-// ObserveStreamTokens ratchets an in-flight order's pre-reserved token count and fee upward when
-// streaming OutputChunk cumulative_generated_tokens exceeds the initial pre-reservation estimate.
-// It never lowers an active reservation mid-stream.
+// StreamReconcileTokenStep is the token delta step used to coalesce mid-stream reservation upward
+// ratchets so 1-byte streaming frames do not serialize and write KV on every token.
+const StreamReconcileTokenStep uint64 = 128
+
+// ObserveStreamTokens ratchets an in-flight order's pre-reserved token count and fee upward in
+// StreamReconcileTokenStep increments (or when reaching MaxOutputTokens) when streaming OutputChunk
+// cumulative_generated_tokens exceeds the initial pre-reservation estimate. It never lowers an
+// active reservation mid-stream.
 func (l *Ledger) ObserveStreamTokens(sessionID, taskID string, cumulativeTokens uint64) {
 	if sessionID == "" || taskID == "" || cumulativeTokens == 0 {
 		return
@@ -369,6 +374,9 @@ func (l *Ledger) ObserveStreamTokens(sessionID, taskID string, cumulativeTokens 
 		}
 		clamped := min(cumulativeTokens, e.MaxOutputTokens)
 		if clamped <= e.ReservedTokens {
+			return
+		}
+		if clamped < e.MaxOutputTokens && clamped-e.ReservedTokens < StreamReconcileTokenStep {
 			return
 		}
 		nextFee := quotaest.EstimateFee(e.MaxFee, e.TxFeeReserve, e.MaxOutputTokens, clamped)
@@ -691,6 +699,28 @@ func (l *Ledger) dropIfEmptyLocked(sessionID string) {
 	if s := l.sessions[sessionID]; s != nil && len(s.orders) == 0 && s.meta.empty() {
 		delete(l.sessions, sessionID)
 	}
+}
+
+// UnrecordedBefore returns the sorted sequence numbers below seq of orders in sessionID that are
+// still actively dispatching or accepted (not yet recorded on chain).
+func (l *Ledger) UnrecordedBefore(sessionID string, seq uint64) []uint64 {
+	if l == nil || sessionID == "" || seq == 0 {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := l.sessions[sessionID]
+	if s == nil {
+		return nil
+	}
+	var out []uint64
+	for q, e := range s.orders {
+		if q < seq && e != nil && (e.State == StateDispatching || e.State == StateAccepted) {
+			out = append(out, q)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
 }
 
 // Get returns one order of the session.

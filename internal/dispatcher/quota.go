@@ -10,6 +10,7 @@ import (
 
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+	"github.com/TrueOpen/nexus/internal/inflight"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
 	"github.com/TrueOpen/nexus/internal/workerquota"
 )
@@ -38,18 +39,19 @@ type quotaReconciler interface {
 }
 
 type trackedQuotaTask struct {
-	key             string
-	orderKey        string
-	modelID         string
-	modelRaw        []byte
-	profileVersion  uint32
-	taskType        sharedv1.TaskType
-	maxOutputTokens uint64
-	priceBid        string
-	maxFee          string
-	txFeeReserve    string
-	completed       bool
-	elem            *list.Element
+	key              string
+	orderKey         string
+	modelID          string
+	modelRaw         []byte
+	profileVersion   uint32
+	taskType         sharedv1.TaskType
+	maxOutputTokens  uint64
+	lastStreamTokens uint64
+	priceBid         string
+	maxFee           string
+	txFeeReserve     string
+	completed        bool
+	elem             *list.Element
 }
 
 // quotaExhausted reports whether operator's period order quota is enforced and insufficient for
@@ -311,10 +313,10 @@ func (d *Dispatcher) trackQuotaTask(o *order) {
 	d.quotaTasks[tKey] = entry
 }
 
-// ObserveTaskTokens updates the rolling token estimator (when final is true) and reconciles any
-// active in-memory Worker quota reservation for (sessionID, taskID). When final is false
-// (mid-stream progress), Worker quota only ratchets upward; when final is true (InferReceipt), it
-// reconciles to the exact token value.
+// ObserveTaskTokens updates the rolling token estimator (only when final is true, i.e. after the
+// task is recorded on chain) and reconciles any active in-memory Worker quota reservation for
+// (sessionID, taskID). Mid-stream progress (final == false) is coalesced by
+// inflight.StreamReconcileTokenStep and only ratchets upward.
 func (d *Dispatcher) ObserveTaskTokens(ctx context.Context, sessionID, taskID string, tokens uint64, final bool) {
 	if sessionID == "" || taskID == "" {
 		return
@@ -324,15 +326,28 @@ func (d *Dispatcher) ObserveTaskTokens(ctx context.Context, sessionID, taskID st
 	meta, ok := d.quotaTasks[tKey]
 	var snap trackedQuotaTask
 	shouldRecordCompletion := false
+	skipCoalescedStream := false
 	if ok && meta != nil {
-		snap = *meta
-		if final && !meta.completed {
+		clamped := tokens
+		if meta.maxOutputTokens > 0 && clamped > meta.maxOutputTokens {
+			clamped = meta.maxOutputTokens
+		}
+		if !final {
+			if clamped <= meta.lastStreamTokens ||
+				(meta.maxOutputTokens > 0 && clamped < meta.maxOutputTokens && clamped-meta.lastStreamTokens < inflight.StreamReconcileTokenStep) {
+				skipCoalescedStream = true
+			} else {
+				meta.lastStreamTokens = clamped
+			}
+		} else if !meta.completed {
 			meta.completed = true
+			meta.lastStreamTokens = clamped
 			shouldRecordCompletion = true
 		}
+		snap = *meta
 	}
 	d.quotaTasksMu.Unlock()
-	if !ok {
+	if !ok || skipCoalescedStream {
 		return
 	}
 	if shouldRecordCompletion && d.cfg.Estimator != nil {

@@ -431,7 +431,16 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 	}
 	var stickyDec stickyDecision
 	if fresh {
-		stickyDec = d.resolveSticky(o, session)
+		if d.cfg.Dispatch.EnableNonblockingSticky {
+			stickyDec = d.resolveSticky(o, session)
+		} else {
+			sticky, wait := d.stickySnapshot(o, session)
+			if wait {
+				o.parked = true
+				return false, done{}
+			}
+			stickyDec = stickyDecision{deterministic: sticky}
+		}
 	}
 	root, _ := d.cfg.Handraises.LatestRoot()
 	if root != nil && root.Root.GetServiceAuthorizationNonce() != d.cfg.Signer.Key().Nonce {
@@ -448,11 +457,16 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 			return false, d.fail(o, err)
 		}
 		if fresh {
-			prefs := d.affinityPreferences(ctx, o, draw.Pool, roster)
-			if stickyDec.preferredOp != "" {
-				prefs = append(prefs, stickyDec.preferredOp)
+			var ord *dispatchdraw.Order
+			if d.cfg.Dispatch.EnablePrefixAffinity || stickyDec.preferredOp != "" {
+				prefs := d.affinityPreferences(ctx, o, draw.Pool, roster)
+				if stickyDec.preferredOp != "" {
+					prefs = append(prefs, stickyDec.preferredOp)
+				}
+				ord, err = dispatchdraw.NewOrderWithPreferences(draw.Drawn, nil, roster, stickyDec.deterministic, params.Sticky, esh, st.Sequence, prefs)
+			} else {
+				ord, err = dispatchdraw.NewOrder(draw.Drawn, roster, stickyDec.deterministic, params.Sticky, esh, st.Sequence)
 			}
-			ord, err := dispatchdraw.NewOrderWithPreferences(draw.Drawn, nil, roster, stickyDec.deterministic, params.Sticky, esh, st.Sequence, prefs)
 			if err != nil {
 				return false, d.fail(o, err)
 			}
@@ -472,19 +486,24 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 		return true, done{}
 	}
 
-	// Stakeless admission: build full availability roster once for stickiness and prefix affinity,
-	// then open the first non-empty pass roster from st.Pass..3 (1 = bonded with quota left,
-	// 2 = bonded with quota exhausted, 3 = unbonded).
+	// Stakeless admission: build full availability roster once for stickiness, then open the first
+	// non-empty pass roster from st.Pass..3 (1 = bonded with quota left, 2 = bonded with quota
+	// exhausted, 3 = unbonded).
 	if fresh {
 		allRoster, err := dispatchdraw.BuildRoster(d.cfg.ChainID, [32]byte(mustHex(st.TaskID)), root, draw.Pool, head, params.MaxRosterBytes)
 		if err != nil {
 			return false, d.fail(o, err)
 		}
-		prefs := d.affinityPreferences(ctx, o, draw.Pool, allRoster)
-		if stickyDec.preferredOp != "" {
-			prefs = append(prefs, stickyDec.preferredOp)
+		var ord *dispatchdraw.Order
+		if d.cfg.Dispatch.EnablePrefixAffinity || stickyDec.preferredOp != "" {
+			prefs := d.affinityPreferences(ctx, o, draw.Pool, allRoster)
+			if stickyDec.preferredOp != "" {
+				prefs = append(prefs, stickyDec.preferredOp)
+			}
+			ord, err = dispatchdraw.NewOrderWithPreferences(draw.Drawn, draw.Pool, allRoster, stickyDec.deterministic, params.Sticky, esh, st.Sequence, prefs)
+		} else {
+			ord, err = dispatchdraw.NewOrderForPool(draw.Drawn, draw.Pool, allRoster, stickyDec.deterministic, params.Sticky, esh, st.Sequence)
 		}
-		ord, err := dispatchdraw.NewOrderWithPreferences(draw.Drawn, draw.Pool, allRoster, stickyDec.deterministic, params.Sticky, esh, st.Sequence, prefs)
 		if err != nil {
 			return false, d.fail(o, err)
 		}
@@ -500,7 +519,10 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 		o.draw = ord
 	}
 	orderVal, orderValKnown := d.exactOrderValue(ctx, signedOrder)
-	quotaVal, _ := d.exactEstimatedOrderValue(ctx, signedOrder)
+	quotaVal := orderVal
+	if d.cfg.Estimator != nil {
+		quotaVal, _ = d.exactEstimatedOrderValue(ctx, signedOrder)
+	}
 	rankByOp := make(map[string]uint32, len(o.draw.Members))
 	for i, m := range o.draw.Members {
 		rankByOp[m.OperatorAddress] = uint32(i)

@@ -16,7 +16,8 @@ func TestDispatchDefaultsAreValid(t *testing.T) {
 		got.GPURejectRateSuspensionBlocks != 720 || got.BuilderTimeoutRateThreshold != 0.2 ||
 		len(got.AcceptTimeoutMsByRTTTier) != 3 || got.GPURejectRateMinSamples != 10 || got.HandraiseIssuedHeightToleranceBlocks != 3 ||
 		got.GPUHardBlockRejectRatePPM != 500_000 || got.GPUHardBlockMinSamples != 20 || got.GPUHardBlockMinCandidates != 10 ||
-		got.RecordGasBase != 200_000 || got.RecordGasPerEntry != 150_000 || got.RecordGasPerByte != 150 || got.AnswerGasBase != 300_000 || got.AnswerGasPerByte != 30 {
+		got.RecordGasBase != 200_000 || got.RecordGasPerEntry != 150_000 || got.RecordGasPerByte != 150 || got.AnswerGasBase != 300_000 || got.AnswerGasPerByte != 30 ||
+		got.EnableNonblockingSticky || got.EnablePrefixAffinity || got.QuotaEstimate.Enabled {
 		t.Fatalf("dispatch defaults = %+v", got)
 	}
 	if err := got.Validate(); err != nil {
@@ -63,6 +64,9 @@ func TestDispatchValidateRejectsInvalidCombinations(t *testing.T) {
 		},
 		"tier timeout not increasing": func(c *DispatchConfig) {
 			c.AcceptTimeoutMsByRTTTier[1].AcceptTimeoutMs = c.AcceptTimeoutMsByRTTTier[0].AcceptTimeoutMs
+		},
+		"record batch interval too short": func(c *DispatchConfig) {
+			c.RecordBatchIntervalMs = MinRecordBatchIntervalMs - 1
 		},
 		"record batch interval too long": func(c *DispatchConfig) {
 			c.RecordBatchIntervalMs = maxDispatchIntervalMs + 1
@@ -211,6 +215,8 @@ func TestExampleDispatchSettings(t *testing.T) {
 		got.GPUHardBlockMinCandidates != want.GPUHardBlockMinCandidates ||
 		got.HandraiseIssuedHeightToleranceBlocks != want.HandraiseIssuedHeightToleranceBlocks ||
 		got.RecordBatchIntervalMs != want.RecordBatchIntervalMs ||
+		got.EnableNonblockingSticky != want.EnableNonblockingSticky ||
+		got.EnablePrefixAffinity != want.EnablePrefixAffinity ||
 		got.QuotaEstimate != want.QuotaEstimate ||
 		got.FailedOrderRetention != want.FailedOrderRetention ||
 		len(got.AcceptTimeoutMsByRTTTier) != len(want.AcceptTimeoutMsByRTTTier) {

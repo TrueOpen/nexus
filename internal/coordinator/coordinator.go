@@ -984,7 +984,10 @@ func (c *Coordinator) OnInferReceipt(ctx context.Context, receipt types.InferRec
 		}
 		if staged, err := fsm.stageInferReceipt(c.kv, receipt); staged || err != nil {
 			if err == nil && staged && c.outputTokenObserver != nil {
-				c.outputTokenObserver(ctx, receipt.SessionID, receipt.TaskID, receipt.GeneratedTokenCount, true)
+				// Pre-record staged receipts have not passed on-chain admission yet: ratchet upward only
+				// (final=false) so unrecorded tasks never shrink local reservations or feed the rolling
+				// estimator window until releaseStagedReceipt replays the receipt after DispatchRecorded.
+				c.outputTokenObserver(ctx, receipt.SessionID, receipt.TaskID, receipt.GeneratedTokenCount, false)
 			}
 			return err
 		}

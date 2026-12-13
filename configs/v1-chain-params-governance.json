@@ -4,9 +4,7 @@
     "message_type": "/trueopen.task.v1.MsgUpdateTaskParams",
     "authority": "gov_module_authority",
     "dispatch": {
-      "max_prerecord_output_tokens": 131072,
-      "builder_max_inflight_per_session": 16,
-      "max_pending_per_session": 16
+      "max_prerecord_output_tokens": 131072
     }
   },
   "genesis_or_upgrade_handler_immutable_params": {
@@ -18,7 +16,7 @@
   },
   "nexus_local_defaults_aligned": {
     "dispatch.record_batch_interval_ms": 200,
-    "attempt.DefaultMaxPrerecordOutputTokens": 131072,
+    "attempt.DefaultMaxPrerecordOutputTokens": 0,
     "taskdata.DefaultMinOutputStreamFrameBytes": 1
   }
 }

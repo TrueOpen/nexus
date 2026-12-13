@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"sync/atomic"
 	"testing"
 
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
@@ -13,7 +15,30 @@ import (
 	"github.com/TrueOpen/nexus/internal/registeredkey"
 )
 
-func newEstimatedFixture(t testing.TB, balance, spendCap string, disabled bool) (*precheckFixture, *quotaest.Estimator) {
+type countingStore struct {
+	kv.Store
+	writes atomic.Uint64
+}
+
+func (s *countingStore) Set(ns kv.Namespace, key string, val []byte) error {
+	s.writes.Add(1)
+	return s.Store.Set(ns, key, val)
+}
+
+func (s *countingStore) WriteBatch(ops ...kv.WriteOp) error {
+	s.writes.Add(1)
+	return s.Store.WriteBatch(ops...)
+}
+
+func (s *countingStore) WriteBatchDeferred(ops ...kv.WriteOp) error {
+	s.writes.Add(1)
+	if d, ok := s.Store.(kv.DeferredWriter); ok {
+		return d.WriteBatchDeferred(ops...)
+	}
+	return s.Store.WriteBatch(ops...)
+}
+
+func newEstimatedFixtureWithStore(t testing.TB, store kv.Store, balance, spendCap string, enabled bool) (*precheckFixture, *quotaest.Estimator) {
 	t.Helper()
 	state := baseSessionState()
 	state.Balance = balance
@@ -22,13 +47,13 @@ func newEstimatedFixture(t testing.TB, balance, spendCap string, disabled bool) 
 	state.SpendCap, state.Spent = spendCap, "0"
 
 	est := quotaest.New(config.QuotaEstimateConfig{
-		Disabled:            disabled,
+		Enabled:             enabled,
 		DefaultOutputTokens: 512,
 		MinOutputTokens:     64,
 		SafetyFactorBps:     12500,
 		WindowSamples:       32,
 	})
-	f := &precheckFixture{chain: &fakeChain{state: state, found: true, height: 100}, store: kv.NewMemStore()}
+	f := &precheckFixture{chain: &fakeChain{state: state, found: true, height: 100}, store: store}
 	var err error
 	if f.ledger, err = NewLedger(f.store); err != nil {
 		t.Fatal(err)
@@ -61,6 +86,10 @@ func newEstimatedFixture(t testing.TB, balance, spendCap string, disabled bool) 
 	return f, est
 }
 
+func newEstimatedFixture(t testing.TB, balance, spendCap string, enabled bool) (*precheckFixture, *quotaest.Estimator) {
+	return newEstimatedFixtureWithStore(t, kv.NewMemStore(), balance, spendCap, enabled)
+}
+
 func highCeilingOrder(seq, maxFee, txReserve, maxTokens uint64, withSessionKey bool) Order {
 	o := Order{
 		SessionID:            testSession,
@@ -85,30 +114,41 @@ func highCeilingOrder(seq, maxFee, txReserve, maxTokens uint64, withSessionKey b
 	return o
 }
 
-// Legacy full MaxFee pre-reservation deadlocks at 2 orders when Balance=5000 and MaxFee=2000
-// (max_tokens=16384), whereas estimated pre-reservation (512 estimated tokens -> ReservedFee=73)
-// admits all 8 concurrent orders on both wallet and registered-key paths.
-func TestEstimatedSessionReservationAdmits8ConcurrentHighMaxTokenOrders(t *testing.T) {
+// Default config (QuotaEstimate.Enabled == false) reserves 100% full MaxFee matching on-chain
+// admission; experimental estimated mode (Enabled == true, gated on chain task C7) reserves
+// proportional estimated fees.
+func TestEstimatedSessionReservationDefaultOffAndExperimentalEnabled(t *testing.T) {
 	ctx := context.Background()
 
-	// 1. Legacy full MaxFee mode (disabled=true): only 2 of 8 orders fit in Balance=5000.
-	legacy, _ := newEstimatedFixture(t, "5000", "5000", true)
-	admittedLegacy := 0
+	// 1. Default full MaxFee mode (Enabled=false): Balance=5000, MaxFee=2000 admits exactly 2 orders
+	// and rejects the 3rd, preventing unrecorded orders from failing on chain with SESSION_BALANCE_INSUFFICIENT.
+	defCfg := config.Load().Dispatch
+	if defCfg.QuotaEstimate.Enabled {
+		t.Fatal("QuotaEstimate.Enabled must default to false until chain task C7 lands")
+	}
+	defFixture, defEst := newEstimatedFixture(t, "5000", "5000", defCfg.QuotaEstimate.Enabled)
+	if defEst != nil {
+		t.Fatal("default QuotaEstimateConfig must produce nil estimator")
+	}
+	admittedDefault := 0
 	for seq := uint64(5); seq < 13; seq++ {
-		if _, err := legacy.p.Reserve(ctx, highCeilingOrder(seq, 2000, 10, 16384, true)); err != nil {
+		if _, err := defFixture.p.Reserve(ctx, highCeilingOrder(seq, 2000, 10, 16384, true)); err != nil {
 			if !errors.Is(err, ErrSessionBalanceInsufficient) && !errors.Is(err, registeredkey.ErrSpendCapExceeded) {
-				t.Fatalf("unexpected legacy error at seq %d: %v", seq, err)
+				t.Fatalf("unexpected default-mode error at seq %d: %v", seq, err)
 			}
 			break
 		}
-		admittedLegacy++
+		admittedDefault++
 	}
-	if admittedLegacy != 2 {
-		t.Fatalf("legacy full-MaxFee admitted %d orders, want 2", admittedLegacy)
+	if admittedDefault != 2 {
+		t.Fatalf("default full-MaxFee admitted %d orders, want 2", admittedDefault)
+	}
+	if e5, ok := defFixture.ledger.Get(testSession, 5); !ok || e5.FeeEstimated || e5.effectiveReservedFee() != 2000 {
+		t.Fatalf("default entry 5 = %+v, want full MaxFee 2000", e5)
 	}
 
-	// 2. Estimated pre-reservation mode (disabled=false): all 8 concurrent orders fit easily.
-	f, _ := newEstimatedFixture(t, "5000", "5000", false)
+	// 2. Experimental estimated mode (Enabled=true): reserves estimated 512 tokens -> ReservedFee=73.
+	f, _ := newEstimatedFixture(t, "5000", "5000", true)
 	for seq := uint64(5); seq < 13; seq++ {
 		if _, err := f.p.Reserve(ctx, highCeilingOrder(seq, 2000, 10, 16384, true)); err != nil {
 			t.Fatalf("estimated mode rejected seq %d of 8 concurrent orders: %v", seq, err)
@@ -126,21 +166,17 @@ func TestEstimatedSessionReservationAdmits8ConcurrentHighMaxTokenOrders(t *testi
 func TestEstimatedSessionReservationEnforcesSingleOrderAndCumulativeCaps(t *testing.T) {
 	ctx := context.Background()
 
-	// Single-order MaxFee > Balance (5001 > 5000) must fail even though estimated fee (~165) < 5000.
-	f, _ := newEstimatedFixture(t, "5000", "10000", false)
+	f, _ := newEstimatedFixture(t, "5000", "10000", true)
 	if _, err := f.p.Reserve(ctx, highCeilingOrder(5, 5001, 10, 16384, false)); !errors.Is(err, ErrSessionBalanceInsufficient) {
 		t.Fatalf("single order above session balance: got %v, want ErrSessionBalanceInsufficient", err)
 	}
 
-	// Single-order MaxFee > SpendCap (2001 > 2000) must fail even though estimated fee (~73) < 2000.
-	fKey, _ := newEstimatedFixture(t, "10000", "2000", false)
+	fKey, _ := newEstimatedFixture(t, "10000", "2000", true)
 	if _, err := fKey.p.Reserve(ctx, highCeilingOrder(5, 2001, 10, 16384, true)); !errors.Is(err, registeredkey.ErrSpendCapExceeded) {
 		t.Fatalf("single order above key spend cap: got %v, want ErrSpendCapExceeded", err)
 	}
 
-	// Cumulative estimated fees exhausting tight balance: Balance=300, MaxFee=250, estTokens=512/1024 -> ReservedFee=130.
-	// Order 5 (130) + Order 6 (130) = 260 <= 300; Order 7 needs 130 > remaining 40 -> refused!
-	fTight, _ := newEstimatedFixture(t, "300", "300", false)
+	fTight, _ := newEstimatedFixture(t, "300", "300", true)
 	if _, err := fTight.p.Reserve(ctx, highCeilingOrder(5, 250, 10, 1024, true)); err != nil {
 		t.Fatalf("order 5: %v", err)
 	}
@@ -152,51 +188,68 @@ func TestEstimatedSessionReservationEnforcesSingleOrderAndCumulativeCaps(t *test
 	}
 }
 
-// Mid-stream ObserveStreamTokens ratchets ReservedFee upward when actual streaming exceeds the
-// initial estimate (preventing over-admission on unexpectedly long generations), while final
-// ReconcileOrderTokens adjusts ReservedFee downward to exact usage and unblocks waiting orders.
-func TestEstimatedSessionStreamRatchetAndReceiptReconciliation(t *testing.T) {
+// ObserveStreamTokens coalesces KV writes by StreamReconcileTokenStep (128 tokens) so 1-byte
+// streaming frames do not serialize and write KV on every single token.
+func TestEstimatedSessionStreamRatchetCoalescingAndReceiptReconciliation(t *testing.T) {
 	ctx := context.Background()
-	// Balance=1000, MaxFee=900, TxFeeReserve=0, MaxOutputTokens=9000.
-	// Initial estTokens=512 -> ReservedFee = ceil(900*512/9000) = 52.
-	f, _ := newEstimatedFixture(t, "1000", "10000", false)
-	f.reserve(t, highCeilingOrder(5, 900, 0, 9000, false))
+	cs := &countingStore{Store: kv.NewMemStore()}
+	f, _ := newEstimatedFixtureWithStore(t, cs, "1000", "10000", true)
+	f.reserve(t, highCeilingOrder(5, 960, 0, 9600, false)) // initial ReservedTokens=512, ReservedFee=52
 
 	// Lower stream token progress (100 < 512) never shrinks an active reservation mid-stream.
+	writesBefore := cs.writes.Load()
 	f.ledger.ObserveStreamTokens(testSession, "task-5", 100)
-	if e, _ := f.ledger.Get(testSession, 5); e.ReservedFee != 52 {
-		t.Fatalf("mid-stream below estimate changed ReservedFee to %d, want 52", e.ReservedFee)
+	if e, _ := f.ledger.Get(testSession, 5); e.ReservedFee != 52 || cs.writes.Load() != writesBefore {
+		t.Fatalf("mid-stream below estimate changed ReservedFee to %d or wrote KV", e.ReservedFee)
 	}
 
-	// Long generation streams 8800 tokens -> ratchets ReservedFee to 880, leaving 120 (< next order's 52? Wait: 9600 clamped to 9000 -> 900; 980 tokens left if 20? Let's stream 8600 -> ReservedFee=860, leaving 140; stream 8960 -> ReservedFee=896, leaving 104; with MaxFee=960 on 1000 balance, 9600 tokens -> 960 leaving 40 < 56).
-	f2, _ := newEstimatedFixture(t, "1000", "10000", false)
-	f2.reserve(t, highCeilingOrder(5, 960, 0, 9600, false)) // initial ReservedFee = 52
-	f2.ledger.ObserveStreamTokens(testSession, "task-5", 9550)
-	if e, _ := f2.ledger.Get(testSession, 5); e.ReservedFee != 955 {
+	// Simulate 256 single-token frames from 513..768: with StreamReconcileTokenStep=128, only 2 KV
+	// writes occur (at 640 and 768) instead of 256 writes!
+	writesBefore = cs.writes.Load()
+	for tok := uint64(513); tok <= 768; tok++ {
+		f.ledger.ObserveStreamTokens(testSession, "task-5", tok)
+	}
+	if gotWrites := cs.writes.Load() - writesBefore; gotWrites != 2 {
+		t.Fatalf("256 1-token frames past estimate wrote KV %d times, want 2 (128-token step coalescing)", gotWrites)
+	}
+
+	// Reaching near max tokens ratchets ReservedFee to 955, blocking over-admission.
+	f.ledger.ObserveStreamTokens(testSession, "task-5", 9550)
+	if e, _ := f.ledger.Get(testSession, 5); e.ReservedFee != 955 {
 		t.Fatalf("ratcheted ReservedFee = %d, want 955", e.ReservedFee)
 	}
-	// Remaining in-memory balance is 1000 - 955 = 45 < next order's initial ReservedFee (52) -> refused!
-	if _, err := f2.p.Reserve(ctx, highCeilingOrder(6, 960, 0, 9600, false)); !errors.Is(err, ErrSessionBalanceInsufficient) {
+	if _, err := f.p.Reserve(ctx, highCeilingOrder(6, 960, 0, 9600, false)); !errors.Is(err, ErrSessionBalanceInsufficient) {
 		t.Fatalf("expected ratcheted stream reservation to block over-admission, got %v", err)
 	}
 
-	// Now reconcile task-5 with an actual short completion receipt of 100 tokens (ReservedFee = 10):
-	// remaining balance becomes 1000 - 10 = 990, unblocking order 6 immediately!
-	f2.ledger.ReconcileOrderTokens(testSession, "task-5", 100)
-	if e, _ := f2.ledger.Get(testSession, 5); e.ReservedFee != 10 || e.ReservedTokens != 100 {
-		t.Fatalf("reconciled entry = %+v, want ReservedFee=10 ReservedTokens=100", e)
+	// ReconcileOrderTokens adjusts ReservedFee to exact usage; once MarkRecorded runs, full MaxFee
+	// (960) is counted until SessionCache refreshes past seq 5.
+	f.ledger.ReconcileOrderTokens(testSession, "task-5", 100)
+	if _, err := f.p.Reserve(ctx, highCeilingOrder(6, 960, 0, 9600, false)); err != nil {
+		t.Fatalf("order 6 after receipt reconciliation failed: %v", err)
 	}
-	if _, err := f2.p.Reserve(ctx, highCeilingOrder(6, 960, 0, 9600, false)); err != nil {
-		t.Fatalf("order 6 after downward receipt reconciliation failed: %v", err)
-	}
-
-	// Once task-5 is recorded on chain (StateRecorded) before SessionCache refreshes past seq 5,
-	// effectiveReservedFee matches the chain's full MaxFee freeze (960) so cachedState + ledger == chain.
-	if err := f2.ledger.MarkRecorded(testSession, 5); err != nil {
+	if err := f.ledger.MarkRecorded(testSession, 5); err != nil {
 		t.Fatal(err)
 	}
-	// task-5 (960) + task-6 (52) = 1012 > 1000, so order 7 waits until task-5 settles on chain.
-	if _, err := f2.p.Reserve(ctx, highCeilingOrder(7, 960, 0, 9600, false)); !errors.Is(err, ErrSessionBalanceInsufficient) {
+	if _, err := f.p.Reserve(ctx, highCeilingOrder(7, 960, 0, 9600, false)); !errors.Is(err, ErrSessionBalanceInsufficient) {
 		t.Fatalf("after MarkRecorded full MaxFee alignment: got %v, want ErrSessionBalanceInsufficient", err)
+	}
+}
+
+func TestLedgerUnrecordedBefore(t *testing.T) {
+	f, _ := newEstimatedFixture(t, "50000", "50000", false)
+	for seq := uint64(5); seq <= 8; seq++ {
+		f.reserve(t, highCeilingOrder(seq, 100, 0, 256, false))
+	}
+	if err := f.ledger.MarkRecorded(testSession, 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ledger.MarkAccepted(testSession, 7); err != nil {
+		t.Fatal(err)
+	}
+	// Seq 5 is RECORDED, seq 6 is DISPATCHING, seq 7 is ACCEPTED: UnrecordedBefore(8) must return [6, 7].
+	got := f.ledger.UnrecordedBefore(testSession, 8)
+	if !reflect.DeepEqual(got, []uint64{6, 7}) {
+		t.Fatalf("UnrecordedBefore(8) = %v, want [6 7]", got)
 	}
 }

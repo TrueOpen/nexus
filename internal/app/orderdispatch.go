@@ -246,9 +246,6 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 			return orderParams{}, err
 		}
 		p.maxPrerecordTokens = dispatch.GetMaxPrerecordOutputTokens()
-		if p.maxPrerecordTokens > 0 && p.maxPrerecordTokens < deps.Config.MinPrerecordOutputTokens {
-			p.maxPrerecordTokens = deps.Config.MinPrerecordOutputTokens
-		}
 		p.evidence = dispatchevidence.ParamsFromChain(dispatch)
 		return p, nil
 	}
@@ -488,9 +485,10 @@ func builderSetAt(chain chaincli.Client) func(context.Context, uint64) (taskgrou
 func (od *orderDispatch) draining() bool { return od.Drain != nil && od.Drain.Draining() }
 
 // ObserveOutputTokens reconciles in-memory session and Worker quota pre-reservations (and updates
-// the rolling output-token estimator on final completion) as output tokens stream or complete.
+// the rolling output-token estimator on final recorded completion) when quota_estimate.enabled is
+// turned on. When Estimator is nil (default), it is a zero-cost no-op.
 func (od *orderDispatch) ObserveOutputTokens(ctx context.Context, sessionID, taskID string, tokens uint64, final bool) {
-	if od == nil {
+	if od == nil || od.Estimator == nil {
 		return
 	}
 	if od.Ledger != nil {

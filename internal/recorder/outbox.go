@@ -58,6 +58,9 @@ type entry struct {
 	// packing is set, in memory, while pack has chosen the entry for a transaction that is being
 	// signed: the transaction may carry it even though Tx is still empty.
 	packing bool
+	// countedWaiting is set, in memory, while this entry is included in Recorder.waitingCount and
+	// Recorder.waitingBytes (guarded by Recorder.mu).
+	countedWaiting bool
 }
 
 // txRecord is one signed record transaction, stored before it is broadcast.

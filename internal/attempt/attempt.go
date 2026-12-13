@@ -51,10 +51,11 @@ const (
 	DefaultReplayGraceTTL = 60 * time.Second
 	// DefaultReplayGraceMaxEntries caps the in-memory post-terminal replay grace cache capacity.
 	DefaultReplayGraceMaxEntries = 4096
-	// DefaultMaxPrerecordOutputTokens is the V1 default local pre-record output token ceiling
-	// before chain dispatch params are refreshed (aligned with the V1 governance target 131072,
-	// matching the chain parameter upper bound maxMaxPrerecordOutputTokens).
-	DefaultMaxPrerecordOutputTokens uint64 = 131_072
+	// DefaultMaxPrerecordOutputTokens is 0 (fail-closed): before chain dispatch params are read and
+	// applied via SetMaxPrerecordTokens, no output tokens are forwarded ahead of MsgRecordDispatch.
+	// Once chain params load (e.g. V1 governance target 131072), SetMaxPrerecordTokens applies the
+	// live chain value.
+	DefaultMaxPrerecordOutputTokens uint64 = 0
 )
 
 type graceEntry struct {

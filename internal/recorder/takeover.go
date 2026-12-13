@@ -80,6 +80,7 @@ func (r *Recorder) RecordTakeover(_ context.Context, b *TakeoverBundle) error {
 		return fmt.Errorf("store takeover entry: %w", err)
 	}
 	r.entries[e.ObjectID] = e
+	r.syncWaitingLocked(e)
 	r.maybeWakePackLocked()
 	return nil
 }
@@ -99,6 +100,7 @@ func (r *Recorder) WithdrawTakeover(_ context.Context, sessionID string, sequenc
 			r.removeLocked(e, &ops)
 		} else {
 			e.Withdrawn = true
+			r.syncWaitingLocked(e)
 			ops = append(ops, r.entryOp(e))
 		}
 	}

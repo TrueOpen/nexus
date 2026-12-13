@@ -18,6 +18,7 @@ type profileAffinityRouter struct {
 
 type orderAffinityAnchor struct {
 	profile        dispatchdraw.Profile
+	anchorScope    string
 	conversationID string
 	rootResponseID string
 }
@@ -27,7 +28,7 @@ func profileModelKey(p dispatchdraw.Profile) string {
 }
 
 func (d *Dispatcher) initAffinity() error {
-	if d.cfg.Dispatch.DisablePrefixAffinity {
+	if !d.cfg.Dispatch.EnablePrefixAffinity {
 		return nil
 	}
 	salt := d.cfg.AffinitySalt
@@ -45,7 +46,7 @@ func (d *Dispatcher) initAffinity() error {
 }
 
 func (d *Dispatcher) profileRouter(pool *dispatchdraw.Pool) *profileAffinityRouter {
-	if d.cfg.Dispatch.DisablePrefixAffinity || pool == nil {
+	if !d.cfg.Dispatch.EnablePrefixAffinity || pool == nil {
 		return nil
 	}
 	d.affinityMu.Lock()
@@ -134,11 +135,24 @@ func (d *Dispatcher) inspectOrderPrefix(ctx context.Context, o *order, profile d
 	if err != nil || len(buf) == 0 {
 		return affinity.PrefixRequest{}, false
 	}
-	tenantID := o.signed.GetOrder().GetUserAddress()
-	if tenantID == "" {
-		tenantID = hex.EncodeToString(o.signed.GetOrder().GetSessionId())
+	userAddr := o.signed.GetOrder().GetUserAddress()
+	sessionHex := o.st.SessionID
+	if sessionHex == "" {
+		sessionHex = hex.EncodeToString(o.signed.GetOrder().GetSessionId())
 	}
-	return affinity.ExtractPrefixFromInput(buf, tenantID, profileModelKey(profile))
+	tenantID := userAddr
+	if tenantID == "" {
+		tenantID = sessionHex
+	}
+	req, ok := affinity.ExtractPrefixFromInput(buf, tenantID, profileModelKey(profile))
+	if !ok {
+		return affinity.PrefixRequest{}, false
+	}
+	// Scope Level-2 conversation_id anchors by both user_address and session_id so cross-user
+	// conversation_ids cannot collide and a user cannot probe conversation_ids across distinct
+	// sessions to pin a target worker.
+	req.Text.AnchorScope = userAddr + "|" + sessionHex
+	return req, true
 }
 
 // affinityPreferences returns ordered eligible operator addresses matching the order's prefix cache
@@ -151,7 +165,7 @@ func (d *Dispatcher) affinityPreferences(
 	pool *dispatchdraw.Pool,
 	firstRoster *dispatchdraw.Roster,
 ) []string {
-	if d.cfg.Dispatch.DisablePrefixAffinity || pool == nil || firstRoster == nil {
+	if !d.cfg.Dispatch.EnablePrefixAffinity || pool == nil || firstRoster == nil {
 		return nil
 	}
 	req, ok := d.inspectOrderPrefix(ctx, o, pool.Profile)
@@ -203,6 +217,7 @@ func (d *Dispatcher) affinityPreferences(
 		if req.Text.ConversationID != "" || req.Text.RootResponseID != "" {
 			o.affinityAnchor = &orderAffinityAnchor{
 				profile:        pool.Profile,
+				anchorScope:    req.Text.AnchorScope,
 				conversationID: req.Text.ConversationID,
 				rootResponseID: req.Text.RootResponseID,
 			}
@@ -241,7 +256,7 @@ func (d *Dispatcher) affinityPreferences(
 // actually accepted the order. Caller holds o.mu.
 func (d *Dispatcher) bindAcceptedAffinityAnchor(o *order, operator string) {
 	anchor := o.affinityAnchor
-	if anchor == nil || operator == "" || d.cfg.Dispatch.DisablePrefixAffinity {
+	if anchor == nil || operator == "" || !d.cfg.Dispatch.EnablePrefixAffinity {
 		return
 	}
 	d.affinityMu.Lock()
@@ -251,6 +266,6 @@ func (d *Dispatcher) bindAcceptedAffinityAnchor(o *order, operator string) {
 	}
 	d.affinityMu.Unlock()
 	if router != nil {
-		router.BindTextSessionAnchor(anchor.conversationID, anchor.rootResponseID, operator)
+		router.BindTextSessionAnchor(anchor.anchorScope, anchor.conversationID, anchor.rootResponseID, operator)
 	}
 }

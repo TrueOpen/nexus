@@ -146,6 +146,7 @@ func (r *Recorder) requeue(hash string) {
 			r.removeLocked(e, &ops)
 		default:
 			e.Tx = ""
+			r.syncWaitingLocked(e)
 			ops = append(ops, r.entryOp(e))
 		}
 	}
@@ -283,6 +284,9 @@ func (r *Recorder) resolveConflict(ctx context.Context, id string) {
 // this Builder: the order leaves the ledger and the dispatcher and its task is reconciled; e's
 // Worker hears its ticket was not recorded. Caller holds r.mu.
 func (r *Recorder) recordedByAnotherTicketLocked(e *entry, rec *taskv1.DispatchRecordState, ops *[]kv.WriteOp, fx *effects) {
+	if !e.Takeover && e.Sequence+1 > r.admittedNext[e.SessionID] {
+		r.admittedNext[e.SessionID] = e.Sequence + 1
+	}
 	r.removeLocked(e, ops)
 	height := rec.GetRecordedHeight()
 	r.log.Warn("order recorded with another ticket of this Builder", "session_id", e.SessionID, "order_sequence", e.Sequence,
@@ -355,6 +359,7 @@ func (r *Recorder) verifyByQuery(ctx context.Context, tx txRecord) bool {
 				r.recordedByAnotherTicketLocked(e, rec, &ops, &fx)
 			} else if e.Tx == tx.Hash {
 				e.Tx = ""
+				r.syncWaitingLocked(e)
 				ops = append(ops, r.entryOp(e))
 			}
 		}
@@ -380,6 +385,7 @@ func (r *Recorder) dropTxLocked(hash string, ops *[]kv.WriteOp) {
 			r.removeLocked(e, ops)
 		default:
 			e.Tx = ""
+			r.syncWaitingLocked(e)
 			*ops = append(*ops, r.entryOp(e))
 		}
 	}
@@ -443,6 +449,9 @@ func (r *Recorder) recordLocked(e *entry, height uint64, ops *[]kv.WriteOp, fx *
 		r.cfg.Metrics.ObserveStage(opsmetrics.StageRecordToAdmitted, time.Since(at))
 	}
 	r.cfg.Metrics.Inc(opsmetrics.CounterRecordOutcomes, "ADMITTED")
+	if !e.Takeover && e.Sequence+1 > r.admittedNext[e.SessionID] {
+		r.admittedNext[e.SessionID] = e.Sequence + 1
+	}
 	r.removeLocked(e, ops)
 	if e.Withdrawn {
 		r.log.Warn("withdrawn dispatch entry recorded: it is the order's record", "session_id", e.SessionID, "order_sequence", e.Sequence, "height", height)
@@ -483,6 +492,7 @@ func (r *Recorder) rejectLocked(e *entry, code taskv1.DispatchRejectCodeV1, fina
 	}
 	if !final && code == codeSequenceNotNext {
 		e.Held, e.Tx = true, ""
+		r.syncWaitingLocked(e)
 		*ops = append(*ops, r.entryOp(e))
 		r.log.Info("dispatch entry held until its sequence is the session's next", "session_id", e.SessionID, "order_sequence", e.Sequence)
 		return
@@ -563,6 +573,7 @@ func (r *Recorder) release(ctx context.Context) {
 		for _, id := range ids {
 			if e := r.entries[id]; e != nil && e.Held && e.Sequence <= state.NextExpectedSequence {
 				e.Held = false
+				r.syncWaitingLocked(e)
 				ops = append(ops, r.entryOp(e))
 			}
 		}

@@ -44,6 +44,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/dispatcher"
 	"github.com/TrueOpen/nexus/internal/kv"
+	"github.com/TrueOpen/nexus/internal/lograte"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
 	"github.com/TrueOpen/nexus/internal/servicekey"
 )
@@ -99,6 +100,13 @@ type Submitter interface {
 type Ledger interface {
 	MarkRecorded(sessionID string, seq uint64) error
 	Suspend(sessionID string, from uint64) error
+}
+
+// sessionSequenceChecker is optionally implemented by Ledger (*inflight.Ledger) so pack holds back
+// higher-sequence entries of a session while an earlier sequence of that session is still actively
+// dispatching or accepted and not yet submitted to the chain.
+type sessionSequenceChecker interface {
+	UnrecordedBefore(sessionID string, seq uint64) []uint64
 }
 
 // Orders is the dispatcher.
@@ -174,6 +182,8 @@ const (
 	DefaultBatchInterval = 200 * time.Millisecond
 	// defaultStopFlushTimeout bounds the final flush on Stop when the caller's context has no deadline.
 	defaultStopFlushTimeout = 5 * time.Second
+	// packWarnInterval spaces repeated pack warnings while records are stopped or below minimum balance.
+	packWarnInterval = 10 * time.Second
 )
 
 // Recorder records accepted dispatch entries; it implements dispatcher.Recorder.
@@ -183,10 +193,13 @@ type Recorder struct {
 	params atomic.Pointer[Params]
 	orders Orders
 
-	mu       sync.Mutex
-	entries  map[string]*entry    // object id -> unresolved entry
-	txs      map[string]*txRecord // tx hash -> transaction
-	tooLarge map[string]bool      // entries already reported as too large to send
+	mu           sync.Mutex
+	entries      map[string]*entry    // object id -> unresolved entry
+	txs          map[string]*txRecord // tx hash -> transaction
+	tooLarge     map[string]bool      // entries already reported as too large to send
+	waitingCount uint32               // O(1) count of waiting entries eligible to wake pack
+	waitingBytes uint64               // O(1) approximate bytes of waiting entries eligible to wake pack
+	admittedNext map[string]uint64    // session id -> highest resolved recorded sequence + 1
 	// outOfGas holds the entries a record transaction of their own ran out of gas with at the
 	// highest gas: like one too large, such an entry is not sent again and is rejected as late at
 	// its deadline (a restart, with a higher gas setting, tries it again).
@@ -201,6 +214,9 @@ type Recorder struct {
 	// the stage timings.
 	queuedAt map[string]time.Time
 	sentAt   map[string]time.Time
+
+	stopWarn     lograte.Limiter
+	belowMinWarn lograte.Limiter
 
 	latest   atomic.Uint64
 	started  atomic.Bool
@@ -229,11 +245,16 @@ func New(cfg Config, params Params) (*Recorder, error) {
 	}
 	r := &Recorder{
 		cfg: cfg, log: cfg.Log, entries: entries, txs: txs, tooLarge: map[string]bool{}, outOfGas: map[string]bool{}, withdrawn: map[string]uint64{},
-		queuedAt: map[string]time.Time{}, sentAt: map[string]time.Time{},
-		wake: make(chan struct{}, 1), packWake: make(chan struct{}, 1), stop: make(chan struct{}),
+		admittedNext: map[string]uint64{}, queuedAt: map[string]time.Time{}, sentAt: map[string]time.Time{},
+		stopWarn:     lograte.Limiter{Every: packWarnInterval},
+		belowMinWarn: lograte.Limiter{Every: packWarnInterval},
+		wake:         make(chan struct{}, 1), packWake: make(chan struct{}, 1), stop: make(chan struct{}),
 	}
 	if r.log == nil {
 		r.log = slog.New(slog.DiscardHandler)
+	}
+	for _, e := range r.entries {
+		r.syncWaitingLocked(e)
 	}
 	r.SetParams(params)
 	return r, nil
@@ -378,12 +399,49 @@ func (r *Recorder) Record(_ context.Context, b *dispatcher.Bundle) error {
 	}
 	r.entries[e.ObjectID] = e
 	r.queuedAt[e.ObjectID] = time.Now()
+	r.syncWaitingLocked(e)
 	r.maybeWakePackLocked()
 	return nil
 }
 
-// maybeWakePackLocked signals the background loop immediately when waiting entries reach the
-// effective entry count or byte size cap, without waiting for the next timer tick. Caller holds r.mu.
+func entryApproxBytes(e *entry) uint64 {
+	return uint64(len(e.Entry)) + uint64(len(e.InputTokens)) + 8
+}
+
+func (r *Recorder) isWaitingForWakeLocked(e *entry) bool {
+	return e.Tx == "" && !e.packing && !e.Withdrawn && !e.Held && !r.outOfGas[e.ObjectID] && !r.tooLarge[e.ObjectID]
+}
+
+// syncWaitingLocked maintains the O(1) waitingCount and waitingBytes counters for maybeWakePackLocked.
+// Caller holds r.mu.
+func (r *Recorder) syncWaitingLocked(e *entry) {
+	if e == nil {
+		return
+	}
+	want := r.entries[e.ObjectID] == e && r.isWaitingForWakeLocked(e)
+	if want == e.countedWaiting {
+		return
+	}
+	b := entryApproxBytes(e)
+	if want {
+		r.waitingCount++
+		r.waitingBytes += b
+		e.countedWaiting = true
+		return
+	}
+	if r.waitingCount > 0 {
+		r.waitingCount--
+	}
+	if r.waitingBytes >= b {
+		r.waitingBytes -= b
+	} else {
+		r.waitingBytes = 0
+	}
+	e.countedWaiting = false
+}
+
+// maybeWakePackLocked signals the background loop in O(1) when waiting entries reach the effective
+// entry count or byte size cap, without waiting for the next timer tick. Caller holds r.mu.
 func (r *Recorder) maybeWakePackLocked() {
 	if !r.started.Load() {
 		return
@@ -403,20 +461,10 @@ func (r *Recorder) maybeWakePackLocked() {
 	if r.cfg.BatchMaxBytes > 0 && r.cfg.BatchMaxBytes < maxBytes {
 		maxBytes = r.cfg.BatchMaxBytes
 	}
-	height := r.latest.Load()
-	var count uint32
-	var totalBytes uint64
-	for _, e := range r.entries {
-		if e.Tx == "" && !e.packing && !e.Withdrawn && r.deadlineLocked(e) > height && !e.Held && !r.outOfGas[e.ObjectID] {
-			count++
-			totalBytes += uint64(len(e.Entry)) + uint64(len(e.InputTokens)) + 8
-			if (maxEntries > 0 && count >= maxEntries) || (maxBytes > 0 && totalBytes >= maxBytes) {
-				select {
-				case r.packWake <- struct{}{}:
-				default:
-				}
-				return
-			}
+	if (maxEntries > 0 && r.waitingCount >= maxEntries) || (maxBytes > 0 && r.waitingBytes >= maxBytes) {
+		select {
+		case r.packWake <- struct{}{}:
+		default:
 		}
 	}
 }
@@ -437,6 +485,7 @@ func (r *Recorder) Withdraw(_ context.Context, _ string, _ uint64, ticketHash [3
 			r.removeLocked(e, &ops)
 		} else {
 			e.Withdrawn = true
+			r.syncWaitingLocked(e)
 			ops = append(ops, r.entryOp(e))
 		}
 		r.writeLocked(ops)
@@ -538,6 +587,17 @@ func (r *Recorder) pruneWithdrawn(height uint64) {
 			delete(r.withdrawn, ticket)
 		}
 	}
+	if len(r.admittedNext) > 0 {
+		active := make(map[string]bool, len(r.entries))
+		for _, e := range r.entries {
+			active[e.SessionID] = true
+		}
+		for sid := range r.admittedNext {
+			if !active[sid] {
+				delete(r.admittedNext, sid)
+			}
+		}
+	}
 }
 
 // deadlineLocked is the last height e can be recorded at: max(earliest_submit_height,
@@ -564,6 +624,8 @@ func (r *Recorder) removeLocked(e *entry, ops *[]kv.WriteOp) {
 	delete(r.queuedAt, e.ObjectID)
 	delete(r.sentAt, e.ObjectID)
 	delete(r.outOfGas, e.ObjectID)
+	delete(r.tooLarge, e.ObjectID)
+	r.syncWaitingLocked(e)
 	*ops = append(*ops, deleteOp(entryKey(e.ObjectID)))
 }
 
