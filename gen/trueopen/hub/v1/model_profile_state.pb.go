@@ -742,8 +742,13 @@ type ModelAuditConfigState struct {
 	GrayProbeTriggerCount  uint32 `protobuf:"varint,6,opt,name=gray_probe_trigger_count,json=grayProbeTriggerCount,proto3" json:"gray_probe_trigger_count,omitempty"`
 	GrayWatchTriggerCount  uint32 `protobuf:"varint,7,opt,name=gray_watch_trigger_count,json=grayWatchTriggerCount,proto3" json:"gray_watch_trigger_count,omitempty"`
 	PanelVerifyRatioBps    uint32 `protobuf:"varint,8,opt,name=panel_verify_ratio_bps,json=panelVerifyRatioBps,proto3" json:"panel_verify_ratio_bps,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// Fields 9-11 are assigned to C3.
+	// V1 protocol, C4: Workers and Task Builders can produce and check the V1
+	// audit material of this model's profiles. With the V1 protocol on, the
+	// dispatch of an order of a model without it is refused.
+	V1AuditMaterialSupported bool `protobuf:"varint,12,opt,name=v1_audit_material_supported,json=v1AuditMaterialSupported,proto3" json:"v1_audit_material_supported,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *ModelAuditConfigState) Reset() {
@@ -832,6 +837,13 @@ func (x *ModelAuditConfigState) GetPanelVerifyRatioBps() uint32 {
 	return 0
 }
 
+func (x *ModelAuditConfigState) GetV1AuditMaterialSupported() bool {
+	if x != nil {
+		return x.V1AuditMaterialSupported
+	}
+	return false
+}
+
 var File_hub_v1_model_profile_state_proto protoreflect.FileDescriptor
 
 const file_hub_v1_model_profile_state_proto_rawDesc = "" +
@@ -893,7 +905,7 @@ const file_hub_v1_model_profile_state_proto_rawDesc = "" +
 	"\"_last_freeze_risk_window_evaluated\"Y\n" +
 	"\x13RegistrationReceipt\x12\x19\n" +
 	"\bmodel_id\x18\x01 \x01(\fR\amodelId\x12'\n" +
-	"\x0fprofile_version\x18\x02 \x01(\rR\x0eprofileVersion\"\xb4\x03\n" +
+	"\x0fprofile_version\x18\x02 \x01(\rR\x0eprofileVersion\"\xf3\x03\n" +
 	"\x15ModelAuditConfigState\x12\x19\n" +
 	"\bmodel_id\x18\x01 \x01(\fR\amodelId\x12.\n" +
 	"\x13override_floor_tier\x18\x02 \x01(\bR\x11overrideFloorTier\x12=\n" +
@@ -902,7 +914,8 @@ const file_hub_v1_model_profile_state_proto_rawDesc = "" +
 	"\x19gray_window_trigger_count\x18\x05 \x01(\rR\x16grayWindowTriggerCount\x127\n" +
 	"\x18gray_probe_trigger_count\x18\x06 \x01(\rR\x15grayProbeTriggerCount\x127\n" +
 	"\x18gray_watch_trigger_count\x18\a \x01(\rR\x15grayWatchTriggerCount\x123\n" +
-	"\x16panel_verify_ratio_bps\x18\b \x01(\rR\x13panelVerifyRatioBps*\xef\x01\n" +
+	"\x16panel_verify_ratio_bps\x18\b \x01(\rR\x13panelVerifyRatioBps\x12=\n" +
+	"\x1bv1_audit_material_supported\x18\f \x01(\bR\x18v1AuditMaterialSupported*\xef\x01\n" +
 	"\x12ModelProfileStatus\x12$\n" +
 	" MODEL_PROFILE_STATUS_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fMODEL_PROFILE_STATUS_REGISTERED\x10\x01\x12\x1f\n" +

@@ -605,6 +605,10 @@ const (
 	// A dispatch attempt's reject_reason does not match its outcome: a
 	// rejected attempt must carry a reason and every other outcome must not.
 	DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID DispatchRejectCodeV1 = 39
+	// V1 protocol (C4): with V1 on, the task's model is not registered as able
+	// to deliver V1 audit material (ModelAuditConfigState.v1_audit_material_supported),
+	// so no Worker could upload the material of a sampled task.
+	DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_MODEL_V1_AUDIT_UNSUPPORTED DispatchRejectCodeV1 = 46
 )
 
 // Enum value maps for DispatchRejectCodeV1.
@@ -649,6 +653,7 @@ var (
 		36: "DISPATCH_REJECT_CODE_V1_CHALLENGE_DUPLICATE",
 		38: "DISPATCH_REJECT_CODE_V1_SEQUENCE_NOT_NEXT",
 		39: "DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID",
+		46: "DISPATCH_REJECT_CODE_V1_MODEL_V1_AUDIT_UNSUPPORTED",
 	}
 	DispatchRejectCodeV1_value = map[string]int32{
 		"DISPATCH_REJECT_CODE_V1_UNSPECIFIED":                         0,
@@ -690,6 +695,7 @@ var (
 		"DISPATCH_REJECT_CODE_V1_CHALLENGE_DUPLICATE":                 36,
 		"DISPATCH_REJECT_CODE_V1_SEQUENCE_NOT_NEXT":                   38,
 		"DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID":               39,
+		"DISPATCH_REJECT_CODE_V1_MODEL_V1_AUDIT_UNSUPPORTED":          46,
 	}
 )
 
@@ -2653,7 +2659,7 @@ const file_task_v1_dispatch_proto_rawDesc = "" +
 	";DISPATCH_WINNER_INELIGIBLE_REASON_V1_LIABILITY_INSUFFICIENT\x10\x02\x122\n" +
 	".DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNBONDING\x10\x03\x123\n" +
 	"/DISPATCH_WINNER_INELIGIBLE_REASON_V1_TOMBSTONED\x10\x04\x12?\n" +
-	";DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNSTAKED_INFLIGHT_FULL\x10\x05*\x9e\x10\n" +
+	";DISPATCH_WINNER_INELIGIBLE_REASON_V1_UNSTAKED_INFLIGHT_FULL\x10\x05*\xd6\x10\n" +
 	"\x14DispatchRejectCodeV1\x12'\n" +
 	"#DISPATCH_REJECT_CODE_V1_UNSPECIFIED\x10\x00\x12-\n" +
 	")DISPATCH_REJECT_CODE_V1_BUILDER_NOT_BOUND\x10\x01\x123\n" +
@@ -2694,7 +2700,8 @@ const file_task_v1_dispatch_proto_rawDesc = "" +
 	"4DISPATCH_REJECT_CODE_V1_LIABILITY_RESERVATION_FAILED\x10#\x12/\n" +
 	"+DISPATCH_REJECT_CODE_V1_CHALLENGE_DUPLICATE\x10$\x12-\n" +
 	")DISPATCH_REJECT_CODE_V1_SEQUENCE_NOT_NEXT\x10&\x121\n" +
-	"-DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID\x10'\"\x04\b%\x10%*4DISPATCH_REJECT_CODE_V1_SERVICE_KEY_ROTATION_PENDINGB7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
+	"-DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID\x10'\x126\n" +
+	"2DISPATCH_REJECT_CODE_V1_MODEL_V1_AUDIT_UNSUPPORTED\x10.\"\x04\b%\x10%*4DISPATCH_REJECT_CODE_V1_SERVICE_KEY_ROTATION_PENDINGB7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
 
 var (
 	file_task_v1_dispatch_proto_rawDescOnce sync.Once

@@ -289,8 +289,13 @@ type AuditUploadConfirmRequestV1 struct {
 	IssuedUnixMs              uint64                 `protobuf:"varint,7,opt,name=issued_unix_ms,json=issuedUnixMs,proto3" json:"issued_unix_ms,omitempty"`
 	ServiceAuthorizationNonce uint64                 `protobuf:"varint,8,opt,name=service_authorization_nonce,json=serviceAuthorizationNonce,proto3" json:"service_authorization_nonce,omitempty"`
 	ServiceSignature          []byte                 `protobuf:"bytes,9,opt,name=service_signature,json=serviceSignature,proto3" json:"service_signature,omitempty"`
-	unknownFields             protoimpl.UnknownFields
-	sizeCache                 protoimpl.SizeCache
+	// The Worker's AuditKeyService (https URL) the Task Builder fetches the key
+	// back from, and the SHA-256 of that endpoint's TLS leaf certificate (DER),
+	// which the Task Builder pins. Both are signed with the request.
+	KeyServiceEndpoint      string `protobuf:"bytes,10,opt,name=key_service_endpoint,json=keyServiceEndpoint,proto3" json:"key_service_endpoint,omitempty"`
+	KeyServiceTlsCertSha256 []byte `protobuf:"bytes,11,opt,name=key_service_tls_cert_sha256,json=keyServiceTlsCertSha256,proto3" json:"key_service_tls_cert_sha256,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *AuditUploadConfirmRequestV1) Reset() {
@@ -382,6 +387,20 @@ func (x *AuditUploadConfirmRequestV1) GetServiceAuthorizationNonce() uint64 {
 func (x *AuditUploadConfirmRequestV1) GetServiceSignature() []byte {
 	if x != nil {
 		return x.ServiceSignature
+	}
+	return nil
+}
+
+func (x *AuditUploadConfirmRequestV1) GetKeyServiceEndpoint() string {
+	if x != nil {
+		return x.KeyServiceEndpoint
+	}
+	return ""
+}
+
+func (x *AuditUploadConfirmRequestV1) GetKeyServiceTlsCertSha256() []byte {
+	if x != nil {
+		return x.KeyServiceTlsCertSha256
 	}
 	return nil
 }
@@ -666,7 +685,7 @@ const file_nexus_v1_audit_material_proto_rawDesc = "" +
 	"\aput_url\x18\x02 \x01(\tR\x06putUrl\x12B\n" +
 	"\x10required_headers\x18\x03 \x03(\v2\x17.nexus.v1.AuditHeaderV1R\x0frequiredHeaders\x12&\n" +
 	"\x0fexpires_unix_ms\x18\x04 \x01(\x04R\rexpiresUnixMs\x12\x13\n" +
-	"\x05dc_id\x18\x05 \x01(\tR\x04dcId\"\x83\x03\n" +
+	"\x05dc_id\x18\x05 \x01(\tR\x04dcId\"\xf3\x03\n" +
 	"\x1bAuditUploadConfirmRequestV1\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x19\n" +
 	"\bchain_id\x18\x02 \x01(\tR\achainId\x12\x17\n" +
@@ -676,7 +695,10 @@ const file_nexus_v1_audit_material_proto_rawDesc = "" +
 	"\taudit_key\x18\x06 \x01(\fR\bauditKey\x12$\n" +
 	"\x0eissued_unix_ms\x18\a \x01(\x04R\fissuedUnixMs\x12>\n" +
 	"\x1bservice_authorization_nonce\x18\b \x01(\x04R\x19serviceAuthorizationNonce\x12+\n" +
-	"\x11service_signature\x18\t \x01(\fR\x10serviceSignature\"\x86\x01\n" +
+	"\x11service_signature\x18\t \x01(\fR\x10serviceSignature\x120\n" +
+	"\x14key_service_endpoint\x18\n" +
+	" \x01(\tR\x12keyServiceEndpoint\x12<\n" +
+	"\x1bkey_service_tls_cert_sha256\x18\v \x01(\fR\x17keyServiceTlsCertSha256\"\x86\x01\n" +
 	"\x1cAuditUploadConfirmResponseV1\x12:\n" +
 	"\areceipt\x18\x01 \x01(\v2 .task.v1.SignedMaterialReceiptV1R\areceipt\x12*\n" +
 	"\x11failed_check_item\x18\x02 \x01(\rR\x0ffailedCheckItem\"\xe5\x02\n" +

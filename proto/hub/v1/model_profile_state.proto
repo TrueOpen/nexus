@@ -162,4 +162,9 @@ message ModelAuditConfigState {
   uint32 gray_probe_trigger_count = 6;
   uint32 gray_watch_trigger_count = 7;
   uint32 panel_verify_ratio_bps = 8;
+  // Fields 9-11 are assigned to C3.
+  // V1 protocol, C4: Workers and Task Builders can produce and check the V1
+  // audit material of this model's profiles. With the V1 protocol on, the
+  // dispatch of an order of a model without it is refused.
+  bool v1_audit_material_supported = 12;
 }

@@ -208,6 +208,10 @@ enum DispatchRejectCodeV1 {
   // A dispatch attempt's reject_reason does not match its outcome: a
   // rejected attempt must carry a reason and every other outcome must not.
   DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID = 39;
+  // V1 protocol (C4): with V1 on, the task's model is not registered as able
+  // to deliver V1 audit material (ModelAuditConfigState.v1_audit_material_supported),
+  // so no Worker could upload the material of a sampled task.
+  DISPATCH_REJECT_CODE_V1_MODEL_V1_AUDIT_UNSUPPORTED = 46;
 }
 // DispatchProfileV1 defines the canonical DispatchProfileV1 fields.
 message DispatchProfileV1 {

@@ -78,6 +78,11 @@ message AuditUploadConfirmRequestV1 {
   uint64 issued_unix_ms = 7;
   uint64 service_authorization_nonce = 8;
   bytes service_signature = 9;
+  // The Worker's AuditKeyService (https URL) the Task Builder fetches the key
+  // back from, and the SHA-256 of that endpoint's TLS leaf certificate (DER),
+  // which the Task Builder pins. Both are signed with the request.
+  string key_service_endpoint = 10;
+  bytes key_service_tls_cert_sha256 = 11;
 }
 
 // AuditUploadConfirmResponseV1 returns the signed receipt, or the first of the

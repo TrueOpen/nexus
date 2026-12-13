@@ -14,7 +14,7 @@ import (
 // new wire release means re-running the mirror and updating this value.
 func TestNexusWireDescriptorFingerprint(t *testing.T) {
 	got, summary := protofingerprint.Descriptor("nexus/v1/")
-	const want = "ad537c9723f1d340c0e1c2b25becef8ab8dcd5b5bedfe5a1b03dbb3dae8eae59"
+	const want = "ce8700a90b67da2e4fe087ed932e30e9aa3dac218b1266e06c9c683813414f16"
 	if got != want {
 		t.Fatalf("nexus.v1 descriptor fingerprint = %s, want %s (messages=%d enums=%d methods=%d)", got, want, summary.Messages, summary.Enums, summary.Methods)
 	}
