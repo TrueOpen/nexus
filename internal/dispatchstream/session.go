@@ -21,6 +21,28 @@ import (
 // the read limit per stream.
 const receiveQueue = 32
 
+// arrivedFrame is a received frame with the time the receive goroutine took it off the stream.
+type arrivedFrame struct {
+	frame *nexusv1.DispatchStreamFrameV1
+	at    time.Time
+}
+
+type arrivalKey struct{}
+
+// WithArrival records on ctx when the uplink frame being handled arrived on the stream.
+func WithArrival(ctx context.Context, at time.Time) context.Context {
+	return context.WithValue(ctx, arrivalKey{}, at)
+}
+
+// ArrivedAt is when the uplink frame being handled arrived (WithArrival); ok is false outside
+// a frame handler. A handler that judges a deadline ("did the answer reach this Builder in
+// time") must use this rather than the time it got round to the frame: frames of one stream are
+// handled one at a time, and under a burst an answer can wait behind others' synced writes.
+func ArrivedAt(ctx context.Context) (time.Time, bool) {
+	at, ok := ctx.Value(arrivalKey{}).(time.Time)
+	return at, ok
+}
+
 // session is one bound stream. queue, wake, nextCursor and srtt are guarded by Hub.mu; lastUplink
 // belongs to the Serve goroutine. The keepalive state is guarded by keepaliveMu, taken before
 // Hub.mu: the Serve goroutine probes and the receive goroutine takes the answers.
@@ -120,7 +142,7 @@ func (h *Hub) Serve(ctx context.Context, stream FrameStream) (err error) {
 	// The receive goroutine answers keepalives itself, so a round trip is timed when the frame
 	// arrives, however long the loop below spends on an uplink message (a standing handraise reads
 	// the chain). Other frames queue in order for the loop; a full queue stops receiving.
-	frames := make(chan *nexusv1.DispatchStreamFrameV1, receiveQueue)
+	frames := make(chan arrivedFrame, receiveQueue)
 	recvErr := make(chan error, 1)
 	var bound atomic.Pointer[session]
 	go func() {
@@ -134,7 +156,7 @@ func (h *Hub) Serve(ctx context.Context, stream FrameStream) (err error) {
 				continue
 			}
 			select {
-			case frames <- frame:
+			case frames <- arrivedFrame{frame: frame, at: h.now()}:
 			case <-ctx.Done():
 				return
 			}
@@ -144,7 +166,8 @@ func (h *Hub) Serve(ctx context.Context, stream FrameStream) (err error) {
 	var first *nexusv1.DispatchStreamFrameV1
 	bindTimer := time.NewTimer(h.cfg.BindTimeout)
 	select {
-	case first = <-frames:
+	case f := <-frames:
+		first = f.frame
 		bindTimer.Stop()
 	case err := <-recvErr:
 		bindTimer.Stop()
@@ -179,8 +202,8 @@ func (h *Hub) Serve(ctx context.Context, stream FrameStream) (err error) {
 	defer stopTicks()
 	for {
 		select {
-		case frame := <-frames:
-			if err := h.handleFrame(ctx, s, frame); err != nil {
+		case f := <-frames:
+			if err := h.handleFrame(WithArrival(ctx, f.at), s, f.frame); err != nil {
 				s.end(err)
 				return err
 			}

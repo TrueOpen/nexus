@@ -116,7 +116,16 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 		return fmt.Errorf("%w: ticket %x is not out", ErrTicketClosed, a.Hash)
 	}
 	timing := d.answerTiming(o, a, true)
-	if now := uint64(d.clock.Now().UnixMilli()); now > a.DeadlineMs {
+	// The accept is judged by when it reached this Builder, not by when the stream loop got to it:
+	// uplink frames of one Cortex are handled one at a time, each answer with a synced write, so
+	// under a burst an accept that arrived in time could otherwise be refused for the time it spent
+	// queued here behind the others. The ticket timer still closes a ticket whose accept never
+	// arrived.
+	arrived := d.clock.Now()
+	if at, ok := dispatchstream.ArrivedAt(ctx); ok && at.Before(arrived) {
+		arrived = at
+	}
+	if now := uint64(arrived.UnixMilli()); now > a.DeadlineMs {
 		// The accept came past the deadline before the timer fired: a near miss, logged apart
 		// from a ticket the Worker never answered.
 		d.log.Info("dispatch accept after its deadline", append([]any{"session_id", st.SessionID, "order_sequence", st.Sequence,
