@@ -254,6 +254,16 @@ func TestInlineMediaRelayCutThroughStreamingAndTamperAbort(t *testing.T) {
 		if getErr == nil && getStatus == http.StatusOK && (len(getBody) == len(tamperedPNG) || getTrailer == dispatch.InlineMediaVerifyStatusOK) {
 			t.Fatalf("corrupted stream must abort before completion! got status=%d len=%d trailer=%q", getStatus, len(getBody), getTrailer)
 		}
+		// Any follow-up GET after a mid-stream digest abort immediately receives 502 DATA_OUTPUT_HASH_MISMATCH.
+		followResp, fErr := http.Get(srv.URL + "/v1/media/inline/0x" + sessionNorm + "/0x" + taskCorrupt + "?wait_ms=50")
+		if fErr != nil {
+			t.Fatal(fErr)
+		}
+		followBody, _ := io.ReadAll(followResp.Body)
+		_ = followResp.Body.Close()
+		if followResp.StatusCode != http.StatusBadGateway || !bytes.Contains(followBody, []byte("DATA_OUTPUT_HASH_MISMATCH")) {
+			t.Fatalf("expected follow-up GET to return 502 DATA_OUTPUT_HASH_MISMATCH, got %d %s", followResp.StatusCode, string(followBody))
+		}
 	})
 
 	t.Run("OversizeFallsBackWith413", func(t *testing.T) {

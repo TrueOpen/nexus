@@ -354,7 +354,7 @@ func (r *Relay) UploadHandler() http.Handler {
 	})
 }
 
-func (r *Relay) failEntry(key string, ent *inlineStreamEntry, err error) {
+func (r *Relay) failEntry(_ string, ent *inlineStreamEntry, err error) {
 	ent.mu.Lock()
 	ent.done = true
 	ent.verified = false
@@ -362,12 +362,8 @@ func (r *Relay) failEntry(key string, ent *inlineStreamEntry, err error) {
 	ent.completedAt = time.Now()
 	ent.cond.Broadcast()
 	ent.mu.Unlock()
-
-	r.mu.Lock()
-	if r.entries[key] == ent {
-		delete(r.entries, key)
-	}
-	r.mu.Unlock()
+	// Retain the failed entry until RetentionTTL (or an honest Worker retry) so any reader
+	// reconnecting after a mid-stream abort immediately receives 502 DATA_OUTPUT_HASH_MISMATCH.
 	r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "hash_mismatch_aborted")
 }
 
