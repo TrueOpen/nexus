@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/TrueOpen/wire/dispatch"
 )
 
 // DispatchConfig holds the off-chain parameters of direct dispatch: standing handraises, handraise
@@ -80,12 +82,17 @@ type DispatchConfig struct {
 	// of accepting it and timing out. It must cover the largest input of the registered entries (a
 	// reference PNG of 3,000,000 bytes is about 4 MB of JSON). 0 serves no offer-stage read.
 	OfferInputMaxBytes uint64 `yaml:"offer_input_max_bytes"`
-	// InlineInputMaxBytes is the largest order input (in bytes) this Builder pushes inline inside
-	// DispatchOfferV1 together with the ticket and signed order (D3 1-RTT inline dispatch
-	// handshake, V1.6 §3 step 3 & §4.5). Orders with 0 < input_size_bytes <= InlineInputMaxBytes
-	// carry inline_input directly in the offer so the Worker verifies input_hash, immediately
-	// returns DispatchAcceptV1, and starts inference without an extra input-fetch round trip.
-	// Orders above InlineInputMaxBytes (or when InlineInputMaxBytes is 0) use the 3-RTT fallback.
+	// InlineInputMaxBytes is the largest order input (in bytes) this Builder sends inline in
+	// DispatchOfferV1, with the ticket and the signed order, so the Worker starts without a
+	// separate input read. 0, the default, sends none. The recommended value is 262144 (256 KiB,
+	// wire dispatch.RecommendedInlineInputMaxBytes): the input travels inside the accept window
+	// (RTT + accept_timeout_margin_ms), which does not grow with it, and 256 KiB crosses a
+	// 100 Mbps link in about 20 ms. It may not exceed the protocol ceiling
+	// (dispatch.MaxInlineInputBytes, 512 KiB). Whatever the value, inline input goes only to a
+	// Cortex whose stream declared it decodes the field and never above what it declared, and only
+	// for text orders (TEXT_GENERATION, CHAT); image, video, speech and multimodal inputs keep
+	// the offer-stage and post-accept reads. A text prompt sent inline reaches every candidate the
+	// order is offered to, not only the one that accepts.
 	InlineInputMaxBytes uint64 `yaml:"inline_input_max_bytes"`
 	// InputRefusalLimit ends an order without a winner once Workers of this many distinct operators
 	// read its input at the offer stage and refused it INVALID_TICKET: the input breaks the Workers'
@@ -141,14 +148,17 @@ type RTTTierConfig struct {
 	AcceptTimeoutMs uint64 `yaml:"accept_timeout_ms"`
 }
 
-// DefaultOfferInputMaxBytes, DefaultInlineInputMaxBytes and DefaultInputRefusalLimit are the
-// offer-stage input read and inline dispatch defaults.
+// DefaultOfferInputMaxBytes and DefaultInputRefusalLimit are the offer-stage input read defaults.
+// DefaultInlineInputMaxBytes is 0: inline offer input is off until the operator sets
+// dispatch.inline_input_max_bytes (RecommendedInlineInputMaxBytes), after the Cortex nodes it
+// dispatches to were upgraded.
 const (
-	DefaultOfferInputMaxBytes  = 8 << 20
-	DefaultInlineInputMaxBytes = 8 << 20
-	DefaultInputRefusalLimit   = 2
-	maxOfferInputBytes         = 64 << 20
-	maxInlineInputBytes        = 64 << 20
+	DefaultOfferInputMaxBytes      = 8 << 20
+	DefaultInlineInputMaxBytes     = 0
+	RecommendedInlineInputMaxBytes = dispatch.RecommendedInlineInputMaxBytes
+	DefaultInputRefusalLimit       = 2
+	maxOfferInputBytes             = 64 << 20
+	maxInlineInputBytes            = dispatch.MaxInlineInputBytes
 )
 
 func defaultDispatch() DispatchConfig {

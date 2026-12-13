@@ -20,11 +20,157 @@ const outKeyPrefix = "out|"
 // marshalled frame with only the message set, produced once when the message was first sent;
 // cursor is its number on the operator's current stream (0 before it is assigned one); retained is
 // the Verifier broadcast it carries, if any, which counts as given to the Cortex once acknowledged.
+//
+// inline is the length of the inline_input an offer carries (0 for anything else) and expiresMs
+// that offer's accept_deadline_ms: once it passed, the offer is dropped from the retention
+// (dropExpiredInlineLocked) instead of keeping the order's input for a Cortex that does not ack.
 type pendingMessage struct {
-	seq      uint64
-	raw      []byte
-	cursor   uint64
-	retained *retainedMessage
+	seq       uint64
+	raw       []byte
+	cursor    uint64
+	retained  *retainedMessage
+	inline    int
+	expiresMs uint64
+}
+
+// inlineOf is the inline_input length and the accept deadline of the offer frame carries; zeros
+// for any other frame and for an offer without inline input.
+func inlineOf(frame *nexusv1.DispatchStreamFrameV1) (int, uint64) {
+	offer := frame.GetOffer()
+	if offer == nil || len(offer.GetInlineInput()) == 0 {
+		return 0, 0
+	}
+	return len(offer.GetInlineInput()), offer.GetTicket().GetAcceptDeadlineMs()
+}
+
+// InlineInputMax is the largest inline_input operator's current stream declared it takes; 0 when
+// operator has no stream or its Cortex declared none.
+func (h *Hub) InlineInputMax(operator string) uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s, ok := h.sessions[operator]; ok {
+		return s.inlineMax
+	}
+	return 0
+}
+
+// ReserveInline reserves n bytes of inline offer input for an offer about to be sent to operator
+// and reports whether it may carry them: operator's stream declared at least n, and neither its
+// own bound nor the total one is exceeded (Config.MaxPendingInlineBytes,
+// MaxPendingInlineBytesTotal). Expired inline offers are dropped first. The reservation becomes
+// the offer's when SendBatch stores it; a caller that does not send the offer, or whose SendBatch
+// failed, gives it back with ReleaseInline.
+func (h *Hub) ReserveInline(operator string, n int) bool {
+	if n <= 0 {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s, ok := h.sessions[operator]
+	if !ok || uint64(n) > s.inlineMax {
+		return false
+	}
+	h.dropExpiredInlineLocked()
+	if h.inlineHeld[operator]+n > h.cfg.MaxPendingInlineBytes || h.inlineTotal+n > h.cfg.MaxPendingInlineBytesTotal {
+		return false
+	}
+	h.inlineReserved[operator] += n
+	h.addInlineLocked(operator, n)
+	return true
+}
+
+// ReleaseInline gives back up to n bytes operator has reserved and not sent.
+func (h *Hub) ReleaseInline(operator string, n int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n = min(n, h.inlineReserved[operator])
+	if n <= 0 {
+		return
+	}
+	h.inlineReserved[operator] -= n
+	if h.inlineReserved[operator] == 0 {
+		delete(h.inlineReserved, operator)
+	}
+	h.addInlineLocked(operator, -n)
+}
+
+// InlineBacklog is the inline offer input held now: for operator and in total.
+func (h *Hub) InlineBacklog(operator string) (held, total int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.inlineHeld[operator], h.inlineTotal
+}
+
+// addInlineLocked moves operator's held inline bytes by n. Caller holds h.mu.
+func (h *Hub) addInlineLocked(operator string, n int) {
+	h.inlineHeld[operator] += n
+	h.inlineTotal += n
+	if h.inlineHeld[operator] <= 0 {
+		h.inlineTotal -= h.inlineHeld[operator]
+		delete(h.inlineHeld, operator)
+	}
+}
+
+// holdInlineLocked counts the inline input of a message entering the retention, taking it out of
+// the operator's reservation first; forgetInlineLocked releases the bytes of messages that leave
+// it. Caller holds h.mu.
+func (h *Hub) holdInlineLocked(operator string, m *pendingMessage) {
+	if m.inline == 0 {
+		return
+	}
+	reserved := min(m.inline, h.inlineReserved[operator])
+	if reserved > 0 {
+		h.inlineReserved[operator] -= reserved
+		if h.inlineReserved[operator] == 0 {
+			delete(h.inlineReserved, operator)
+		}
+	}
+	h.addInlineLocked(operator, m.inline-reserved)
+}
+
+func (h *Hub) forgetInlineLocked(operator string, gone ...*pendingMessage) {
+	for _, m := range gone {
+		if m.inline != 0 {
+			h.addInlineLocked(operator, -m.inline)
+		}
+	}
+}
+
+// dropExpiredInlineLocked drops, for every Cortex, the unacknowledged offers that carry inline
+// input and whose accept deadline passed: the ticket is closed, a reconnecting Cortex would not be
+// sent it again (the replay filter), and until now only its acknowledgement released the order's
+// input. The deletion does not wait for the disk; a crash that loses it leaves offers the replay
+// filter drops. Caller holds h.mu.
+func (h *Hub) dropExpiredInlineLocked() {
+	if h.inlineTotal == 0 {
+		return
+	}
+	nowMs := uint64(h.now().UnixMilli())
+	for operator, held := range h.inlineHeld {
+		if held <= h.inlineReserved[operator] {
+			continue
+		}
+		var keep []*pendingMessage
+		var release []kv.WriteOp
+		var gone []*pendingMessage
+		for _, m := range h.pending[operator] {
+			if m.inline != 0 && nowMs > m.expiresMs {
+				release = append(release, kv.WriteOp{NS: kv.NSStreamSession, Key: outKey(operator, m.seq), Delete: true})
+				gone = append(gone, m)
+				continue
+			}
+			keep = append(keep, m)
+		}
+		if len(gone) == 0 {
+			continue
+		}
+		if err := kv.WriteDeferred(h.store, release...); err != nil {
+			h.log.Warn("expired inline offers not dropped from the dispatch stream retention", "operator", operator, "err", err)
+			continue
+		}
+		h.pending[operator] = keep
+		h.forgetInlineLocked(operator, gone...)
+	}
 }
 
 func outKey(operator string, seq uint64) string {
@@ -45,7 +191,13 @@ func (h *Hub) loadPending() error {
 			bad = append(bad, key)
 			return true
 		}
-		h.pending[operator] = append(h.pending[operator], &pendingMessage{seq: seq, raw: append([]byte(nil), val...)})
+		m := &pendingMessage{seq: seq, raw: append([]byte(nil), val...)}
+		frame := &nexusv1.DispatchStreamFrameV1{}
+		if proto.Unmarshal(m.raw, frame) == nil {
+			m.inline, m.expiresMs = inlineOf(frame)
+		}
+		h.pending[operator] = append(h.pending[operator], m)
+		h.holdInlineLocked(operator, m)
 		if seq >= h.nextSeq[operator] {
 			h.nextSeq[operator] = seq + 1
 		}
@@ -146,6 +298,7 @@ func (h *Hub) SendBatch(_ context.Context, operator string, frames []*nexusv1.Di
 	messages := make([]*pendingMessage, len(raws))
 	for i, raw := range raws {
 		messages[i] = &pendingMessage{seq: first + uint64(i), raw: raw}
+		messages[i].inline, messages[i].expiresMs = inlineOf(frames[i])
 		ops = append(ops, kv.WriteOp{NS: kv.NSStreamSession, Key: outKey(operator, messages[i].seq), Val: raw})
 	}
 	// The oldest messages beyond the retention are dropped in the same write.
@@ -170,11 +323,16 @@ func (h *Hub) SendBatch(_ context.Context, operator string, frames []*nexusv1.Di
 		for _, m := range h.pending[operator] {
 			if !dropped[m.seq] {
 				kept = append(kept, m)
+			} else {
+				h.forgetInlineLocked(operator, m)
 			}
 		}
 		h.pending[operator] = kept
 	}
 	h.pending[operator] = insertBySeq(h.pending[operator], messages)
+	for _, m := range messages {
+		h.holdInlineLocked(operator, m)
+	}
 	s, ok := h.sessions[operator]
 	if !ok {
 		return nil
@@ -246,6 +404,7 @@ func (h *Hub) enqueueMessageLocked(s *session, raw []byte) (*pendingMessage, err
 	if dropped > 0 {
 		h.log.Warn("dispatch stream retention full; dropping the oldest unacknowledged messages",
 			"operator", operator, "dropped", dropped)
+		h.forgetInlineLocked(operator, pending[:dropped]...)
 		pending = pending[dropped:]
 	}
 	h.nextSeq[operator] = seq + 1
@@ -255,17 +414,27 @@ func (h *Hub) enqueueMessageLocked(s *session, raw []byte) (*pendingMessage, err
 }
 
 // replayLocked renumbers every unacknowledged message of the session's Cortex on the new stream,
-// dropping those the replay filter no longer wants, then queues the retained Verifier broadcasts
+// dropping those the replay filter no longer wants and the inline offers the new stream did not
+// declare it decodes, then queues the retained Verifier broadcasts
 // this Cortex has not been given. Caller holds h.mu.
 func (h *Hub) replayLocked(s *session) error {
 	operator := s.operator
-	var keep []*pendingMessage
+	var keep, gone []*pendingMessage
 	var drop []kv.WriteOp
 	for _, m := range h.pending[operator] {
+		if m.inline != 0 && uint64(m.inline) > s.inlineMax {
+			// The new stream did not declare inline input this large (the Cortex was restarted
+			// with it off, or as a release before the field): replaying the offer would end the
+			// stream in its strict decoder. The ticket times out like one never delivered.
+			drop = append(drop, kv.WriteOp{NS: kv.NSStreamSession, Key: outKey(operator, m.seq), Delete: true})
+			gone = append(gone, m)
+			continue
+		}
 		if h.replayFilter != nil {
 			frame := &nexusv1.DispatchStreamFrameV1{}
 			if err := proto.Unmarshal(m.raw, frame); err != nil || !h.replayFilter(operator, frame) {
 				drop = append(drop, kv.WriteOp{NS: kv.NSStreamSession, Key: outKey(operator, m.seq), Delete: true})
+				gone = append(gone, m)
 				continue
 			}
 		}
@@ -277,6 +446,7 @@ func (h *Hub) replayLocked(s *session) error {
 		}
 	}
 	h.pending[operator] = keep
+	h.forgetInlineLocked(operator, gone...)
 	for _, m := range keep {
 		if err := s.queueLocked(m); err != nil {
 			return err
@@ -315,11 +485,12 @@ func (h *Hub) giveRetainedLocked(s *session, r *retainedMessage) error {
 // ack in flight at a crash; nothing else reads them.
 func (h *Hub) ackLocked(s *session, acked uint64) error {
 	operator := s.operator
-	var keep []*pendingMessage
+	var keep, gone []*pendingMessage
 	var release []kv.WriteOp
 	for _, m := range h.pending[operator] {
 		if m.cursor != 0 && m.cursor <= acked {
 			release = append(release, kv.WriteOp{NS: kv.NSStreamSession, Key: outKey(operator, m.seq), Delete: true})
+			gone = append(gone, m)
 			continue
 		}
 		keep = append(keep, m)
@@ -330,6 +501,7 @@ func (h *Hub) ackLocked(s *session, acked uint64) error {
 	if err := kv.WriteDeferred(h.store, release...); err != nil {
 		return fmt.Errorf("%w: release acknowledged dispatch stream messages: %v", ErrTransient, err)
 	}
+	h.forgetInlineLocked(operator, gone...)
 	for _, m := range h.pending[operator] {
 		if m.retained != nil && m.cursor != 0 && m.cursor <= acked {
 			m.retained.delivered[operator] = true

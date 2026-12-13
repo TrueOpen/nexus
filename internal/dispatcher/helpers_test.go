@@ -164,6 +164,46 @@ type fakeStreams struct {
 	// durable, when set, receives a synced write of every frame before it counts as sent, as the
 	// stream hub stores every downlink message before queuing it.
 	durable kv.Store
+	// inlineMax is what each operator's stream declared for inline offer input (absent: nothing,
+	// as a Cortex built before the field); reserveDeny refuses every reservation, as a full
+	// backlog does; reserved and released total the bytes reserved and given back.
+	inlineMax          map[string]uint64
+	reserveDeny        bool
+	reserved, released int
+}
+
+func (s *fakeStreams) InlineInputMax(operator string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inlineMax[operator]
+}
+
+func (s *fakeStreams) ReserveInline(operator string, n int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reserveDeny || s.disconnected[operator] || uint64(n) > s.inlineMax[operator] {
+		return false
+	}
+	s.reserved += n
+	return true
+}
+
+func (s *fakeStreams) ReleaseInline(_ string, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.released += n
+}
+
+func (s *fakeStreams) revokes() []sent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []sent
+	for _, m := range s.sent {
+		if m.frame.GetRevoke() != nil {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func (s *fakeStreams) Send(_ context.Context, operator string, frame *nexusv1.DispatchStreamFrameV1) error {

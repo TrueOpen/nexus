@@ -103,13 +103,16 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 	}
 	st := o.st
 	if st.Phase != phaseDispatching || st.pending() != a {
+		var revoke *nexusv1.DispatchStreamFrameV1
 		if a.Outcome == outcomeTimeout && a.Sent {
 			// How late a Worker answers a ticket that already timed out tells how far its window
 			// fell short.
 			d.log.Info("dispatch accept of a timed-out ticket", append([]any{"session_id", st.SessionID, "order_sequence", st.Sequence,
 				"operator", a.Operator}, d.answerTiming(o, a, false)...)...)
+			revoke = d.lateAcceptRevoke(o, a, ticket)
 		}
 		o.mu.Unlock()
+		d.sendLateAcceptRevoke(ctx, a.Operator, a.Hash, revoke)
 		return fmt.Errorf("%w: ticket %x is not out", ErrTicketClosed, a.Hash)
 	}
 	timing := d.answerTiming(o, a, true)
@@ -119,8 +122,10 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 		d.log.Info("dispatch accept after its deadline", append([]any{"session_id", st.SessionID, "order_sequence", st.Sequence,
 			"operator", a.Operator}, timing...)...)
 		d.timeoutLocked(o, a, true)
+		revoke := d.lateAcceptRevoke(o, a, ticket)
 		out := d.step(ctx, o)
 		o.mu.Unlock()
+		d.sendLateAcceptRevoke(ctx, a.Operator, a.Hash, revoke)
 		d.finish(ctx, out)
 		return fmt.Errorf("%w: accept of ticket %x after its deadline", ErrTicketClosed, a.Hash)
 	}
@@ -195,7 +200,6 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 	} else {
 		err = errors.New("ledger entry missing")
 	}
-	o.inlineInput, o.inlineMediaType = nil, ""
 	o.mu.Unlock()
 	if err != nil {
 		d.log.Error("accepted order has no dispatch entry", "session_id", out.session, "order_sequence", out.sequence, "err", err)
@@ -207,6 +211,54 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 	d.accepted(out.accepted)
 	d.finishLater(out)
 	return nil
+}
+
+// lateAcceptRevoke builds the signed DispatchRevokeV1 that answers a Worker's accept of a ticket
+// that timed out with its input sent inline (attemptState.InlineInput). Such a Worker verified the
+// input it was pushed and, as far as it knows, holds an accepted order: without an answer it
+// computes an order this Builder already offered elsewhere and keeps a slot for it until the
+// ticket's claim height. The revoke is the one Builder message that ends a ticket at the Worker:
+// it stops the inference, returns the lease and keeps the ticket unclaimed. Its reason is RBF, the
+// only value of the closed DispatchRevokeReasonV1 registry (wire PHASE1_CONTRACT "Inline offer
+// input"). A ticket whose input was not inline keeps the earlier behaviour (no answer): its Worker
+// holds no input and computes nothing. nil when there is nothing to send or it cannot be signed.
+// Caller holds o.mu.
+func (d *Dispatcher) lateAcceptRevoke(o *order, a *attemptState, ticket *taskv1.DispatchTicketV1) *nexusv1.DispatchStreamFrameV1 {
+	if !a.InlineInput || o.lateRevoked[string(a.Hash)] {
+		return nil
+	}
+	key := d.cfg.Signer.Key()
+	if key.Revoked {
+		return nil
+	}
+	revoke := &nexusv1.DispatchRevokeV1{
+		TaskId: append([]byte(nil), ticket.GetTaskId()...), DispatchTicketHash: append([]byte(nil), a.Hash...),
+		RevokedHeight: d.cfg.Sessions.Head(), Reason: nexusv1.DispatchRevokeReasonV1_DISPATCH_REVOKE_REASON_V1_RBF,
+	}
+	if _, _, err := signTicketBound(key, ticket.GetServiceAuthorizationNonce(), revokeName, revoke,
+		func(nonce uint64) { revoke.ServiceAuthorizationNonce = nonce }, func(sig []byte) { revoke.BuilderServiceSignature = sig }); err != nil {
+		d.log.Warn("late accept of an inline offer not answered with a revoke", "session_id", o.st.SessionID, "order_sequence", o.st.Sequence,
+			"operator", a.Operator, "err", err)
+		return nil
+	}
+	if o.lateRevoked == nil {
+		o.lateRevoked = map[string]bool{}
+	}
+	o.lateRevoked[string(a.Hash)] = true
+	return &nexusv1.DispatchStreamFrameV1{Message: &nexusv1.DispatchStreamFrameV1_Revoke{Revoke: revoke}}
+}
+
+// sendLateAcceptRevoke sends the revoke lateAcceptRevoke built, outside the order's lock. A send
+// that fails is logged: the Worker then behaves as before this message existed.
+func (d *Dispatcher) sendLateAcceptRevoke(ctx context.Context, operator string, ticket []byte, revoke *nexusv1.DispatchStreamFrameV1) {
+	if revoke == nil {
+		return
+	}
+	if err := d.cfg.Streams.Send(ctx, operator, revoke); err != nil {
+		d.log.Warn("revoke of a late-accepted inline ticket not sent", "operator", operator, "ticket", fmt.Sprintf("%x", ticket), "err", err)
+		return
+	}
+	d.log.Info("late accept of an inline offer answered with a revoke", "operator", operator, "ticket", fmt.Sprintf("%x", ticket))
 }
 
 // HandleDispatchReject takes a Worker's reject of the ticket out: the attempt is REJECTED with
@@ -247,15 +299,11 @@ func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstre
 	prev := cloneState(st)
 	a.Outcome, a.Reject, a.RejectDigest, a.RejectReason = outcomeRejected, from.Raw, append([]byte(nil), from.Digest[:]...), reason
 	st.Skips++
-	// An input refusal: the Worker read (or received inline for a diffusion order) the input before
-	// it answered, and its input rules refuse what this Builder's accepted (wire PHASE1_CONTRACT
-	// "Offer-stage input read").
-	order := o.signed.GetOrder()
-	offerInputDelivered := a.InputReads > 0 || (a.InlineInput &&
-		d.cfg.Dispatch.OfferInputMaxBytes > 0 &&
-		diffusion.IsDiffusionTaskType(order.GetTaskType()) &&
-		order.GetInputSizeBytes() <= d.cfg.Dispatch.OfferInputMaxBytes)
-	inputRefusal := reason == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_INVALID_TICKET && offerInputDelivered
+	// An input refusal: the Worker read the input before it answered, and its input rules refuse
+	// what this Builder's accepted (wire PHASE1_CONTRACT "Offer-stage input read"). Inline offer
+	// input does not count as a read: it goes to text orders only, which have no offer-stage
+	// input rules, so an INVALID_TICKET after it counts like any other reject.
+	inputRefusal := reason == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_INVALID_TICKET && a.InputReads > 0
 	refused := false
 	var refusals uint32
 	if inputRefusal {

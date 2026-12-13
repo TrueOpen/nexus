@@ -713,18 +713,34 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 			RootDigest: append([]byte(nil), o.roster.RootDigest[:]...), Roster: rosterRaw}
 	}
 	var inlineInput []byte
-	var inlineMediaType string
 	if reachable {
 		// Loaded before stamping accept_deadline_ms so reading the local input store does not
 		// consume any of the candidate's accept window.
-		inlineInput, inlineMediaType = d.inlineOfferPayload(ctx, o)
+		inlineInput = d.inlineOfferPayload(ctx, o, operator)
+	}
+	// The inline bytes are reserved in the stream hub's backlog bounds until the offer is stored
+	// there; every way out before that gives the reservation back.
+	releaseInline := func() {
+		if hub, ok := d.cfg.Streams.(InlineStreams); ok && len(inlineInput) > 0 {
+			hub.ReleaseInline(operator, len(inlineInput))
+		}
+		inlineInput = nil
 	}
 	now := d.clock.Now()
 	deadlineMs := uint64(now.UnixMilli()) + timeoutMs
 	ticket := d.ticket(o, cand, deadlineMs)
 	raw, hash, err := signTicket(d.cfg.Signer.Key(), ticket)
 	if err != nil {
+		releaseInline()
 		return false, err
+	}
+	if len(inlineInput) > 0 {
+		// The offer must still fit the one frame bound of the stream with the stream's nonce and
+		// cursor around it; an order too large for that goes without inline input.
+		size := proto.Size(&nexusv1.DispatchOfferV1{Ticket: ticket, SignedOrder: o.signed, InlineInput: inlineInput})
+		if size+inlineFrameOverhead > dispatch.MaxMessageBytes {
+			releaseInline()
+		}
 	}
 	prev := cloneState(st)
 	if newRound != nil {
@@ -763,6 +779,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		if reachable {
 			d.slots.release(operator, slotIssued, slotNonce)
 		}
+		releaseInline()
 		*st = *prev
 		return false, err
 	}
@@ -780,12 +797,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		d.log.Info(message, "session_id", st.SessionID, "order_sequence", st.Sequence, "rank", cand.Rank, "operator", operator, "reason", skip)
 		return false, nil
 	}
-	offer := &nexusv1.DispatchOfferV1{
-		Ticket:               ticket,
-		SignedOrder:          o.signed,
-		InlineInput:          inlineInput,
-		InlineInputMediaType: inlineMediaType,
-	}
+	offer := &nexusv1.DispatchOfferV1{Ticket: ticket, SignedOrder: o.signed, InlineInput: inlineInput}
 	frames := []*nexusv1.DispatchStreamFrameV1{{Message: &nexusv1.DispatchStreamFrameV1_Offer{Offer: offer}}}
 	if notice := rootNotice(o, operator); notice != nil {
 		frames = append([]*nexusv1.DispatchStreamFrameV1{notice}, frames...)
@@ -794,6 +806,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		d.log.Info("dispatch offer not sent; ticket timed out", "session_id", st.SessionID, "order_sequence", st.Sequence, "operator", operator, "err", err)
 		a := &round.Attempts[len(round.Attempts)-1]
 		a.Sent = false
+		releaseInline()
 		d.slots.release(operator, a.SlotIssued, a.SlotNonce)
 		d.timeoutLocked(o, a, false)
 		return false, nil
@@ -804,48 +817,74 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	return true, nil
 }
 
-// inlineOfferPayload loads and verifies the order's input once when 0 < input_size_bytes <=
-// dispatch.inline_input_max_bytes, caching it across failover attempts of the same order version.
-// Orders above InlineInputMaxBytes (or when InlineInputMaxBytes is 0 or the input cannot be opened)
-// return nil so the Worker uses the 3-RTT post-accept input fetch. Caller holds o.mu.
-func (d *Dispatcher) inlineOfferPayload(ctx context.Context, o *order) ([]byte, string) {
+// inlineFrameOverhead is the room kept in a stream frame around an inline offer: the frame's
+// 32-byte nonce, its cursor and the field tags and lengths.
+const inlineFrameOverhead = 128
+
+// inlineOfferPayload is the order's input to send inline in operator's offer, or nil when the
+// Worker reads it after its accept as before. The input goes inline only when every condition
+// holds:
+//   - dispatch.inline_input_max_bytes is set (0, the default, sends none);
+//   - the order's input is text (TEXT_GENERATION or CHAT): image, video, speech and multimodal
+//     inputs keep the offer-stage and post-accept reads;
+//   - operator's stream declared it decodes inline_input (a Cortex built before the field
+//     refuses, in its strict decoder, every offer that carries it) and the input is within what it
+//     declared, this Builder's bound and the protocol ceiling;
+//   - the stream hub's inline backlog bounds have room (ReserveInline).
+//
+// The input is read from the store and verified for each offer that carries it, before the
+// ticket's accept deadline is stamped; the order keeps no copy, so the inline input this process
+// holds is what the stream hub holds, which is bounded in bytes. A non-nil result holds a hub
+// reservation of its length. Caller holds o.mu.
+func (d *Dispatcher) inlineOfferPayload(ctx context.Context, o *order, operator string) []byte {
 	limit := d.cfg.Dispatch.InlineInputMaxBytes
+	hub, ok := d.cfg.Streams.(InlineStreams)
 	order := o.signed.GetOrder()
-	orderSize := order.GetInputSizeBytes()
-	if limit == 0 || d.cfg.Inputs == nil || orderSize == 0 || orderSize > limit {
-		return nil, ""
+	size := order.GetInputSizeBytes()
+	if limit == 0 || !ok || d.cfg.Inputs == nil || size == 0 || size > limit || size > dispatch.MaxInlineInputBytes ||
+		!dispatch.InlineInputTaskType(uint32(order.GetTaskType())) {
+		return nil
 	}
-	if o.inlineLoaded {
-		return o.inlineInput, o.inlineMediaType
+	if declared := hub.InlineInputMax(operator); size > declared {
+		return nil
 	}
-	o.inlineLoaded = true
-	rc, size, err := d.cfg.Inputs.OpenInput(ctx, o.st.SessionID, o.st.TaskID, o.st.TaskHash)
+	if !hub.ReserveInline(operator, int(size)) {
+		d.log.Info("inline offer input withheld: the stream's inline backlog is full; the Worker reads the input after its accept",
+			"session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "operator", operator, "input_size_bytes", size)
+		return nil
+	}
+	input := d.loadInlineInput(ctx, o, size)
+	if input == nil {
+		hub.ReleaseInline(operator, int(size))
+	}
+	return input
+}
+
+// loadInlineInput reads the order's input of size bytes and checks it against the order's
+// input_hash; nil when it cannot be read or does not match. Caller holds o.mu.
+func (d *Dispatcher) loadInlineInput(ctx context.Context, o *order, size uint64) []byte {
+	rc, stored, err := d.cfg.Inputs.OpenInput(ctx, o.st.SessionID, o.st.TaskID, o.st.TaskHash)
 	if err != nil {
 		d.log.Warn("inline dispatch input open failed; falling back to post-accept input fetch",
 			"session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "err", err)
-		return nil, ""
+		return nil
 	}
 	defer rc.Close()
-	if size == 0 || size > limit || size != orderSize {
-		return nil, ""
+	if stored != size {
+		return nil
 	}
 	buf := make([]byte, size)
 	if _, err := io.ReadFull(rc, buf); err != nil {
 		d.log.Warn("inline dispatch input read failed; falling back to post-accept input fetch",
 			"session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "err", err)
-		return nil, ""
+		return nil
 	}
-	if err := dispatch.VerifyInlineOfferInput(buf, orderSize, order.GetInputHash()); err != nil {
+	if err := dispatch.VerifyInlineOfferInput(buf, size, o.signed.GetOrder().GetInputHash()); err != nil {
 		d.log.Warn("inline dispatch input verification failed; falling back to post-accept input fetch",
 			"session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "err", err)
-		return nil, ""
+		return nil
 	}
-	var mediaType string
-	if mt, ok := d.cfg.Inputs.(InputMediaTyper); ok {
-		mediaType = mt.InputMediaType(ctx, o.st.SessionID, o.st.TaskID, o.st.TaskHash)
-	}
-	o.inlineInput, o.inlineMediaType = buf, mediaType
-	return o.inlineInput, o.inlineMediaType
+	return buf
 }
 
 // rootNotice is the handraise root notice of the root the round's roster was built from, with

@@ -19,6 +19,7 @@ const (
 	acceptName        = "task.v1.DispatchAcceptV1"
 	inputResponseName = "nexus.v1.DispatchInputResponseV1"
 	noticeName        = "nexus.v1.RecordResultNoticeV1"
+	revokeName        = "nexus.v1.DispatchRevokeV1"
 
 	schemaVersion = 1
 )

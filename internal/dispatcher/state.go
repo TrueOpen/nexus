@@ -57,7 +57,8 @@ type attemptState struct {
 	// InputReads counts the offer-stage reads of the order's input served to the Worker while
 	// the ticket was out (at most maxOfferInputReads).
 	InputReads uint32 `json:"input_reads,omitempty"`
-	// InlineInput records that the order's input bytes were pushed inline in DispatchOfferV1.
+	// InlineInput records that the order's input bytes were pushed inline in DispatchOfferV1. A
+	// late accept of such a ticket is answered with a revoke (lateAcceptRevoke).
 	InlineInput bool `json:"inline_input,omitempty"`
 	// Outcome is UNSPECIFIED while the ticket is out.
 	Outcome taskv1.DispatchAttemptOutcomeV1 `json:"outcome"`
