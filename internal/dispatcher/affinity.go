@@ -195,7 +195,7 @@ func (d *Dispatcher) affinityPreferences(
 				}
 			}
 		}
-		healthy := connected && freeSlots > 0
+		healthy := connected && freeSlots > 0 && !d.billingPaused(o, op)
 		if healthy {
 			anyHealthy = true
 		}

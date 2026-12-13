@@ -173,6 +173,13 @@ type TokenEstimator interface {
 	ObserveCompletion(modelID string, profileVersion uint32, taskType sharedv1.TaskType, actualTokens uint64)
 }
 
+// BillingDemoter queries per-(model, worker) V1 C6 §3.3 billing-anomaly priority tiers
+// (10000 = 1.0x normal, 5000 = 0.5x mild demotion, 1000 = 0.1x heavy demotion, 0 / paused = 0.0x paused).
+// Consulted only when Config.Dispatch.BillingCheck.Enabled is true and BillingDemoter is non-nil.
+type BillingDemoter interface {
+	WorkerBillingPriority(modelID, worker string, height uint64) (multiplierBps uint32, paused bool)
+}
+
 // Handraises is the standing handraise registry.
 type Handraises interface {
 	LatestRoot() (*handraise.IssuedRoot, bool)
@@ -343,6 +350,9 @@ type Config struct {
 	// Estimator, when set, sizes in-memory Worker quota pre-reservations by reasonable estimated
 	// output tokens instead of full max_output_tokens, and reconciles on completion.
 	Estimator TokenEstimator
+	// BillingDemoter optionally applies C6 §3.3 off-chain Worker billing-anomaly priority demotion
+	// and dispatch pause when Dispatch.BillingCheck.Enabled is true; nil or disabled does nothing.
+	BillingDemoter BillingDemoter
 	// Metrics takes the stage timings, skips and Worker outcomes of the walk; nil keeps none.
 	Metrics *opsmetrics.Registry
 	// Draining reports the operator's drain: no new order is taken and no ticket issued,
