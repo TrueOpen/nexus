@@ -139,10 +139,57 @@ func (s *defaultSubmitter) SubmitOpenVerify(ctx context.Context, tx chaincli.Ope
 	if err := validateInferReceipt(tx.InferReceipt); err != nil {
 		return chaincli.TxResult{}, prepareSubmissionError("MsgSubmitInferReceipt: %v", err)
 	}
-	return s.submitMsg(ctx, "MsgSubmitInferReceipt", chaincli.TypeURLMsgSubmitInferReceipt, &taskv1.MsgSubmitInferReceipt{
+	msgAny, err := chaincli.PackAny(chaincli.TypeURLMsgSubmitInferReceipt, &taskv1.MsgSubmitInferReceipt{
 		Receipt:          tx.InferReceipt,
 		SubmitterAddress: tx.Submitter,
 	})
+	if err != nil {
+		return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Definitive: true, Err: err}
+	}
+	s.seqMu.Lock()
+	defer s.seqMu.Unlock()
+	if s.sequenceStale() {
+		if err := s.refreshSequence(ctx); err != nil {
+			return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Err: fmt.Errorf("submit MsgSubmitInferReceipt: account info: %w", err)}
+		}
+	}
+	gas := s.estimateGasLocked(ctx, "MsgSubmitInferReceipt", msgAny)
+	build := func(p chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildSignedTx(s.signer, s.withGas(p, gas), msgAny)
+	}
+	return s.submitBuiltLocked(ctx, "MsgSubmitInferReceipt", chaincli.TypeURLMsgSubmitInferReceipt, build, nil)
+}
+
+// Gas estimation for a message whose cost depends on its content (an InferReceipt's cost grows
+// with its output frames): the chain's simulation, times estimatedGasMargin plus
+// estimatedGasHeadroom, never below chain.gas_limit and never above estimatedGasCap. A fixed
+// chain.gas_limit (200000 by default) ran out on a 32-token receipt (200356 used); the chain then
+// refuses it on every try and the order never settles.
+const (
+	estimatedGasMargin   = 1.3
+	estimatedGasHeadroom = 20_000
+	estimatedGasCap      = 20_000_000
+)
+
+// estimateGasLocked is the gas limit to sign msgAny with: chain.gas_limit when the simulation
+// cannot be run or refuses the message (the broadcast then fails or passes exactly as it did
+// before), otherwise the simulated gas with margin. Caller must hold seqMu.
+func (s *defaultSubmitter) estimateGasLocked(ctx context.Context, kind string, msgAny *anypb.Any) uint64 {
+	configured := s.chainCfg.GasLimit
+	sim, err := s.simulateRetryingSequenceLocked(ctx, msgAny)
+	if err != nil || !sim.OK || sim.GasEstimate == 0 {
+		if s.log != nil {
+			s.log.Debug("gas estimate unavailable; signing with chain.gas_limit", "kind", kind, "gas_limit", configured,
+				"err", err, "refusal", chaincli.TruncateRawLog(sim.Error))
+		}
+		return configured
+	}
+	estimate := uint64(float64(sim.GasEstimate)*estimatedGasMargin) + estimatedGasHeadroom
+	estimate = min(estimate, uint64(estimatedGasCap))
+	if s.log != nil {
+		s.log.Debug("gas estimated", "kind", kind, "simulated", sim.GasEstimate, "estimate", estimate, "gas_limit", configured)
+	}
+	return max(estimate, configured)
 }
 
 // SubmitVerifierHandraises relays a Verifier-duty handraise proposal as
