@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -838,7 +839,15 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		return false, nil
 	}
 	// The ticket times out at its deadline, not a full window after the offer was queued.
-	d.armTimer(o, hash, time.UnixMilli(int64(deadlineMs)).Sub(d.clock.Now()))
+	now = d.clock.Now()
+	d.armTimer(o, hash, time.UnixMilli(int64(deadlineMs)).Sub(now))
+	if d.log.Enabled(ctx, slog.LevelDebug) {
+		// Hot-path timing: when the offer was handed to the stream, and how much of its window
+		// was already gone (signing, the synced store of the stream message, waiting for the
+		// operator's send lock).
+		d.log.Debug("dispatch offer queued", "session_id", st.SessionID, "order_sequence", st.Sequence, "task_id", st.TaskID,
+			"operator", operator, "inline", len(inlineInput) > 0, "left_ms", int64(deadlineMs)-now.UnixMilli())
+	}
 	d.syncOrder(st)
 	return true, nil
 }
