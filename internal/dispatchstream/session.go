@@ -25,6 +25,8 @@ const receiveQueue = 32
 type arrivedFrame struct {
 	frame *nexusv1.DispatchStreamFrameV1
 	at    time.Time
+	// counted: the frame is in its session's uplink backlog (it arrived after the binding).
+	counted *session
 }
 
 type arrivalKey struct{}
@@ -47,6 +49,8 @@ func ArrivedAt(ctx context.Context) (time.Time, bool) {
 // belongs to the Serve goroutine. The keepalive state is guarded by keepaliveMu, taken before
 // Hub.mu: the Serve goroutine probes and the receive goroutine takes the answers.
 type session struct {
+	// backlog counts the uplink frames received on this binding and not yet handled.
+	backlog     atomic.Int64
 	operator    string
 	streamNonce []byte
 	// bindingNonce is the authorization nonce of the CORTEX key that authenticated the binding.
@@ -155,9 +159,17 @@ func (h *Hub) Serve(ctx context.Context, stream FrameStream) (err error) {
 			if s := bound.Load(); s != nil && h.receiveKeepalive(s, frame) {
 				continue
 			}
+			f := arrivedFrame{frame: frame, at: h.now()}
+			if s := bound.Load(); s != nil {
+				s.backlog.Add(1)
+				f.counted = s
+			}
 			select {
-			case frames <- arrivedFrame{frame: frame, at: h.now()}:
+			case frames <- f:
 			case <-ctx.Done():
+				if f.counted != nil {
+					f.counted.backlog.Add(-1)
+				}
 				return
 			}
 		}
@@ -203,7 +215,11 @@ func (h *Hub) Serve(ctx context.Context, stream FrameStream) (err error) {
 	for {
 		select {
 		case f := <-frames:
-			if err := h.handleFrame(WithArrival(ctx, f.at), s, f.frame); err != nil {
+			err := h.handleFrame(WithArrival(ctx, f.at), s, f.frame)
+			if f.counted != nil {
+				f.counted.backlog.Add(-1)
+			}
+			if err != nil {
 				s.end(err)
 				return err
 			}

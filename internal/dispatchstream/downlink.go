@@ -45,6 +45,19 @@ func inlineOf(frame *nexusv1.DispatchStreamFrameV1) (int, uint64) {
 
 // InlineInputMax is the largest inline_input operator's current stream declared it takes; 0 when
 // operator has no stream or its Cortex declared none.
+// UplinkBacklog is how many frames operator's current stream has received and not yet handled
+// (0 without a stream). The dispatcher's ticket timer looks at it: an accept may already be here,
+// queued behind other frames.
+func (h *Hub) UplinkBacklog(operator string) int64 {
+	h.mu.Lock()
+	s, ok := h.sessions[operator]
+	h.mu.Unlock()
+	if !ok {
+		return 0
+	}
+	return s.backlog.Load()
+}
+
 func (h *Hub) InlineInputMax(operator string) uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()

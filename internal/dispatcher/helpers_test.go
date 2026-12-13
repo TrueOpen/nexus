@@ -170,6 +170,14 @@ type fakeStreams struct {
 	inlineMax          map[string]uint64
 	reserveDeny        bool
 	reserved, released int
+	// backlog is UplinkBacklog's answer for every operator.
+	backlog int64
+}
+
+func (s *fakeStreams) UplinkBacklog(string) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.backlog
 }
 
 func (s *fakeStreams) InlineInputMax(operator string) uint64 {

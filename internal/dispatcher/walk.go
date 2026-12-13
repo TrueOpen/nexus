@@ -991,6 +991,20 @@ func (d *Dispatcher) ticket(o *order, cand dispatchdraw.Candidate, deadlineMs ui
 	}
 }
 
+// UplinkBacklogs is the optional side of the stream hub that reports frames received from an
+// operator and not yet handled.
+type UplinkBacklogs interface {
+	UplinkBacklog(operator string) int64
+}
+
+// acceptTimerGraceMs is how long past an accept deadline the ticket timer waits while the
+// Worker's stream still holds unhandled frames, and acceptTimerRecheck how often it looks. An
+// accept handled within the grace is still judged by when it arrived (HandleDispatchAccept).
+const (
+	acceptTimerGraceMs = 200
+	acceptTimerRecheck = 5 * time.Millisecond
+)
+
 func (d *Dispatcher) armTimer(o *order, hash [32]byte, after time.Duration) {
 	if o.timer != nil {
 		o.timer.Stop()
@@ -1016,6 +1030,13 @@ func (d *Dispatcher) onTimeout(key string, hash [32]byte) {
 	}
 	if now := uint64(d.clock.Now().UnixMilli()); now < a.DeadlineMs {
 		d.armTimer(o, hash, time.Duration(a.DeadlineMs-now)*time.Millisecond)
+		o.mu.Unlock()
+		return
+	} else if b, ok := d.cfg.Streams.(UplinkBacklogs); ok && now < a.DeadlineMs+acceptTimerGraceMs && b.UplinkBacklog(a.Operator) > 0 {
+		// The Worker's stream still has frames received and not yet handled: its accept may be
+		// among them, having arrived in time. Look again shortly; HandleDispatchAccept judges it by
+		// its arrival time. The grace only delays the ticket's timeout, never accepts a late answer.
+		d.armTimer(o, hash, acceptTimerRecheck)
 		o.mu.Unlock()
 		return
 	}
