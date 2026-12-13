@@ -7,8 +7,12 @@ import "task/v1/commit.proto";
 import "task/v1/dispatch.proto";
 import "task/v1/evidence.proto";
 import "task/v1/infer_receipt.proto";
+import "task/v1/msg_assignment.proto";
 import "task/v1/open_verify.proto";
 import "task/v1/result.proto";
+import "task/v1/v1_audit.proto";
+import "task/v1/v1_consequence.proto";
+import "task/v1/v1_panel.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
 
@@ -59,6 +63,102 @@ message MsgSubmitInferReceiptResponse {
   uint64 verify_open_deadline_height = 3;
   shared.v1.MutationStatusV1 status = 4;
 }
+
+// BatchReceiptEntryV1 is one receipt a Task Builder submits together with its
+// billing check. Fields 5-9 are assigned to C6 in the tag registry.
+message BatchReceiptEntryV1 {
+  InferReceiptV3 receipt = 1;
+  // Probe orders and operator forced audits share this one always-audit flag.
+  bool ops_force_audit = 2;
+  // VERIFIED or PENDING.
+  BillingCheckStatusV1 billing_status = 3;
+  // VERIFIED: equals receipt.generated_token_count. PENDING: the quantity the
+  // Task Builder measured.
+  uint64 attested_billing_units = 4;
+}
+
+// MsgBatchSubmitInferReceipts is the only entry by which a Task Builder
+// submits receipts under the V1 protocol; one receipt is a batch of one.
+message MsgBatchSubmitInferReceipts {
+  repeated BatchReceiptEntryV1 entries = 1;
+  string submitter_address = 2;
+}
+
+// MsgBatchSubmitInferReceiptsResponse reports one result per entry, in order.
+message MsgBatchSubmitInferReceiptsResponse {
+  repeated BatchItemResultV1 results = 1;
+}
+
+// SlowReceiptAttestationV1 is the Task Builder's billing check of one receipt
+// the Worker submitted itself. Fields from 10 are assigned to C6.
+message SlowReceiptAttestationV1 {
+  bytes task_id = 1;
+  // VERIFIED or PENDING.
+  BillingCheckStatusV1 billing_status = 2;
+  bool ops_force_audit = 3;
+  uint64 attested_billing_units = 4;
+}
+
+// MsgAttestSlowReceipts checks slow-channel receipts: inside the check window
+// it queues the draw early; on a settlement held for a missing check it
+// releases the hold.
+message MsgAttestSlowReceipts {
+  repeated SlowReceiptAttestationV1 items = 1;
+  string submitter_address = 2;
+}
+
+// MsgAttestSlowReceiptsResponse reports one result per item, in order.
+message MsgAttestSlowReceiptsResponse {
+  repeated BatchItemResultV1 results = 1;
+}
+
+// MsgBuilderHeartbeat is the keep-alive an idle Task Builder sends so that a
+// quiet network is not mistaken for an outage. The signer must be the current
+// service address of a registered, active Task Builder; client_height must not
+// be ahead of the block and at most twice the heartbeat interval behind it;
+// two heartbeats of one Task Builder are at least half an interval apart. It
+// pays the ordinary transaction fee.
+message MsgBuilderHeartbeat {
+  string builder_address = 1;
+  uint64 client_height = 2;
+}
+
+// MsgBuilderHeartbeatResponse is empty.
+message MsgBuilderHeartbeatResponse {}
+
+// MsgSetInfraOutage declares or lifts an infrastructure outage. A declaration
+// always carries its own expiry.
+message MsgSetInfraOutage {
+  bool active = 1;
+  string reason = 2;
+  // active only: first height counted as paused, at most 300 blocks back;
+  // zero declares from the current block.
+  uint64 retroactive_from_height = 3;
+  // active only, required: 1..outage_extension_max_blocks.
+  uint64 max_duration_blocks = 4;
+  // Current service address of an active Task Builder, or the x/gov authority.
+  string submitter_address = 5;
+}
+
+// MsgSetInfraOutageResponse reports the clock after the change.
+message MsgSetInfraOutageResponse {
+  uint64 manual_outage_expires_height = 1;
+  uint64 cumulative_paused_blocks = 2;
+  uint64 retroactive_blocks_added = 3;
+}
+
+// MsgRetryV1Quarantined sends one quarantined item of a V1 block queue back to
+// its queue with its failure count cleared. Governance only. A task is named
+// by task_id (draw and billing hold queues), an arrears row by arrears_seq.
+message MsgRetryV1Quarantined {
+  string authority = 1;
+  V1QueueKindV1 queue = 2;
+  bytes task_id = 3;
+  uint64 arrears_seq = 4;
+}
+
+// MsgRetryV1QuarantinedResponse is empty.
+message MsgRetryV1QuarantinedResponse {}
 
 // MsgSubmitWorkerEvidence accepts exact strict-encoded WorkerEvidenceV1 bytes.
 // The submitter is only the transaction signer; evidence authority is derived
@@ -251,3 +351,254 @@ message MsgBatchSubmitVerifyResultResponse {
   repeated BatchItemResultV1 results = 1;
   bytes batch_digest = 2;
 }
+
+// ---- V1 protocol, C2: audit material, probes and pending cheat effects ----
+
+// MaterialReceiptAttestationV1 is one material receipt the Task Builder locks
+// on chain: the ciphertext object it downloaded, checked and locked.
+message MaterialReceiptAttestationV1 {
+  bytes task_id = 1;
+  // SHA-256 of the locked ciphertext object.
+  bytes material_bundle_hash = 2;
+  uint64 material_size_bytes = 3;
+  uint64 locked_at_height = 4;
+  // False for the first upload (also when it comes late), true for the
+  // re-upload (also when it comes late).
+  bool is_reupload = 5;
+  // Fingerprint of the per-object audit key the Task Builder checked the
+  // bundle with.
+  bytes audit_key_fingerprint = 6;
+}
+
+// MsgBatchAttestMaterialReceipts locks the material receipts of sampled tasks.
+// The signer is the current service address of an active Task Builder.
+message MsgBatchAttestMaterialReceipts {
+  repeated MaterialReceiptAttestationV1 items = 1;
+  string submitter_address = 2;
+}
+
+// MsgBatchAttestMaterialReceiptsResponse reports one result per item, in
+// order.
+message MsgBatchAttestMaterialReceiptsResponse {
+  repeated BatchItemResultV1 results = 1;
+}
+
+// SignedMaterialReceiptV1 is the material receipt a Task Builder signs for the
+// Worker. Fields 1-11, 13 and 14 are signed under
+// TRUEOPEN_SIGNED_MATERIAL_RECEIPT_V1.
+message SignedMaterialReceiptV1 {
+  uint32 schema_version = 1;
+  string chain_id = 2;
+  bytes task_id = 3;
+  bytes material_bundle_hash = 4;
+  uint64 material_size_bytes = 5;
+  string dc_id = 6;
+  uint64 received_height_hint = 7;
+  uint64 builder_unix_ms = 8;
+  bool is_reupload = 9;
+  string builder_operator_address = 10;
+  uint64 service_authorization_nonce = 11;
+  bytes builder_service_signature = 12;
+  string locked_version_id = 13;
+  bytes audit_key_fingerprint = 14;
+}
+
+// MsgSubmitSignedMaterialReceipt is the Worker's self-rescue: it locks a
+// material receipt the Task Builder signed but did not attest on chain. The
+// signer is the winner Worker's current Cortex service address.
+message MsgSubmitSignedMaterialReceipt {
+  SignedMaterialReceiptV1 receipt = 1;
+  string submitter_address = 2;
+}
+
+// MsgSubmitSignedMaterialReceiptResponse reports whether the lock changed
+// state.
+message MsgSubmitSignedMaterialReceiptResponse {
+  shared.v1.MutationStatusV1 status = 1;
+}
+
+// MsgResolveMaterialDispute is the Task Builder's ruling on a Verifier's
+// report that the locked material is unusable. The chain checks the ruling
+// against the facts it carries and refuses an inconsistent one.
+message MsgResolveMaterialDispute {
+  bytes task_id = 1;
+  string reporter_verifier = 2;
+  MaterialDisputeOutcomeV1 outcome = 3;
+  string submitter_address = 4;
+  // SHA-256 of the outer ciphertext the re-check fetched; empty when nothing
+  // could be fetched.
+  bytes observed_bundle_hash = 5;
+  // First of the five bundle checks that failed, 1-5; 0 when all passed or
+  // nothing was fetched.
+  uint32 failed_check_item = 6;
+  // Fingerprint of the key the re-check decrypted with; empty when it did not
+  // decrypt.
+  bytes used_key_fingerprint = 7;
+}
+
+// MsgResolveMaterialDisputeResponse is empty.
+message MsgResolveMaterialDisputeResponse {}
+
+// MsgCommitProbeBatchRoot commits the network-wide probe Merkle root of one
+// slot (or a blinded empty root). The signer is the current service address
+// of an active Task Builder.
+message MsgCommitProbeBatchRoot {
+  uint64 slot_height = 1;
+  bytes commitment_root = 2;
+  string submitter_address = 3;
+}
+
+// MsgCommitProbeBatchRootResponse returns the root id.
+message MsgCommitProbeBatchRootResponse {
+  uint64 root_id = 1;
+}
+
+// MsgRevealProbeTask opens the commitment of a probe that concluded GRAY or
+// HARD_REJECT. Only the commitment is opened; no prompt or output is
+// published.
+message MsgRevealProbeTask {
+  bytes task_id = 1;
+  ProbeKindV1 probe_kind = 2;
+  uint64 root_id = 3;
+  bytes salt = 4;
+  repeated bytes merkle_proof = 5;
+  string submitter_address = 6;
+}
+
+// MsgRevealProbeTaskResponse is empty.
+message MsgRevealProbeTaskResponse {}
+
+// MsgDeclareProbeBatch declares the total of one gray review or gray watch
+// probe batch. The signer is the current service address of an active Task
+// Builder.
+message MsgDeclareProbeBatch {
+  string worker = 1;
+  bytes model_id = 2;
+  // GRAY_REVIEW or GRAY_WATCH only.
+  ProbeKindV1 probe_kind = 3;
+  // review_id (GRAY_REVIEW) or the current batch_incident_id (GRAY_WATCH).
+  uint64 batch_ref = 4;
+  uint32 declared_total = 5;
+  bytes leaf_set_root = 6;
+  string submitter_address = 7;
+}
+
+// MsgDeclareProbeBatchResponse is empty.
+message MsgDeclareProbeBatchResponse {}
+
+// MsgReportProbeRefusal reports that the targeted Worker refused a probe order
+// for a reason other than capacity (C2 §2.1 第 3 条, C5 §3.1 第 3 条). The
+// chain checks that the probe was committed before it was issued, that the
+// Worker had a standing handraise covering the order's model and a free slot
+// at the issue height, that the Worker signed the refusal of exactly this
+// ticket, and that the reason is not one of the capacity or operating reasons
+// (NO_CAPACITY, PROFILE_UNAVAILABLE, LIABILITY_EXHAUSTED, EXPIRED). The
+// refusal is entered in the Worker's rolling ledger; probe_refusal_threshold
+// of them inside probe_refusal_window_blocks count as one late submission.
+// The signer is the current service address of an active Task Builder.
+message MsgReportProbeRefusal {
+  StandingHandraiseV1 standing_handraise = 1;
+  DispatchTicketV1 probe_ticket = 2;
+  uint64 root_id = 3;
+  ProbeKindV1 probe_kind = 4;
+  bytes salt = 5;
+  repeated bytes merkle_proof = 6;
+  DispatchRejectV1 worker_reject = 7;
+  // The probe order: it fixes the task id and hash of the ticket and its
+  // issue height earliest_submit_height (R3-10).
+  SignedOrderV2 signed_probe_order = 8;
+  // The handraise root the ticket names (handraise_root_digest).
+  SignedHandraiseRootV1 bound_handraise_root = 9;
+  string submitter_address = 10;
+}
+
+// MsgReportProbeRefusalResponse reports the Worker's ledger after the refusal.
+message MsgReportProbeRefusalResponse {
+  uint32 refusals_in_window = 1;
+  bool late_booked = 2;
+}
+
+// MsgResolvePendingCheatEffect acts on pending cheat effects inside their
+// publication window. x/gov may CANCEL, HOLD or APPLY; the cheat review
+// authority may only CANCEL or HOLD.
+message MsgResolvePendingCheatEffect {
+  repeated uint64 effect_ids = 1;
+  PendingCheatResolutionActionV1 action = 2;
+  string reason = 3;
+  string authority = 4;
+}
+
+// MsgResolvePendingCheatEffectResponse reports how many effects changed.
+message MsgResolvePendingCheatEffectResponse {
+  uint32 resolved = 1;
+}
+
+// MsgSubmitReferenceVerdict is the reference group's arbitration of a V1
+// task (C3). Any active reference Verifier covering the task's model and
+// environment class may submit it while the task is with the reference
+// group and its material is locked; the first valid one concludes the task.
+// A step-sampled profile carries step_primary_metrics_fp_1e6 and an empty
+// metric_summary; a logprob profile the reverse.
+message MsgSubmitReferenceVerdict {
+  bytes task_id = 1;
+  string reference_operator = 2;
+  MetricSummaryV1 metric_summary = 3;
+  repeated uint32 step_primary_metrics_fp_1e6 = 4;
+  bool isolated_position_breach = 5;
+  BillingCheckVerdictV1 billing_check_verdict = 6;
+  uint64 verified_billing_units = 7;
+  // Digest of the reference group's evidence package, kept off chain.
+  bytes evidence_digest = 8;
+}
+
+// MsgSubmitReferenceVerdictResponse reports the conclusion.
+message MsgSubmitReferenceVerdictResponse {
+  AuditConclusionV1 conclusion = 1;
+  shared.v1.MutationStatusV1 status = 2;
+}
+
+// ReferenceVerifierEntry registers or updates one reference Verifier.
+message ReferenceVerifierEntry {
+  string operator_address = 1;
+  bool active = 2;
+  repeated bytes model_ids = 3;
+  repeated string env_class_ids = 4;
+}
+
+// MsgSetReferenceVerifiers is governance's registration of the operator's
+// reference Verifier group (C3). An entry replaces the operator's row; an
+// inactive entry with no models removes it.
+message MsgSetReferenceVerifiers {
+  repeated ReferenceVerifierEntry entries = 1;
+  string authority = 2;
+}
+
+// MsgSetReferenceVerifiersResponse reports the number of rows written.
+message MsgSetReferenceVerifiersResponse {
+  uint32 updated = 1;
+}
+
+// MsgSetOperatorExemptValidators is governance's registration (or removal)
+// of validators the operator runs, exempt from the third-party Worker
+// separation (C3).
+message MsgSetOperatorExemptValidators {
+  // Validator operator addresses (valoper bech32).
+  repeated string validator_addresses = 1;
+  bool exempt = 2;
+  string authority = 3;
+}
+
+// MsgSetOperatorExemptValidatorsResponse reports the number of rows changed.
+message MsgSetOperatorExemptValidatorsResponse {
+  uint32 updated = 1;
+}
+
+// MsgDeclareOperatorEnvClass declares the GPU or CPU environment class of a
+// Worker or Verifier node (C3).
+message MsgDeclareOperatorEnvClass {
+  string operator_address = 1;
+  string env_class_id = 2;
+}
+
+// MsgDeclareOperatorEnvClassResponse is empty.
+message MsgDeclareOperatorEnvClassResponse {}

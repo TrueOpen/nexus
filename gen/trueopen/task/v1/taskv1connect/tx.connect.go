@@ -44,6 +44,50 @@ const (
 	MsgCancelOrderProcedure = "/task.v1.Msg/CancelOrder"
 	// MsgSubmitInferReceiptProcedure is the fully-qualified name of the Msg's SubmitInferReceipt RPC.
 	MsgSubmitInferReceiptProcedure = "/task.v1.Msg/SubmitInferReceipt"
+	// MsgBatchSubmitInferReceiptsProcedure is the fully-qualified name of the Msg's
+	// BatchSubmitInferReceipts RPC.
+	MsgBatchSubmitInferReceiptsProcedure = "/task.v1.Msg/BatchSubmitInferReceipts"
+	// MsgAttestSlowReceiptsProcedure is the fully-qualified name of the Msg's AttestSlowReceipts RPC.
+	MsgAttestSlowReceiptsProcedure = "/task.v1.Msg/AttestSlowReceipts"
+	// MsgBuilderHeartbeatProcedure is the fully-qualified name of the Msg's BuilderHeartbeat RPC.
+	MsgBuilderHeartbeatProcedure = "/task.v1.Msg/BuilderHeartbeat"
+	// MsgSetInfraOutageProcedure is the fully-qualified name of the Msg's SetInfraOutage RPC.
+	MsgSetInfraOutageProcedure = "/task.v1.Msg/SetInfraOutage"
+	// MsgRetryV1QuarantinedProcedure is the fully-qualified name of the Msg's RetryV1Quarantined RPC.
+	MsgRetryV1QuarantinedProcedure = "/task.v1.Msg/RetryV1Quarantined"
+	// MsgBatchAttestMaterialReceiptsProcedure is the fully-qualified name of the Msg's
+	// BatchAttestMaterialReceipts RPC.
+	MsgBatchAttestMaterialReceiptsProcedure = "/task.v1.Msg/BatchAttestMaterialReceipts"
+	// MsgSubmitSignedMaterialReceiptProcedure is the fully-qualified name of the Msg's
+	// SubmitSignedMaterialReceipt RPC.
+	MsgSubmitSignedMaterialReceiptProcedure = "/task.v1.Msg/SubmitSignedMaterialReceipt"
+	// MsgResolveMaterialDisputeProcedure is the fully-qualified name of the Msg's
+	// ResolveMaterialDispute RPC.
+	MsgResolveMaterialDisputeProcedure = "/task.v1.Msg/ResolveMaterialDispute"
+	// MsgCommitProbeBatchRootProcedure is the fully-qualified name of the Msg's CommitProbeBatchRoot
+	// RPC.
+	MsgCommitProbeBatchRootProcedure = "/task.v1.Msg/CommitProbeBatchRoot"
+	// MsgRevealProbeTaskProcedure is the fully-qualified name of the Msg's RevealProbeTask RPC.
+	MsgRevealProbeTaskProcedure = "/task.v1.Msg/RevealProbeTask"
+	// MsgDeclareProbeBatchProcedure is the fully-qualified name of the Msg's DeclareProbeBatch RPC.
+	MsgDeclareProbeBatchProcedure = "/task.v1.Msg/DeclareProbeBatch"
+	// MsgReportProbeRefusalProcedure is the fully-qualified name of the Msg's ReportProbeRefusal RPC.
+	MsgReportProbeRefusalProcedure = "/task.v1.Msg/ReportProbeRefusal"
+	// MsgResolvePendingCheatEffectProcedure is the fully-qualified name of the Msg's
+	// ResolvePendingCheatEffect RPC.
+	MsgResolvePendingCheatEffectProcedure = "/task.v1.Msg/ResolvePendingCheatEffect"
+	// MsgSubmitReferenceVerdictProcedure is the fully-qualified name of the Msg's
+	// SubmitReferenceVerdict RPC.
+	MsgSubmitReferenceVerdictProcedure = "/task.v1.Msg/SubmitReferenceVerdict"
+	// MsgSetReferenceVerifiersProcedure is the fully-qualified name of the Msg's SetReferenceVerifiers
+	// RPC.
+	MsgSetReferenceVerifiersProcedure = "/task.v1.Msg/SetReferenceVerifiers"
+	// MsgSetOperatorExemptValidatorsProcedure is the fully-qualified name of the Msg's
+	// SetOperatorExemptValidators RPC.
+	MsgSetOperatorExemptValidatorsProcedure = "/task.v1.Msg/SetOperatorExemptValidators"
+	// MsgDeclareOperatorEnvClassProcedure is the fully-qualified name of the Msg's
+	// DeclareOperatorEnvClass RPC.
+	MsgDeclareOperatorEnvClassProcedure = "/task.v1.Msg/DeclareOperatorEnvClass"
 	// MsgSubmitWorkerEvidenceProcedure is the fully-qualified name of the Msg's SubmitWorkerEvidence
 	// RPC.
 	MsgSubmitWorkerEvidenceProcedure = "/task.v1.Msg/SubmitWorkerEvidence"
@@ -184,6 +228,41 @@ type MsgClient interface {
 	// replaces the deleted MsgInferReceiptCommitOnly.
 	// SubmitInferReceipt executes the SubmitInferReceipt operation.
 	SubmitInferReceipt(context.Context, *connect.Request[v1.MsgSubmitInferReceipt]) (*connect.Response[v1.MsgSubmitInferReceiptResponse], error)
+	// BatchSubmitInferReceipts is the Task Builder's receipt entry under the V1 protocol.
+	BatchSubmitInferReceipts(context.Context, *connect.Request[v1.MsgBatchSubmitInferReceipts]) (*connect.Response[v1.MsgBatchSubmitInferReceiptsResponse], error)
+	// AttestSlowReceipts records the Task Builder billing check of slow-channel receipts.
+	AttestSlowReceipts(context.Context, *connect.Request[v1.MsgAttestSlowReceipts]) (*connect.Response[v1.MsgAttestSlowReceiptsResponse], error)
+	// BuilderHeartbeat is the idle Task Builder keep-alive of the outage clock.
+	BuilderHeartbeat(context.Context, *connect.Request[v1.MsgBuilderHeartbeat]) (*connect.Response[v1.MsgBuilderHeartbeatResponse], error)
+	// SetInfraOutage declares or lifts an infrastructure outage.
+	SetInfraOutage(context.Context, *connect.Request[v1.MsgSetInfraOutage]) (*connect.Response[v1.MsgSetInfraOutageResponse], error)
+	// RetryV1Quarantined sends a quarantined V1 queue item back to its queue.
+	RetryV1Quarantined(context.Context, *connect.Request[v1.MsgRetryV1Quarantined]) (*connect.Response[v1.MsgRetryV1QuarantinedResponse], error)
+	// BatchAttestMaterialReceipts locks material receipts of sampled V1 tasks.
+	BatchAttestMaterialReceipts(context.Context, *connect.Request[v1.MsgBatchAttestMaterialReceipts]) (*connect.Response[v1.MsgBatchAttestMaterialReceiptsResponse], error)
+	// SubmitSignedMaterialReceipt is the Worker's self-rescue material lock.
+	SubmitSignedMaterialReceipt(context.Context, *connect.Request[v1.MsgSubmitSignedMaterialReceipt]) (*connect.Response[v1.MsgSubmitSignedMaterialReceiptResponse], error)
+	// ResolveMaterialDispute is the Task Builder's ruling on a material report.
+	ResolveMaterialDispute(context.Context, *connect.Request[v1.MsgResolveMaterialDispute]) (*connect.Response[v1.MsgResolveMaterialDisputeResponse], error)
+	// CommitProbeBatchRoot commits one probe commitment root.
+	CommitProbeBatchRoot(context.Context, *connect.Request[v1.MsgCommitProbeBatchRoot]) (*connect.Response[v1.MsgCommitProbeBatchRootResponse], error)
+	// RevealProbeTask opens the commitment of a GRAY or HARD_REJECT probe.
+	RevealProbeTask(context.Context, *connect.Request[v1.MsgRevealProbeTask]) (*connect.Response[v1.MsgRevealProbeTaskResponse], error)
+	// DeclareProbeBatch declares the total of a gray review or gray watch batch.
+	DeclareProbeBatch(context.Context, *connect.Request[v1.MsgDeclareProbeBatch]) (*connect.Response[v1.MsgDeclareProbeBatchResponse], error)
+	// ReportProbeRefusal enters a non-capacity refusal of a probe order in the
+	// Worker's refusal ledger.
+	ReportProbeRefusal(context.Context, *connect.Request[v1.MsgReportProbeRefusal]) (*connect.Response[v1.MsgReportProbeRefusalResponse], error)
+	// ResolvePendingCheatEffect cancels, holds or applies pending cheat effects.
+	ResolvePendingCheatEffect(context.Context, *connect.Request[v1.MsgResolvePendingCheatEffect]) (*connect.Response[v1.MsgResolvePendingCheatEffectResponse], error)
+	// SubmitReferenceVerdict concludes a V1 task with the reference group.
+	SubmitReferenceVerdict(context.Context, *connect.Request[v1.MsgSubmitReferenceVerdict]) (*connect.Response[v1.MsgSubmitReferenceVerdictResponse], error)
+	// SetReferenceVerifiers registers the reference Verifier group (x/gov).
+	SetReferenceVerifiers(context.Context, *connect.Request[v1.MsgSetReferenceVerifiers]) (*connect.Response[v1.MsgSetReferenceVerifiersResponse], error)
+	// SetOperatorExemptValidators registers the operator's own validators (x/gov).
+	SetOperatorExemptValidators(context.Context, *connect.Request[v1.MsgSetOperatorExemptValidators]) (*connect.Response[v1.MsgSetOperatorExemptValidatorsResponse], error)
+	// DeclareOperatorEnvClass declares a node's environment class.
+	DeclareOperatorEnvClass(context.Context, *connect.Request[v1.MsgDeclareOperatorEnvClass]) (*connect.Response[v1.MsgDeclareOperatorEnvClassResponse], error)
 	// SubmitWorkerEvidence accepts one strict-encoded objective Worker proof.
 	SubmitWorkerEvidence(context.Context, *connect.Request[v1.MsgSubmitWorkerEvidence]) (*connect.Response[v1.MsgSubmitWorkerEvidenceResponse], error)
 	// SubmitVerifierValueEvidence accepts bounded committed-value contradictions.
@@ -323,6 +402,108 @@ func NewMsgClient(httpClient connect.HTTPClient, baseURL string, opts ...connect
 			httpClient,
 			baseURL+MsgSubmitInferReceiptProcedure,
 			connect.WithSchema(msgMethods.ByName("SubmitInferReceipt")),
+			connect.WithClientOptions(opts...),
+		),
+		batchSubmitInferReceipts: connect.NewClient[v1.MsgBatchSubmitInferReceipts, v1.MsgBatchSubmitInferReceiptsResponse](
+			httpClient,
+			baseURL+MsgBatchSubmitInferReceiptsProcedure,
+			connect.WithSchema(msgMethods.ByName("BatchSubmitInferReceipts")),
+			connect.WithClientOptions(opts...),
+		),
+		attestSlowReceipts: connect.NewClient[v1.MsgAttestSlowReceipts, v1.MsgAttestSlowReceiptsResponse](
+			httpClient,
+			baseURL+MsgAttestSlowReceiptsProcedure,
+			connect.WithSchema(msgMethods.ByName("AttestSlowReceipts")),
+			connect.WithClientOptions(opts...),
+		),
+		builderHeartbeat: connect.NewClient[v1.MsgBuilderHeartbeat, v1.MsgBuilderHeartbeatResponse](
+			httpClient,
+			baseURL+MsgBuilderHeartbeatProcedure,
+			connect.WithSchema(msgMethods.ByName("BuilderHeartbeat")),
+			connect.WithClientOptions(opts...),
+		),
+		setInfraOutage: connect.NewClient[v1.MsgSetInfraOutage, v1.MsgSetInfraOutageResponse](
+			httpClient,
+			baseURL+MsgSetInfraOutageProcedure,
+			connect.WithSchema(msgMethods.ByName("SetInfraOutage")),
+			connect.WithClientOptions(opts...),
+		),
+		retryV1Quarantined: connect.NewClient[v1.MsgRetryV1Quarantined, v1.MsgRetryV1QuarantinedResponse](
+			httpClient,
+			baseURL+MsgRetryV1QuarantinedProcedure,
+			connect.WithSchema(msgMethods.ByName("RetryV1Quarantined")),
+			connect.WithClientOptions(opts...),
+		),
+		batchAttestMaterialReceipts: connect.NewClient[v1.MsgBatchAttestMaterialReceipts, v1.MsgBatchAttestMaterialReceiptsResponse](
+			httpClient,
+			baseURL+MsgBatchAttestMaterialReceiptsProcedure,
+			connect.WithSchema(msgMethods.ByName("BatchAttestMaterialReceipts")),
+			connect.WithClientOptions(opts...),
+		),
+		submitSignedMaterialReceipt: connect.NewClient[v1.MsgSubmitSignedMaterialReceipt, v1.MsgSubmitSignedMaterialReceiptResponse](
+			httpClient,
+			baseURL+MsgSubmitSignedMaterialReceiptProcedure,
+			connect.WithSchema(msgMethods.ByName("SubmitSignedMaterialReceipt")),
+			connect.WithClientOptions(opts...),
+		),
+		resolveMaterialDispute: connect.NewClient[v1.MsgResolveMaterialDispute, v1.MsgResolveMaterialDisputeResponse](
+			httpClient,
+			baseURL+MsgResolveMaterialDisputeProcedure,
+			connect.WithSchema(msgMethods.ByName("ResolveMaterialDispute")),
+			connect.WithClientOptions(opts...),
+		),
+		commitProbeBatchRoot: connect.NewClient[v1.MsgCommitProbeBatchRoot, v1.MsgCommitProbeBatchRootResponse](
+			httpClient,
+			baseURL+MsgCommitProbeBatchRootProcedure,
+			connect.WithSchema(msgMethods.ByName("CommitProbeBatchRoot")),
+			connect.WithClientOptions(opts...),
+		),
+		revealProbeTask: connect.NewClient[v1.MsgRevealProbeTask, v1.MsgRevealProbeTaskResponse](
+			httpClient,
+			baseURL+MsgRevealProbeTaskProcedure,
+			connect.WithSchema(msgMethods.ByName("RevealProbeTask")),
+			connect.WithClientOptions(opts...),
+		),
+		declareProbeBatch: connect.NewClient[v1.MsgDeclareProbeBatch, v1.MsgDeclareProbeBatchResponse](
+			httpClient,
+			baseURL+MsgDeclareProbeBatchProcedure,
+			connect.WithSchema(msgMethods.ByName("DeclareProbeBatch")),
+			connect.WithClientOptions(opts...),
+		),
+		reportProbeRefusal: connect.NewClient[v1.MsgReportProbeRefusal, v1.MsgReportProbeRefusalResponse](
+			httpClient,
+			baseURL+MsgReportProbeRefusalProcedure,
+			connect.WithSchema(msgMethods.ByName("ReportProbeRefusal")),
+			connect.WithClientOptions(opts...),
+		),
+		resolvePendingCheatEffect: connect.NewClient[v1.MsgResolvePendingCheatEffect, v1.MsgResolvePendingCheatEffectResponse](
+			httpClient,
+			baseURL+MsgResolvePendingCheatEffectProcedure,
+			connect.WithSchema(msgMethods.ByName("ResolvePendingCheatEffect")),
+			connect.WithClientOptions(opts...),
+		),
+		submitReferenceVerdict: connect.NewClient[v1.MsgSubmitReferenceVerdict, v1.MsgSubmitReferenceVerdictResponse](
+			httpClient,
+			baseURL+MsgSubmitReferenceVerdictProcedure,
+			connect.WithSchema(msgMethods.ByName("SubmitReferenceVerdict")),
+			connect.WithClientOptions(opts...),
+		),
+		setReferenceVerifiers: connect.NewClient[v1.MsgSetReferenceVerifiers, v1.MsgSetReferenceVerifiersResponse](
+			httpClient,
+			baseURL+MsgSetReferenceVerifiersProcedure,
+			connect.WithSchema(msgMethods.ByName("SetReferenceVerifiers")),
+			connect.WithClientOptions(opts...),
+		),
+		setOperatorExemptValidators: connect.NewClient[v1.MsgSetOperatorExemptValidators, v1.MsgSetOperatorExemptValidatorsResponse](
+			httpClient,
+			baseURL+MsgSetOperatorExemptValidatorsProcedure,
+			connect.WithSchema(msgMethods.ByName("SetOperatorExemptValidators")),
+			connect.WithClientOptions(opts...),
+		),
+		declareOperatorEnvClass: connect.NewClient[v1.MsgDeclareOperatorEnvClass, v1.MsgDeclareOperatorEnvClassResponse](
+			httpClient,
+			baseURL+MsgDeclareOperatorEnvClassProcedure,
+			connect.WithSchema(msgMethods.ByName("DeclareOperatorEnvClass")),
 			connect.WithClientOptions(opts...),
 		),
 		submitWorkerEvidence: connect.NewClient[v1.MsgSubmitWorkerEvidence, v1.MsgSubmitWorkerEvidenceResponse](
@@ -605,6 +786,23 @@ type msgClient struct {
 	updateSessionKey                *connect.Client[v1.MsgUpdateSessionKey, v1.MsgUpdateSessionKeyResponse]
 	cancelOrder                     *connect.Client[v1.MsgCancelOrder, v1.MsgCancelOrderResponse]
 	submitInferReceipt              *connect.Client[v1.MsgSubmitInferReceipt, v1.MsgSubmitInferReceiptResponse]
+	batchSubmitInferReceipts        *connect.Client[v1.MsgBatchSubmitInferReceipts, v1.MsgBatchSubmitInferReceiptsResponse]
+	attestSlowReceipts              *connect.Client[v1.MsgAttestSlowReceipts, v1.MsgAttestSlowReceiptsResponse]
+	builderHeartbeat                *connect.Client[v1.MsgBuilderHeartbeat, v1.MsgBuilderHeartbeatResponse]
+	setInfraOutage                  *connect.Client[v1.MsgSetInfraOutage, v1.MsgSetInfraOutageResponse]
+	retryV1Quarantined              *connect.Client[v1.MsgRetryV1Quarantined, v1.MsgRetryV1QuarantinedResponse]
+	batchAttestMaterialReceipts     *connect.Client[v1.MsgBatchAttestMaterialReceipts, v1.MsgBatchAttestMaterialReceiptsResponse]
+	submitSignedMaterialReceipt     *connect.Client[v1.MsgSubmitSignedMaterialReceipt, v1.MsgSubmitSignedMaterialReceiptResponse]
+	resolveMaterialDispute          *connect.Client[v1.MsgResolveMaterialDispute, v1.MsgResolveMaterialDisputeResponse]
+	commitProbeBatchRoot            *connect.Client[v1.MsgCommitProbeBatchRoot, v1.MsgCommitProbeBatchRootResponse]
+	revealProbeTask                 *connect.Client[v1.MsgRevealProbeTask, v1.MsgRevealProbeTaskResponse]
+	declareProbeBatch               *connect.Client[v1.MsgDeclareProbeBatch, v1.MsgDeclareProbeBatchResponse]
+	reportProbeRefusal              *connect.Client[v1.MsgReportProbeRefusal, v1.MsgReportProbeRefusalResponse]
+	resolvePendingCheatEffect       *connect.Client[v1.MsgResolvePendingCheatEffect, v1.MsgResolvePendingCheatEffectResponse]
+	submitReferenceVerdict          *connect.Client[v1.MsgSubmitReferenceVerdict, v1.MsgSubmitReferenceVerdictResponse]
+	setReferenceVerifiers           *connect.Client[v1.MsgSetReferenceVerifiers, v1.MsgSetReferenceVerifiersResponse]
+	setOperatorExemptValidators     *connect.Client[v1.MsgSetOperatorExemptValidators, v1.MsgSetOperatorExemptValidatorsResponse]
+	declareOperatorEnvClass         *connect.Client[v1.MsgDeclareOperatorEnvClass, v1.MsgDeclareOperatorEnvClassResponse]
 	submitWorkerEvidence            *connect.Client[v1.MsgSubmitWorkerEvidence, v1.MsgSubmitWorkerEvidenceResponse]
 	submitVerifierValueEvidence     *connect.Client[v1.MsgSubmitVerifierValueEvidence, v1.MsgSubmitVerifierValueEvidenceResponse]
 	submitVerifierHandraises        *connect.Client[v1.MsgSubmitVerifierHandraises, v1.MsgSubmitVerifierHandraisesResponse]
@@ -675,6 +873,91 @@ func (c *msgClient) CancelOrder(ctx context.Context, req *connect.Request[v1.Msg
 // SubmitInferReceipt calls task.v1.Msg.SubmitInferReceipt.
 func (c *msgClient) SubmitInferReceipt(ctx context.Context, req *connect.Request[v1.MsgSubmitInferReceipt]) (*connect.Response[v1.MsgSubmitInferReceiptResponse], error) {
 	return c.submitInferReceipt.CallUnary(ctx, req)
+}
+
+// BatchSubmitInferReceipts calls task.v1.Msg.BatchSubmitInferReceipts.
+func (c *msgClient) BatchSubmitInferReceipts(ctx context.Context, req *connect.Request[v1.MsgBatchSubmitInferReceipts]) (*connect.Response[v1.MsgBatchSubmitInferReceiptsResponse], error) {
+	return c.batchSubmitInferReceipts.CallUnary(ctx, req)
+}
+
+// AttestSlowReceipts calls task.v1.Msg.AttestSlowReceipts.
+func (c *msgClient) AttestSlowReceipts(ctx context.Context, req *connect.Request[v1.MsgAttestSlowReceipts]) (*connect.Response[v1.MsgAttestSlowReceiptsResponse], error) {
+	return c.attestSlowReceipts.CallUnary(ctx, req)
+}
+
+// BuilderHeartbeat calls task.v1.Msg.BuilderHeartbeat.
+func (c *msgClient) BuilderHeartbeat(ctx context.Context, req *connect.Request[v1.MsgBuilderHeartbeat]) (*connect.Response[v1.MsgBuilderHeartbeatResponse], error) {
+	return c.builderHeartbeat.CallUnary(ctx, req)
+}
+
+// SetInfraOutage calls task.v1.Msg.SetInfraOutage.
+func (c *msgClient) SetInfraOutage(ctx context.Context, req *connect.Request[v1.MsgSetInfraOutage]) (*connect.Response[v1.MsgSetInfraOutageResponse], error) {
+	return c.setInfraOutage.CallUnary(ctx, req)
+}
+
+// RetryV1Quarantined calls task.v1.Msg.RetryV1Quarantined.
+func (c *msgClient) RetryV1Quarantined(ctx context.Context, req *connect.Request[v1.MsgRetryV1Quarantined]) (*connect.Response[v1.MsgRetryV1QuarantinedResponse], error) {
+	return c.retryV1Quarantined.CallUnary(ctx, req)
+}
+
+// BatchAttestMaterialReceipts calls task.v1.Msg.BatchAttestMaterialReceipts.
+func (c *msgClient) BatchAttestMaterialReceipts(ctx context.Context, req *connect.Request[v1.MsgBatchAttestMaterialReceipts]) (*connect.Response[v1.MsgBatchAttestMaterialReceiptsResponse], error) {
+	return c.batchAttestMaterialReceipts.CallUnary(ctx, req)
+}
+
+// SubmitSignedMaterialReceipt calls task.v1.Msg.SubmitSignedMaterialReceipt.
+func (c *msgClient) SubmitSignedMaterialReceipt(ctx context.Context, req *connect.Request[v1.MsgSubmitSignedMaterialReceipt]) (*connect.Response[v1.MsgSubmitSignedMaterialReceiptResponse], error) {
+	return c.submitSignedMaterialReceipt.CallUnary(ctx, req)
+}
+
+// ResolveMaterialDispute calls task.v1.Msg.ResolveMaterialDispute.
+func (c *msgClient) ResolveMaterialDispute(ctx context.Context, req *connect.Request[v1.MsgResolveMaterialDispute]) (*connect.Response[v1.MsgResolveMaterialDisputeResponse], error) {
+	return c.resolveMaterialDispute.CallUnary(ctx, req)
+}
+
+// CommitProbeBatchRoot calls task.v1.Msg.CommitProbeBatchRoot.
+func (c *msgClient) CommitProbeBatchRoot(ctx context.Context, req *connect.Request[v1.MsgCommitProbeBatchRoot]) (*connect.Response[v1.MsgCommitProbeBatchRootResponse], error) {
+	return c.commitProbeBatchRoot.CallUnary(ctx, req)
+}
+
+// RevealProbeTask calls task.v1.Msg.RevealProbeTask.
+func (c *msgClient) RevealProbeTask(ctx context.Context, req *connect.Request[v1.MsgRevealProbeTask]) (*connect.Response[v1.MsgRevealProbeTaskResponse], error) {
+	return c.revealProbeTask.CallUnary(ctx, req)
+}
+
+// DeclareProbeBatch calls task.v1.Msg.DeclareProbeBatch.
+func (c *msgClient) DeclareProbeBatch(ctx context.Context, req *connect.Request[v1.MsgDeclareProbeBatch]) (*connect.Response[v1.MsgDeclareProbeBatchResponse], error) {
+	return c.declareProbeBatch.CallUnary(ctx, req)
+}
+
+// ReportProbeRefusal calls task.v1.Msg.ReportProbeRefusal.
+func (c *msgClient) ReportProbeRefusal(ctx context.Context, req *connect.Request[v1.MsgReportProbeRefusal]) (*connect.Response[v1.MsgReportProbeRefusalResponse], error) {
+	return c.reportProbeRefusal.CallUnary(ctx, req)
+}
+
+// ResolvePendingCheatEffect calls task.v1.Msg.ResolvePendingCheatEffect.
+func (c *msgClient) ResolvePendingCheatEffect(ctx context.Context, req *connect.Request[v1.MsgResolvePendingCheatEffect]) (*connect.Response[v1.MsgResolvePendingCheatEffectResponse], error) {
+	return c.resolvePendingCheatEffect.CallUnary(ctx, req)
+}
+
+// SubmitReferenceVerdict calls task.v1.Msg.SubmitReferenceVerdict.
+func (c *msgClient) SubmitReferenceVerdict(ctx context.Context, req *connect.Request[v1.MsgSubmitReferenceVerdict]) (*connect.Response[v1.MsgSubmitReferenceVerdictResponse], error) {
+	return c.submitReferenceVerdict.CallUnary(ctx, req)
+}
+
+// SetReferenceVerifiers calls task.v1.Msg.SetReferenceVerifiers.
+func (c *msgClient) SetReferenceVerifiers(ctx context.Context, req *connect.Request[v1.MsgSetReferenceVerifiers]) (*connect.Response[v1.MsgSetReferenceVerifiersResponse], error) {
+	return c.setReferenceVerifiers.CallUnary(ctx, req)
+}
+
+// SetOperatorExemptValidators calls task.v1.Msg.SetOperatorExemptValidators.
+func (c *msgClient) SetOperatorExemptValidators(ctx context.Context, req *connect.Request[v1.MsgSetOperatorExemptValidators]) (*connect.Response[v1.MsgSetOperatorExemptValidatorsResponse], error) {
+	return c.setOperatorExemptValidators.CallUnary(ctx, req)
+}
+
+// DeclareOperatorEnvClass calls task.v1.Msg.DeclareOperatorEnvClass.
+func (c *msgClient) DeclareOperatorEnvClass(ctx context.Context, req *connect.Request[v1.MsgDeclareOperatorEnvClass]) (*connect.Response[v1.MsgDeclareOperatorEnvClassResponse], error) {
+	return c.declareOperatorEnvClass.CallUnary(ctx, req)
 }
 
 // SubmitWorkerEvidence calls task.v1.Msg.SubmitWorkerEvidence.
@@ -916,6 +1199,41 @@ type MsgHandler interface {
 	// replaces the deleted MsgInferReceiptCommitOnly.
 	// SubmitInferReceipt executes the SubmitInferReceipt operation.
 	SubmitInferReceipt(context.Context, *connect.Request[v1.MsgSubmitInferReceipt]) (*connect.Response[v1.MsgSubmitInferReceiptResponse], error)
+	// BatchSubmitInferReceipts is the Task Builder's receipt entry under the V1 protocol.
+	BatchSubmitInferReceipts(context.Context, *connect.Request[v1.MsgBatchSubmitInferReceipts]) (*connect.Response[v1.MsgBatchSubmitInferReceiptsResponse], error)
+	// AttestSlowReceipts records the Task Builder billing check of slow-channel receipts.
+	AttestSlowReceipts(context.Context, *connect.Request[v1.MsgAttestSlowReceipts]) (*connect.Response[v1.MsgAttestSlowReceiptsResponse], error)
+	// BuilderHeartbeat is the idle Task Builder keep-alive of the outage clock.
+	BuilderHeartbeat(context.Context, *connect.Request[v1.MsgBuilderHeartbeat]) (*connect.Response[v1.MsgBuilderHeartbeatResponse], error)
+	// SetInfraOutage declares or lifts an infrastructure outage.
+	SetInfraOutage(context.Context, *connect.Request[v1.MsgSetInfraOutage]) (*connect.Response[v1.MsgSetInfraOutageResponse], error)
+	// RetryV1Quarantined sends a quarantined V1 queue item back to its queue.
+	RetryV1Quarantined(context.Context, *connect.Request[v1.MsgRetryV1Quarantined]) (*connect.Response[v1.MsgRetryV1QuarantinedResponse], error)
+	// BatchAttestMaterialReceipts locks material receipts of sampled V1 tasks.
+	BatchAttestMaterialReceipts(context.Context, *connect.Request[v1.MsgBatchAttestMaterialReceipts]) (*connect.Response[v1.MsgBatchAttestMaterialReceiptsResponse], error)
+	// SubmitSignedMaterialReceipt is the Worker's self-rescue material lock.
+	SubmitSignedMaterialReceipt(context.Context, *connect.Request[v1.MsgSubmitSignedMaterialReceipt]) (*connect.Response[v1.MsgSubmitSignedMaterialReceiptResponse], error)
+	// ResolveMaterialDispute is the Task Builder's ruling on a material report.
+	ResolveMaterialDispute(context.Context, *connect.Request[v1.MsgResolveMaterialDispute]) (*connect.Response[v1.MsgResolveMaterialDisputeResponse], error)
+	// CommitProbeBatchRoot commits one probe commitment root.
+	CommitProbeBatchRoot(context.Context, *connect.Request[v1.MsgCommitProbeBatchRoot]) (*connect.Response[v1.MsgCommitProbeBatchRootResponse], error)
+	// RevealProbeTask opens the commitment of a GRAY or HARD_REJECT probe.
+	RevealProbeTask(context.Context, *connect.Request[v1.MsgRevealProbeTask]) (*connect.Response[v1.MsgRevealProbeTaskResponse], error)
+	// DeclareProbeBatch declares the total of a gray review or gray watch batch.
+	DeclareProbeBatch(context.Context, *connect.Request[v1.MsgDeclareProbeBatch]) (*connect.Response[v1.MsgDeclareProbeBatchResponse], error)
+	// ReportProbeRefusal enters a non-capacity refusal of a probe order in the
+	// Worker's refusal ledger.
+	ReportProbeRefusal(context.Context, *connect.Request[v1.MsgReportProbeRefusal]) (*connect.Response[v1.MsgReportProbeRefusalResponse], error)
+	// ResolvePendingCheatEffect cancels, holds or applies pending cheat effects.
+	ResolvePendingCheatEffect(context.Context, *connect.Request[v1.MsgResolvePendingCheatEffect]) (*connect.Response[v1.MsgResolvePendingCheatEffectResponse], error)
+	// SubmitReferenceVerdict concludes a V1 task with the reference group.
+	SubmitReferenceVerdict(context.Context, *connect.Request[v1.MsgSubmitReferenceVerdict]) (*connect.Response[v1.MsgSubmitReferenceVerdictResponse], error)
+	// SetReferenceVerifiers registers the reference Verifier group (x/gov).
+	SetReferenceVerifiers(context.Context, *connect.Request[v1.MsgSetReferenceVerifiers]) (*connect.Response[v1.MsgSetReferenceVerifiersResponse], error)
+	// SetOperatorExemptValidators registers the operator's own validators (x/gov).
+	SetOperatorExemptValidators(context.Context, *connect.Request[v1.MsgSetOperatorExemptValidators]) (*connect.Response[v1.MsgSetOperatorExemptValidatorsResponse], error)
+	// DeclareOperatorEnvClass declares a node's environment class.
+	DeclareOperatorEnvClass(context.Context, *connect.Request[v1.MsgDeclareOperatorEnvClass]) (*connect.Response[v1.MsgDeclareOperatorEnvClassResponse], error)
 	// SubmitWorkerEvidence accepts one strict-encoded objective Worker proof.
 	SubmitWorkerEvidence(context.Context, *connect.Request[v1.MsgSubmitWorkerEvidence]) (*connect.Response[v1.MsgSubmitWorkerEvidenceResponse], error)
 	// SubmitVerifierValueEvidence accepts bounded committed-value contradictions.
@@ -1051,6 +1369,108 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 		MsgSubmitInferReceiptProcedure,
 		svc.SubmitInferReceipt,
 		connect.WithSchema(msgMethods.ByName("SubmitInferReceipt")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgBatchSubmitInferReceiptsHandler := connect.NewUnaryHandler(
+		MsgBatchSubmitInferReceiptsProcedure,
+		svc.BatchSubmitInferReceipts,
+		connect.WithSchema(msgMethods.ByName("BatchSubmitInferReceipts")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgAttestSlowReceiptsHandler := connect.NewUnaryHandler(
+		MsgAttestSlowReceiptsProcedure,
+		svc.AttestSlowReceipts,
+		connect.WithSchema(msgMethods.ByName("AttestSlowReceipts")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgBuilderHeartbeatHandler := connect.NewUnaryHandler(
+		MsgBuilderHeartbeatProcedure,
+		svc.BuilderHeartbeat,
+		connect.WithSchema(msgMethods.ByName("BuilderHeartbeat")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSetInfraOutageHandler := connect.NewUnaryHandler(
+		MsgSetInfraOutageProcedure,
+		svc.SetInfraOutage,
+		connect.WithSchema(msgMethods.ByName("SetInfraOutage")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgRetryV1QuarantinedHandler := connect.NewUnaryHandler(
+		MsgRetryV1QuarantinedProcedure,
+		svc.RetryV1Quarantined,
+		connect.WithSchema(msgMethods.ByName("RetryV1Quarantined")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgBatchAttestMaterialReceiptsHandler := connect.NewUnaryHandler(
+		MsgBatchAttestMaterialReceiptsProcedure,
+		svc.BatchAttestMaterialReceipts,
+		connect.WithSchema(msgMethods.ByName("BatchAttestMaterialReceipts")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSubmitSignedMaterialReceiptHandler := connect.NewUnaryHandler(
+		MsgSubmitSignedMaterialReceiptProcedure,
+		svc.SubmitSignedMaterialReceipt,
+		connect.WithSchema(msgMethods.ByName("SubmitSignedMaterialReceipt")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgResolveMaterialDisputeHandler := connect.NewUnaryHandler(
+		MsgResolveMaterialDisputeProcedure,
+		svc.ResolveMaterialDispute,
+		connect.WithSchema(msgMethods.ByName("ResolveMaterialDispute")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgCommitProbeBatchRootHandler := connect.NewUnaryHandler(
+		MsgCommitProbeBatchRootProcedure,
+		svc.CommitProbeBatchRoot,
+		connect.WithSchema(msgMethods.ByName("CommitProbeBatchRoot")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgRevealProbeTaskHandler := connect.NewUnaryHandler(
+		MsgRevealProbeTaskProcedure,
+		svc.RevealProbeTask,
+		connect.WithSchema(msgMethods.ByName("RevealProbeTask")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgDeclareProbeBatchHandler := connect.NewUnaryHandler(
+		MsgDeclareProbeBatchProcedure,
+		svc.DeclareProbeBatch,
+		connect.WithSchema(msgMethods.ByName("DeclareProbeBatch")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgReportProbeRefusalHandler := connect.NewUnaryHandler(
+		MsgReportProbeRefusalProcedure,
+		svc.ReportProbeRefusal,
+		connect.WithSchema(msgMethods.ByName("ReportProbeRefusal")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgResolvePendingCheatEffectHandler := connect.NewUnaryHandler(
+		MsgResolvePendingCheatEffectProcedure,
+		svc.ResolvePendingCheatEffect,
+		connect.WithSchema(msgMethods.ByName("ResolvePendingCheatEffect")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSubmitReferenceVerdictHandler := connect.NewUnaryHandler(
+		MsgSubmitReferenceVerdictProcedure,
+		svc.SubmitReferenceVerdict,
+		connect.WithSchema(msgMethods.ByName("SubmitReferenceVerdict")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSetReferenceVerifiersHandler := connect.NewUnaryHandler(
+		MsgSetReferenceVerifiersProcedure,
+		svc.SetReferenceVerifiers,
+		connect.WithSchema(msgMethods.ByName("SetReferenceVerifiers")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSetOperatorExemptValidatorsHandler := connect.NewUnaryHandler(
+		MsgSetOperatorExemptValidatorsProcedure,
+		svc.SetOperatorExemptValidators,
+		connect.WithSchema(msgMethods.ByName("SetOperatorExemptValidators")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgDeclareOperatorEnvClassHandler := connect.NewUnaryHandler(
+		MsgDeclareOperatorEnvClassProcedure,
+		svc.DeclareOperatorEnvClass,
+		connect.WithSchema(msgMethods.ByName("DeclareOperatorEnvClass")),
 		connect.WithHandlerOptions(opts...),
 	)
 	msgSubmitWorkerEvidenceHandler := connect.NewUnaryHandler(
@@ -1335,6 +1755,40 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 			msgCancelOrderHandler.ServeHTTP(w, r)
 		case MsgSubmitInferReceiptProcedure:
 			msgSubmitInferReceiptHandler.ServeHTTP(w, r)
+		case MsgBatchSubmitInferReceiptsProcedure:
+			msgBatchSubmitInferReceiptsHandler.ServeHTTP(w, r)
+		case MsgAttestSlowReceiptsProcedure:
+			msgAttestSlowReceiptsHandler.ServeHTTP(w, r)
+		case MsgBuilderHeartbeatProcedure:
+			msgBuilderHeartbeatHandler.ServeHTTP(w, r)
+		case MsgSetInfraOutageProcedure:
+			msgSetInfraOutageHandler.ServeHTTP(w, r)
+		case MsgRetryV1QuarantinedProcedure:
+			msgRetryV1QuarantinedHandler.ServeHTTP(w, r)
+		case MsgBatchAttestMaterialReceiptsProcedure:
+			msgBatchAttestMaterialReceiptsHandler.ServeHTTP(w, r)
+		case MsgSubmitSignedMaterialReceiptProcedure:
+			msgSubmitSignedMaterialReceiptHandler.ServeHTTP(w, r)
+		case MsgResolveMaterialDisputeProcedure:
+			msgResolveMaterialDisputeHandler.ServeHTTP(w, r)
+		case MsgCommitProbeBatchRootProcedure:
+			msgCommitProbeBatchRootHandler.ServeHTTP(w, r)
+		case MsgRevealProbeTaskProcedure:
+			msgRevealProbeTaskHandler.ServeHTTP(w, r)
+		case MsgDeclareProbeBatchProcedure:
+			msgDeclareProbeBatchHandler.ServeHTTP(w, r)
+		case MsgReportProbeRefusalProcedure:
+			msgReportProbeRefusalHandler.ServeHTTP(w, r)
+		case MsgResolvePendingCheatEffectProcedure:
+			msgResolvePendingCheatEffectHandler.ServeHTTP(w, r)
+		case MsgSubmitReferenceVerdictProcedure:
+			msgSubmitReferenceVerdictHandler.ServeHTTP(w, r)
+		case MsgSetReferenceVerifiersProcedure:
+			msgSetReferenceVerifiersHandler.ServeHTTP(w, r)
+		case MsgSetOperatorExemptValidatorsProcedure:
+			msgSetOperatorExemptValidatorsHandler.ServeHTTP(w, r)
+		case MsgDeclareOperatorEnvClassProcedure:
+			msgDeclareOperatorEnvClassHandler.ServeHTTP(w, r)
 		case MsgSubmitWorkerEvidenceProcedure:
 			msgSubmitWorkerEvidenceHandler.ServeHTTP(w, r)
 		case MsgSubmitVerifierValueEvidenceProcedure:
@@ -1452,6 +1906,74 @@ func (UnimplementedMsgHandler) CancelOrder(context.Context, *connect.Request[v1.
 
 func (UnimplementedMsgHandler) SubmitInferReceipt(context.Context, *connect.Request[v1.MsgSubmitInferReceipt]) (*connect.Response[v1.MsgSubmitInferReceiptResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitInferReceipt is not implemented"))
+}
+
+func (UnimplementedMsgHandler) BatchSubmitInferReceipts(context.Context, *connect.Request[v1.MsgBatchSubmitInferReceipts]) (*connect.Response[v1.MsgBatchSubmitInferReceiptsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.BatchSubmitInferReceipts is not implemented"))
+}
+
+func (UnimplementedMsgHandler) AttestSlowReceipts(context.Context, *connect.Request[v1.MsgAttestSlowReceipts]) (*connect.Response[v1.MsgAttestSlowReceiptsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.AttestSlowReceipts is not implemented"))
+}
+
+func (UnimplementedMsgHandler) BuilderHeartbeat(context.Context, *connect.Request[v1.MsgBuilderHeartbeat]) (*connect.Response[v1.MsgBuilderHeartbeatResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.BuilderHeartbeat is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SetInfraOutage(context.Context, *connect.Request[v1.MsgSetInfraOutage]) (*connect.Response[v1.MsgSetInfraOutageResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SetInfraOutage is not implemented"))
+}
+
+func (UnimplementedMsgHandler) RetryV1Quarantined(context.Context, *connect.Request[v1.MsgRetryV1Quarantined]) (*connect.Response[v1.MsgRetryV1QuarantinedResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.RetryV1Quarantined is not implemented"))
+}
+
+func (UnimplementedMsgHandler) BatchAttestMaterialReceipts(context.Context, *connect.Request[v1.MsgBatchAttestMaterialReceipts]) (*connect.Response[v1.MsgBatchAttestMaterialReceiptsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.BatchAttestMaterialReceipts is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SubmitSignedMaterialReceipt(context.Context, *connect.Request[v1.MsgSubmitSignedMaterialReceipt]) (*connect.Response[v1.MsgSubmitSignedMaterialReceiptResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitSignedMaterialReceipt is not implemented"))
+}
+
+func (UnimplementedMsgHandler) ResolveMaterialDispute(context.Context, *connect.Request[v1.MsgResolveMaterialDispute]) (*connect.Response[v1.MsgResolveMaterialDisputeResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.ResolveMaterialDispute is not implemented"))
+}
+
+func (UnimplementedMsgHandler) CommitProbeBatchRoot(context.Context, *connect.Request[v1.MsgCommitProbeBatchRoot]) (*connect.Response[v1.MsgCommitProbeBatchRootResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.CommitProbeBatchRoot is not implemented"))
+}
+
+func (UnimplementedMsgHandler) RevealProbeTask(context.Context, *connect.Request[v1.MsgRevealProbeTask]) (*connect.Response[v1.MsgRevealProbeTaskResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.RevealProbeTask is not implemented"))
+}
+
+func (UnimplementedMsgHandler) DeclareProbeBatch(context.Context, *connect.Request[v1.MsgDeclareProbeBatch]) (*connect.Response[v1.MsgDeclareProbeBatchResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.DeclareProbeBatch is not implemented"))
+}
+
+func (UnimplementedMsgHandler) ReportProbeRefusal(context.Context, *connect.Request[v1.MsgReportProbeRefusal]) (*connect.Response[v1.MsgReportProbeRefusalResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.ReportProbeRefusal is not implemented"))
+}
+
+func (UnimplementedMsgHandler) ResolvePendingCheatEffect(context.Context, *connect.Request[v1.MsgResolvePendingCheatEffect]) (*connect.Response[v1.MsgResolvePendingCheatEffectResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.ResolvePendingCheatEffect is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SubmitReferenceVerdict(context.Context, *connect.Request[v1.MsgSubmitReferenceVerdict]) (*connect.Response[v1.MsgSubmitReferenceVerdictResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SubmitReferenceVerdict is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SetReferenceVerifiers(context.Context, *connect.Request[v1.MsgSetReferenceVerifiers]) (*connect.Response[v1.MsgSetReferenceVerifiersResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SetReferenceVerifiers is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SetOperatorExemptValidators(context.Context, *connect.Request[v1.MsgSetOperatorExemptValidators]) (*connect.Response[v1.MsgSetOperatorExemptValidatorsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.SetOperatorExemptValidators is not implemented"))
+}
+
+func (UnimplementedMsgHandler) DeclareOperatorEnvClass(context.Context, *connect.Request[v1.MsgDeclareOperatorEnvClass]) (*connect.Response[v1.MsgDeclareOperatorEnvClassResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Msg.DeclareOperatorEnvClass is not implemented"))
 }
 
 func (UnimplementedMsgHandler) SubmitWorkerEvidence(context.Context, *connect.Request[v1.MsgSubmitWorkerEvidence]) (*connect.Response[v1.MsgSubmitWorkerEvidenceResponse], error) {

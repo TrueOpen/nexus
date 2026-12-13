@@ -3,6 +3,7 @@ package hub.v1;
 
 import "hub/v1/common.proto";
 import "hub/v1/model_profile_state.proto";
+import "hub/v1/service_bond.proto";
 import "shared/v1/amount.proto";
 import "shared/v1/common.proto";
 
@@ -173,3 +174,44 @@ message MsgBatchConfirmModelSupportResponse {
   bytes batch_digest = 3;
   shared.v1.MutationStatusV1 status = 4;
 }
+
+// MsgSetVerifierCapacity sets the operator's declared in-flight verification
+// cap (V1 protocol, C3): 1 <= value <= max_verifier_inflight_cap.
+message MsgSetVerifierCapacity {
+  string operator_address = 1;
+  uint32 max_concurrent_verifications = 2;
+}
+
+// MsgSetVerifierCapacityResponse is empty.
+message MsgSetVerifierCapacityResponse {}
+
+// MsgSetVerifierServicePause pauses or resumes a Verifier's draws (V1
+// protocol, C3). A resume needs verifier_pause_cooldown_blocks since the
+// pause.
+message MsgSetVerifierServicePause {
+  string operator_address = 1;
+  bool paused = 2;
+}
+
+// MsgSetVerifierServicePauseResponse is empty.
+message MsgSetVerifierServicePauseResponse {}
+
+// MsgReactivateVerifier returns a Verifier to the pool once its automatic
+// suspension has ended (V1 protocol, C3).
+message MsgReactivateVerifier {
+  string operator_address = 1;
+}
+
+// MsgReactivateVerifierResponse is empty.
+message MsgReactivateVerifierResponse {}
+
+// MsgSwitchServiceRoleLock sets the operator's one-way role (V1 protocol,
+// C3). It is refused while the operator has any open Worker or Verifier
+// obligation.
+message MsgSwitchServiceRoleLock {
+  string operator_address = 1;
+  ServiceRoleLockV1 new_role = 2;
+}
+
+// MsgSwitchServiceRoleLockResponse is empty.
+message MsgSwitchServiceRoleLockResponse {}

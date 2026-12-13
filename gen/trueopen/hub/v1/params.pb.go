@@ -791,8 +791,16 @@ type ServiceParamsV1 struct {
 	// serves no order. Verifier duties are not affected. Zero leaves the rule
 	// off, which is the default.
 	WorkerBondOrderValueMultiple uint32 `protobuf:"varint,29,opt,name=worker_bond_order_value_multiple,json=workerBondOrderValueMultiple,proto3" json:"worker_bond_order_value_multiple,omitempty"`
-	unknownFields                protoimpl.UnknownFields
-	sizeCache                    protoimpl.SizeCache
+	// V1 protocol, C3. Framed only by a Hub parameter body at schema_version 3.
+	// A third-party validator may not be a Worker or share an address with one;
+	// validators the operator registered are exempt.
+	EnforceThirdPartyValidatorMinerSep bool `protobuf:"varint,30,opt,name=enforce_third_party_validator_miner_sep,json=enforceThirdPartyValidatorMinerSep,proto3" json:"enforce_third_party_validator_miner_sep,omitempty"`
+	// Blocks a paused Verifier waits before it may resume.
+	VerifierPauseCooldownBlocks uint64 `protobuf:"varint,31,opt,name=verifier_pause_cooldown_blocks,json=verifierPauseCooldownBlocks,proto3" json:"verifier_pause_cooldown_blocks,omitempty"`
+	// Most operators one independent entity may link.
+	MaxOperatorsPerEntity uint32 `protobuf:"varint,32,opt,name=max_operators_per_entity,json=maxOperatorsPerEntity,proto3" json:"max_operators_per_entity,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *ServiceParamsV1) Reset() {
@@ -1024,6 +1032,27 @@ func (x *ServiceParamsV1) GetWorkerBondFloorByTier() []*WorkerBondFloorV1 {
 func (x *ServiceParamsV1) GetWorkerBondOrderValueMultiple() uint32 {
 	if x != nil {
 		return x.WorkerBondOrderValueMultiple
+	}
+	return 0
+}
+
+func (x *ServiceParamsV1) GetEnforceThirdPartyValidatorMinerSep() bool {
+	if x != nil {
+		return x.EnforceThirdPartyValidatorMinerSep
+	}
+	return false
+}
+
+func (x *ServiceParamsV1) GetVerifierPauseCooldownBlocks() uint64 {
+	if x != nil {
+		return x.VerifierPauseCooldownBlocks
+	}
+	return 0
+}
+
+func (x *ServiceParamsV1) GetMaxOperatorsPerEntity() uint32 {
+	if x != nil {
+		return x.MaxOperatorsPerEntity
 	}
 	return 0
 }
@@ -2039,6 +2068,13 @@ func (x *BridgeParamsV1) GetBridgeBootstrapMaxGas() uint64 {
 // false to true; stakeless_admission true requires weight_rule_version 2. Both
 // are frozen into each candidate pool snapshot header on activation.
 //
+// V1 protocol: TaskParamsV1.verification.v1_protocol_enabled requires
+// stakeless_admission == false, and stakeless_admission cannot be switched on
+// while the V1 protocol is enabled. A chain that already switched
+// stakeless_admission on cannot enable the V1 protocol by a parameter update,
+// because the false-to-true rule above forbids switching it back; such a chain
+// needs an upgrade handler that rewrites the Hub parameter body.
+//
 // The group has no unset state: counting runs from the upgrade under rule 1,
 // so the scores have history before rule 2 is switched on. The values the
 // upgrade writes are starting points that governance calibrates, not fixed
@@ -2466,7 +2502,7 @@ const file_hub_v1_params_proto_rawDesc = "" +
 	"0max_candidate_slot_binding_prune_items_per_block\x18\b \x01(\rR)maxCandidateSlotBindingPruneItemsPerBlock\x12J\n" +
 	"\"candidate_pool_query_default_limit\x18\t \x01(\rR\x1ecandidatePoolQueryDefaultLimit\x12D\n" +
 	"\x1fcandidate_pool_query_hard_limit\x18\n" +
-	" \x01(\rR\x1bcandidatePoolQueryHardLimit\"\xf7\x10\n" +
+	" \x01(\rR\x1bcandidatePoolQueryHardLimit\"\xca\x12\n" +
 	"\x0fServiceParamsV1\x12E\n" +
 	"\x1fservice_unbonding_period_blocks\x18\x01 \x01(\x04R\x1cserviceUnbondingPeriodBlocks\x12N\n" +
 	"$unbonding_slash_safety_margin_blocks\x18\x02 \x01(\x04R unbondingSlashSafetyMarginBlocks\x12S\n" +
@@ -2497,7 +2533,10 @@ const file_hub_v1_params_proto_rawDesc = "" +
 	"\x1dunbond_requires_no_open_tasks\x18\x1a \x01(\bR\x19unbondRequiresNoOpenTasks\x128\n" +
 	"\x18min_validator_separation\x18\x1b \x01(\bR\x16minValidatorSeparation\x12S\n" +
 	"\x19worker_bond_floor_by_tier\x18\x1c \x03(\v2\x19.hub.v1.WorkerBondFloorV1R\x15workerBondFloorByTier\x12F\n" +
-	" worker_bond_order_value_multiple\x18\x1d \x01(\rR\x1cworkerBondOrderValueMultiple\"f\n" +
+	" worker_bond_order_value_multiple\x18\x1d \x01(\rR\x1cworkerBondOrderValueMultiple\x12S\n" +
+	"'enforce_third_party_validator_miner_sep\x18\x1e \x01(\bR\"enforceThirdPartyValidatorMinerSep\x12C\n" +
+	"\x1everifier_pause_cooldown_blocks\x18\x1f \x01(\x04R\x1bverifierPauseCooldownBlocks\x127\n" +
+	"\x18max_operators_per_entity\x18  \x01(\rR\x15maxOperatorsPerEntity\"f\n" +
 	"\x11WorkerBondFloorV1\x12#\n" +
 	"\rresource_tier\x18\x01 \x01(\rR\fresourceTier\x12,\n" +
 	"\bmin_bond\x18\x02 \x01(\v2\x11.shared.v1.AmountR\aminBond\"\x99\x06\n" +

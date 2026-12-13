@@ -42,6 +42,11 @@ enum SlashSourceKind {
   // challenge Hash32 and effect_index starts at 1.
   // SLASH_SOURCE_KIND_CHALLENGE_EFFECT identifies the corresponding protocol value.
   SLASH_SOURCE_KIND_CHALLENGE_EFFECT = 2;
+  // V1 protocol (C2): a V1 penalty (confirmed cheat, undelivered material,
+  // late submission); source_id is the Hash32 the Task module derives for the
+  // penalty step and effect_index is always 0. No role fault row exists; the
+  // Task module schedules the summary's removal.
+  SLASH_SOURCE_KIND_V1_PENALTY = 3;
 }
 
 // SlashDestination is the custody account that receives every layer debit.
@@ -59,6 +64,14 @@ enum SlashDestination {
   // effect slash.
   // SLASH_DESTINATION_CHALLENGE_EFFECT_POOL identifies the corresponding protocol value.
   SLASH_DESTINATION_CHALLENGE_EFFECT_POOL = 2;
+  // V1 protocol: the security fund (hub_security_fund); a paid batch taken
+  // back after a confirmed cheat.
+  SLASH_DESTINATION_SECURITY_FUND = 3;
+  // V1 protocol: the proportional slash of a confirmed cheat. It is paid out
+  // in priority order: the unpaid routing fee and gas of the refunded task,
+  // the audit pool's unreimbursed subsidy of the period, then the security
+  // fund.
+  SLASH_DESTINATION_V1_CHEAT_WATERFALL = 4;
 }
 
 // SlashSummaryState is the authoritative audit receipt for one execution of

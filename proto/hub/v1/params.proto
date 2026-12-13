@@ -167,6 +167,14 @@ message ServiceParamsV1 {
   // serves no order. Verifier duties are not affected. Zero leaves the rule
   // off, which is the default.
   uint32 worker_bond_order_value_multiple = 29;
+  // V1 protocol, C3. Framed only by a Hub parameter body at schema_version 3.
+  // A third-party validator may not be a Worker or share an address with one;
+  // validators the operator registered are exempt.
+  bool enforce_third_party_validator_miner_sep = 30;
+  // Blocks a paused Verifier waits before it may resume.
+  uint64 verifier_pause_cooldown_blocks = 31;
+  // Most operators one independent entity may link.
+  uint32 max_operators_per_entity = 32;
 }
 
 // WorkerBondFloorV1 is the minimum effective bond of a Worker serving Profiles
@@ -309,6 +317,13 @@ message BridgeParamsV1 {
 // weight_rule_version only moves from 1 to 2 and stakeless_admission only from
 // false to true; stakeless_admission true requires weight_rule_version 2. Both
 // are frozen into each candidate pool snapshot header on activation.
+//
+// V1 protocol: TaskParamsV1.verification.v1_protocol_enabled requires
+// stakeless_admission == false, and stakeless_admission cannot be switched on
+// while the V1 protocol is enabled. A chain that already switched
+// stakeless_admission on cannot enable the V1 protocol by a parameter update,
+// because the false-to-true rule above forbids switching it back; such a chain
+// needs an upgrade handler that rewrites the Hub parameter body.
 //
 // The group has no unset state: counting runs from the upgrade under rule 1,
 // so the scores have history before rule 2 is switched on. The values the

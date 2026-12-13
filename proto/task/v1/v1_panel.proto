@@ -1,0 +1,345 @@
+syntax = "proto3";
+package task.v1;
+
+import "task/v1/result.proto";
+import "task/v1/v1_audit.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
+
+// V1 protocol, C3: the Verifier panel of a sampled task, the reference
+// Verifier group, and the Verifier faults (missed seats, unrevealed commits,
+// revealed wrong votes). Every row below is written only while
+// VerificationParamsV1.v1_protocol_enabled is true for the task's frozen
+// parameters (the registries only through their own messages); on a chain
+// that never enabled the V1 protocol all of these stores stay empty.
+
+// ReferenceArbReasonV1 is why a task went to the reference group.
+enum ReferenceArbReasonV1 {
+  // Never written.
+  REFERENCE_ARB_REASON_V1_UNSPECIFIED = 0;
+  // No initial panel of three could be drawn.
+  REFERENCE_ARB_REASON_V1_NO_INITIAL_PANEL = 1;
+  // Fewer than two valid reveals, or fewer than two reference reveals on a
+  // reference-majority panel.
+  REFERENCE_ARB_REASON_V1_INSUFFICIENT_REVEALS = 2;
+  // No two-thirds tier, or the billing check verdicts disagree (R3-04).
+  REFERENCE_ARB_REASON_V1_SPLIT_VERDICTS = 3;
+  // A revealed metric deviates beyond the model's tolerance (§14).
+  REFERENCE_ARB_REASON_V1_OUTLIER_DETECTED = 4;
+  // The task was drawn without a verified beacon: only the reference group
+  // verifies it.
+  REFERENCE_ARB_REASON_V1_BEACON_DEGRADED_REF_ONLY = 5;
+}
+
+// V1PanelStageV1 is where a panel stands.
+enum V1PanelStageV1 {
+  // Never written.
+  V1_PANEL_STAGE_V1_UNSPECIFIED = 0;
+  // Sampled; the panel is drawn in a later block (bounded work per block).
+  V1_PANEL_STAGE_V1_AWAITING_ASSIGNMENT = 1;
+  // Panel drawn; the Worker's material is not locked yet.
+  V1_PANEL_STAGE_V1_AWAITING_MATERIAL = 2;
+  // Material locked: commits, then reveals.
+  V1_PANEL_STAGE_V1_VERIFYING = 3;
+  // With the reference group.
+  V1_PANEL_STAGE_V1_REFERENCE = 4;
+  // Concluded.
+  V1_PANEL_STAGE_V1_CLOSED = 5;
+}
+
+// V1SampleVerdictV1 is the tier JudgeV1Sample gives one revealed sample.
+enum V1SampleVerdictV1 {
+  // Never written on a valid reveal.
+  V1_SAMPLE_VERDICT_V1_UNSPECIFIED = 0;
+  // Every locked threshold holds.
+  V1_SAMPLE_VERDICT_V1_PASS = 1;
+  // Between the pass and the hard-reject lines (review zone).
+  V1_SAMPLE_VERDICT_V1_GRAY = 2;
+  // A hard-reject line is crossed, or the billing check is MISMATCH.
+  V1_SAMPLE_VERDICT_V1_HARD_REJECT = 3;
+}
+
+// V1VerifierFaultKindV1 names a Verifier fault.
+enum V1VerifierFaultKindV1 {
+  // Never written.
+  V1_VERIFIER_FAULT_KIND_V1_UNSPECIFIED = 0;
+  // A seat not committed by its commit deadline, or a false material report.
+  V1_VERIFIER_FAULT_KIND_V1_MISS = 1;
+  // A commit not revealed, counted as a miss (R3-01 (c), R4-1).
+  V1_VERIFIER_FAULT_KIND_V1_UNREVEALED_AS_MISS = 2;
+  // A commit not revealed on a task whose other reveals deviated or
+  // disagreed (R3-01 (b)): 20% and seven days, never more.
+  V1_VERIFIER_FAULT_KIND_V1_UNREVEALED_AS_WRONG = 3;
+  // A revealed wrong vote, found against the reference group or the two
+  // reference members of a reference-majority panel.
+  V1_VERIFIER_FAULT_KIND_V1_WRONG_VOTE = 4;
+}
+
+// V1PanelAssignmentState is the panel of one sampled task (key task_id).
+// Fields 1-17 are the design's; 18 onwards are the implementation's. The
+// outage extension of the task is kept only in TaskAuditMetaState (R3-06).
+message V1PanelAssignmentState {
+  bytes task_id = 1;
+  string required_env_class_id = 2;
+  // The three primary Verifiers as drawn.
+  repeated string primary_verifiers = 3;
+  repeated bool primary_is_reference = 4;
+  // Reference-group substitute (reference-majority panel only).
+  string backup_reference_verifier = 5;
+  // Independent substitutes in draw order.
+  repeated string backup_independent_verifiers = 6;
+  bool backup_ref_activated = 7;
+  repeated bool backup_ind_activated = 8;
+  // Every current seat has committed: reveals are open.
+  bool early_reveal_open = 9;
+  bool is_reference_majority = 10;
+  uint64 upload_deadline_height = 11;
+  uint64 primary_commit_deadline_height = 12;
+  uint64 backup_commit_deadline_height = 13;
+  uint64 verify_deadline_height = 14;
+  uint64 reference_arb_deadline_height = 15;
+  bool awaiting_reference_arb = 16;
+  ReferenceArbReasonV1 reference_arb_reason = 17;
+  string worker = 18;
+  bytes model_id = 19;
+  V1PanelStageV1 stage = 20;
+  // Current occupant of each of the three seats; empty once its Verifier
+  // missed and no substitute took it.
+  repeated string seat_occupants = 21;
+  repeated bool seat_is_reference = 22;
+  uint64 material_locked_height = 23;
+  // Height the panel or the reference stage falls due next; 0 when none
+  // (the deadline index is rebuilt from it).
+  uint64 next_due_height = 24;
+  // pause_seq of the (model, environment class) backlog when the panel was
+  // drawn: a later pause excuses misses (§3.3 第 3 条).
+  uint64 backlog_pause_seq_at_assign = 25;
+  // Height the task entered the reference stage.
+  uint64 reference_requested_height = 26;
+  // Sampled height (queue key of AWAITING_ASSIGNMENT).
+  uint64 sampled_height = 27;
+  // The Task Builder found the material unreachable for infrastructure
+  // reasons: no seat of this panel is charged for a miss (§3.3 第 3 条).
+  bool infra_outage_excused = 28;
+}
+
+// V1PanelVoteState is one Verifier's seat on one panel (key (task_id,
+// verifier)).
+message V1PanelVoteState {
+  bytes task_id = 1;
+  string verifier = 2;
+  uint32 seat_index = 3;
+  bool is_reference = 4;
+  bool is_backup = 5;
+  bytes commit_hash = 6;
+  uint64 commit_height = 7;
+  bool revealed = 8;
+  uint64 reveal_height = 9;
+  MetricSummaryV1 metric_summary = 10;
+  repeated uint32 primary_metrics_fp_1e6 = 11;
+  bool isolated_position_breach = 12;
+  BillingCheckVerdictV1 billing_check_verdict = 13;
+  uint64 verified_billing_units = 14;
+  V1SampleVerdictV1 sample_verdict = 15;
+  // The seat was given up: a missed commit, or a reported false material
+  // report.
+  bool missed = 16;
+  // The seat holds one of the Verifier's in-flight slots.
+  bool holds_inflight = 17;
+  // The commit deadline of this seat.
+  uint64 commit_deadline_height = 18;
+}
+
+// ModelEnvVerifyBacklogState is the reference backlog and the dispatch pause
+// of one (model, environment class) (key (model_id, SHA-256(env_class_id))).
+message ModelEnvVerifyBacklogState {
+  bytes model_id = 1;
+  string env_class_id = 2;
+  // An active reference Verifier ever covered the pair.
+  bool ever_covered = 3;
+  // Height the last covering reference Verifier was removed; 0 while covered.
+  uint64 uncovered_since_height = 4;
+  // Panels of the pair not concluded.
+  uint64 inflight_panels = 5;
+  // Tasks of the pair with the reference group.
+  uint64 ref_arb_inflight = 6;
+  bool paused_new_dispatch = 7;
+  uint64 paused_at_height = 8;
+  // 1 = reference backlog.
+  uint32 pause_reason = 9;
+  // Number of pauses (backlog or lost coverage) ever started.
+  uint64 pause_seq = 10;
+  // Reference arbitrations that timed out (UNVERIFIED_TIMEOUT).
+  uint64 reference_timeouts = 11;
+}
+
+// V1MissedPeriodEntryV1 is one settlement period in which a Verifier missed.
+message V1MissedPeriodEntryV1 {
+  uint64 period = 1;
+  uint64 height = 2;
+  uint32 slashed_bps = 3;
+  // A seat was missed in the period (not only an unrevealed commit counted
+  // as a miss).
+  bool true_miss = 4;
+}
+
+// V1UnrevealedPeriodEntryV1 is the one record of a settlement period in which
+// a Verifier left a commit unrevealed (R3-01 (a)).
+message V1UnrevealedPeriodEntryV1 {
+  uint64 period = 1;
+  uint64 height = 2;
+  // V1_VERIFIER_FAULT_KIND_V1_UNREVEALED_AS_MISS or _AS_WRONG.
+  V1VerifierFaultKindV1 level = 3;
+  uint32 slashed_bps = 4;
+}
+
+// V1VerifierStandingState is a Verifier's fault ledger (key verifier). It is
+// kept when the bond exits and pruned only when every entry has aged out.
+message V1VerifierStandingState {
+  string verifier = 1;
+  uint32 consecutive_misses = 2;
+  repeated V1MissedPeriodEntryV1 missed_periods_30d = 3;
+  repeated uint64 wrong_vote_heights_90d = 4;
+  repeated V1UnrevealedPeriodEntryV1 unrevealed_commit_periods_90d = 5;
+}
+
+// V1VerifierPendingPenaltyState is a Verifier slash waiting out the
+// publication window (key penalty_id). The suspension it comes with is
+// already in force.
+message V1VerifierPendingPenaltyState {
+  uint64 penalty_id = 1;
+  string verifier = 2;
+  bytes task_id = 3;
+  V1VerifierFaultKindV1 kind = 4;
+  uint32 slash_bps = 5;
+  bool tombstone = 6;
+  uint64 created_height = 7;
+  uint64 execute_at_height = 8;
+}
+
+// ReferenceVerifierState is one registered reference Verifier of the
+// operator (key operator_address).
+message ReferenceVerifierState {
+  string operator_address = 1;
+  bool active = 2;
+  repeated bytes model_ids = 3;
+  repeated string env_class_ids = 4;
+}
+
+// ExemptValidatorState is one validator the operator runs and registered as
+// exempt from the third-party Worker separation (key validator address).
+message ExemptValidatorState {
+  string validator_address = 1;
+}
+
+// OperatorEnvClassState is the environment class an operator declared (key
+// operator_address).
+message OperatorEnvClassState {
+  string operator_address = 1;
+  string env_class_id = 2;
+  uint64 declared_height = 3;
+  // The operator was locked to the Verifier role when it declared, and is in
+  // the class's panel pool.
+  bool in_pool = 4;
+}
+
+// V1PanelSeqState holds the C3 sequences.
+message V1PanelSeqState {
+  uint64 next_penalty_id = 1;
+}
+
+// V1PanelGenesisState is the C3 part of the task genesis. The in-flight
+// counts, the pool and deadline indexes are rebuilt from it.
+message V1PanelGenesisState {
+  V1PanelSeqState seq = 1;
+  repeated V1PanelAssignmentState panels = 2;
+  repeated V1PanelVoteState votes = 3;
+  repeated ModelEnvVerifyBacklogState backlogs = 4;
+  repeated V1VerifierStandingState standings = 5;
+  repeated V1VerifierPendingPenaltyState pending_penalties = 6;
+  repeated ReferenceVerifierState reference_verifiers = 7;
+  repeated ExemptValidatorState exempt_validators = 8;
+  repeated OperatorEnvClassState operator_env_classes = 9;
+}
+
+// ---- events -----------------------------------------------------------------
+
+// EventV1PanelAssigned is emitted when a sampled task's panel is drawn or the
+// task is handed to the reference group.
+message EventV1PanelAssigned {
+  bytes task_id = 1;
+  string worker = 2;
+  string env_class_id = 3;
+  repeated string primary_verifiers = 4;
+  bool is_reference_majority = 5;
+  bool reference_only = 6;
+}
+
+// EventV1PanelRevealOpened is emitted when every seat has committed.
+message EventV1PanelRevealOpened {
+  bytes task_id = 1;
+}
+
+// EventV1PanelBackupActivated is emitted when a substitute takes a seat.
+message EventV1PanelBackupActivated {
+  bytes task_id = 1;
+  uint32 seat_index = 2;
+  string verifier = 3;
+  uint64 commit_deadline_height = 4;
+}
+
+// EventV1ReferenceArbRequested is emitted when a task goes to the reference
+// group.
+message EventV1ReferenceArbRequested {
+  bytes task_id = 1;
+  ReferenceArbReasonV1 reason = 2;
+  // 0 until the material is locked.
+  uint64 deadline_height = 3;
+}
+
+// EventV1PanelConcluded is emitted when the panel or the reference group
+// concludes a task.
+message EventV1PanelConcluded {
+  bytes task_id = 1;
+  AuditConclusionV1 conclusion = 2;
+  bool by_reference = 3;
+  string reference_operator = 4;
+}
+
+// EventV1VerifierFault is emitted for every Verifier fault.
+message EventV1VerifierFault {
+  string verifier = 1;
+  bytes task_id = 2;
+  V1VerifierFaultKindV1 kind = 3;
+  uint32 slash_bps = 4;
+  uint64 suspended_until_height = 5;
+  bool tombstone = 6;
+  uint64 period = 7;
+}
+
+// EventV1VerifierPenaltyExecuted is emitted when a pending Verifier slash is
+// executed after its publication window.
+message EventV1VerifierPenaltyExecuted {
+  uint64 penalty_id = 1;
+  string verifier = 2;
+  uint64 slashed = 3;
+  bool tombstone = 4;
+}
+
+// EventModelEnvDispatchPaused is emitted when new dispatch of a (model,
+// environment class) is paused: reason 1 = reference backlog, 2 = no
+// reference Verifier covers it any more.
+message EventModelEnvDispatchPaused {
+  bytes model_id = 1;
+  string env_class_id = 2;
+  uint32 reason = 3;
+  uint64 height = 4;
+}
+
+// EventModelEnvDispatchResumed is emitted when that pause is lifted.
+message EventModelEnvDispatchResumed {
+  bytes model_id = 1;
+  string env_class_id = 2;
+  uint32 reason = 3;
+  uint64 height = 4;
+}

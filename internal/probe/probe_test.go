@@ -627,3 +627,37 @@ func TestGrayRateCalibration(t *testing.T) {
 		t.Fatal("at 75% it keeps running")
 	}
 }
+
+func TestSettlementMessagesRevealBeforeTheyDeclare(t *testing.T) {
+	rules := BatchRules{ChainID: "c5-test", Size: 3, SettlementPeriod: 100}
+	b := batchOf(t, KindGrayReview, []Conclusion{ConclusionPass, ConclusionGray, ConclusionHardReject})
+	s, err := b.Settle(rules, 2_000, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := SettlementMsgs(s, "builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{typeReveal, typeReveal, typeDeclare}
+	if len(msgs) != len(want) {
+		t.Fatalf("%d messages", len(msgs))
+	}
+	for i, m := range msgs {
+		if m.TypeUrl != want[i] {
+			t.Fatalf("message %d is %s, want %s", i, m.TypeUrl, want[i])
+		}
+	}
+	declare := DeclareBatchMsg(s.Declare, "builder")
+	if declare.DeclaredTotal != 3 || len(declare.LeafSetRoot) != 32 || declare.ProbeKind != 2 {
+		t.Fatalf("declare: %+v", declare)
+	}
+	reveal := RevealProbeMsg(s.Reveals[0], "builder")
+	if len(reveal.Salt) != 32 || reveal.ProbeKind != 2 {
+		t.Fatalf("reveal: %+v", reveal)
+	}
+	commit := CommitRootMsg(&RootCommit{Slot: 9, Root: Hash32{1}}, "builder")
+	if commit.SlotHeight != 9 || len(commit.CommitmentRoot) != 32 {
+		t.Fatal("commit message")
+	}
+}
