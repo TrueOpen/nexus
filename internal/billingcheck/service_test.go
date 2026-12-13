@@ -4,9 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/hex"
-	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -20,7 +17,6 @@ import (
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
-	"github.com/TrueOpen/nexus/internal/servicekey"
 	"github.com/TrueOpen/nexus/internal/signer"
 )
 
@@ -95,178 +91,6 @@ func TestBillingCheckSwitchOffReturns404(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 when billing_check.enabled=false, got %d", resp.StatusCode)
-	}
-}
-
-func TestBillingCheckZeroChainWaitVerifiedUsageAndHoldForReviewRules(t *testing.T) {
-	workerOp := testWorkerSigner(t, 0x11).Address()
-	workerService := testWorkerSigner(t, 0x22)
-	sessionNorm := strings.Repeat("11", 32)
-	taskNorm := strings.Repeat("22", 32)
-	taskHashNorm := strings.Repeat("33", 32)
-	var ticketHash [32]byte
-	for i := range ticketHash {
-		ticketHash[i] = 0x44
-	}
-	modelID := strings.Repeat("99", 32)
-
-	attempts := staticAttempts{
-		taskNorm: {
-			SessionID:  sessionNorm,
-			TaskID:     taskNorm,
-			TaskHash:   taskHashNorm,
-			Worker:     workerOp,
-			TicketHash: ticketHash,
-			Status:     attempt.Pending, // Pre-record: chain block has NOT landed yet!
-		},
-	}
-	keys := staticKeys{
-		servicekey.ParticipantCortex + "|" + workerOp: {
-			ParticipantType:    servicekey.ParticipantCortex,
-			OperatorAddress:    workerOp,
-			ServiceAddress:     workerService.Address(),
-			ServicePubKey:      hex.EncodeToString(workerService.PubKeyCompressed()),
-			AuthorizationNonce: 5,
-			Status:             servicekey.StatusActive,
-		},
-	}
-	metrics := opsmetrics.New()
-	svc := New(config.BillingCheckConfig{
-		Enabled:                      true,
-		Workers:                      2,
-		AudioDurationToleranceBps:    200,
-		PromptTemplateOverheadTokens: 64,
-	}, Deps{
-		ChainID:       "trueopen-1",
-		AddressPrefix: "trueopen",
-		Attempts:      attempts,
-		ServiceKeys:   keys,
-		TaskMeta: func(sID, tID string) (TaskMetaInfo, bool) {
-			return TaskMetaInfo{
-				ModelID:         modelID,
-				ProfileVersion:  1,
-				InputSizeBytes:  100,
-				MaxOutputTokens: 128,
-			}, true
-		},
-		Metrics: metrics,
-	})
-	if err := svc.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = svc.Stop(context.Background()) }()
-
-	svc.RegisterTemplateSpec(modelID, 1, dispatch.BillingTemplateSpecV1{
-		VocabRawBytes: [][]byte{
-			nil,
-			[]byte("Zero "),
-			[]byte("chain "),
-			[]byte("wait!"),
-		},
-		StopTokenIDs: map[uint32]bool{0: true},
-	})
-
-	mux := http.NewServeMux()
-	mux.Handle("POST /v1/billing/worker-meta/{session_id}/{task_id}", svc.WorkerMetaHandler())
-	mux.Handle("GET /v1/billing/usage/{session_id}/{task_id}", svc.UsageHandler())
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-
-	// Stream output via SSE-framed deltas with arbitrary timestamps/chunk splits (C6 §2.1 N-11).
-	svc.ObserveOrderInput(sessionNorm, taskNorm, 100)
-	svc.ObserveOutputChunk(sessionNorm, taskNorm, []byte("data: {\"id\":\"c1\",\"created\":1700000001,\"choices\":[{\"delta\":{\"content\":\"Zero \"}}]}\n\n"))
-	svc.ObserveOutputChunk(sessionNorm, taskNorm, []byte("data: {\"id\":\"c2\",\"created\":1700000009,\"choices\":[{\"delta\":{\"content\":\"chain wait!\"}}]}\n\ndata: [DONE]\n\n"))
-	svc.ObserveOutputFin(sessionNorm, taskNorm)
-
-	// Worker posts pre-chain signed token metadata (4 tokens: "Zero ", "chain ", "wait!", <eos>).
-	ids := []uint32{1, 2, 3, 0}
-	genHash, _ := dispatch.GeneratedTokenIDsHash(ids)
-	proof := dispatch.WorkerBillingMetadataProofV1{
-		ChainID:                   "trueopen-1",
-		SessionID:                 "0x" + sessionNorm,
-		TaskID:                    "0x" + taskNorm,
-		TaskHash:                  "0x" + taskHashNorm,
-		DispatchTicketHash:        "0x" + hex.EncodeToString(ticketHash[:]),
-		WorkerOperatorAddress:     workerOp,
-		ServiceAuthorizationNonce: 5,
-		PromptTokens:              24,
-		GeneratedTokenCount:       4,
-		GeneratedTokenIDsHash:     "0x" + hex.EncodeToString(genHash[:]),
-	}
-	digest, err := proof.SigningDigest()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sig, err := workerService.SignDigest(digest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	proof.ServiceSignature = hex.EncodeToString(sig)
-	hdr, _ := dispatch.EncodeWorkerBillingMetaHeader(proof)
-	rawIDs, _ := dispatch.EncodeTokenIDs(ids)
-
-	postReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/billing/worker-meta/0x"+sessionNorm+"/0x"+taskNorm, bytes.NewReader(rawIDs))
-	postReq.Header.Set(dispatch.BillingWorkerMetaProofHeader, hdr)
-	postResp, err := http.DefaultClient.Do(postReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = postResp.Body.Close()
-	if postResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 OK from worker-meta, got %d", postResp.StatusCode)
-	}
-
-	// API immediately queries GET /v1/billing/usage with zero chain wait (attempt is still Pending!).
-	usageResp, err := http.Get(srv.URL + "/v1/billing/usage/0x" + sessionNorm + "/0x" + taskNorm + "?wait_ms=200")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = usageResp.Body.Close() }()
-	if usageResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 OK from usage endpoint, got %d", usageResp.StatusCode)
-	}
-	var gotUsage VerifiedUsageResponse
-	if err := json.NewDecoder(usageResp.Body).Decode(&gotUsage); err != nil {
-		t.Fatal(err)
-	}
-	if !gotUsage.Verified || gotUsage.PromptTokens == nil || *gotUsage.PromptTokens != 24 ||
-		gotUsage.CompletionTokens == nil || *gotUsage.CompletionTokens != 4 ||
-		gotUsage.TotalTokens == nil || *gotUsage.TotalTokens != 28 || gotUsage.HoldForReview {
-		t.Fatalf("unexpected verified usage response: %+v", gotUsage)
-	}
-
-	// Now test Hold-for-Review on SUSPECTED_MISMATCH (dishonest Worker inflates post-chain receipt count to 50).
-	svc.ObserveInferReceiptSubmission(sessionNorm, taskNorm, 50, nil, nil)
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		att, ok := svc.Attestation(sessionNorm, taskNorm)
-		if ok && att.BillingStatus == dispatch.BillingCheckStatusPending {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	att, ok := svc.Attestation(sessionNorm, taskNorm)
-	if !ok || att.BillingStatus != dispatch.BillingCheckStatusPending ||
-		att.BillingAnomalyClass != dispatch.BillingAnomalySuspectedMismatch ||
-		!att.HoldForReview || att.SettlementDisposition != SettlementDispositionHoldReferenceReview ||
-		att.AttestedBillingDigest == ([32]byte{}) {
-		t.Fatalf("expected HOLD_FOR_REFERENCE_REVIEW with non-zero TRUEOPEN_BILLING_ATTEST_V2 digest, got %+v", att)
-	}
-
-	// Usage endpoint MUST now omit token counts rather than returning unverified/disputed numbers!
-	usageResp2, err := http.Get(srv.URL + "/v1/billing/usage/0x" + sessionNorm + "/0x" + taskNorm)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = usageResp2.Body.Close() }()
-	var gotDisputed VerifiedUsageResponse
-	_ = json.NewDecoder(usageResp2.Body).Decode(&gotDisputed)
-	if gotDisputed.Verified || gotDisputed.PromptTokens != nil || gotDisputed.CompletionTokens != nil {
-		t.Fatalf("disputed task must omit token counts from usage response: %+v", gotDisputed)
-	}
-	snap := metrics.Snapshot()
-	if snap.Counters[opsmetrics.CounterBillingAlerts]["suspected_token_mismatch"] == 0 {
-		t.Fatalf("expected suspected_token_mismatch ops alert metric, got %+v", snap.Counters)
 	}
 }
 
@@ -345,5 +169,4 @@ func TestAudioRangeScannerZeroDecode64KiBHeadTail(t *testing.T) {
 		att.AttestedBillingUnits != 18_000 {
 		t.Fatalf("expected inflated audio duration to trigger SUSPECTED_MISMATCH (18000ms), got %+v", att)
 	}
-	_ = fmt.Sprintf
 }

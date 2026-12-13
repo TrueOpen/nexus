@@ -65,6 +65,10 @@ type LocalTaskMeta struct {
 	TaskType               sharedv1.TaskType
 	MaxOutputTokens        uint64
 	GenerationParamsDigest string
+	// StopSequences and StopTokenIDs are the order's generation_params.decoding_params stops
+	// (read by the off-chain billing check; nothing else uses them).
+	StopSequences []string
+	StopTokenIDs  []uint32
 }
 
 // LocalTaskMetaFunc returns local order facts for a task this Builder is dispatching.

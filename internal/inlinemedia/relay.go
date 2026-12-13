@@ -163,78 +163,23 @@ func entryKey(sessionNorm, taskNorm string) string {
 }
 
 func (r *Relay) verifyDownloadRequestAuth(ctx context.Context, req *http.Request, sNorm, tNorm string) (int, error) {
-	rawHdr := strings.TrimSpace(req.Header.Get(dispatch.RequestAuthHeader))
-	if rawHdr == "" {
-		return http.StatusUnauthorized, errors.New("missing Trueopen-Request-Auth header")
+	sid, _ := dispatch.ParseHexHash32(sNorm)
+	tid, _ := dispatch.ParseHexHash32(tNorm)
+	var owner sdkauth.TaskOwnerFunc
+	if r.deps.RequestAuth.TaskOwner != nil {
+		owner = sdkauth.TaskOwnerFunc(r.deps.RequestAuth.TaskOwner)
 	}
-	wireAuth, err := dispatch.DecodeRequestAuthHeader(rawHdr)
-	if err != nil {
-		return http.StatusUnauthorized, err
-	}
-	sHex := hash32text.FromInternal(sNorm)
-	tHex := hash32text.FromInternal(tNorm)
-	if wireAuth.SessionID != sHex || wireAuth.TaskID != tHex {
-		return http.StatusUnauthorized, errors.New("request_auth session_id or task_id mismatch")
-	}
-	bodyDigest, err := dispatch.FetchInlineMediaBodyDigest(sHex, tHex)
-	if err != nil {
-		return http.StatusBadRequest, err
-	}
-	var grant *sdkauth.SessionGrant
-	if wireAuth.SessionGrant != nil {
-		grant = &sdkauth.SessionGrant{
-			ChainID:          wireAuth.SessionGrant.ChainID,
-			User:             wireAuth.SessionGrant.User,
-			SessionKey:       wireAuth.SessionGrant.SessionKey,
-			ExpiryHeight:     wireAuth.SessionGrant.ExpiryHeight,
-			GrantNonce:       wireAuth.SessionGrant.GrantNonce,
-			UserSignature:    wireAuth.SessionGrant.UserSignature,
-			SignatureChainID: wireAuth.SessionGrant.SignatureChainID,
-		}
-	}
-	env := &sdkauth.Envelope{
-		RequestDomain:      wireAuth.RequestDomain,
-		ChainID:            wireAuth.ChainID,
-		Method:             wireAuth.Method,
-		Endpoint:           wireAuth.Endpoint,
-		SessionID:          wireAuth.SessionID,
-		TaskID:             wireAuth.TaskID,
-		RequestNonce:       wireAuth.RequestNonce,
-		ExpiryHeightOrTime: wireAuth.ExpiryHeightOrTime,
-		BodyDigest:         wireAuth.BodyDigest,
-		SignerAddress:      wireAuth.SignerAddress,
-		Signature:          wireAuth.Signature,
-		SessionGrant:       grant,
-		SignatureChainID:   wireAuth.SignatureChainID,
-	}
-	vErr := sdkauth.Verify(ctx, env, sdkauth.VerifyOpts{
+	return sdkauth.VerifyHTTPRequest(ctx, req, sNorm, tNorm, sdkauth.VerifyOpts{
 		ChainID:               r.deps.ChainID,
 		Method:                dispatch.MethodFetchInlineMedia,
 		NowMS:                 r.deps.RequestAuth.Now().UnixMilli(),
-		Body:                  bodyDigest,
+		Body:                  dispatch.FetchInlineMediaBodyDigest(sid, tid),
 		Bech32Prefix:          r.deps.AddressPrefix,
 		ReplayCache:           r.deps.RequestAuth.ReplayCache,
-		SessionAllowed:        true,
 		Chain:                 r.deps.RequestAuth.Chain,
 		MaxSessionGrantBlocks: r.deps.RequestAuth.MaxSessionGrantBlocks,
 		SessionKeys:           r.deps.RequestAuth.SessionKeys,
-	})
-	if vErr != nil {
-		if errors.Is(vErr, sdkauth.ErrUnavailable) {
-			return http.StatusServiceUnavailable, vErr
-		}
-		return http.StatusUnauthorized, vErr
-	}
-	if r.deps.RequestAuth.TaskOwner != nil {
-		owner, oErr := r.deps.RequestAuth.TaskOwner(ctx, sNorm, tNorm)
-		if oErr != nil {
-			return http.StatusForbidden, errors.New("task owner unavailable or unknown task")
-		}
-		if strings.TrimSpace(owner) != "" && owner != env.SignerAddress {
-			return http.StatusForbidden, errors.New("signer is not the task owner")
-		}
-	}
-	return http.StatusOK, nil
+	}, owner)
 }
 
 func (r *Relay) sweepExpiredLocked(now time.Time) {

@@ -93,6 +93,9 @@ type TaskMetaInfo struct {
 	ImageCount        uint64
 	MaxOutputTokens   uint64
 	Owner             string
+	// StopSequences and StopTokenIDs are the order's generation_params.decoding_params stops.
+	StopSequences []string
+	StopTokenIDs  []uint32
 }
 
 // TaskMetaLookup resolves order metadata for (sessionID, taskID).
@@ -192,10 +195,12 @@ type taskBillingState struct {
 	taskID    string
 	createdAt time.Time
 
-	// Incremental stream state (updated asynchronously on the task's ordered frame stripe).
-	sseAcc            *dispatch.CanonicalTextAccumulator
-	sawSSEFrames      bool
+	// Incremental stream state (updated asynchronously on the task's ordered frame stripe). The
+	// frames are the Worker's committed output bytes (OutputChunkV1.text), in seq order from 0.
 	rawStream         []byte
+	sawChunk          bool
+	nextSeq           uint64
+	streamIncomplete  bool // a seq gap, or the stream was joined mid-way (e.g. after a restart)
 	streamOverflowed  bool
 	streamSegmentSpec *dispatch.SegmentParserSpecV1
 	finObserved       bool
@@ -220,11 +225,11 @@ type taskBillingState struct {
 	hasReceipt           bool
 	receiptClaimedTokens uint64
 
-	hasTokenCommitment    bool
-	committedInputTokens  uint64
-	committedGenTokens    uint64
-	committedTokensHash   [32]byte
-	committedTokenIDs     []uint32
+	hasTokenCommitment   bool
+	committedInputTokens uint64
+	committedGenTokens   uint64
+	committedTokensHash  [32]byte
+	committedTokenIDs    []uint32
 
 	record  *AttestationRecord
 	readyCh chan struct{}
@@ -255,7 +260,6 @@ func (sh *billingShard) getOrCreateLocked(sNorm, tNorm string) *taskBillingState
 			sessionID: sNorm,
 			taskID:    tNorm,
 			createdAt: time.Now(),
-			sseAcc:    dispatch.NewCanonicalTextAccumulator(),
 			readyCh:   make(chan struct{}),
 		}
 		sh.tasks[k] = st
@@ -277,6 +281,7 @@ type frameEvent struct {
 	kind      frameEventKind
 	sessionID string
 	taskID    string
+	seq       uint64
 	chunk     []byte
 	barrierCh chan struct{}
 }
@@ -392,7 +397,7 @@ func (s *Service) SetAudioDurationToleranceBps(bps uint64) {
 // AudioDurationToleranceBps returns the active clamped audio header duration tolerance (10..2000 bps).
 func (s *Service) AudioDurationToleranceBps() uint64 {
 	if s == nil {
-		return dispatch.DefaultAudioDurationToleranceBps
+		return dispatch.RecommendedAudioDurationToleranceBps
 	}
 	return dispatch.ClampAudioDurationToleranceBps(s.audioTolBps.Load())
 }
@@ -407,15 +412,17 @@ func (s *Service) LoadTemplateSpecsFromDir(dir string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	for _, item := range loaded {
-		if item.ModelID == "*" || strings.EqualFold(item.ModelID, "default") {
-			cp := item.Spec
-			s.SetDefaultTemplateSpec(&cp)
-			continue
-		}
-		s.RegisterTemplateSpec(item.ModelID, item.ProfileVersion, item.Spec)
+	count := 0
+	if loaded.Default != nil {
+		cp := *loaded.Default
+		s.SetDefaultTemplateSpec(&cp)
+		count++
 	}
-	return len(loaded), nil
+	for _, item := range loaded.Profiles {
+		s.RegisterTemplateSpec(item.ModelID, item.ProfileVersion, item.Spec)
+		count++
+	}
+	return count, nil
 }
 
 // Start launches the async frame-accumulator stripes and verification worker goroutines.
@@ -620,9 +627,11 @@ func (s *Service) ObserveOutputStreamSpec(sessionID, taskID string, spec dispatc
 }
 
 // ObserveOutputChunk dispatches a frame copy to the task's ordered async stripe channel with
-// zero mutex acquisition on the stream-forwarding hot path (Issue 9).
-func (s *Service) ObserveOutputChunk(sessionID, taskID string, rawChunk []byte) {
-	if !s.Enabled() || len(rawChunk) == 0 {
+// zero mutex acquisition on the stream-forwarding hot path (Issue 9). seq is the chunk's
+// OutputChunkV1.seq; a stream that restarts at seq 0 (a new attempt or a reconnect that replays
+// from the start) resets the accumulated bytes, and a gap marks the stream incomplete.
+func (s *Service) ObserveOutputChunk(sessionID, taskID string, seq uint64, rawChunk []byte) {
+	if !s.Enabled() {
 		return
 	}
 	sNorm, tNorm := normalizeID(sessionID), normalizeID(taskID)
@@ -632,6 +641,7 @@ func (s *Service) ObserveOutputChunk(sessionID, taskID string, rawChunk []byte) 
 		kind:      frameEventChunk,
 		sessionID: sNorm,
 		taskID:    tNorm,
+		seq:       seq,
 		chunk:     cp,
 	}
 	if !s.startedFrames.Load() {
@@ -677,6 +687,8 @@ func (s *Service) flushStripeForTask(tNorm string) {
 	if !s.startedFrames.Load() {
 		return
 	}
+	// Blocking: verification runs on a worker goroutine, never on the forwarding path, and must
+	// see every frame queued before it.
 	done := make(chan struct{})
 	select {
 	case s.frameStripeFor(tNorm) <- frameEvent{kind: frameEventBarrier, taskID: tNorm, barrierCh: done}:
@@ -684,7 +696,7 @@ func (s *Service) flushStripeForTask(tNorm string) {
 		case <-done:
 		case <-s.stopCh:
 		}
-	default:
+	case <-s.stopCh:
 	}
 }
 
@@ -698,10 +710,17 @@ func (s *Service) handleFrameEvent(ev frameEvent) {
 		sh := s.shardFor(ev.taskID)
 		sh.mu.Lock()
 		st := sh.getOrCreateLocked(ev.sessionID, ev.taskID)
+		switch {
+		case ev.seq == 0:
+			st.rawStream = st.rawStream[:0]
+			st.streamIncomplete, st.streamOverflowed, st.finObserved = false, false, false
+		case !st.sawChunk || ev.seq != st.nextSeq:
+			st.streamIncomplete = true
+		}
+		st.sawChunk = true
+		st.nextSeq = ev.seq + 1
 		if !st.streamOverflowed {
-			if appendSSEChunk(st.sseAcc, ev.chunk) {
-				st.sawSSEFrames = true
-			} else if len(st.rawStream)+len(ev.chunk) <= maxAccumulatedStreamBytes {
+			if len(st.rawStream)+len(ev.chunk) <= maxAccumulatedStreamBytes {
 				st.rawStream = append(st.rawStream, ev.chunk...)
 			} else {
 				st.streamOverflowed = true
@@ -720,63 +739,6 @@ func (s *Service) handleFrameEvent(ev frameEvent) {
 			s.enqueueTextVerify(ev.sessionID, ev.taskID)
 		}
 	}
-}
-
-// appendSSEChunk parses OpenAI SSE `data: {...}` deltas into acc and returns true when raw
-// was SSE-framed, or false when raw is unframed model token text.
-func appendSSEChunk(acc *dispatch.CanonicalTextAccumulator, raw []byte) bool {
-	trimmed := bytes.TrimSpace(raw)
-	if !bytes.HasPrefix(trimmed, []byte("data:")) {
-		return false
-	}
-	parsedAny := false
-	for _, line := range bytes.Split(raw, []byte("\n")) {
-		line = bytes.TrimSpace(line)
-		if len(line) == 0 {
-			continue
-		}
-		if !bytes.HasPrefix(line, []byte("data:")) {
-			return false
-		}
-		payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
-		if bytes.Equal(payload, []byte("[DONE]")) {
-			parsedAny = true
-			continue
-		}
-		var chunk struct {
-			Choices []struct {
-				Delta struct {
-					Content          string `json:"content"`
-					ReasoningContent string `json:"reasoning_content"`
-					ToolCalls        []struct {
-						Index    uint32 `json:"index"`
-						ID       string `json:"id"`
-						Type     string `json:"type"`
-						Function struct {
-							Name      string `json:"name"`
-							Arguments string `json:"arguments"`
-						} `json:"function"`
-					} `json:"tool_calls"`
-				} `json:"delta"`
-			} `json:"choices"`
-		}
-		if err := json.Unmarshal(payload, &chunk); err != nil || len(chunk.Choices) == 0 {
-			return false
-		}
-		parsedAny = true
-		for _, ch := range chunk.Choices {
-			if ch.Delta.Content != "" {
-				acc.AppendVisible([]byte(ch.Delta.Content))
-			}
-			if ch.Delta.ReasoningContent != "" {
-				acc.AppendReasoning([]byte(ch.Delta.ReasoningContent))
-			}
-			for _, tc := range ch.Delta.ToolCalls {
-				acc.AppendToolCallDelta(tc.Index, tc.ID, tc.Type, tc.Function.Name, []byte(tc.Function.Arguments))
-			}
-		}
-	}
-	return parsedAny
 }
 
 // ObserveInferReceiptSubmission captures off-chain headers attached to SubmitInferReceipt
@@ -885,10 +847,7 @@ func (s *Service) recordUncoveredOnOverflow(sessionID, taskID string) {
 		sh.mu.Unlock()
 		return
 	}
-	contentDigest := st.sseAcc.Digest()
-	if !st.sawSSEFrames && len(st.rawStream) > 0 {
-		contentDigest = dispatch.CanonicalTextContentSHA256(st.rawStream, nil, nil)
-	}
+	contentDigest := dispatch.CanonicalTextContentSHA256(st.rawStream, nil, nil)
 	rec := &AttestationRecord{
 		SessionID:              st.sessionID,
 		TaskID:                 st.taskID,
@@ -930,16 +889,18 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 		sh.mu.Unlock()
 		return
 	}
-	sawSSE := st.sawSSEFrames
-	var sseVisible, sseReasoning []byte
-	var sseTools []dispatch.CanonicalToolCall
-	if sawSSE {
-		sseVisible = append([]byte(nil), st.sseAcc.VisibleBytes()...)
-		sseReasoning = append([]byte(nil), st.sseAcc.ReasoningBytes()...)
-		sseTools = st.sseAcc.ToolCalls()
+	// Verify only a finished stream. Before Fin the bytes are a prefix of the output and any
+	// comparison would wrongly fail; the Fin (or the finalized token commitment, which comes after
+	// it) re-enqueues the task.
+	if !st.finObserved && !st.hasTokenCommitment {
+		sh.mu.Unlock()
+		return
 	}
+	finObserved := st.finObserved
+	sawChunk := st.sawChunk
 	rawStream := append([]byte(nil), st.rawStream...)
 	streamOverflowed := st.streamOverflowed
+	streamIncomplete := st.streamIncomplete
 	var streamSpec *dispatch.SegmentParserSpecV1
 	if st.streamSegmentSpec != nil {
 		cp := *st.streamSegmentSpec
@@ -995,75 +956,73 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 	if err != nil {
 		return
 	}
-	spec := s.lookupSpec(meta.ModelID, meta.ProfileVersion)
-	if spec != nil && spec.MaxOutputTokens == 0 && meta.MaxOutputTokens > 0 {
-		spec.MaxOutputTokens = meta.MaxOutputTokens
-	}
 
 	var rec AttestationRecord
 	rec.SessionID = sNorm
 	rec.TaskID = tNorm
 	rec.UnitKind = dispatch.BillingUnitTextOutputTokens
 	rec.UpdatedAt = time.Now().UTC()
-
-	if streamOverflowed {
-		contentHash := dispatch.CanonicalTextContentSHA256(nil, nil, nil)
+	ruleUncovered := func(reason string, content [32]byte) {
 		rec.BillingStatus = dispatch.BillingCheckStatusPending
 		rec.BillingAnomalyClass = dispatch.BillingAnomalyRuleUncovered
 		rec.HoldForReview = true
 		rec.SettlementDisposition = SettlementDispositionHoldRuleUncoveredNoPenalty
 		rec.AttestedBillingUnits = claimedGen
-		rec.CanonicalContentSHA256 = contentHash
-		rec.CanonicalContentHex = "0x" + hex.EncodeToString(contentHash[:])
+		rec.CanonicalContentSHA256 = content
+		rec.CanonicalContentHex = "0x" + hex.EncodeToString(content[:])
 		rec.RuleVersion = dispatch.DefaultBillingRuleVersion
-		rec.Reason = "stream_accumulator_cap_exceeded"
+		rec.Reason = reason
 		s.finalizeRecord(sNorm, tNorm, &rec, "")
+	}
+
+	// The Builder can only vouch for content it saw in full. A stream it joined mid-way (restart,
+	// reconnect after a gap), one too large to hold, or one it never saw before the commitment
+	// arrived is a Nexus-side limitation: rule uncovered, never an accusation.
+	switch {
+	case streamOverflowed:
+		ruleUncovered("stream_accumulator_cap_exceeded", dispatch.CanonicalTextContentSHA256(nil, nil, nil))
+		return
+	case !finObserved || !sawChunk:
+		ruleUncovered("output_stream_not_observed_on_this_builder", dispatch.CanonicalTextContentSHA256(rawStream, nil, nil))
+		return
+	case streamIncomplete:
+		ruleUncovered("output_stream_partially_observed", dispatch.CanonicalTextContentSHA256(rawStream, nil, nil))
 		return
 	}
 
-	// Resolve 3-segment canonical output (visible, reasoning, tool_calls) from streamed bytes
-	// and cross-check against any Worker-supplied 3-segment metadata so Workers cannot equivocate.
-	var (
-		visible            []byte
-		reasoning          []byte
-		tools              []dispatch.CanonicalToolCall
-		segmentUncovered   string
-		segmentEquivocated bool
-	)
-	switch {
-	case sawSSE:
-		visible, reasoning, tools = sseVisible, sseReasoning, sseTools
-	case len(rawStream) > 0:
-		splitSpec := buildSplitSpec(spec, streamSpec)
-		seg, uncovered := dispatch.SplitCanonicalTextSegments(rawStream, &splitSpec)
-		if uncovered != "" {
-			segmentUncovered = uncovered
+	// The verification spec: the Builder's profile spec (vocabulary, stop and special tokens), the
+	// order's own stop sequences and stop token ids, then the stream-declared parsers for whatever
+	// the profile leaves unset, then the shared marker auto-detection (same function as Cortex).
+	var base dispatch.BillingTemplateSpecV1
+	profile := s.lookupSpec(meta.ModelID, meta.ProfileVersion)
+	if profile != nil {
+		base = *profile
+		if base.MaxOutputTokens == 0 && meta.MaxOutputTokens > 0 {
+			base.MaxOutputTokens = meta.MaxOutputTokens
 		}
-		visible, reasoning, tools = seg.VisibleUTF8, seg.ReasoningUTF8, seg.ToolCalls
-		if workerSegments != nil && segmentUncovered == "" {
-			streamDigest := dispatch.CanonicalTextContentSHA256(visible, reasoning, tools)
-			workerDigest := dispatch.CanonicalTextContentSHA256(workerSegments.VisibleUTF8, workerSegments.ReasoningUTF8, workerSegments.ToolCalls)
-			if streamDigest != workerDigest {
-				// If Nexus lacked parser metadata on the raw stream while the Worker provided an explicit
-				// 3-segment split whose concatenation still matches the profile's tokens, check if Nexus had
-				// no parser configured; otherwise flag equivocation.
-				if splitSpec.ReasoningParser == "" && !splitSpec.StartsInReasoningBlock && len(splitSpec.ReasoningOpenTag) == 0 && splitSpec.ToolCallParser == "" {
-					visible, reasoning, tools = workerSegments.VisibleUTF8, workerSegments.ReasoningUTF8, workerSegments.ToolCalls
-				} else {
-					segmentEquivocated = true
-				}
-			}
-		}
-	case workerSegments != nil:
-		visible, reasoning, tools = workerSegments.VisibleUTF8, workerSegments.ReasoningUTF8, workerSegments.ToolCalls
+		base = withOrderStops(base, meta.StopSequences, meta.StopTokenIDs)
+	}
+	if streamSpec != nil {
+		base = dispatch.ApplySegmentParserSpec(base, *streamSpec)
+	}
+	seg, effSpec, segmentUncovered := dispatch.ExtractCanonicalTextSegments(rawStream, base)
+	visible, reasoning, tools := seg.VisibleUTF8, seg.ReasoningUTF8, seg.ToolCalls
+	streamDigest := dispatch.CanonicalTextContentSHA256(visible, reasoning, tools)
+	if segmentUncovered != "" {
+		ruleUncovered(segmentUncovered, streamDigest)
+		return
+	}
+	// The Worker's own three segments come from the same function over its committed output; a
+	// difference means the bytes this Builder holds are not that output, which this Builder cannot
+	// attribute: no usage, no accusation.
+	if workerSegments != nil &&
+		dispatch.CanonicalTextContentSHA256(workerSegments.VisibleUTF8, workerSegments.ReasoningUTF8, workerSegments.ToolCalls) != streamDigest {
+		ruleUncovered("worker_segments_differ_from_streamed_output", streamDigest)
+		return
 	}
 
-	if equivocatedCount || segmentEquivocated {
-		reason := "worker_prechain_receipt_token_count_equivocation"
-		if segmentEquivocated {
-			reason = "worker_stream_vs_metadata_segment_equivocation"
-		}
-		contentHash := dispatch.CanonicalTextContentSHA256(visible, reasoning, tools)
+	if equivocatedCount {
+		// The Worker signed two different generated_token_count values for one task.
 		attDigest, _ := dispatch.AttestedBillingDigest(
 			dispatch.BillingCheckStatusPending,
 			dispatch.BillingAnomalySuspectedMismatch,
@@ -1071,7 +1030,7 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 			taskID32,
 			dispatch.BillingUnitTextOutputTokens,
 			uint64(len(ids)),
-			contentHash,
+			streamDigest,
 			dispatch.DefaultBillingRuleVersion,
 		)
 		rec.BillingStatus = dispatch.BillingCheckStatusPending
@@ -1079,31 +1038,20 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 		rec.HoldForReview = true
 		rec.SettlementDisposition = SettlementDispositionHoldReferenceReview
 		rec.AttestedBillingUnits = uint64(len(ids))
-		rec.CanonicalContentSHA256 = contentHash
+		rec.CanonicalContentSHA256 = streamDigest
 		rec.AttestedBillingDigest = attDigest
-		rec.CanonicalContentHex = "0x" + hex.EncodeToString(contentHash[:])
+		rec.CanonicalContentHex = "0x" + hex.EncodeToString(streamDigest[:])
 		rec.AttestedBillingDigestHex = "0x" + hex.EncodeToString(attDigest[:])
 		rec.RuleVersion = dispatch.DefaultBillingRuleVersion
-		rec.Reason = reason
+		rec.Reason = "worker_prechain_receipt_token_count_equivocation"
 		s.finalizeRecord(sNorm, tNorm, &rec, "suspected_token_mismatch")
 		return
 	}
 
-	if segmentUncovered != "" {
-		contentHash := dispatch.CanonicalTextContentSHA256(visible, reasoning, tools)
-		rec.BillingStatus = dispatch.BillingCheckStatusPending
-		rec.BillingAnomalyClass = dispatch.BillingAnomalyRuleUncovered
-		rec.HoldForReview = true
-		rec.SettlementDisposition = SettlementDispositionHoldRuleUncoveredNoPenalty
-		rec.AttestedBillingUnits = claimedGen
-		rec.CanonicalContentSHA256 = contentHash
-		rec.CanonicalContentHex = "0x" + hex.EncodeToString(contentHash[:])
-		rec.RuleVersion = dispatch.DefaultBillingRuleVersion
-		rec.Reason = segmentUncovered
-		s.finalizeRecord(sNorm, tNorm, &rec, "")
-		return
+	var verifySpec *dispatch.BillingTemplateSpecV1
+	if profile != nil {
+		verifySpec = &effSpec
 	}
-
 	textRes, err := dispatch.VerifyTextTokenBilling(dispatch.TextBillingVerifyInput{
 		ChainID:                 s.deps.ChainID,
 		TaskID:                  taskID32,
@@ -1113,7 +1061,7 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 		VisibleUTF8:             visible,
 		ReasoningUTF8:           reasoning,
 		ToolCalls:               tools,
-		Spec:                    spec,
+		Spec:                    verifySpec,
 	})
 	if err != nil {
 		s.log.Warn("billingcheck: text verification internal error", "task_id", tNorm, "err", err)
@@ -1126,8 +1074,8 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 	rec.AttestedBillingUnits = textRes.AttestedBillingUnits
 
 	var maxTokensPerImage uint64
-	if spec != nil && spec.MaxTokensPerImage > 0 {
-		maxTokensPerImage = spec.MaxTokensPerImage
+	if profile != nil && profile.MaxTokensPerImage > 0 {
+		maxTokensPerImage = profile.MaxTokensPerImage
 	}
 	promptRes := dispatch.PromptTokensCheckResult{
 		Verified:     false,
@@ -1197,6 +1145,9 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 		if reason == "" && hasMeta && !promptRes.Verified {
 			reason = promptRes.Reason
 		}
+		if reason == "" && !hasMeta {
+			reason = "missing_worker_billing_metadata"
+		}
 		rec.BillingStatus = dispatch.BillingCheckStatusPending
 		rec.BillingAnomalyClass = dispatch.BillingAnomalyRuleUncovered
 		rec.HoldForReview = true
@@ -1206,29 +1157,34 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 	}
 }
 
-func buildSplitSpec(spec *dispatch.BillingTemplateSpecV1, streamSpec *dispatch.SegmentParserSpecV1) dispatch.BillingTemplateSpecV1 {
-	var out dispatch.BillingTemplateSpecV1
-	if spec != nil {
-		out = *spec
+// withOrderStops adds the order's own stop sequences and stop token ids (generation_params
+// .decoding_params) to a copy of the profile spec, so an engine that honestly stopped on them is
+// not read as having produced trailing tokens.
+func withOrderStops(spec dispatch.BillingTemplateSpecV1, stopSeqs []string, stopIDs []uint32) dispatch.BillingTemplateSpecV1 {
+	if len(stopSeqs) == 0 && len(stopIDs) == 0 {
+		return spec
 	}
-	if streamSpec != nil {
-		if out.ReasoningParser == "" && streamSpec.ReasoningParser != "" {
-			out.ReasoningParser = streamSpec.ReasoningParser
+	if len(stopIDs) > 0 {
+		merged := make(map[uint32]bool, len(spec.StopTokenIDs)+len(stopIDs))
+		for id, v := range spec.StopTokenIDs {
+			merged[id] = v
 		}
-		if !out.StartsInReasoningBlock && streamSpec.StartsInReasoningBlock {
-			out.StartsInReasoningBlock = true
+		for _, id := range stopIDs {
+			merged[id] = true
 		}
-		if len(out.ReasoningOpenTag) == 0 && streamSpec.ReasoningOpenTag != "" {
-			out.ReasoningOpenTag = []byte(streamSpec.ReasoningOpenTag)
-		}
-		if len(out.ReasoningCloseTag) == 0 && streamSpec.ReasoningCloseTag != "" {
-			out.ReasoningCloseTag = []byte(streamSpec.ReasoningCloseTag)
-		}
-		if out.ToolCallParser == "" && streamSpec.ToolCallParser != "" {
-			out.ToolCallParser = streamSpec.ToolCallParser
-		}
+		spec.StopTokenIDs = merged
 	}
-	return out
+	if len(stopSeqs) > 0 {
+		seqs := make([][]byte, 0, len(spec.StopSequences)+len(stopSeqs))
+		seqs = append(seqs, spec.StopSequences...)
+		for _, q := range stopSeqs {
+			if q != "" {
+				seqs = append(seqs, []byte(q))
+			}
+		}
+		spec.StopSequences = seqs
+	}
+	return spec
 }
 
 func (s *Service) finalizeRecord(sNorm, tNorm string, rec *AttestationRecord, alertKind string) {
@@ -1365,13 +1321,17 @@ func (s *Service) AwaitVerifiedUsage(ctx context.Context, sessionID, taskID stri
 	st, ok := sh.tasks[sNorm+"|"+tNorm]
 	var readyCh <-chan struct{}
 	var rec *AttestationRecord
+	metadataArrived := false
 	if ok {
 		rec = st.record
 		readyCh = st.readyCh
+		// Wait only for a check that is under way: without the Worker's metadata (or a receipt)
+		// there is nothing to wait for, and the gateway's [DONE] must not be held (Issue 9).
+		metadataArrived = st.hasWorkerMeta || st.hasReceipt || st.hasTokenCommitment
 	}
 	sh.mu.Unlock()
 
-	if rec == nil && readyCh != nil && maxWait > 0 {
+	if rec == nil && readyCh != nil && metadataArrived && maxWait > 0 {
 		timer := time.NewTimer(maxWait)
 		select {
 		case <-readyCh:
@@ -1562,79 +1522,26 @@ func (s *Service) WorkerMetaHandler() http.Handler {
 	})
 }
 
-func (s *Service) verifyUsageRequestAuth(ctx context.Context, r *http.Request, sNorm, tNorm string, waitMS uint64) (int, error) {
-	rawHdr := strings.TrimSpace(r.Header.Get(dispatch.RequestAuthHeader))
-	if rawHdr == "" {
-		return http.StatusUnauthorized, errors.New("missing Trueopen-Request-Auth header")
+func (s *Service) verifyUsageRequestAuth(ctx context.Context, r *http.Request, sNorm, tNorm string) (int, error) {
+	sid, _ := dispatch.ParseHexHash32(sNorm)
+	tid, _ := dispatch.ParseHexHash32(tNorm)
+	var owner sdkauth.TaskOwnerFunc
+	if s.deps.RequestAuth.TaskOwner != nil {
+		owner = sdkauth.TaskOwnerFunc(s.deps.RequestAuth.TaskOwner)
 	}
-	wireAuth, err := dispatch.DecodeRequestAuthHeader(rawHdr)
-	if err != nil {
-		return http.StatusUnauthorized, err
-	}
-	sHex := hash32text.FromInternal(sNorm)
-	tHex := hash32text.FromInternal(tNorm)
-	if wireAuth.SessionID != sHex || wireAuth.TaskID != tHex {
-		return http.StatusUnauthorized, errors.New("request_auth session_id or task_id mismatch")
-	}
-	bodyDigest, err := dispatch.GetBillingUsageBodyDigest(sHex, tHex, waitMS)
-	if err != nil {
-		return http.StatusBadRequest, err
-	}
-	var grant *sdkauth.SessionGrant
-	if wireAuth.SessionGrant != nil {
-		grant = &sdkauth.SessionGrant{
-			ChainID:          wireAuth.SessionGrant.ChainID,
-			User:             wireAuth.SessionGrant.User,
-			SessionKey:       wireAuth.SessionGrant.SessionKey,
-			ExpiryHeight:     wireAuth.SessionGrant.ExpiryHeight,
-			GrantNonce:       wireAuth.SessionGrant.GrantNonce,
-			UserSignature:    wireAuth.SessionGrant.UserSignature,
-			SignatureChainID: wireAuth.SessionGrant.SignatureChainID,
-		}
-	}
-	env := &sdkauth.Envelope{
-		RequestDomain:      wireAuth.RequestDomain,
-		ChainID:            wireAuth.ChainID,
-		Method:             wireAuth.Method,
-		Endpoint:           wireAuth.Endpoint,
-		SessionID:          wireAuth.SessionID,
-		TaskID:             wireAuth.TaskID,
-		RequestNonce:       wireAuth.RequestNonce,
-		ExpiryHeightOrTime: wireAuth.ExpiryHeightOrTime,
-		BodyDigest:         wireAuth.BodyDigest,
-		SignerAddress:      wireAuth.SignerAddress,
-		Signature:          wireAuth.Signature,
-		SessionGrant:       grant,
-		SignatureChainID:   wireAuth.SignatureChainID,
-	}
-	vErr := sdkauth.Verify(ctx, env, sdkauth.VerifyOpts{
+	// The usage read is signed by the ordering user's wallet (GetBillingUsage is not in the
+	// session-key method set), once per request, over the (session_id, task_id) body digest.
+	return sdkauth.VerifyHTTPRequest(ctx, r, sNorm, tNorm, sdkauth.VerifyOpts{
 		ChainID:               s.deps.ChainID,
 		Method:                dispatch.MethodGetBillingUsage,
 		NowMS:                 s.deps.RequestAuth.Now().UnixMilli(),
-		Body:                  bodyDigest,
+		Body:                  dispatch.GetBillingUsageBodyDigest(sid, tid),
 		Bech32Prefix:          s.deps.AddressPrefix,
 		ReplayCache:           s.deps.RequestAuth.ReplayCache,
-		SessionAllowed:        true,
 		Chain:                 s.deps.RequestAuth.Chain,
 		MaxSessionGrantBlocks: s.deps.RequestAuth.MaxSessionGrantBlocks,
 		SessionKeys:           s.deps.RequestAuth.SessionKeys,
-	})
-	if vErr != nil {
-		if errors.Is(vErr, sdkauth.ErrUnavailable) {
-			return http.StatusServiceUnavailable, vErr
-		}
-		return http.StatusUnauthorized, vErr
-	}
-	if s.deps.RequestAuth.TaskOwner != nil {
-		owner, oErr := s.deps.RequestAuth.TaskOwner(ctx, sNorm, tNorm)
-		if oErr != nil {
-			return http.StatusForbidden, errors.New("task owner unavailable or unknown task")
-		}
-		if strings.TrimSpace(owner) != "" && owner != env.SignerAddress {
-			return http.StatusForbidden, errors.New("signer is not the task owner")
-		}
-	}
-	return http.StatusOK, nil
+	}, owner)
 }
 
 // DecodeSegmentsHeader decodes an optional base64url Trueopen-Billing-Segments header.
@@ -1685,7 +1592,7 @@ func (s *Service) UsageHandler() http.Handler {
 				waitMS = parsed
 			}
 		}
-		if code, authErr := s.verifyUsageRequestAuth(r.Context(), r, sNorm, tNorm, uint64(waitMS)); authErr != nil {
+		if code, authErr := s.verifyUsageRequestAuth(r.Context(), r, sNorm, tNorm); authErr != nil {
 			http.Error(w, authErr.Error(), code)
 			return
 		}

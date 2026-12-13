@@ -455,7 +455,7 @@ func (c *client) QueryAudioDurationToleranceBps(ctx context.Context) (uint64, er
 	verif := resp.Msg.GetParams().GetVerification()
 	val := extractVerificationParam126(verif)
 	if val == 0 {
-		return dispatch.DefaultAudioDurationToleranceBps, nil
+		return dispatch.RecommendedAudioDurationToleranceBps, nil
 	}
 	return dispatch.ClampAudioDurationToleranceBps(val), nil
 }

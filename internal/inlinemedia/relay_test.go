@@ -19,6 +19,8 @@ import (
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
+	"github.com/TrueOpen/nexus/internal/sdkauth"
+	"github.com/TrueOpen/nexus/internal/sdkauth/sdkauthtest"
 	"github.com/TrueOpen/nexus/internal/servicekey"
 	"github.com/TrueOpen/nexus/internal/signer"
 )
@@ -81,6 +83,20 @@ func TestInlineMediaRelayCutThroughStreamingAndTamperAbort(t *testing.T) {
 	}
 	metrics := opsmetrics.New()
 	var observedAudioBytes int
+	user := sdkauthtest.NewUser(0x31, "trueopen")
+	// signedGet downloads with a fresh per-request signature of the task's owner (Issue 7).
+	signedGet := func(url, sNorm, tNorm string) (*http.Response, error) {
+		sid, _ := dispatch.ParseHexHash32(sNorm)
+		tid, _ := dispatch.ParseHexHash32(tNorm)
+		hdr, err := user.SignHTTPRequestAuth("trueopen-1", dispatch.MethodFetchInlineMedia, "0x"+sNorm, "0x"+tNorm,
+			dispatch.FetchInlineMediaBodyDigest(sid, tid), time.Now().Add(time.Minute).UnixMilli())
+		if err != nil {
+			return nil, err
+		}
+		req, _ := http.NewRequest(http.MethodGet, url, nil)
+		req.Header.Set(dispatch.RequestAuthHeader, hdr)
+		return http.DefaultClient.Do(req)
+	}
 	relay := New(config.InlineMediaConfig{
 		MaxOutputBytes: dispatch.RecommendedInlineOutputMaxBytes, // 2 MiB
 		RetentionTTL:   time.Minute,
@@ -91,6 +107,13 @@ func TestInlineMediaRelayCutThroughStreamingAndTamperAbort(t *testing.T) {
 		ServiceKeys:   keys,
 		OnVerifiedAudio: func(_ string, _ string, _ dispatch.InlineMediaDeliveryProofV1, audio []byte) {
 			observedAudioBytes = len(audio)
+		},
+		RequestAuth: RequestAuthConfig{
+			Chain:       sdkauthtest.Chain{Height: 100, Keys: map[string][]byte{user.Address: user.PubKey}},
+			ReplayCache: sdkauth.NewMemoryReplayCache(),
+			TaskOwner: func(context.Context, string, string) (string, error) {
+				return user.Address, nil
+			},
 		},
 		Metrics: metrics,
 	})
@@ -153,7 +176,7 @@ func TestInlineMediaRelayCutThroughStreamingAndTamperAbort(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			resp, err := http.Get(srv.URL + "/v1/media/inline/0x" + sessionNorm + "/0x" + taskOK + "?wait_ms=5000")
+			resp, err := signedGet(srv.URL+"/v1/media/inline/0x"+sessionNorm+"/0x"+taskOK+"?wait_ms=5000", sessionNorm, taskOK)
 			if err != nil {
 				getErr = err
 				return
@@ -217,7 +240,7 @@ func TestInlineMediaRelayCutThroughStreamingAndTamperAbort(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			resp, err := http.Get(srv.URL + "/v1/media/inline/0x" + sessionNorm + "/0x" + taskCorrupt + "?wait_ms=5000")
+			resp, err := signedGet(srv.URL+"/v1/media/inline/0x"+sessionNorm+"/0x"+taskCorrupt+"?wait_ms=5000", sessionNorm, taskCorrupt)
 			if err != nil {
 				getErr = err
 				return
@@ -255,7 +278,7 @@ func TestInlineMediaRelayCutThroughStreamingAndTamperAbort(t *testing.T) {
 			t.Fatalf("corrupted stream must abort before completion! got status=%d len=%d trailer=%q", getStatus, len(getBody), getTrailer)
 		}
 		// Any follow-up GET after a mid-stream digest abort immediately receives 502 DATA_OUTPUT_HASH_MISMATCH.
-		followResp, fErr := http.Get(srv.URL + "/v1/media/inline/0x" + sessionNorm + "/0x" + taskCorrupt + "?wait_ms=50")
+		followResp, fErr := signedGet(srv.URL+"/v1/media/inline/0x"+sessionNorm+"/0x"+taskCorrupt+"?wait_ms=50", sessionNorm, taskCorrupt)
 		if fErr != nil {
 			t.Fatal(fErr)
 		}

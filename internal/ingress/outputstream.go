@@ -136,7 +136,7 @@ func (s *service) UploadTaskOutputStream(
 			}
 			s.metrics.OutputFrame(key.TaskID)
 			if s.billingCheck != nil {
-				s.billingCheck.ObserveOutputChunk(key.SessionID, key.TaskID, chunk.Text)
+				s.billingCheck.ObserveOutputChunk(key.SessionID, key.TaskID, chunk.Seq, chunk.Text)
 			}
 			s.outputStream.dispatcher.Publish(key, taskdata.OutputFrame{Chunk: &chunk})
 		case *nexusv1.UploadTaskOutputStreamRequest_Fin:

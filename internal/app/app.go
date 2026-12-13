@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -941,6 +942,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 					ProfileVersion:  m.ProfileVersion,
 					MaxOutputTokens: m.MaxOutputTokens,
 					Owner:           owner,
+					StopSequences:   m.StopSequences,
+					StopTokenIDs:    m.StopTokenIDs,
 				}, true
 			},
 			RequestAuth: billingcheck.RequestAuthConfig{

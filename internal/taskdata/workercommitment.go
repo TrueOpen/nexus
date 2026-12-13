@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/TrueOpen/wire/dispatch"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
+	"github.com/TrueOpen/wire/dispatch"
 )
 
 // A Worker delivers its evidence in two bundles, each the one narrowed instance of the generic
@@ -95,13 +95,13 @@ func (s *Service) verifyWorkerCommitment(
 	}
 
 	var (
-		digest            [32]byte
-		err               error
-		verifiedInputCnt  uint64
-		verifiedGenCnt    uint64
-		verifiedGenHash   [32]byte
-		verifiedGenRef    ObjectRef
-		verifiedGenBytes  uint64
+		digest           [32]byte
+		err              error
+		verifiedInputCnt uint64
+		verifiedGenCnt   uint64
+		verifiedGenHash  [32]byte
+		verifiedGenRef   ObjectRef
+		verifiedGenBytes uint64
 	)
 	switch kind {
 	case EvidenceKindWorkerTokenOpening:
