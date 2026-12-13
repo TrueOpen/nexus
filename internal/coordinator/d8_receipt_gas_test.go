@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/TrueOpen/nexus/internal/chaincli"
@@ -56,4 +57,27 @@ func TestInferReceiptGasFollowsTheSimulation(t *testing.T) {
 
 func gasWithMargin(simulated uint64) uint64 {
 	return uint64(float64(simulated)*estimatedGasMargin) + estimatedGasHeadroom
+}
+
+// A Verifier handraise proposal is signed with the gas its own simulation calls for: three
+// handraises used 200090 gas, so the 200000 default ran the proposal out of gas on chain and no
+// Verifier set ever formed.
+func TestVerifierHandraiseProposalGasFollowsTheSimulation(t *testing.T) {
+	sg, err := signer.NewFromHex(testKeyHex, "trueopen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := &captureChain{acc: chaincli.AccountInfo{AccountNumber: 7, Sequence: 42},
+		judge: func([]string) chaincli.SimResult { return chaincli.SimResult{OK: true, GasEstimate: 200_090} }}
+	sub := NewSignedSubmitter(slog.New(slog.NewTextHandler(io.Discard, nil)), chain, chain, sg, sg, config.ChainConfig{ChainID: "trueopen-localnet", GasLimit: 200000})
+	taskID := strings.Repeat("1a", 32)
+	if _, err := sub.SubmitVerifierHandraises(context.Background(), chaincli.OpenVerifyTx{
+		TaskID: taskID, VerifierHandraises: testVerifierHandraises(taskID, t), Submitter: sg.Address(),
+	}); err != nil {
+		t.Fatalf("SubmitVerifierHandraises: %v", err)
+	}
+	_, auth := decodeBuilderTx(t, chain.broadcast[0])
+	if got, want := auth.GetFee().GetGasLimit(), gasWithMargin(200_090); got != want {
+		t.Fatalf("gas_limit = %d, want %d", got, want)
+	}
 }

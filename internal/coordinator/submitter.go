@@ -175,13 +175,22 @@ const (
 // cannot be run or refuses the message (the broadcast then fails or passes exactly as it did
 // before), otherwise the simulated gas with margin. Caller must hold seqMu.
 func (s *defaultSubmitter) estimateGasLocked(ctx context.Context, kind string, msgAny *anypb.Any) uint64 {
-	configured := s.chainCfg.GasLimit
 	sim, err := s.simulateRetryingSequenceLocked(ctx, msgAny)
-	if err != nil || !sim.OK || sim.GasEstimate == 0 {
+	if err != nil {
 		if s.log != nil {
-			s.log.Debug("gas estimate unavailable; signing with chain.gas_limit", "kind", kind, "gas_limit", configured,
-				"err", err, "refusal", chaincli.TruncateRawLog(sim.Error))
+			s.log.Debug("gas estimate unavailable; signing with chain.gas_limit", "kind", kind, "gas_limit", s.chainCfg.GasLimit, "err", err)
 		}
+		return s.chainCfg.GasLimit
+	}
+	return s.gasFromSimulation(kind, sim)
+}
+
+// gasFromSimulation is the gas limit for a message whose simulation returned sim: chain.gas_limit
+// when it was refused or reported nothing, otherwise the simulated gas with margin, never below
+// chain.gas_limit and never above estimatedGasCap.
+func (s *defaultSubmitter) gasFromSimulation(kind string, sim chaincli.SimResult) uint64 {
+	configured := s.chainCfg.GasLimit
+	if !sim.OK || sim.GasEstimate == 0 {
 		return configured
 	}
 	estimate := uint64(float64(sim.GasEstimate)*estimatedGasMargin) + estimatedGasHeadroom
@@ -637,8 +646,18 @@ func (s *defaultSubmitter) submitLocked(ctx context.Context, kind, typeURL strin
 	return s.submitAnyLocked(ctx, kind, typeURL, msgAny)
 }
 
+// submitAnyLocked signs msgAny with the gas its simulation calls for (estimateGasLocked; the fixed
+// chain.gas_limit ran Verifier handraise proposals and receipts out of gas) and broadcasts it.
 func (s *defaultSubmitter) submitAnyLocked(ctx context.Context, kind, typeURL string, msgAny *anypb.Any) (chaincli.TxResult, error) {
-	build := func(p chaincli.TxParams) ([]byte, error) { return chaincli.BuildSignedTx(s.signer, p, msgAny) }
+	if s.sequenceStale() {
+		if err := s.refreshSequence(ctx); err != nil {
+			return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Err: fmt.Errorf("submit %s: account info: %w", kind, err)}
+		}
+	}
+	gas := s.estimateGasLocked(ctx, kind, msgAny)
+	build := func(p chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildSignedTx(s.signer, s.withGas(p, gas), msgAny)
+	}
 	return s.submitBuiltLocked(ctx, kind, typeURL, build, nil)
 }
 
