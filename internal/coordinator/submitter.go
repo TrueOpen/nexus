@@ -86,6 +86,9 @@ func (e *SubmissionError) Unwrap() error { return e.Err }
 //
 // With signer == nil it fails closed: no account sequence query, no broadcast of an unsigned Tx.
 type defaultSubmitter struct {
+	// settleSims keeps, per task, the last successful SimulateSettle result, so SubmitSettle signs
+	// with the gas that simulation measured instead of simulating again (guarded by seqMu).
+	settleSims    map[string]chaincli.SimResult
 	log           *slog.Logger
 	chain         chaincli.Client // source of truth for transactions and Task queries
 	hub           chaincli.Client // source of truth for Builder selection and Profile
@@ -169,13 +172,20 @@ const (
 	estimatedGasMargin   = 1.3
 	estimatedGasHeadroom = 20_000
 	estimatedGasCap      = 20_000_000
+	// simulateGasTimeout bounds the simulation made only to size the gas (estimateGasLocked).
+	simulateGasTimeout = 2 * time.Second
 )
 
 // estimateGasLocked is the gas limit to sign msgAny with: chain.gas_limit when the simulation
 // cannot be run or refuses the message (the broadcast then fails or passes exactly as it did
 // before), otherwise the simulated gas with margin. Caller must hold seqMu.
 func (s *defaultSubmitter) estimateGasLocked(ctx context.Context, kind string, msgAny *anypb.Any) uint64 {
-	sim, err := s.simulateRetryingSequenceLocked(ctx, msgAny)
+	// The simulation runs under seqMu, which record transactions also need: a slow or stuck node
+	// must not hold them up for the gRPC timeout. Past simulateGasTimeout the configured limit is
+	// used, as when the node cannot simulate.
+	simCtx, cancel := context.WithTimeout(ctx, simulateGasTimeout)
+	defer cancel()
+	sim, err := s.simulateRetryingSequenceLocked(simCtx, msgAny)
 	if err != nil {
 		if s.log != nil {
 			s.log.Debug("gas estimate unavailable; signing with chain.gas_limit", "kind", kind, "gas_limit", s.chainCfg.GasLimit, "err", err)
@@ -298,10 +308,27 @@ func (s *defaultSubmitter) SubmitSettle(ctx context.Context, tx chaincli.SettleT
 	if err != nil {
 		return chaincli.TxResult{}, prepareSubmissionError("MsgSettleTask: %v", err)
 	}
-	return s.submitMsg(ctx, "MsgSettleTask", chaincli.TypeURLMsgSettleTask, &taskv1.MsgSettleTask{
+	msgAny, err := chaincli.PackAny(chaincli.TypeURLMsgSettleTask, &taskv1.MsgSettleTask{
 		TaskId:           taskID,
 		SubmitterAddress: tx.Submitter,
 	})
+	if err != nil {
+		return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Definitive: true, Err: err}
+	}
+	s.seqMu.Lock()
+	defer s.seqMu.Unlock()
+	// The settlement was simulated right before (settlePassesSimulationLocked): sign with the gas
+	// that simulation measured. Without one (a caller that did not simulate), estimate as usual.
+	sim, simulated := s.settleSims[tx.TaskID]
+	delete(s.settleSims, tx.TaskID)
+	if !simulated {
+		return s.submitAnyLocked(ctx, "MsgSettleTask", chaincli.TypeURLMsgSettleTask, msgAny)
+	}
+	gas := s.gasFromSimulation("MsgSettleTask", sim)
+	build := func(p chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildSignedTx(s.signer, s.withGas(p, gas), msgAny)
+	}
+	return s.submitBuiltLocked(ctx, "MsgSettleTask", chaincli.TypeURLMsgSettleTask, build, nil)
 }
 
 // SettleSimulator dry-runs MsgSettleTask against the chain's current state: nothing is
@@ -336,7 +363,16 @@ func (s *defaultSubmitter) SimulateSettle(ctx context.Context, tx chaincli.Settl
 			return chaincli.SimResult{}, fmt.Errorf("simulate MsgSettleTask: account info: %w", err)
 		}
 	}
-	return s.simulateRetryingSequenceLocked(ctx, msgAny)
+	result, err := s.simulateRetryingSequenceLocked(ctx, msgAny)
+	if err == nil && result.OK {
+		if s.settleSims == nil {
+			s.settleSims = map[string]chaincli.SimResult{}
+		}
+		// Bounded: one entry per task between its simulation and its settle; a task that is not
+		// settled after a passing simulation leaves one small entry until the next simulation of it.
+		s.settleSims[tx.TaskID] = result
+	}
+	return result, err
 }
 
 // SubmitSweepDeadline runs one bounded deadline sweep as MsgSweepDeadline.

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
@@ -78,6 +79,70 @@ func TestVerifierHandraiseProposalGasFollowsTheSimulation(t *testing.T) {
 	}
 	_, auth := decodeBuilderTx(t, chain.broadcast[0])
 	if got, want := auth.GetFee().GetGasLimit(), gasWithMargin(200_090); got != want {
+		t.Fatalf("gas_limit = %d, want %d", got, want)
+	}
+}
+
+// slowSimChain stands for a node whose Simulate hangs until the caller gives up.
+type slowSimChain struct{ *captureChain }
+
+func (c slowSimChain) Simulate(ctx context.Context, _ []byte) (chaincli.SimResult, error) {
+	<-ctx.Done()
+	return chaincli.SimResult{}, ctx.Err()
+}
+
+// A simulation that does not answer within simulateGasTimeout does not hold the sequence lock
+// (which record transactions need) any longer: the message is signed with chain.gas_limit.
+func TestGasSimulationGivesUpAfterItsTimeout(t *testing.T) {
+	sg, err := signer.NewFromHex(testKeyHex, "trueopen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := &captureChain{acc: chaincli.AccountInfo{AccountNumber: 7, Sequence: 42}}
+	chain := slowSimChain{inner}
+	sub := NewSignedSubmitter(slog.New(slog.NewTextHandler(io.Discard, nil)), chain, chain, sg, sg, config.ChainConfig{
+		ChainID: "trueopen-localnet", GasLimit: 200000, FeeDenom: "utrueopen", FeeAmount: "5000",
+	})
+	start := time.Now()
+	if _, err := sub.SubmitOpenVerify(context.Background(), chaincli.OpenVerifyTx{
+		InferReceipt: testInferReceiptV1("trueopen1worker"), Submitter: sg.Address(),
+	}); err != nil {
+		t.Fatalf("SubmitOpenVerify: %v", err)
+	}
+	if took := time.Since(start); took > simulateGasTimeout+time.Second {
+		t.Fatalf("submit took %v with a hanging simulation, want about %v", took, simulateGasTimeout)
+	}
+	_, auth := decodeBuilderTx(t, inner.broadcast[0])
+	if got := auth.GetFee().GetGasLimit(); got != 200000 {
+		t.Fatalf("gas_limit = %d, want chain.gas_limit 200000", got)
+	}
+}
+
+// Settle signs with the gas its preceding SimulateSettle measured, without simulating again.
+func TestSettleReusesItsSimulation(t *testing.T) {
+	sg, err := signer.NewFromHex(testKeyHex, "trueopen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := &captureChain{acc: chaincli.AccountInfo{AccountNumber: 7, Sequence: 42},
+		judge: func([]string) chaincli.SimResult { return chaincli.SimResult{OK: true, GasEstimate: 300_000} }}
+	sub := NewSignedSubmitter(slog.New(slog.NewTextHandler(io.Discard, nil)), chain, chain, sg, sg, config.ChainConfig{
+		ChainID: "trueopen-localnet", GasLimit: 200000,
+	})
+	tx := chaincli.SettleTx{Submitter: sg.Address(), SessionID: strings.Repeat("2b", 32), TaskID: strings.Repeat("1a", 32)}
+	sim, err := sub.(SettleSimulator).SimulateSettle(context.Background(), tx)
+	if err != nil || !sim.OK {
+		t.Fatalf("SimulateSettle = %+v, %v", sim, err)
+	}
+	simulations := len(chain.simulated)
+	if _, err := sub.SubmitSettle(context.Background(), tx); err != nil {
+		t.Fatalf("SubmitSettle: %v", err)
+	}
+	if len(chain.simulated) != simulations {
+		t.Fatalf("SubmitSettle simulated again (%d -> %d simulations)", simulations, len(chain.simulated))
+	}
+	_, auth := decodeBuilderTx(t, chain.broadcast[0])
+	if got, want := auth.GetFee().GetGasLimit(), gasWithMargin(300_000); got != want {
 		t.Fatalf("gas_limit = %d, want %d", got, want)
 	}
 }
