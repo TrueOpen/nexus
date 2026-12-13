@@ -875,6 +875,23 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	} else {
 		log.Warn("node inventory reports NOT served (node_inventory.enabled is false)")
 	}
+	// C4 audit material plane and heartbeat: nothing (no module, no route)
+	// unless audit_material.enabled or audit_material.heartbeat_enabled is set.
+	// AuditMaterialService is served on this ingress listener, which must
+	// terminate TLS.
+	c4, err := newC4Modules(c4Deps{log: log, cfg: &cfg, submitter: taskSubmitter, ring: serviceRing,
+		keys: keyCache, operator: selfAddr, taskHeight: taskChain.LatestHeight, ingressTLS: tlsMaterial.Enabled()})
+	if err != nil {
+		if fastTrackHandler != nil {
+			fastTrackHandler.Close()
+		}
+		if closeShieldRelay != nil {
+			closeShieldRelay()
+		}
+		_ = store.Close()
+		return nil, fmt.Errorf("audit_material: %w", err)
+	}
+	ingressOpts = append(ingressOpts, c4.ingressOpts...)
 	ing, err := ingress.New(log, cfg.Ingress, authParams, coord, ingressOpts...)
 	if err != nil {
 		if fastTrackHandler != nil {
@@ -907,15 +924,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if loraGC != nil {
 		modules = append(modules, loraGC.module())
 	}
-	// C4 audit material plane and heartbeat: nil (nothing started) unless
-	// audit_material.enabled or audit_material.heartbeat_enabled is set.
-	c4Modules, err := newC4Modules(c4Deps{log: log, cfg: &cfg, submitter: taskSubmitter, ring: serviceRing,
-		keys: keyCache, operator: selfAddr, taskHeight: taskChain.LatestHeight})
-	if err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("audit_material: %w", err)
-	}
-	modules = append(modules, c4Modules...)
+	// C4 audit material plane and heartbeat (built before ingress, see above).
+	modules = append(modules, c4.modules...)
 	if dispatchModule != nil {
 		// Roots are issued once the coordinator follows the chain, and before streams are served.
 		modules = insertBefore(modules, "dispatch-stream", *dispatchModule)

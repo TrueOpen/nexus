@@ -9,6 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -21,17 +24,25 @@ import (
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/c4heartbeat"
+	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/s3lock"
 	"github.com/TrueOpen/nexus/internal/servicekey"
 )
+
+// ErrNotFound is a chain answer that the task (or row) does not exist. The
+// Chain implementation wraps it so that the service can tell a caller's
+// unknown task (a business reject) from a chain outage.
+var ErrNotFound = errors.New("auditmat: not found on chain")
 
 // Chain is what the material plane reads from the chain.
 type Chain interface {
 	LatestHeight(ctx context.Context) (uint64, error)
 	// AuditMaterial is task.v1.Query/V1AuditMaterial.
 	AuditMaterial(ctx context.Context, taskID []byte) (*taskv1.V1AuditMaterialViewV1, error)
-	// Facts are the task's order and receipt facts (see TaskFacts).
+	// Facts are the task's order and receipt facts (see FactsFromChain).
 	Facts(ctx context.Context, taskID []byte) (TaskFacts, error)
+	// TaskBuilders is the task's frozen selected_task_builders.
+	TaskBuilders(ctx context.Context, taskID []byte) ([]string, error)
 }
 
 // Keys verifies a caller's request signature against its current ACTIVE
@@ -40,9 +51,18 @@ type Keys interface {
 	VerifyRequest(ctx context.Context, participantType, operator string, nonce uint64, digest [32]byte, signature []byte) error
 }
 
-// KeyFetcher calls the winner Worker's AuditKeyService.
+// KeyTarget is the Worker's AuditKeyService as the signed confirmation named
+// it (AuditUploadConfirmRequestV1 fields 10 and 11).
+type KeyTarget struct {
+	Worker     string
+	Endpoint   string
+	CertSHA256 []byte
+}
+
+// KeyFetcher calls the winner Worker's AuditKeyService over TLS pinned to
+// the certificate hash of the target.
 type KeyFetcher interface {
-	FetchAuditKey(ctx context.Context, worker string, taskID []byte) (auditmaterial.Key, error)
+	FetchAuditKey(ctx context.Context, target KeyTarget, taskID []byte) (auditmaterial.Key, error)
 }
 
 // PanelView answers the C3 panel questions. C3 is not implemented on this
@@ -85,7 +105,14 @@ type Config struct {
 	DownloadTTL     time.Duration
 	LockRetention   time.Duration
 	ReplayWindow    time.Duration
-	Now             func() time.Time
+	// HeightWait bounds how long a re-upload confirmation waits for the chain
+	// to pass the re-upload request height (H2); HeightPoll is its poll step.
+	HeightWait time.Duration
+	HeightPoll time.Duration
+	// KeyMirror keeps the per-object keys in ramfs across a restart (H5);
+	// nil keeps them in memory only (tests).
+	KeyMirror *KeyStore
+	Now       func() time.Time
 }
 
 func (c *Config) defaults() {
@@ -107,6 +134,12 @@ func (c *Config) defaults() {
 	if c.ReplayWindow == 0 {
 		c.ReplayWindow = 2 * time.Minute
 	}
+	if c.HeightWait == 0 {
+		c.HeightWait = 3 * time.Second
+	}
+	if c.HeightPoll == 0 {
+		c.HeightPoll = 100 * time.Millisecond
+	}
 	if c.Now == nil {
 		c.Now = time.Now
 	}
@@ -116,6 +149,7 @@ func (c *Config) defaults() {
 }
 
 type ticket struct {
+	nonce      string
 	taskHex    string
 	worker     string
 	cipherHash [32]byte
@@ -124,6 +158,12 @@ type ticket struct {
 	dc         *DC
 	stagingKey string
 	expires    time.Time
+}
+
+// dcState is the probe state of one data center (M6).
+type dcState struct {
+	fails  int
+	lastOK time.Time
 }
 
 // Service is the Task Builder's AuditMaterialService and the material
@@ -139,16 +179,22 @@ type Service struct {
 	dcs     []*DC
 	monitor *c4heartbeat.Monitor
 	log     *slog.Logger
+	started time.Time
+
+	// commitMu serializes the compare-and-write of a phase record with the
+	// signing of its receipt, so that one bundle has one stored receipt.
+	commitMu sync.Mutex
 
 	mu      sync.Mutex
 	tickets map[string]*ticket
-	// auditKeys are the per-object keys, in memory only.
+	// auditKeys are the per-object keys by keyID(task, bundle); mirrored in
+	// cfg.KeyMirror when set.
 	auditKeys map[string]*auditmaterial.Key
-	// dcHealthy is the last successful probe per DC.
-	dcHealthy map[string]time.Time
+	dcState   map[string]*dcState
 }
 
-// New builds the service. panel may be nil (DenyPanel).
+// New builds the service. panel may be nil (DenyPanel). Keys found in the
+// ramfs mirror are loaded.
 func New(cfg Config, chain Chain, keys Keys, signer servicekey.Signer, fetcher KeyFetcher, panel PanelView, store *Store, dcs []*DC, monitor *c4heartbeat.Monitor, log *slog.Logger) *Service {
 	cfg.defaults()
 	if panel == nil {
@@ -160,15 +206,29 @@ func New(cfg Config, chain Chain, keys Keys, signer servicekey.Signer, fetcher K
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Service{cfg: cfg, chain: chain, keys: keys, signer: signer, fetcher: fetcher, panel: panel, store: store, dcs: dcs,
-		monitor: monitor, log: log, tickets: map[string]*ticket{}, auditKeys: map[string]*auditmaterial.Key{}, dcHealthy: map[string]time.Time{}}
+	s := &Service{cfg: cfg, chain: chain, keys: keys, signer: signer, fetcher: fetcher, panel: panel, store: store, dcs: dcs,
+		monitor: monitor, log: log, started: cfg.Now(), tickets: map[string]*ticket{}, auditKeys: map[string]*auditmaterial.Key{},
+		dcState: map[string]*dcState{}}
+	if cfg.KeyMirror != nil {
+		loaded, err := cfg.KeyMirror.Load()
+		if err != nil {
+			log.Warn("audit key mirror not loaded; keys are fetched back from the Workers", "error", err)
+		}
+		for id, k := range loaded {
+			held := k
+			s.auditKeys[id] = &held
+		}
+	}
+	return s
 }
 
 // Monitor returns the confirmation monitor the heartbeat gates read.
 func (s *Service) Monitor() *c4heartbeat.Monitor { return s.monitor }
 
-// failure kinds: a business error is the caller's fault (not counted), an
-// internal error is the Builder's.
+func keyID(taskHex, bundleHex string) string { return taskHex + "-" + bundleHex }
+
+// failure kinds: a business error is the caller's fault or a deterministic
+// refusal (not counted), an internal error is the Builder's.
 type rpcError struct {
 	code     connect.Code
 	business bool
@@ -184,6 +244,34 @@ func business(code connect.Code, format string, args ...any) error {
 
 func internal(format string, args ...any) error {
 	return &rpcError{code: connect.CodeUnavailable, err: fmt.Errorf(format, args...)}
+}
+
+// fault classifies an error of a dependency (chain, S3, service key lookup)
+// for the heartbeat self-check (C4 code audit H1). Only a genuine local fault
+// counts as internal: a chain or S3 outage (5xx, transport error, timeout of
+// our own client). A caller that went away, an unknown task, an invalid
+// argument, a conflict (412) or any other 4xx answer is a business reject.
+func (s *Service) fault(ctx context.Context, what string, err error) error {
+	var re *rpcError
+	if errors.As(err, &re) {
+		return err
+	}
+	if ctx.Err() != nil {
+		return business(connect.CodeCanceled, "%s: the request ended: %v", what, err)
+	}
+	if errors.Is(err, ErrNotFound) {
+		return business(connect.CodeNotFound, "%s: not found", what)
+	}
+	switch code := connect.CodeOf(err); code {
+	case connect.CodeNotFound, connect.CodeInvalidArgument, connect.CodeFailedPrecondition, connect.CodeAlreadyExists,
+		connect.CodePermissionDenied, connect.CodeUnauthenticated, connect.CodeOutOfRange, connect.CodeCanceled:
+		return business(code, "%s: %v", what, err)
+	}
+	var se *s3lock.Error
+	if errors.As(err, &se) && se.Status >= 400 && se.Status < 500 {
+		return business(connect.CodeFailedPrecondition, "%s: %v", what, err)
+	}
+	return internal("%s: %v", what, err)
 }
 
 func outcomeOf(err error) c4heartbeat.Outcome {
@@ -218,6 +306,16 @@ func (s *Service) height(ctx context.Context) uint64 {
 	return h
 }
 
+// checkAddress refuses an operator address that is not a canonical Bech32
+// address of this chain's prefix before any chain lookup (H1: a garbage
+// address must not turn into a failed key query).
+func (s *Service) checkAddress(field, addr string) error {
+	if _, err := nodecontract.CanonicalOperatorAddressBytes(field, addr); err != nil || !strings.HasPrefix(addr, s.cfg.AddressPrefix+"1") {
+		return business(connect.CodeInvalidArgument, "UNAUTHORIZED: %s is not an address of this chain", field)
+	}
+	return nil
+}
+
 // authenticate checks schema, chain id, replay window and the signature of a
 // signed request.
 func (s *Service) authenticate(ctx context.Context, msg proto.Message, name, participant, operator, chainID string, schema uint32, issuedMs, nonce uint64, signature []byte) error {
@@ -228,6 +326,9 @@ func (s *Service) authenticate(ctx context.Context, msg proto.Message, name, par
 	if d := s.cfg.Now().Sub(issued); d > s.cfg.ReplayWindow || d < -s.cfg.ReplayWindow {
 		return business(connect.CodePermissionDenied, "issued_unix_ms is outside the replay window")
 	}
+	if err := s.checkAddress("operator address", operator); err != nil {
+		return err
+	}
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(msg)
 	if err != nil {
 		return business(connect.CodeInvalidArgument, "request encoding: %v", err)
@@ -237,7 +338,7 @@ func (s *Service) authenticate(ctx context.Context, msg proto.Message, name, par
 		return business(connect.CodeInvalidArgument, "request projection: %v", err)
 	}
 	if err := s.keys.VerifyRequest(ctx, participant, operator, nonce, digest, signature); err != nil {
-		if errors.Is(err, servicekey.ErrAuthority) {
+		if errors.Is(err, servicekey.ErrAuthority) && ctx.Err() == nil {
 			return internal("service key lookup: %v", err)
 		}
 		return business(connect.CodeUnauthenticated, "UNAUTHORIZED: %v", err)
@@ -262,19 +363,25 @@ func phaseAwaits(view *taskv1.V1AuditMaterialViewV1, isReupload bool) bool {
 	return false
 }
 
-func (s *Service) pickDC(now time.Time) *DC {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	var fallback *DC
-	for _, dc := range s.dcs {
-		if t, ok := s.dcHealthy[dc.ID]; ok && now.Sub(t) <= c4heartbeat.ProbeFreshness*3 {
-			return dc
-		}
-		if fallback == nil {
-			fallback = dc
-		}
+// awaitedPhase is the phase the chain awaits for an upload of the given kind.
+func awaitedPhase(view *taskv1.V1AuditMaterialViewV1, isReupload bool) Phase {
+	if !isReupload {
+		return Phase{}
 	}
-	return fallback
+	return Phase{IsReupload: true, RequestedHeight: view.GetMaterial().GetReuploadRequestedHeight()}
+}
+
+// selected checks that this Builder is one of the task's selected Task
+// Builders (H2): a receipt of any other Builder is refused by the chain.
+func (s *Service) selected(ctx context.Context, taskID []byte) error {
+	builders, err := s.chain.TaskBuilders(ctx, taskID)
+	if err != nil {
+		return s.fault(ctx, "task builders", err)
+	}
+	if !slices.Contains(builders, s.cfg.BuilderOperator) {
+		return business(connect.CodePermissionDenied, "UNAUTHORIZED: this Task Builder is not selected for the task")
+	}
+	return nil
 }
 
 // IssueAuditUploadTicket implements the RPC.
@@ -303,13 +410,22 @@ func (s *Service) issue(ctx context.Context, m *nexusv1.AuditUploadTicketRequest
 	}
 	view, err := s.chain.AuditMaterial(ctx, m.GetTaskId())
 	if err != nil {
-		return nil, internal("chain view: %v", err)
+		return nil, s.fault(ctx, "chain view", err)
 	}
 	if view.GetMaterial().GetWorker() != m.GetWorkerOperatorAddress() {
 		return nil, business(connect.CodePermissionDenied, "UNAUTHORIZED: caller is not the task's Worker")
 	}
 	if !phaseAwaits(view, m.GetIsReupload()) {
 		return nil, business(connect.CodeFailedPrecondition, "the chain does not await this upload (phase or is_reupload)")
+	}
+	if err := s.selected(ctx, m.GetTaskId()); err != nil {
+		return nil, err
+	}
+	th := taskHex(m.GetTaskId())
+	if rec, found, err := s.store.PhaseRecord(th, awaitedPhase(view, m.GetIsReupload())); err != nil {
+		return nil, internal("store: %v", err)
+	} else if found && rec.BundleHash != hex.EncodeToString(m.GetBundleCipherSha256()) {
+		return nil, business(connect.CodeFailedPrecondition, "another bundle is already confirmed for this task and phase")
 	}
 	now := s.cfg.Now()
 	dc := s.pickDC(now)
@@ -320,17 +436,20 @@ func (s *Service) issue(ctx context.Context, m *nexusv1.AuditUploadTicketRequest
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, internal("nonce: %v", err)
 	}
-	th := taskHex(m.GetTaskId())
-	stagingKey := "staging/" + hex.EncodeToString(nonce) + "/" + th + ".tar.zst.enc"
+	nonceHex := hex.EncodeToString(nonce)
+	stagingKey := "staging/" + nonceHex + "/" + th + ".tar.zst.enc"
 	putURL, headers, err := dc.S3.PresignUpload(stagingKey, m.GetBundleSizeBytes(), s.cfg.TicketTTL)
 	if err != nil {
 		return nil, internal("presign: %v", err)
 	}
-	t := &ticket{taskHex: th, worker: m.GetWorkerOperatorAddress(), size: m.GetBundleSizeBytes(), isReupload: m.GetIsReupload(),
+	if err := s.store.PutTicket(TicketRecord{Nonce: nonceHex, TaskID: th, DCID: dc.ID, StagingKey: stagingKey, IssuedHeight: s.height(ctx)}); err != nil {
+		return nil, internal("wal: %v", err)
+	}
+	t := &ticket{nonce: nonceHex, taskHex: th, worker: m.GetWorkerOperatorAddress(), size: m.GetBundleSizeBytes(), isReupload: m.GetIsReupload(),
 		dc: dc, stagingKey: stagingKey, expires: now.Add(s.cfg.TicketTTL)}
 	copy(t.cipherHash[:], m.GetBundleCipherSha256())
 	s.mu.Lock()
-	s.tickets[hex.EncodeToString(nonce)] = t
+	s.tickets[nonceHex] = t
 	for k, old := range s.tickets {
 		if now.After(old.expires.Add(s.cfg.ConfirmGrace)) {
 			delete(s.tickets, k)
@@ -348,11 +467,28 @@ func (s *Service) issue(ctx context.Context, m *nexusv1.AuditUploadTicketRequest
 func (s *Service) ConfirmAuditMaterialUpload(ctx context.Context, req *connect.Request[nexusv1.AuditUploadConfirmRequestV1]) (*connect.Response[nexusv1.AuditUploadConfirmResponseV1], error) {
 	id := s.monitor.Begin(s.cfg.Now())
 	resp, err := s.confirm(ctx, req.Msg)
-	s.monitor.End(id, s.cfg.Now(), s.height(ctx), outcomeOf(err))
+	outcome := outcomeOf(err)
+	if err == nil && resp.GetFailedCheckItem() != 0 {
+		// The Worker's own invalid bundle (INVALID_MATERIAL_BUNDLE).
+		outcome = c4heartbeat.OutcomeBusiness
+	}
+	s.monitor.End(id, s.cfg.Now(), s.height(ctx), outcome)
 	if err != nil {
 		return nil, connectErr(err)
 	}
 	return connect.NewResponse(resp), nil
+}
+
+// keyTarget validates the signed AuditKeyService endpoint of a confirmation.
+func keyTarget(worker string, m *nexusv1.AuditUploadConfirmRequestV1) (KeyTarget, error) {
+	u, err := url.Parse(m.GetKeyServiceEndpoint())
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return KeyTarget{}, business(connect.CodeInvalidArgument, "key_service_endpoint must be an https URL")
+	}
+	if len(m.GetKeyServiceTlsCertSha256()) != 32 {
+		return KeyTarget{}, business(connect.CodeInvalidArgument, "key_service_tls_cert_sha256 must be 32 bytes")
+	}
+	return KeyTarget{Worker: worker, Endpoint: m.GetKeyServiceEndpoint(), CertSHA256: append([]byte(nil), m.GetKeyServiceTlsCertSha256()...)}, nil
 }
 
 func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequestV1) (*nexusv1.AuditUploadConfirmResponseV1, error) {
@@ -367,6 +503,15 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 	if err != nil {
 		return nil, business(connect.CodeInvalidArgument, "INVALID_MATERIAL_BUNDLE: audit_key must be 44 bytes")
 	}
+	defer key.Zero()
+	target, err := keyTarget(m.GetWorkerOperatorAddress(), m)
+	if err != nil {
+		return nil, err
+	}
+	var taskID [32]byte
+	copy(taskID[:], m.GetTaskId())
+	fp := auditmaterial.Fingerprint(s.cfg.ChainID, taskID, key)
+	th := taskHex(m.GetTaskId())
 	nonceHex := hex.EncodeToString(m.GetUploadNonce())
 	now := s.cfg.Now()
 	s.mu.Lock()
@@ -375,17 +520,17 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 		delete(s.tickets, nonceHex) // one confirmation per ticket
 	}
 	s.mu.Unlock()
-	th := taskHex(m.GetTaskId())
 	if !ok {
-		// A retried confirmation of a task already locked returns its receipt.
-		if rec, found, err := s.store.Record(th); err != nil {
+		// A retried confirmation (its reply was lost) returns the receipt of
+		// the bundle sealed with this key, unchanged.
+		records, err := s.store.TaskRecords(th)
+		if err != nil {
 			return nil, internal("store: %v", err)
-		} else if found && len(rec.Receipt) > 0 && rec.Worker == m.GetWorkerOperatorAddress() {
-			receipt := &taskv1.SignedMaterialReceiptV1{}
-			if err := proto.Unmarshal(rec.Receipt, receipt); err != nil {
-				return nil, internal("stored receipt: %v", err)
+		}
+		for _, rec := range records {
+			if rec.Worker == m.GetWorkerOperatorAddress() && rec.KeyFingerprint == hex.EncodeToString(fp[:]) {
+				return s.receiptOf(rec, taskID)
 			}
-			return &nexusv1.AuditUploadConfirmResponseV1{Receipt: receipt}, nil
 		}
 		return nil, business(connect.CodeFailedPrecondition, "TICKET_EXPIRED: unknown or consumed upload_nonce")
 	}
@@ -397,92 +542,231 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 	}
 	view, err := s.chain.AuditMaterial(ctx, m.GetTaskId())
 	if err != nil {
-		return nil, internal("chain view: %v", err)
+		return nil, s.fault(ctx, "chain view", err)
 	}
 	if !phaseAwaits(view, t.isReupload) {
 		return nil, business(connect.CodeFailedPrecondition, "the chain no longer awaits this upload")
 	}
+	if err := s.selected(ctx, m.GetTaskId()); err != nil {
+		return nil, err
+	}
+	phase := awaitedPhase(view, t.isReupload)
+	bundleHex := hex.EncodeToString(t.cipherHash[:])
+	// S1: one bundle per task and phase.
+	if rec, found, err := s.store.PhaseRecord(th, phase); err != nil {
+		return nil, internal("store: %v", err)
+	} else if found {
+		s.dropStaging(ctx, t)
+		if rec.BundleHash != bundleHex {
+			return nil, business(connect.CodeFailedPrecondition, "another bundle is already confirmed for this task and phase")
+		}
+		if rec.KeyFingerprint != hex.EncodeToString(fp[:]) {
+			return nil, business(connect.CodePermissionDenied, "UNAUTHORIZED: the bundle was confirmed under another key")
+		}
+		return s.receiptOf(rec, taskID)
+	}
 	facts, err := s.chain.Facts(ctx, m.GetTaskId())
 	if err != nil {
-		return nil, internal("task facts: %v", err)
+		return nil, s.fault(ctx, "task facts", err)
 	}
 	stagingVersion, stagingSize, err := t.dc.S3.Head(ctx, t.stagingKey, "")
 	if err != nil {
 		if s3lock.IsStatus(err, 404) {
 			return nil, business(connect.CodeFailedPrecondition, "INVALID_MATERIAL_BUNDLE: nothing was uploaded")
 		}
-		return nil, internal("staging head: %v", err)
+		return nil, s.fault(ctx, "staging head", err)
 	}
 	if stagingSize != t.size {
-		_ = t.dc.S3.DeleteVersion(ctx, t.stagingKey, stagingVersion, false)
+		s.dropStaging(ctx, t)
 		return &nexusv1.AuditUploadConfirmResponseV1{FailedCheckItem: auditmaterial.ItemOuter}, nil
 	}
-	lockedKey := "locked/" + th + "/" + hex.EncodeToString(t.cipherHash[:]) + ".tar.zst.enc"
+	lockedKey := "locked/" + th + "/" + bundleHex + ".tar.zst.enc"
 	lockedVersion, err := t.dc.S3.LockCopy(ctx, t.stagingKey, stagingVersion, lockedKey, now.Add(s.cfg.LockRetention))
+	if s3lock.IsStatus(err, 412) {
+		// The same ciphertext is already locked (an earlier confirmation of
+		// this bundle that did not finish): use that version; the hash check
+		// below still decides.
+		lockedVersion, _, err = t.dc.S3.Head(ctx, lockedKey, "")
+	}
 	if err != nil {
-		return nil, internal("lock copy: %v", err)
+		return nil, s.fault(ctx, "lock copy", err)
 	}
-	if err := t.dc.S3.DeleteVersion(ctx, t.stagingKey, stagingVersion, false); err != nil {
-		s.log.Warn("audit staging version not deleted", "task", th, "error", err)
-	}
+	s.dropStaging(ctx, t)
 	envelope, err := t.dc.S3.GetVersion(ctx, lockedKey, lockedVersion, t.size)
 	if err != nil {
-		return nil, internal("locked read: %v", err)
+		return nil, s.fault(ctx, "locked read", err)
 	}
 	if sha256.Sum256(envelope) != t.cipherHash {
 		// The Worker uploaded other bytes than it declared.
-		_ = t.dc.S3.DeleteVersion(ctx, lockedKey, lockedVersion, true)
+		s.dropLocked(ctx, th, bundleHex, t.dc, lockedKey, lockedVersion)
 		return &nexusv1.AuditUploadConfirmResponseV1{FailedCheckItem: auditmaterial.ItemOuter}, nil
 	}
-	var taskID [32]byte
-	copy(taskID[:], m.GetTaskId())
 	checkFacts := resolveFacts(s.cfg.ChainID, taskID, key, envelope, facts)
 	checkFacts.EnvelopeSize, checkFacts.EnvelopeHash = t.size, t.cipherHash
 	result := auditmaterial.CheckEnvelope(envelope, key, checkFacts)
 	result.Bundle.Zero()
 	if !result.Passed() {
-		if err := t.dc.S3.DeleteVersion(ctx, lockedKey, lockedVersion, true); err != nil {
-			s.log.Warn("refused audit bundle not deleted", "task", th, "error", err)
-		}
+		s.dropLocked(ctx, th, bundleHex, t.dc, lockedKey, lockedVersion)
 		s.log.Info("audit bundle refused", "task", th, "failed_check_item", result.Item)
 		return &nexusv1.AuditUploadConfirmResponseV1{FailedCheckItem: result.Item}, nil
 	}
-	height, err := s.chain.LatestHeight(ctx)
-	if err != nil {
-		return nil, internal("chain height: %v", err)
+	if len(facts.Unchecked) > 0 {
+		s.log.Debug("audit bundle checks not stated by the chain", "task", th, "unchecked", facts.Unchecked)
 	}
-	fp := auditmaterial.Fingerprint(s.cfg.ChainID, taskID, key)
+	floor := uint64(0)
+	if t.isReupload {
+		floor = phase.RequestedHeight
+	}
+	height, err := s.heightAbove(ctx, floor)
+	if err != nil {
+		return nil, err
+	}
 	builderMs := uint64(now.UnixMilli())
 	rec := Record{
 		TaskID: th, Worker: t.worker, DCID: t.dc.ID, LockedKey: lockedKey, LockedVersionID: lockedVersion,
-		BundleHash: hex.EncodeToString(t.cipherHash[:]), SizeBytes: t.size, IsReupload: t.isReupload,
-		KeyFingerprint: hex.EncodeToString(fp[:]), ReceivedHeightHint: height, BuilderUnixMs: builderMs,
+		BundleHash: bundleHex, SizeBytes: t.size, IsReupload: t.isReupload, ReuploadRequestedHeight: phase.RequestedHeight,
+		DrawHeight: view.GetDrawHeight(), KeyFingerprint: hex.EncodeToString(fp[:]), ReceivedHeightHint: height,
+		BuilderUnixMs: builderMs, KeyServiceEndpoint: target.Endpoint, KeyServiceCertSHA256: hex.EncodeToString(target.CertSHA256),
 	}
-	entry := OutboxEntry{TaskID: th, BundleHash: rec.BundleHash, SizeBytes: t.size, LockedAtHeight: height,
+	entry := OutboxEntry{TaskID: th, BundleHash: bundleHex, SizeBytes: t.size, LockedAtHeight: height,
 		IsReupload: t.isReupload, KeyFingerprint: rec.KeyFingerprint, EnqueuedUnixMs: now.UnixMilli()}
+
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
+	id := keyID(th, bundleHex)
+	if s.cfg.KeyMirror != nil {
+		if err := s.cfg.KeyMirror.Put(id, key); err != nil {
+			return nil, internal("key mirror: %v", err)
+		}
+	}
 	// Write-ahead: the record and the outbox entry are fsynced before any
-	// receipt exists (C4 §2.1 第 1 条).
-	if _, err := s.store.Commit(rec, entry); err != nil {
+	// receipt exists (C4 §2.1 第 1 条), compare-and-write per phase (S1).
+	stored, existing, err := s.store.Commit(rec, entry)
+	if errors.Is(err, ErrPhaseTaken) {
+		// A concurrent confirmation took the phase with another bundle.
+		if s.cfg.KeyMirror != nil {
+			_ = s.cfg.KeyMirror.Destroy(id)
+		}
+		s.dropLocked(ctx, th, bundleHex, t.dc, lockedKey, lockedVersion)
+		return nil, business(connect.CodeFailedPrecondition, "another bundle is already confirmed for this task and phase")
+	}
+	if err != nil {
 		return nil, internal("wal: %v", err)
+	}
+	if existing && stored.KeyFingerprint != rec.KeyFingerprint {
+		return nil, business(connect.CodePermissionDenied, "UNAUTHORIZED: the bundle was confirmed under another key")
 	}
 	held := key
 	s.mu.Lock()
-	s.auditKeys[th] = &held
+	s.replaceKeyLocked(id, &held)
 	s.mu.Unlock()
-	key.Zero()
+	return s.receiptOfLocked(stored, taskID)
+}
+
+// receiptOf returns the stored receipt of a record, signing it once if the
+// process stopped between the WAL and the signature.
+func (s *Service) receiptOf(rec Record, taskID [32]byte) (*nexusv1.AuditUploadConfirmResponseV1, error) {
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
+	if current, found, err := s.store.Record(rec.TaskID, rec.BundleHash); err != nil {
+		return nil, internal("store: %v", err)
+	} else if found {
+		rec = current
+	}
+	return s.receiptOfLocked(rec, taskID)
+}
+
+func (s *Service) receiptOfLocked(rec Record, taskID [32]byte) (*nexusv1.AuditUploadConfirmResponseV1, error) {
+	if len(rec.Receipt) > 0 {
+		receipt := &taskv1.SignedMaterialReceiptV1{}
+		if err := proto.Unmarshal(rec.Receipt, receipt); err != nil {
+			return nil, internal("stored receipt: %v", err)
+		}
+		return &nexusv1.AuditUploadConfirmResponseV1{Receipt: receipt}, nil
+	}
+	var fp [32]byte
+	raw, _ := hex.DecodeString(rec.KeyFingerprint)
+	copy(fp[:], raw)
 	receipt, err := s.signReceipt(rec, taskID, fp)
 	if err != nil {
 		return nil, &rpcError{code: connect.CodeUnavailable, signer: true, err: fmt.Errorf("receipt signature: %w", err)}
 	}
-	raw, err := proto.Marshal(receipt)
+	signed, err := proto.Marshal(receipt)
 	if err == nil {
-		rec.Receipt = raw
+		rec.Receipt = signed
 		err = s.store.PutRecord(rec)
 	}
 	if err != nil {
 		return nil, internal("store receipt: %v", err)
 	}
 	return &nexusv1.AuditUploadConfirmResponseV1{Receipt: receipt}, nil
+}
+
+// heightAbove returns the chain height once it is above floor (a re-upload
+// receipt's received_height_hint must exceed reupload_requested_height, H2);
+// when the chain does not advance within HeightWait it asks the Worker to
+// retry instead of signing a receipt the chain must refuse.
+func (s *Service) heightAbove(ctx context.Context, floor uint64) (uint64, error) {
+	deadline := s.cfg.Now().Add(s.cfg.HeightWait)
+	for {
+		h, err := s.chain.LatestHeight(ctx)
+		if err != nil {
+			return 0, s.fault(ctx, "chain height", err)
+		}
+		if h > floor {
+			return h, nil
+		}
+		if !s.cfg.Now().Before(deadline) {
+			return 0, business(connect.CodeAborted, "the chain is not yet past the re-upload request height; retry")
+		}
+		select {
+		case <-ctx.Done():
+			return 0, business(connect.CodeCanceled, "the request ended")
+		case <-time.After(s.cfg.HeightPoll):
+		}
+	}
+}
+
+// dropStaging deletes the staging object of a ticket and its ticket record.
+func (s *Service) dropStaging(ctx context.Context, t *ticket) {
+	if err := deleteAllVersions(ctx, t.dc.S3, t.stagingKey, false); err != nil {
+		s.log.Warn("audit staging object not deleted; the sweep retries", "task", t.taskHex, "error", err)
+		return
+	}
+	if err := s.store.DeleteTicket(t.nonce); err != nil {
+		s.log.Warn("audit ticket record not deleted", "task", t.taskHex, "error", err)
+	}
+}
+
+// dropLocked deletes a locked version that no record names.
+func (s *Service) dropLocked(ctx context.Context, th, bundleHex string, dc *DC, lockedKey, version string) {
+	if _, found, err := s.store.Record(th, bundleHex); err != nil || found {
+		return
+	}
+	if err := dc.S3.DeleteVersion(ctx, lockedKey, version, true); err != nil && !s3lock.IsStatus(err, 404) {
+		s.log.Warn("refused audit bundle not deleted", "task", th, "error", err)
+	}
+}
+
+// deleteAllVersions deletes the versions of key one by one (a staging key
+// holds at most one; the loop is bounded).
+func deleteAllVersions(ctx context.Context, c *s3lock.Client, key string, bypass bool) error {
+	for i := 0; i < 4; i++ {
+		version, _, err := c.Head(ctx, key, "")
+		if s3lock.IsStatus(err, 404) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if version == "" {
+			return errors.New("s3: head returned no version id")
+		}
+		if err := c.DeleteVersion(ctx, key, version, bypass); err != nil && !s3lock.IsStatus(err, 404) {
+			return err
+		}
+	}
+	return errors.New("s3: versions remain after four deletes")
 }
 
 func (s *Service) signReceipt(rec Record, taskID, fp [32]byte) (*taskv1.SignedMaterialReceiptV1, error) {
@@ -520,9 +804,15 @@ func (s *Service) signReceipt(rec Record, taskID, fp [32]byte) (*taskv1.SignedMa
 	}, nil
 }
 
-// keyFor returns a key for the task that matches the locked fingerprint and
-// authenticates the first chunk: the in-memory copy, else one fetched back
-// from the Worker (C4 §1.2 第 2 条, N-7), which is then cached.
+func recordTarget(rec Record) KeyTarget {
+	cert, _ := hex.DecodeString(rec.KeyServiceCertSHA256)
+	return KeyTarget{Worker: rec.Worker, Endpoint: rec.KeyServiceEndpoint, CertSHA256: cert}
+}
+
+// keyFor returns a key for the record that matches the locked fingerprint and
+// authenticates the first chunk: the held copy (memory, loaded from the ramfs
+// mirror after a restart), else one fetched back from the Worker (C4 §1.2 第
+// 2 条, N-7), which is then held and mirrored.
 func (s *Service) keyFor(ctx context.Context, rec Record, view *taskv1.V1AuditMaterialViewV1, envelopeHead []byte) (auditmaterial.Key, error) {
 	var taskID [32]byte
 	raw, _ := hex.DecodeString(rec.TaskID)
@@ -532,20 +822,14 @@ func (s *Service) keyFor(ctx context.Context, rec Record, view *taskv1.V1AuditMa
 		fp := auditmaterial.Fingerprint(s.cfg.ChainID, taskID, k)
 		return bytes.Equal(fp[:], lockFP) && auditmaterial.OpenFirstChunk(s.cfg.ChainID, taskID, k, envelopeHead) == nil
 	}
-	s.mu.Lock()
-	own, have := s.auditKeys[rec.TaskID]
-	var ownCopy auditmaterial.Key
-	if have {
-		ownCopy = *own
-	}
-	s.mu.Unlock()
-	if have && ok(ownCopy) {
-		return ownCopy, nil
+	id := keyID(rec.TaskID, rec.BundleHash)
+	if own, have := s.heldKey(id); have && ok(own) {
+		return own, nil
 	}
 	if s.fetcher == nil {
 		return auditmaterial.Key{}, errors.New("no key and no Worker key fetcher")
 	}
-	fetched, err := s.fetcher.FetchAuditKey(ctx, rec.Worker, taskID[:])
+	fetched, err := s.fetcher.FetchAuditKey(ctx, recordTarget(rec), taskID[:])
 	if err != nil {
 		return auditmaterial.Key{}, fmt.Errorf("fetch key from the Worker: %w", err)
 	}
@@ -553,11 +837,31 @@ func (s *Service) keyFor(ctx context.Context, rec Record, view *taskv1.V1AuditMa
 		fetched.Zero()
 		return auditmaterial.Key{}, errors.New("the Worker's key does not match the locked fingerprint")
 	}
-	held := fetched
-	s.mu.Lock()
-	s.replaceKeyLocked(rec.TaskID, &held)
-	s.mu.Unlock()
+	s.holdKey(id, fetched)
 	return fetched, nil
+}
+
+func (s *Service) heldKey(id string) (auditmaterial.Key, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k, ok := s.auditKeys[id]
+	if !ok {
+		return auditmaterial.Key{}, false
+	}
+	return *k, true
+}
+
+// holdKey keeps a verified key in memory and in the ramfs mirror.
+func (s *Service) holdKey(id string, k auditmaterial.Key) {
+	if s.cfg.KeyMirror != nil {
+		if err := s.cfg.KeyMirror.Put(id, k); err != nil {
+			s.log.Warn("audit key not mirrored to ramfs", "error", err)
+		}
+	}
+	held := k
+	s.mu.Lock()
+	s.replaceKeyLocked(id, &held)
+	s.mu.Unlock()
 }
 
 func (s *Service) dcByID(id string) *DC {
@@ -570,6 +874,20 @@ func (s *Service) dcByID(id string) *DC {
 }
 
 // GetAuditDownloadURL implements the RPC.
+//
+// Contract with the Verifier (C3): the address, versionId, size, hash and key
+// returned here are transport only. Before a Verifier uses the material it
+// MUST (1) compare the SHA-256 and length of the downloaded envelope with the
+// chain's MaterialLockState bundle_hash and size_bytes, (2) after opening it,
+// compare SHA-256(input.bin) with TaskCoreState.accepted_input_hash, (3) for an
+// image, video or speech generation task compare SHA-256 and length of
+// output.bin with the accepted InferReceipt output_hash and output_size_bytes,
+// and (4) recompute the Worker evidence commitments from the bundle's evidence
+// files and compare them with the receipt's required_evidence_commitments (the
+// checks of auditmat.FactsFromChain). A mismatch in (1) is reported as
+// BUILDER_UNAVAILABLE (cause A); a mismatch in (2)-(4) as unusable material.
+// The Task Builder runs the same checks before it signs a receipt, but the
+// Verifier must not rely on that.
 func (s *Service) GetAuditDownloadURL(ctx context.Context, req *connect.Request[nexusv1.AuditDownloadRequestV1]) (*connect.Response[nexusv1.AuditDownloadResponseV1], error) {
 	resp, err := s.download(ctx, req.Msg)
 	if err != nil {
@@ -588,26 +906,26 @@ func (s *Service) download(ctx context.Context, m *nexusv1.AuditDownloadRequestV
 	}
 	allowed, err := s.panel.MayDownload(ctx, m.GetTaskId(), m.GetVerifierOperatorAddress(), m.GetVerifyRound())
 	if err != nil {
-		return nil, internal("panel: %v", err)
+		return nil, s.fault(ctx, "panel", err)
 	}
 	if !allowed {
 		return nil, business(connect.CodePermissionDenied, "UNAUTHORIZED: not a Verifier of the task")
 	}
+	view, err := s.chain.AuditMaterial(ctx, m.GetTaskId())
+	if err != nil {
+		return nil, s.fault(ctx, "chain view", err)
+	}
+	lock := view.GetMaterial()
+	if lock.GetPhase() != taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_LOCKED {
+		return nil, business(connect.CodeFailedPrecondition, "the task's material is not locked")
+	}
 	th := taskHex(m.GetTaskId())
-	rec, found, err := s.store.Record(th)
+	rec, found, err := s.store.Record(th, hex.EncodeToString(lock.GetBundleHash()))
 	if err != nil {
 		return nil, internal("store: %v", err)
 	}
 	if !found {
-		return nil, business(connect.CodeNotFound, "no locked material for the task here")
-	}
-	view, err := s.chain.AuditMaterial(ctx, m.GetTaskId())
-	if err != nil {
-		return nil, internal("chain view: %v", err)
-	}
-	lock := view.GetMaterial()
-	if lock.GetPhase() != taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_LOCKED || hex.EncodeToString(lock.GetBundleHash()) != rec.BundleHash {
-		return nil, business(connect.CodeFailedPrecondition, "the chain's locked material differs from this record")
+		return nil, business(connect.CodeNotFound, "no record of the chain's locked material here")
 	}
 	dc := s.dcByID(rec.DCID)
 	if dc == nil {
@@ -615,19 +933,20 @@ func (s *Service) download(ctx context.Context, m *nexusv1.AuditDownloadRequestV
 	}
 	head, err := dc.S3.GetVersionRange(ctx, rec.LockedKey, rec.LockedVersionID, min(rec.SizeBytes, auditmaterial.ChunkCipherSize))
 	if err != nil {
-		return nil, internal("locked head read: %v", err)
+		return nil, s.fault(ctx, "locked head read", err)
 	}
 	key, err := s.keyFor(ctx, rec, view, head)
 	if err != nil {
 		return nil, internal("audit key: %v", err)
 	}
-	url, err := dc.S3.PresignDownload(rec.LockedKey, rec.LockedVersionID, s.cfg.DownloadTTL)
+	defer key.Zero()
+	getURL, err := dc.S3.PresignDownload(rec.LockedKey, rec.LockedVersionID, s.cfg.DownloadTTL)
 	if err != nil {
 		return nil, internal("presign: %v", err)
 	}
 	hash, _ := hex.DecodeString(rec.BundleHash)
 	return &nexusv1.AuditDownloadResponseV1{
-		GetUrl: url, ExpiresUnixMs: uint64(s.cfg.Now().Add(s.cfg.DownloadTTL).UnixMilli()), DcId: rec.DCID,
+		GetUrl: getURL, ExpiresUnixMs: uint64(s.cfg.Now().Add(s.cfg.DownloadTTL).UnixMilli()), DcId: rec.DCID,
 		LockedVersionId: rec.LockedVersionID, BundleHash: hash, BundleSizeBytes: rec.SizeBytes, AuditKey: key.Bytes(),
 	}, nil
 }
@@ -654,8 +973,8 @@ func (s *Service) Recheck(ctx context.Context, taskID []byte) (Ruling, error) {
 	if in.InReferenceStage, err = s.panel.InReferenceStage(ctx, taskID); err != nil {
 		in.InReferenceStage = true // unknown: never rule against the Worker
 	}
-	rec, found, err := s.store.Record(th)
-	if err == nil && found && hex.EncodeToString(lock.GetBundleHash()) == rec.BundleHash {
+	rec, found, err := s.store.Record(th, hex.EncodeToString(lock.GetBundleHash()))
+	if err == nil && found {
 		if dc := s.dcByID(rec.DCID); dc != nil {
 			if env, err := dc.S3.GetVersion(ctx, rec.LockedKey, rec.LockedVersionID, rec.SizeBytes); err == nil {
 				in.Fetched, in.Envelope = true, env
@@ -669,69 +988,76 @@ func (s *Service) Recheck(ctx context.Context, taskID []byte) (Ruling, error) {
 			facts = TaskFacts{Worker: rec.Worker}
 		}
 		in.Facts = facts
-		s.mu.Lock()
-		if k, ok := s.auditKeys[th]; ok {
-			kk := *k
-			in.OwnKey = &kk
+		if k, ok := s.heldKey(keyID(rec.TaskID, rec.BundleHash)); ok {
+			in.OwnKey = &k
 		}
-		s.mu.Unlock()
 		if s.fetcher != nil {
-			if k, err := s.fetcher.FetchAuditKey(ctx, rec.Worker, taskID); err == nil {
+			if k, err := s.fetcher.FetchAuditKey(ctx, recordTarget(rec), taskID); err == nil {
 				in.WorkerKey = &k
 			}
 		}
 	}
 	r := Classify(in)
-	if r.UsableKey != nil {
-		held := *r.UsableKey
-		s.mu.Lock()
-		s.replaceKeyLocked(th, &held)
-		s.mu.Unlock()
+	if r.UsableKey != nil && found {
+		s.holdKey(keyID(rec.TaskID, rec.BundleHash), *r.UsableKey)
 	}
 	return r, nil
 }
 
 func sha256Bytes(b []byte) []byte { h := sha256.Sum256(b); return h[:] }
 
-// ForgetTask drops the in-memory key of a task (zeroed) and deletes its
-// locked version with bypass; the record goes last.
-func (s *Service) ForgetTask(ctx context.Context, rec Record) error {
+// ForgetRecord destroys one bundle of a task: its key is zeroed in memory and
+// in the ramfs mirror, its locked version deleted with bypass, and the record
+// (with its outbox entries) dropped last.
+func (s *Service) ForgetRecord(ctx context.Context, rec Record) error {
+	id := keyID(rec.TaskID, rec.BundleHash)
 	s.mu.Lock()
-	s.replaceKeyLocked(rec.TaskID, nil)
+	s.replaceKeyLocked(id, nil)
 	s.mu.Unlock()
+	if s.cfg.KeyMirror != nil {
+		if err := s.cfg.KeyMirror.Destroy(id); err != nil {
+			return err
+		}
+	}
 	if dc := s.dcByID(rec.DCID); dc != nil && rec.LockedVersionID != "" {
 		if err := dc.S3.DeleteVersion(ctx, rec.LockedKey, rec.LockedVersionID, true); err != nil && !s3lock.IsStatus(err, 404) {
 			return err
 		}
 	}
-	return s.store.DeleteRecord(rec.TaskID)
+	return s.store.DeleteRecord(rec.TaskID, rec.BundleHash)
 }
 
-// HasKey reports whether a key for the task is held in memory (tests).
-func (s *Service) HasKey(taskHex string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.auditKeys[taskHex]
+// HasKey reports whether a key for the bundle is held in memory (tests).
+func (s *Service) HasKey(taskHex, bundleHex string) bool {
+	_, ok := s.heldKey(keyID(taskHex, bundleHex))
 	return ok
 }
 
-// DropKeys simulates a restart: every in-memory key is zeroed and dropped.
+// DropKeys simulates a restart that lost memory and the ramfs mirror: every
+// held key is zeroed and dropped.
 func (s *Service) DropKeys() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	ids := make([]string, 0, len(s.auditKeys))
 	for id := range s.auditKeys {
+		ids = append(ids, id)
 		s.replaceKeyLocked(id, nil)
+	}
+	s.mu.Unlock()
+	if s.cfg.KeyMirror != nil {
+		for _, id := range ids {
+			_ = s.cfg.KeyMirror.Destroy(id)
+		}
 	}
 }
 
-// replaceKeyLocked zeroes the held key of a task and stores next (nil drops).
-func (s *Service) replaceKeyLocked(task string, next *auditmaterial.Key) {
-	if old, ok := s.auditKeys[task]; ok && old != next {
+// replaceKeyLocked zeroes the held key of id and stores next (nil drops).
+func (s *Service) replaceKeyLocked(id string, next *auditmaterial.Key) {
+	if old, ok := s.auditKeys[id]; ok && old != next {
 		old.Zero()
 	}
 	if next == nil {
-		delete(s.auditKeys, task)
+		delete(s.auditKeys, id)
 		return
 	}
-	s.auditKeys[task] = next
+	s.auditKeys[id] = next
 }

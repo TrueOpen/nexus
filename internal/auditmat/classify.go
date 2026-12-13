@@ -5,8 +5,9 @@
 // a Verifier's "material unavailable" report, and the cleanup when the audit
 // concludes.
 //
-// Per-object audit keys live only in process memory: they are never logged and
-// never written to Pebble or any other file.
+// Per-object audit keys live in process memory and in a ramfs mirror
+// (KeyStore) so that a restart keeps them; they are never logged and never
+// written to Pebble or any file on a persistent disk.
 package auditmat
 
 import (

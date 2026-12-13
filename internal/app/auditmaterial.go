@@ -1,21 +1,20 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"connectrpc.com/connect"
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/TrueOpen/wire/auditmaterial"
@@ -31,6 +30,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/coordinator"
+	"github.com/TrueOpen/nexus/internal/ingress"
 	"github.com/TrueOpen/nexus/internal/s3lock"
 	"github.com/TrueOpen/nexus/internal/servicekey"
 )
@@ -44,31 +44,59 @@ type c4Deps struct {
 	keys       servicekey.Resolver
 	operator   string
 	taskHeight func(context.Context) (uint64, error)
+	// ingressTLS is whether the ingress listener terminates TLS; the material
+	// service is served only there (C4 code audit S3).
+	ingressTLS bool
+	// mountsFile is the mount table the ramfs check reads (tests).
+	mountsFile string
 }
 
-// newC4Modules returns the C4 modules. With both switches off it returns nil
-// and touches nothing.
-func newC4Modules(d c4Deps) ([]module, error) {
+// c4Wiring is what the C4 switches add to the app: modules, and the
+// AuditMaterialService route on the ingress listener.
+type c4Wiring struct {
+	modules     []module
+	ingressOpts []ingress.Option
+}
+
+// c4MaterialReadMaxBytes bounds one AuditMaterialService request (they are
+// small signed messages; the bundle goes to S3, not through Nexus).
+const c4MaterialReadMaxBytes = 64 << 10
+
+// newC4Modules returns the C4 wiring. With both switches off it returns the
+// zero wiring and touches nothing.
+func newC4Modules(d c4Deps) (c4Wiring, error) {
 	ac := d.cfg.AuditMaterial
 	if !ac.HeartbeatEnabled && !ac.Enabled {
-		return nil, nil
+		return c4Wiring{}, nil
 	}
 	submit, ok := d.submitter.(coordinator.MsgSubmitter)
 	if !ok || d.ring == nil {
-		return nil, errors.New("audit_material: needs the signed submitter and the Builder service key")
+		return c4Wiring{}, errors.New("audit_material: needs the signed submitter and the Builder service key")
+	}
+	if ac.Enabled && !d.ingressTLS {
+		return c4Wiring{}, errors.New("audit_material.enabled needs ingress TLS: the material requests and replies carry the per-object keys")
 	}
 	query := chaincli.NewTaskQueryClient(d.cfg.Chain)
-	chain := &c4Chain{query: query, height: d.taskHeight, blockTime: time.Duration(max(ac.BlockTimeMs, 1)) * time.Millisecond}
-	if ac.BlockTimeMs == 0 {
-		chain.blockTime = 500 * time.Millisecond
+	chain := &c4Chain{query: query, height: d.taskHeight, chainID: d.cfg.Chain.ChainID,
+		local: chaincli.NewNodeSync(d.cfg.Chain.GRPCAddr, 2*time.Second)}
+	for _, addr := range ac.ReferenceGRPCAddrs {
+		chain.refs = append(chain.refs, chaincli.NewNodeSync(addr, 2*time.Second))
 	}
 	tx := &c4Tx{submit: submit}
-	var mods []module
+	var w c4Wiring
 	var svc *auditmat.Service
 	if ac.Enabled {
 		dcs, err := c4DataCenters(ac.DataCenters)
 		if err != nil {
-			return nil, err
+			return c4Wiring{}, err
+		}
+		keyDir := ac.KeyDir
+		if keyDir == "" {
+			keyDir = auditmat.DefaultKeyDir
+		}
+		mirror, err := auditmat.OpenKeyStore(keyDir, !ac.KeyDirAllowNonRAMFS, d.mountsFile)
+		if err != nil {
+			return c4Wiring{}, fmt.Errorf("audit_material.key_dir: %w", err)
 		}
 		storeDir := ac.StoreDir
 		if storeDir == "" {
@@ -76,13 +104,15 @@ func newC4Modules(d c4Deps) ([]module, error) {
 		}
 		store, err := auditmat.OpenStore(storeDir)
 		if err != nil {
-			return nil, err
+			return c4Wiring{}, err
 		}
-		fetcher := &c4KeyFetcher{endpoints: ac.WorkerKeyEndpoints, ring: d.ring, chainID: d.cfg.Chain.ChainID, operator: d.operator}
+		fetcher := &c4KeyFetcher{ring: d.ring, chainID: d.cfg.Chain.ChainID, operator: d.operator}
 		svc = auditmat.New(auditmat.Config{ChainID: d.cfg.Chain.ChainID, BuilderOperator: d.operator, AddressPrefix: d.cfg.Identity.Bech32Prefix,
-			MaxBundleBytes: ac.MaxBundleBytes}, chain,
+			MaxBundleBytes: ac.MaxBundleBytes, KeyMirror: mirror}, chain,
 			c4Keys{resolver: d.keys, prefix: d.cfg.Identity.Bech32Prefix}, d.ring, fetcher, nil, store, dcs, nil, d.log)
-		mods = append(mods, c4ServiceModule(d.log, ac.ListenAddr, svc, store, tx, chain))
+		path, handler := nexusv1connect.NewAuditMaterialServiceHandler(svc, connect.WithReadMaxBytes(c4MaterialReadMaxBytes))
+		w.ingressOpts = append(w.ingressOpts, ingress.WithRoute(path, http.MaxBytesHandler(handler, 2*c4MaterialReadMaxBytes)))
+		w.modules = append(w.modules, c4ServiceModule(svc, store, tx, chain))
 	}
 	if ac.HeartbeatEnabled {
 		runlog := ac.RunlogPath
@@ -99,9 +129,9 @@ func newC4Modules(d c4Deps) ([]module, error) {
 		}
 		sender := c4heartbeat.New(c4heartbeat.Config{FallbackIntervalBlocks: ac.HeartbeatIntervalFallback, RunlogPath: runlog, DCID: dc},
 			chain, tx, health, d.ring, d.log)
-		mods = append(mods, c4LoopModule("c4-heartbeat", func(ctx context.Context) { sender.Run(ctx, time.Second) }))
+		w.modules = append(w.modules, c4LoopModule("c4-heartbeat", func(ctx context.Context) { sender.Run(ctx, time.Second) }))
 	}
-	return mods, nil
+	return w, nil
 }
 
 func c4Credentials(prefix string) (s3lock.Credentials, error) {
@@ -160,55 +190,49 @@ func c4LoopModule(name string, fn func(context.Context)) module {
 		}}
 }
 
-func c4ServiceModule(log *slog.Logger, addr string, svc *auditmat.Service, store *auditmat.Store, tx *c4Tx, chain *c4Chain) module {
+// c4ServiceModule runs the outbox, probes and cleanup; the RPCs are served by
+// the ingress listener, which stops first.
+func c4ServiceModule(svc *auditmat.Service, store *auditmat.Store, tx *c4Tx, chain *c4Chain) module {
 	loop := c4LoopModule("c4-audit-material", func(ctx context.Context) { svc.Run(ctx, tx, chain.lifecycleCap) })
-	var server *http.Server
 	return module{name: "c4-audit-material",
-		start: func(ctx context.Context) error {
-			if addr == "" {
-				return errors.New("audit_material.listen_addr is required")
-			}
-			mux := http.NewServeMux()
-			path, handler := nexusv1connect.NewAuditMaterialServiceHandler(svc)
-			mux.Handle(path, handler)
-			ln, err := net.Listen("tcp", addr)
-			if err != nil {
-				return err
-			}
-			server = &http.Server{Handler: h2c.NewHandler(mux, &http2.Server{}), ReadHeaderTimeout: 10 * time.Second}
-			go func() {
-				if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-					log.Error("audit material listener", "error", err)
-				}
-			}()
-			return loop.start(ctx)
-		},
+		start: loop.start,
 		stop: func(ctx context.Context) error {
 			_ = loop.stop(ctx)
-			if server != nil {
-				_ = server.Shutdown(ctx)
-			}
 			return store.Close()
 		}}
 }
 
-// c4Chain reads the V1 audit views and parameters.
-type c4Chain struct {
-	query     taskv1connect.QueryClient
-	height    func(context.Context) (uint64, error)
-	blockTime time.Duration
+// c4SyncSource is one node's height and catching-up flag.
+type c4SyncSource interface {
+	Height(ctx context.Context) (uint64, error)
+	Syncing(ctx context.Context) (bool, error)
+}
 
-	mu       sync.Mutex
-	lastHead uint64
-	lastSeen time.Time
+// c4Chain reads the V1 audit views, task facts and parameters.
+type c4Chain struct {
+	query   taskv1connect.QueryClient
+	height  func(context.Context) (uint64, error)
+	chainID string
+	// local is this Builder's node; refs are other nodes of the network.
+	local c4SyncSource
+	refs  []c4SyncSource
 }
 
 func (c *c4Chain) LatestHeight(ctx context.Context) (uint64, error) { return c.height(ctx) }
 
+// queryErr marks a NotFound answer so the material service can tell an
+// unknown task (business) from a chain outage.
+func queryErr(err error) error {
+	if connect.CodeOf(err) == connect.CodeNotFound {
+		return fmt.Errorf("%w: %v", auditmat.ErrNotFound, err)
+	}
+	return err
+}
+
 func (c *c4Chain) AuditMaterial(ctx context.Context, taskID []byte) (*taskv1.V1AuditMaterialViewV1, error) {
 	resp, err := c.query.V1AuditMaterial(ctx, connect.NewRequest(&taskv1.QueryV1AuditMaterialRequest{TaskId: taskID}))
 	if err != nil {
-		return nil, err
+		return nil, queryErr(err)
 	}
 	if resp.Msg.GetView() == nil {
 		return nil, errors.New("empty V1 audit material view")
@@ -216,15 +240,43 @@ func (c *c4Chain) AuditMaterial(ctx context.Context, taskID []byte) (*taskv1.V1A
 	return resp.Msg.GetView(), nil
 }
 
-// Facts: no order or receipt fact is enforced by default (see
-// auditmat.TaskFacts): the chain's input_hash and output_hash are not plain
-// SHA-256 digests on every payload and output path.
-func (c *c4Chain) Facts(ctx context.Context, taskID []byte) (auditmat.TaskFacts, error) {
-	view, err := c.AuditMaterial(ctx, taskID)
+func (c *c4Chain) TaskBuilders(ctx context.Context, taskID []byte) ([]string, error) {
+	resp, err := c.query.TaskBuilders(ctx, connect.NewRequest(&taskv1.QueryTaskBuildersRequest{TaskId: taskID}))
 	if err != nil {
-		return auditmat.TaskFacts{}, err
+		return nil, queryErr(err)
 	}
-	return auditmat.TaskFacts{Worker: view.GetWorker()}, nil
+	sel := resp.Msg.GetSelection()
+	if sel == nil || !bytes.Equal(sel.GetTaskId(), taskID) {
+		return nil, fmt.Errorf("%w: no Task Builder selection", auditmat.ErrNotFound)
+	}
+	return sel.GetSelectedTaskBuilders(), nil
+}
+
+// Facts are the facts the chain states for the five checks (H4): the task
+// core's accepted input hash and task type, and the accepted InferReceipt.
+func (c *c4Chain) Facts(ctx context.Context, taskID []byte) (auditmat.TaskFacts, error) {
+	resp, err := c.query.Task(ctx, connect.NewRequest(&taskv1.QueryTaskRequest{TaskId: taskID}))
+	if err != nil {
+		return auditmat.TaskFacts{}, queryErr(err)
+	}
+	core := resp.Msg.GetTask().GetActive().GetCore()
+	if core == nil || !bytes.Equal(core.GetTaskId(), taskID) {
+		return auditmat.TaskFacts{}, fmt.Errorf("%w: the task is compacted or absent", auditmat.ErrNotFound)
+	}
+	receipt, err := c.query.InferReceipt(ctx, connect.NewRequest(&taskv1.QueryInferReceiptRequest{TaskId: taskID}))
+	if err != nil {
+		return auditmat.TaskFacts{}, queryErr(err)
+	}
+	r := receipt.Msg.GetReceipt()
+	if r == nil || !bytes.Equal(r.GetTaskId(), taskID) {
+		return auditmat.TaskFacts{}, fmt.Errorf("%w: no accepted receipt", auditmat.ErrNotFound)
+	}
+	var id [32]byte
+	copy(id[:], taskID)
+	return auditmat.FactsFromChain(c.chainID, id, auditmat.ChainTask{
+		TaskType: core.GetTaskType(), AcceptedTaskHash: core.GetAcceptedTaskHash(),
+		AcceptedInputHash: core.GetAcceptedInputHash(), Receipt: r,
+	}), nil
 }
 
 func (c *c4Chain) params(ctx context.Context) (*taskv1.VerificationParamsV1, error) {
@@ -251,20 +303,31 @@ func (c *c4Chain) lifecycleCap(ctx context.Context) uint64 {
 	return v.GetMaxAuditLifecycleBlocks()
 }
 
-// Head estimates the lag from how long the node's head has not moved.
+// Head returns the local node's height and how far it is behind the network
+// (C4 §2.1 第 3 条 gate 1, H3): a node reporting that it is catching up is
+// behind; otherwise the lag is the highest reference node's height minus
+// the local height. A reference that does not answer is ignored (it says
+// nothing about this Builder); with none configured only the catching-up
+// flag counts. Slow blocks therefore never trip the gate.
 func (c *c4Chain) Head(ctx context.Context) (uint64, uint64, error) {
 	h, err := c.height(ctx)
 	if err != nil {
 		return 0, 0, err
 	}
-	now := time.Now()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if h != c.lastHead {
-		c.lastHead, c.lastSeen = h, now
-		return h, 0, nil
+	lag := uint64(0)
+	if c.local != nil {
+		if syncing, err := c.local.Syncing(ctx); err == nil && syncing {
+			lag = c4heartbeat.MaxChainLagBlocks + 1
+		}
 	}
-	return h, uint64(now.Sub(c.lastSeen) / c.blockTime), nil
+	for _, ref := range c.refs {
+		rh, err := ref.Height(ctx)
+		if err != nil || rh <= h {
+			continue
+		}
+		lag = max(lag, rh-h)
+	}
+	return h, lag, nil
 }
 
 // c4Tx sends the Builder's C4 transactions through the shared submitter.
@@ -308,18 +371,40 @@ func (k c4Keys) VerifyRequest(ctx context.Context, participant, operator string,
 	return dispatch.VerifyDigestSignature(pub, digest[:], sig)
 }
 
-// c4KeyFetcher calls a Worker's AuditKeyService (endpoint from config).
+// c4KeyFetcher calls a Worker's AuditKeyService at the endpoint its signed
+// confirmation named, over TLS pinned to the SHA-256 of the endpoint's leaf
+// certificate (DER) that the confirmation also signed (H5). No CA is
+// consulted: the pin is the identity.
 type c4KeyFetcher struct {
-	endpoints map[string]string
-	ring      *servicekey.Ring
-	chainID   string
-	operator  string
+	ring     servicekey.Signer
+	chainID  string
+	operator string
+	// dial overrides the client (tests).
+	client func(target auditmat.KeyTarget) *http.Client
 }
 
-func (f *c4KeyFetcher) FetchAuditKey(ctx context.Context, worker string, taskID []byte) (auditmaterial.Key, error) {
-	base, ok := f.endpoints[worker]
-	if !ok {
-		return auditmaterial.Key{}, fmt.Errorf("no AuditKeyService endpoint configured for %s", worker)
+// pinnedTLSClient accepts exactly the leaf certificate whose DER hashes to
+// pin.
+func pinnedTLSClient(pin []byte) *http.Client {
+	cfg := &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: true, // replaced by the pin check below
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errors.New("audit key service presented no certificate")
+			}
+			if sum := sha256.Sum256(cs.PeerCertificates[0].Raw); !bytes.Equal(sum[:], pin) {
+				return errors.New("audit key service certificate does not match the pinned SHA-256")
+			}
+			return nil
+		},
+	}
+	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: cfg, ForceAttemptHTTP2: true}}
+}
+
+func (f *c4KeyFetcher) FetchAuditKey(ctx context.Context, target auditmat.KeyTarget, taskID []byte) (auditmaterial.Key, error) {
+	if !strings.HasPrefix(target.Endpoint, "https://") || len(target.CertSHA256) != 32 {
+		return auditmaterial.Key{}, fmt.Errorf("no pinned AuditKeyService endpoint recorded for %s", target.Worker)
 	}
 	key := f.ring.Key()
 	if key.Signer == nil || key.Revoked {
@@ -338,7 +423,11 @@ func (f *c4KeyFetcher) FetchAuditKey(ctx context.Context, worker string, taskID 
 	if req.ServiceSignature, err = key.Signer.SignDigest(digest); err != nil {
 		return auditmaterial.Key{}, err
 	}
-	client := cortexv1connect.NewAuditKeyServiceClient(&http.Client{Timeout: 5 * time.Second}, base)
+	httpClient := pinnedTLSClient(target.CertSHA256)
+	if f.client != nil {
+		httpClient = f.client(target)
+	}
+	client := cortexv1connect.NewAuditKeyServiceClient(httpClient, strings.TrimRight(target.Endpoint, "/"))
 	resp, err := client.FetchAuditKey(ctx, connect.NewRequest(req))
 	if err != nil {
 		return auditmaterial.Key{}, err

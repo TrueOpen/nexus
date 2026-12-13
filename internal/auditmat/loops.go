@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"time"
 
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
@@ -26,10 +27,17 @@ const (
 	// DefaultLifecycleCap is max_audit_lifecycle_blocks' recommended value,
 	// used when the chain parameter cannot be read.
 	DefaultLifecycleCap = 195000
+	// StagingSweepBlocks: an unconfirmed staging object is deleted this many
+	// blocks after its ticket (C4 §3.2 ⑤).
+	StagingSweepBlocks = 240
+	// ProbeFailuresMax consecutive failed probes (3 s apart, so 9 s) mark a
+	// data center down (C4 §3.1 第 1 条, M6).
+	ProbeFailuresMax = 3
 )
 
 // FlushOutbox sends one batch of pending receipts and drops the entries the
-// chain shows locked (or no longer awaiting). It returns the number sent.
+// chain no longer needs or will deterministically refuse. It returns the
+// number sent.
 func (s *Service) FlushOutbox(ctx context.Context, tx Attester) (int, error) {
 	entries, err := s.store.Outbox(0)
 	if err != nil || len(entries) == 0 {
@@ -44,10 +52,20 @@ func (s *Service) FlushOutbox(ctx context.Context, tx Attester) (int, error) {
 	for _, e := range entries {
 		id, _ := hex.DecodeString(e.TaskID)
 		view, err := s.chain.AuditMaterial(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			// The chain no longer knows the task: nothing can be locked.
+			if err := s.store.DeleteOutbox(e.Seq); err != nil {
+				return len(sent), err
+			}
+			continue
+		}
 		if err != nil {
 			continue
 		}
-		if s.outboxDone(view, e) {
+		if drop, why := outboxDrop(view, e); drop {
+			if why != "" {
+				s.log.Warn("audit receipt dropped from the outbox: the chain refuses it", "task", e.TaskID, "reason", why)
+			}
 			if err := s.store.DeleteOutbox(e.Seq); err != nil {
 				return len(sent), err
 			}
@@ -82,19 +100,36 @@ func (s *Service) FlushOutbox(ctx context.Context, tx Attester) (int, error) {
 	return len(sent), nil
 }
 
-// outboxDone reports whether the chain no longer needs the entry: the
-// material is locked with the entry's bundle (by this batch or by the
-// Worker's self-rescue), or the audit no longer awaits it.
-func (s *Service) outboxDone(view *taskv1.V1AuditMaterialViewV1, e OutboxEntry) bool {
-	if !view.GetAuditKnown() || view.GetConclusion() != taskv1.AuditConclusionV1_AUDIT_CONCLUSION_V1_UNSPECIFIED {
-		return true
+// outboxDrop reports whether an entry is done or can never be accepted, by
+// the phase rules the chain applies to MsgBatchAttestMaterialReceipts
+// (node v1LockMaterial). why is empty when the entry is simply done (locked
+// with this bundle, or the audit concluded).
+func outboxDrop(view *taskv1.V1AuditMaterialViewV1, e OutboxEntry) (bool, string) {
+	if !view.GetAuditKnown() || !view.GetSampled() || view.GetConclusion() != taskv1.AuditConclusionV1_AUDIT_CONCLUSION_V1_UNSPECIFIED {
+		return true, ""
+	}
+	if !view.GetMaterialKnown() {
+		return true, "no material row"
 	}
 	lock := view.GetMaterial()
-	if lock.GetPhase() == taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_LOCKED || lock.GetPhase() == taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_CLOSED {
-		hash, _ := hex.DecodeString(e.BundleHash)
-		return bytes.Equal(lock.GetBundleHash(), hash) || lock.GetPhase() == taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_CLOSED
+	hash, _ := hex.DecodeString(e.BundleHash)
+	same := bytes.Equal(lock.GetBundleHash(), hash)
+	switch lock.GetPhase() {
+	case taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_CLOSED:
+		return true, ""
+	case taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_LOCKED:
+		if same {
+			return true, ""
+		}
+		return true, "the chain locked another bundle"
 	}
-	return !phaseAwaits(view, e.IsReupload)
+	if !phaseAwaits(view, e.IsReupload) {
+		return true, "the chain awaits another upload phase"
+	}
+	if e.IsReupload && e.LockedAtHeight <= lock.GetReuploadRequestedHeight() {
+		return true, "locked_at_height is not after the re-upload request"
+	}
+	return false, ""
 }
 
 // OldestOutboxPending is the age of the oldest pending receipt.
@@ -109,9 +144,39 @@ func (s *Service) OldestOutboxPending(now time.Time) time.Duration {
 	return now.Sub(time.UnixMilli(entries[0].EnqueuedUnixMs))
 }
 
-// Cleanup removes the material of concluded audits, and of audits past
-// draw_height + lifecycleCap, at most CleanupPerPass per call: the key is
-// zeroed, the locked version deleted with bypass and the record dropped.
+// recordStale reports whether a record no longer serves the audit: its
+// audit concluded or passed the lifecycle cap, or the chain locked another
+// bundle and this one is not a candidate of the phase the chain awaits. The
+// bundle the chain locked (and its key) is always kept.
+func recordStale(view *taskv1.V1AuditMaterialViewV1, rec Record, head, lifecycleCap uint64) bool {
+	if !view.GetAuditKnown() || view.GetConclusion() != taskv1.AuditConclusionV1_AUDIT_CONCLUSION_V1_UNSPECIFIED {
+		return true
+	}
+	if view.GetDrawHeight() != 0 && head > view.GetDrawHeight()+lifecycleCap {
+		return true
+	}
+	if !view.GetMaterialKnown() {
+		return false
+	}
+	lock := view.GetMaterial()
+	if lock.GetPhase() == taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_CLOSED {
+		return true
+	}
+	locked := len(lock.GetBundleHash()) == 32
+	if !locked || hex.EncodeToString(lock.GetBundleHash()) == rec.BundleHash {
+		return false
+	}
+	// Another bundle is (or was) locked. Keep this one only while it is the
+	// pending candidate of the phase the chain awaits now.
+	return !phaseAwaits(view, rec.IsReupload) || awaitedPhase(view, rec.IsReupload) != rec.Phase()
+}
+
+// Cleanup removes stale material (see recordStale), the material of tasks
+// the chain no longer knows once their lifecycle cap has passed (L2), and
+// staging objects of tickets never confirmed within StagingSweepBlocks (M4);
+// at most CleanupPerPass records per call. A removed bundle's key is zeroed
+// (memory and ramfs), its locked version deleted with bypass and its record
+// dropped.
 func (s *Service) Cleanup(ctx context.Context, lifecycleCap uint64) (int, error) {
 	if lifecycleCap == 0 {
 		lifecycleCap = DefaultLifecycleCap
@@ -131,45 +196,125 @@ func (s *Service) Cleanup(ctx context.Context, lifecycleCap uint64) (int, error)
 		}
 		id, _ := hex.DecodeString(rec.TaskID)
 		view, err := s.chain.AuditMaterial(ctx, id)
-		if err != nil {
+		stale := false
+		switch {
+		case errors.Is(err, ErrNotFound):
+			// L2: the chain pruned the task. The draw height is at most the
+			// receipt height; past the cap the audit concluded long ago.
+			base := rec.DrawHeight
+			if base == 0 {
+				base = rec.ReceivedHeightHint
+			}
+			stale = head > base+lifecycleCap
+		case err != nil:
 			continue // unknown: keep the material
+		default:
+			stale = recordStale(view, rec, head, lifecycleCap)
 		}
-		concluded := view.GetConclusion() != taskv1.AuditConclusionV1_AUDIT_CONCLUSION_V1_UNSPECIFIED
-		capped := view.GetDrawHeight() != 0 && head > view.GetDrawHeight()+lifecycleCap
-		replaced := view.GetMaterialKnown() && view.GetMaterial().GetPhase() == taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_LOCKED &&
-			hex.EncodeToString(view.GetMaterial().GetBundleHash()) != rec.BundleHash
-		if !concluded && !capped && !replaced {
+		if !stale {
 			continue
 		}
-		if err := s.ForgetTask(ctx, rec); err != nil {
+		if err := s.ForgetRecord(ctx, rec); err != nil {
 			s.log.Warn("audit material cleanup failed; retrying later", "task", rec.TaskID, "error", err)
 			continue
 		}
 		done++
 	}
+	s.sweepTickets(ctx, head)
 	return done, nil
+}
+
+// sweepTickets deletes the staging objects of tickets issued more than
+// StagingSweepBlocks ago that were never confirmed.
+func (s *Service) sweepTickets(ctx context.Context, head uint64) {
+	tickets, err := s.store.Tickets()
+	if err != nil {
+		s.log.Warn("audit ticket sweep", "error", err)
+		return
+	}
+	for _, t := range tickets {
+		if head <= t.IssuedHeight+StagingSweepBlocks {
+			continue
+		}
+		if dc := s.dcByID(t.DCID); dc != nil {
+			if err := deleteAllVersions(ctx, dc.S3, t.StagingKey, false); err != nil {
+				s.log.Warn("staging sweep failed; retrying later", "task", t.TaskID, "error", err)
+				continue
+			}
+		}
+		s.mu.Lock()
+		delete(s.tickets, t.Nonce)
+		s.mu.Unlock()
+		if err := s.store.DeleteTicket(t.Nonce); err != nil {
+			s.log.Warn("staging sweep: ticket record", "task", t.TaskID, "error", err)
+		}
+	}
 }
 
 // ProbeDCs runs one read/write probe per data center.
 func (s *Service) ProbeDCs(ctx context.Context) {
 	for _, dc := range s.dcs {
-		if err := dc.S3.Probe(ctx, c4heartbeat.ProbeFreshness); err != nil {
+		err := dc.S3.Probe(ctx, c4heartbeat.ProbeFreshness)
+		s.recordProbe(dc.ID, err == nil)
+		if err != nil {
 			s.log.Warn("audit bucket probe failed", "dc", dc.ID, "error", err)
-			continue
 		}
-		s.mu.Lock()
-		s.dcHealthy[dc.ID] = s.cfg.Now()
-		s.mu.Unlock()
 	}
 }
 
-// DCProbeHealthy implements c4heartbeat.Health: at least one data center
-// passed a probe within the last two probe periods.
+func (s *Service) recordProbe(dcID string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.dcState[dcID]
+	if st == nil {
+		st = &dcState{}
+		s.dcState[dcID] = st
+	}
+	if ok {
+		st.fails, st.lastOK = 0, s.cfg.Now()
+		return
+	}
+	st.fails++
+}
+
+// dcUpLocked: a data center is down after ProbeFailuresMax consecutive
+// failures, or when no probe succeeded for ProbeFailuresMax+1 probe periods
+// (a stalled prober); before its first probe it counts from the start.
+func (s *Service) dcUpLocked(id string, now time.Time) bool {
+	st := s.dcState[id]
+	last := s.started
+	if st != nil {
+		if st.fails >= ProbeFailuresMax {
+			return false
+		}
+		if !st.lastOK.IsZero() {
+			last = st.lastOK
+		}
+	}
+	return now.Sub(last) <= (ProbeFailuresMax+1)*c4heartbeat.ProbeFreshness
+}
+
+func (s *Service) pickDC(now time.Time) *DC {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, dc := range s.dcs {
+		if s.dcUpLocked(dc.ID, now) {
+			return dc
+		}
+	}
+	if len(s.dcs) > 0 {
+		return s.dcs[0]
+	}
+	return nil
+}
+
+// DCProbeHealthy implements c4heartbeat.Health: at least one data center is
+// up (M6: three consecutive failed probes, 9 s, mark one down).
 func (s *Service) DCProbeHealthy(now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, t := range s.dcHealthy {
-		if now.Sub(t) <= 2*c4heartbeat.ProbeFreshness {
+	for _, dc := range s.dcs {
+		if s.dcUpLocked(dc.ID, now) {
 			return true
 		}
 	}
