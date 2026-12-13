@@ -316,6 +316,14 @@ message VerificationParamsV1 {
 
   // Fields 86-149 are assigned to C3-C7 in the tag registry.
 
+  // V1 protocol, C4 (106, 107; 108-115 reserved for C4).
+  // Largest output (bytes) the Task Builder relays inline instead of through
+  // the output bucket. Read by Nexus and Cortex; the chain only checks its range.
+  uint64 inline_output_max_bytes = 106;
+  // Largest input (bytes) pushed inline with the dispatch instead of through
+  // presigned storage. Read by Nexus and Cortex; the chain only checks its range.
+  uint64 inline_input_max_bytes = 107;
+
   // Interval at which an idle Task Builder sends MsgBuilderHeartbeat.
   uint64 builder_heartbeat_interval_blocks = 150;
   // Longest a settlement is held for a missing Task Builder billing check; at

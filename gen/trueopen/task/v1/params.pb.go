@@ -940,6 +940,13 @@ type VerificationParamsV1 struct {
 	ProbeRefusalWindowBlocks uint64 `protobuf:"varint,84,opt,name=probe_refusal_window_blocks,json=probeRefusalWindowBlocks,proto3" json:"probe_refusal_window_blocks,omitempty"`
 	// Probe refusals inside the window that count as one late submission.
 	ProbeRefusalThreshold uint32 `protobuf:"varint,85,opt,name=probe_refusal_threshold,json=probeRefusalThreshold,proto3" json:"probe_refusal_threshold,omitempty"`
+	// V1 protocol, C4 (106, 107; 108-115 reserved for C4).
+	// Largest output (bytes) the Task Builder relays inline instead of through
+	// the output bucket. Read by Nexus and Cortex; the chain only checks its range.
+	InlineOutputMaxBytes uint64 `protobuf:"varint,106,opt,name=inline_output_max_bytes,json=inlineOutputMaxBytes,proto3" json:"inline_output_max_bytes,omitempty"`
+	// Largest input (bytes) pushed inline with the dispatch instead of through
+	// presigned storage. Read by Nexus and Cortex; the chain only checks its range.
+	InlineInputMaxBytes uint64 `protobuf:"varint,107,opt,name=inline_input_max_bytes,json=inlineInputMaxBytes,proto3" json:"inline_input_max_bytes,omitempty"`
 	// Interval at which an idle Task Builder sends MsgBuilderHeartbeat.
 	BuilderHeartbeatIntervalBlocks uint64 `protobuf:"varint,150,opt,name=builder_heartbeat_interval_blocks,json=builderHeartbeatIntervalBlocks,proto3" json:"builder_heartbeat_interval_blocks,omitempty"`
 	// Longest a settlement is held for a missing Task Builder billing check; at
@@ -1535,6 +1542,20 @@ func (x *VerificationParamsV1) GetProbeRefusalWindowBlocks() uint64 {
 func (x *VerificationParamsV1) GetProbeRefusalThreshold() uint32 {
 	if x != nil {
 		return x.ProbeRefusalThreshold
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetInlineOutputMaxBytes() uint64 {
+	if x != nil {
+		return x.InlineOutputMaxBytes
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetInlineInputMaxBytes() uint64 {
+	if x != nil {
+		return x.InlineInputMaxBytes
 	}
 	return 0
 }
@@ -2757,7 +2778,7 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"\ak_stake\x18\t \x01(\rR\x06kStake\x127\n" +
 	"\x18candidate_weight_ppm_max\x18\n" +
 	" \x01(\rR\x15candidateWeightPpmMax\x12U\n" +
-	"(max_weighted_draw_attempts_per_selection\x18\v \x01(\rR#maxWeightedDrawAttemptsPerSelection\"\x96+\n" +
+	"(max_weighted_draw_attempts_per_selection\x18\v \x01(\rR#maxWeightedDrawAttemptsPerSelection\"\x82,\n" +
 	"\x14VerificationParamsV1\x12B\n" +
 	"\x1eworker_infer_timeout_slash_bps\x18\x01 \x01(\rR\x1aworkerInferTimeoutSlashBps\x12D\n" +
 	"\x1fresult_reveal_missing_slash_bps\x18\x04 \x01(\rR\x1bresultRevealMissingSlashBps\x125\n" +
@@ -2837,7 +2858,9 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"\x19probe_root_cadence_blocks\x18R \x01(\x04R\x16probeRootCadenceBlocks\x121\n" +
 	"\x15probe_root_ttl_blocks\x18S \x01(\x04R\x12probeRootTtlBlocks\x12=\n" +
 	"\x1bprobe_refusal_window_blocks\x18T \x01(\x04R\x18probeRefusalWindowBlocks\x126\n" +
-	"\x17probe_refusal_threshold\x18U \x01(\rR\x15probeRefusalThreshold\x12J\n" +
+	"\x17probe_refusal_threshold\x18U \x01(\rR\x15probeRefusalThreshold\x125\n" +
+	"\x17inline_output_max_bytes\x18j \x01(\x04R\x14inlineOutputMaxBytes\x123\n" +
+	"\x16inline_input_max_bytes\x18k \x01(\x04R\x13inlineInputMaxBytes\x12J\n" +
 	"!builder_heartbeat_interval_blocks\x18\x96\x01 \x01(\x04R\x1ebuilderHeartbeatIntervalBlocks\x12C\n" +
 	"\x1ebilling_attest_max_hold_blocks\x18\x97\x01 \x01(\x04R\x1abillingAttestMaxHoldBlocks\x12X\n" +
 	"\x1faudit_pool_treasury_min_reserve\x18\x98\x01 \x01(\v2\x11.shared.v1.AmountR\x1bauditPoolTreasuryMinReserve\x125\n" +
