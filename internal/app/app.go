@@ -718,6 +718,10 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 				_ = store.Close()
 				return nil, err
 			}
+			if err := stream.CheckStreamBound(cfg.TaskData.MaxBlobBytes, limits.GenerationMaxOutputTokens); err != nil {
+				_ = store.Close()
+				return nil, err
+			}
 			outputConfig = taskdata.OutputStreamConfig{
 				MaxLeaves: stream.MaxOutputMMRLeaves, MinFrameBytes: stream.MinFrameBytes,
 				MaxFrameBytes: cfg.TaskData.ChunkSizeBytes, MaxAttachmentBytes: stream.MaxAttachmentBytes,

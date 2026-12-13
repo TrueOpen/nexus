@@ -65,6 +65,9 @@ type OutputStreamLimits struct {
 	// MinFrameBytes is evidence.min_output_stream_frame_bytes: the minimum bytes per frame,
 	// except for the last frame.
 	MinFrameBytes uint64
+	// GenerationMaxOutputTokens is generation.max_output_tokens: the most tokens any order may
+	// ask for (governance can change it; this is the value at the time of the read).
+	GenerationMaxOutputTokens uint64
 }
 
 // AccountInfo is the account information needed for signing (auth Query/Account).

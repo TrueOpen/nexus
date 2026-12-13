@@ -253,6 +253,40 @@ type OutputStreamConfig struct {
 	// the default is DefaultOutputStreamMaxBytes rather than the 1 GiB object bound, which let only
 	// four streams be open at once against the default 4 GiB spool.
 	MaxStreamBytes uint64 `yaml:"max_stream_bytes"`
+	// MaxBytesPerToken is the most bytes one generated token may add to a text output, used with
+	// the chain's generation.max_output_tokens to check at startup that MaxStreamBytes can hold
+	// the largest output an order may ask for (CheckStreamBound). 0 takes DefaultMaxBytesPerToken.
+	MaxBytesPerToken uint64 `yaml:"max_bytes_per_token"`
+}
+
+// DefaultMaxBytesPerToken is the default task_data.output_stream.max_bytes_per_token. A token
+// is a run of bytes of a byte-level BPE vocabulary; 128 bytes covers the long whitespace and
+// repeated-punctuation tokens of the vocabularies seen so far with room to spare. It is a stated
+// assumption, not a value read from the registered models: raise it for a model with longer tokens.
+const DefaultMaxBytesPerToken = 128
+
+// CheckStreamBound refuses an output stream bound that cannot hold the largest output an order
+// may ask for: maxOutputTokens (the chain's generation.max_output_tokens) times the bytes per
+// token. Without the check an honest Worker could finish an order whose output then cannot be
+// delivered (the stream refuses the frames past the bound), and get no Fin and no receipt.
+func (c OutputStreamConfig) CheckStreamBound(maxBlob, maxOutputTokens uint64) error {
+	if maxOutputTokens == 0 {
+		return nil
+	}
+	perToken := c.MaxBytesPerToken
+	if perToken == 0 {
+		perToken = DefaultMaxBytesPerToken
+	}
+	need := maxOutputTokens * perToken
+	if maxOutputTokens > 0 && need/maxOutputTokens != perToken {
+		need = ^uint64(0)
+	}
+	if bound := c.EffectiveMaxStreamBytes(maxBlob); bound < need {
+		return fmt.Errorf("task_data.output_stream: the stream bound %d bytes (max_stream_bytes, at most max_blob_bytes %d) "+
+			"cannot hold the largest output the chain allows: generation.max_output_tokens %d x max_bytes_per_token %d = %d bytes; "+
+			"raise task_data.output_stream.max_stream_bytes (and max_blob_bytes if needed)", bound, maxBlob, maxOutputTokens, perToken, need)
+	}
+	return nil
 }
 
 // DefaultOutputStreamMaxBytes is the default task_data.output_stream.max_stream_bytes: 32 MiB. A

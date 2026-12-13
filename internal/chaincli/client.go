@@ -429,8 +429,9 @@ func (c *client) QueryOutputStreamLimits(ctx context.Context) (OutputStreamLimit
 	}
 	evidence := resp.Msg.GetParams().GetEvidence()
 	limits := OutputStreamLimits{
-		MaxOutputMMRLeaves: evidence.GetMaxOutputMmrLeaves(),
-		MinFrameBytes:      uint64(evidence.GetMinOutputStreamFrameBytes()),
+		MaxOutputMMRLeaves:        evidence.GetMaxOutputMmrLeaves(),
+		MinFrameBytes:             uint64(evidence.GetMinOutputStreamFrameBytes()),
+		GenerationMaxOutputTokens: uint64(resp.Msg.GetParams().GetGeneration().GetMaxOutputTokens()),
 	}
 	switch {
 	case limits.MaxOutputMMRLeaves == 0:
