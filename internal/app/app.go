@@ -12,8 +12,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/TrueOpen/wire/dispatch"
+
 	"github.com/TrueOpen/nexus/internal/aggregator"
 	"github.com/TrueOpen/nexus/internal/attempt"
+	"github.com/TrueOpen/nexus/internal/billingcheck"
 	"github.com/TrueOpen/nexus/internal/builderreg"
 	"github.com/TrueOpen/nexus/internal/canary"
 	"github.com/TrueOpen/nexus/internal/chaincli"
@@ -27,6 +30,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/identity"
 	"github.com/TrueOpen/nexus/internal/ingress"
 	"github.com/TrueOpen/nexus/internal/ingresstls"
+	"github.com/TrueOpen/nexus/internal/inlinemedia"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/lorastore"
 	"github.com/TrueOpen/nexus/internal/microbatch"
@@ -203,6 +207,8 @@ type App struct {
 	microbatcher  *microbatch.Batcher
 	aggregatorSvc *aggregator.Service
 	canarySched   *canary.BlindShadowCanary
+	billingSvc    *billingcheck.Service
+	inlineMedia   *inlinemedia.Relay
 }
 
 // IngressAddr returns the bound ingress TCP address once Start has completed.
@@ -230,6 +236,12 @@ func (a *App) FastTrack() *fasttrack.Handler { return a.fastTrack }
 
 // LoraStore returns the active private MediaCAS / LoRA store, or nil if disabled.
 func (a *App) LoraStore() *lorastore.Store { return a.loraStore }
+
+// BillingCheck returns the active D5 async billing check service, or nil if disabled.
+func (a *App) BillingCheck() *billingcheck.Service { return a.billingSvc }
+
+// InlineMediaRelay returns the active D5 inline multimedia streaming relay, or nil if disabled.
+func (a *App) InlineMediaRelay() *inlinemedia.Relay { return a.inlineMedia }
 
 type chainEventOptions struct {
 	task          []chaincli.Option
@@ -285,6 +297,12 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		return nil, err
 	}
 	if err := cfg.ValidateADR0047(); err != nil {
+		return nil, err
+	}
+	if err := cfg.BillingCheck.Validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.InlineMedia.Validate(); err != nil {
 		return nil, err
 	}
 	// The ingress terminates TLS itself: the certificate is created by `nexus tls init` and the operator puts the
@@ -869,6 +887,57 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	} else {
 		log.Warn("node inventory reports NOT served (node_inventory.enabled is false)")
 	}
+	var billingSvc *billingcheck.Service
+	if cfg.BillingCheck.Enabled {
+		billingSvc = billingcheck.New(cfg.BillingCheck, billingcheck.Deps{
+			ChainID:       cfg.Chain.ChainID,
+			AddressPrefix: cfg.Identity.Bech32Prefix,
+			Attempts:      attempts,
+			ServiceKeys:   keyCache,
+			TaskMeta: func(sessionID, taskID string) (billingcheck.TaskMetaInfo, bool) {
+				m, ok := coord.LocalTaskMeta(sessionID, taskID)
+				if !ok {
+					return billingcheck.TaskMetaInfo{}, false
+				}
+				owner, _ := coord.TaskOwner(context.Background(), sessionID, taskID)
+				return billingcheck.TaskMetaInfo{
+					ModelID:         m.ModelID,
+					ProfileVersion:  m.ProfileVersion,
+					MaxOutputTokens: m.MaxOutputTokens,
+					Owner:           owner,
+				}, true
+			},
+			APIKeys: cfg.Ingress.APIKeys,
+			Metrics: metrics,
+			Log:     log,
+		})
+		ingressOpts = append(ingressOpts, ingress.WithBillingCheck(billingSvc))
+		log.Info("billing check enabled", "audio_duration_tolerance_bps", cfg.BillingCheck.AudioDurationToleranceBps)
+	}
+	var inlineRelay *inlinemedia.Relay
+	if cfg.InlineMedia.MaxOutputBytes > 0 {
+		inlineRelay = inlinemedia.New(cfg.InlineMedia, inlinemedia.Deps{
+			ChainID:       cfg.Chain.ChainID,
+			AddressPrefix: cfg.Identity.Bech32Prefix,
+			Attempts:      attempts,
+			ServiceKeys:   keyCache,
+			OnVerifiedAudio: func(sessionID, taskID string, proof dispatch.InlineMediaDeliveryProofV1, audioBytes []byte) {
+				if billingSvc != nil && billingSvc.Enabled() && proof.MeasuredAudioDurationMS > 0 {
+					billingSvc.ObserveAudioBilling(billingcheck.AudioVerifyJob{
+						SessionID:       sessionID,
+						TaskID:          taskID,
+						MinerReportedMS: proof.MeasuredAudioDurationMS,
+						InlineBytes:     audioBytes,
+					})
+				}
+			},
+			APIKeys: cfg.Ingress.APIKeys,
+			Metrics: metrics,
+			Log:     log,
+		})
+		ingressOpts = append(ingressOpts, ingress.WithInlineMediaRelay(inlineRelay))
+		log.Info("inline media direct streaming enabled", "max_output_bytes", cfg.InlineMedia.MaxOutputBytes)
+	}
 	ing, err := ingress.New(log, cfg.Ingress, authParams, coord, ingressOpts...)
 	if err != nil {
 		if fastTrackHandler != nil {
@@ -927,6 +996,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	for _, m := range adrRuntime.modules {
 		modules = insertBefore(modules, "ingress", m)
 	}
+	if billingSvc != nil {
+		modules = insertBefore(modules, "ingress", module{"billing-check", billingSvc.Start, billingSvc.Stop})
+	}
 	beginIngressStop := ing.BeginStop
 	if fastTrackHandler != nil {
 		beginIngressStop = func(ctx context.Context) error {
@@ -961,6 +1033,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		microbatcher:     adrRuntime.batcher,
 		aggregatorSvc:    adrRuntime.aggregator,
 		canarySched:      adrRuntime.canary,
+		billingSvc:       billingSvc,
+		inlineMedia:      inlineRelay,
 	}
 	if dispatchModule != nil {
 		app.dispatch = dispatch

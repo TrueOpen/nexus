@@ -12,9 +12,12 @@ import (
 
 	"connectrpc.com/connect"
 
+	"github.com/TrueOpen/wire/dispatch"
+
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+	"github.com/TrueOpen/nexus/internal/billingcheck"
 	"github.com/TrueOpen/nexus/internal/diffusion"
 	"github.com/TrueOpen/nexus/internal/hash32text"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
@@ -350,6 +353,9 @@ func (s *service) openTask(
 	if err != nil {
 		return nil, mapTaskDataError(err)
 	}
+	if s.billingCheck != nil {
+		s.billingCheck.ObserveOrderInput(order.SessionID, order.TaskID, uploadHeader.SizeBytes)
+	}
 	if takeover != nil {
 		resp := s.takeoverResponse(order, takeover)
 		resp.InputMetadata = metadataToPB(ready, true)
@@ -656,6 +662,18 @@ func (s *service) UploadTaskResultObject(
 			_ = upload.Abort()
 		}
 	}()
+	var audioCheckBuf []byte
+	var reportedAudioDurMS uint64
+	var captureAudio bool
+	if s.billingCheck != nil && s.billingCheck.Enabled() {
+		if dur, ok := dispatch.ParseUint64Header(stream.RequestHeader().Get(dispatch.BillingAudioDurationMSHeader)); ok && dur > 0 {
+			reportedAudioDurMS = dur
+			if header.MediaType == "audio/wav" && header.SizeBytes <= 8<<20 {
+				captureAudio = true
+				audioCheckBuf = make([]byte, 0, int(header.SizeBytes))
+			}
+		}
+	}
 	chunks := 0
 	for stream.Receive() {
 		frame := stream.Msg()
@@ -665,6 +683,9 @@ func (s *service) UploadTaskResultObject(
 		}
 		if err := upload.WriteChunk(chunkFrame.Chunk); err != nil {
 			return nil, mapTaskDataError(err)
+		}
+		if captureAudio {
+			audioCheckBuf = append(audioCheckBuf, chunkFrame.Chunk...)
 		}
 		chunks++
 	}
@@ -680,6 +701,14 @@ func (s *service) UploadTaskResultObject(
 			return nil, mapTaskDataError(err)
 		}
 		committed = true
+		if captureAudio && reportedAudioDurMS > 0 && s.billingCheck != nil {
+			s.billingCheck.ObserveAudioBilling(billingcheck.AudioVerifyJob{
+				SessionID:       header.Key.SessionID,
+				TaskID:          header.Key.TaskID,
+				MinerReportedMS: reportedAudioDurMS,
+				InlineBytes:     audioCheckBuf,
+			})
+		}
 		if relayer, ok := s.h.(DiffusionReceiptRelayer); ok {
 			submission, subErr := diffusionReceiptSubmission(header.Key.SessionID, headerPB.GetInferReceipt(), s.auth.ChainID)
 			if subErr != nil {

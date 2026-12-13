@@ -127,6 +127,9 @@ func (s *service) UploadTaskOutputStream(
 				return mapTaskDataError(err)
 			}
 			s.metrics.OutputFrame(key.TaskID)
+			if s.billingCheck != nil {
+				s.billingCheck.ObserveOutputChunk(key.SessionID, key.TaskID, chunk.Text)
+			}
 			s.outputStream.dispatcher.Publish(key, taskdata.OutputFrame{Chunk: &chunk})
 		case *nexusv1.UploadTaskOutputStreamRequest_Fin:
 			fin := taskdata.OutputFin{
@@ -137,6 +140,9 @@ func (s *service) UploadTaskOutputStream(
 			metadata, err := session.Finish(ctx, fin)
 			if err != nil {
 				return mapTaskDataError(err)
+			}
+			if s.billingCheck != nil {
+				s.billingCheck.ObserveOutputFin(key.SessionID, key.TaskID)
 			}
 			s.outputStream.dispatcher.Publish(key, taskdata.OutputFrame{Fin: &fin})
 			// Fin only means this stream is fully persisted, not that the whole Task Result is READY:

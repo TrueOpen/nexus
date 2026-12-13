@@ -18,6 +18,7 @@ import (
 	"github.com/TrueOpen/nexus/gen/trueopen/nexus/v1/nexusv1connect"
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+	"github.com/TrueOpen/nexus/internal/billingcheck"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/coordinator"
 	"github.com/TrueOpen/nexus/internal/dispatchdraw"
@@ -167,9 +168,15 @@ type service struct {
 	metrics *opsmetrics.Registry
 	// diffusion checks diffusion orders (work units W, fixed params, input JSON) before dispatch.
 	diffusion *DiffusionChecker
+	// billingCheck performs optional D5 async off-chain token/audio billing verification (nil = off).
+	billingCheck *billingcheck.Service
 }
 
 type serviceOption func(*service)
+
+func withBillingCheck(bc *billingcheck.Service) serviceOption {
+	return func(s *service) { s.billingCheck = bc }
+}
 
 func withTaskDataAPI(api taskDataAPI) serviceOption {
 	return func(s *service) { s.taskData = api }

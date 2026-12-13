@@ -14,6 +14,8 @@ import (
 
 	"connectrpc.com/connect"
 
+	"github.com/TrueOpen/wire/dispatch"
+
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	"github.com/TrueOpen/nexus/internal/hash32text"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
@@ -66,6 +68,21 @@ func (s *service) SubmitInferReceipt(
 	// until the dispatch is recorded.
 	if err := s.h.OnInferReceipt(ctx, receipt); err != nil {
 		return nil, mapInferReceiptErr(err)
+	}
+	if s.billingCheck != nil && s.billingCheck.Enabled() {
+		var promptPtr *uint64
+		if p, ok := dispatch.ParseUint64Header(req.Header().Get(dispatch.BillingPromptTokensHeader)); ok {
+			promptPtr = &p
+		}
+		var inlineIDs []uint32
+		if rawHdr := req.Header().Get(dispatch.BillingTokenIDsHeader); rawHdr != "" {
+			if decoded, decErr := dispatch.DecodeTokenIDsHeader(rawHdr); decErr == nil {
+				inlineIDs = decoded
+			}
+		}
+		s.billingCheck.ObserveInferReceiptSubmission(
+			receipt.SessionID, receipt.TaskID, receipt.GeneratedTokenCount, promptPtr, inlineIDs,
+		)
 	}
 	response := &nexusv1.SubmitInferReceiptResponse{
 		RelayAccepted: true, InferReceiptHash: hash32text.Encode(receipt.InferReceiptHash),
