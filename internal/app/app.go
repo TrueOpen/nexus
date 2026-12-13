@@ -505,7 +505,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	// registration chain), carries the coordinator's Verifier messages and the standing
 	// handraises, and gives every (re)bound stream the latest handraise root.
 	dispatch := &directDispatch{log: log}
-	streams, err := dispatchstream.New(log, dispatchstream.Config{ChainID: cfg.Chain.ChainID, BuilderOperator: selfAddr},
+	streams, err := dispatchstream.New(log, dispatchStreamConfig(cfg, selfAddr),
 		dispatchstream.ServiceKeyLookup{Resolver: keyCache, AddressPrefix: cfg.Identity.Bech32Prefix}, store,
 		dispatchstream.WithConnectionObserver(dispatch.onConnection), dispatchstream.WithReplayFilter(keepOnReplayAt(time.Now)))
 	if err != nil {
@@ -1218,4 +1218,14 @@ func diffusionTiming(cfg config.Config) ingress.DiffusionTiming {
 		}
 	}
 	return timing
+}
+
+// dispatchStreamConfig is the stream hub's configuration: the identity a binding must name and
+// the inline offer input backlog bounds of the dispatch section.
+func dispatchStreamConfig(cfg config.Config, selfAddr string) dispatchstream.Config {
+	return dispatchstream.Config{
+		ChainID: cfg.Chain.ChainID, BuilderOperator: selfAddr,
+		MaxPendingInlineBytes:      int(cfg.Dispatch.InlineBacklogPerCortex()),
+		MaxPendingInlineBytesTotal: int(cfg.Dispatch.InlineBacklogTotal()),
+	}
 }

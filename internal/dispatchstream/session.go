@@ -32,6 +32,9 @@ type session struct {
 	stream       FrameStream
 	// boundAt is when the binding was accepted and the stream became the operator's.
 	boundAt time.Time
+	// inlineMax is the largest DispatchOfferV1.inline_input the Cortex declared it takes when it
+	// opened this stream; 0 when it declared none (InlineInputDeclarer).
+	inlineMax uint64
 
 	done    chan struct{}
 	endOnce sync.Once
@@ -223,6 +226,9 @@ func (h *Hub) bind(binding *nexusv1.DispatchStreamBindingV1, stream FrameStream)
 	}
 	s := newSession(operator, binding.GetStreamNonce(), binding.GetServiceAuthorizationNonce(), stream)
 	s.boundAt = h.now()
+	if declared, ok := stream.(InlineInputDeclarer); ok {
+		s.inlineMax = declared.InlineInputMaxBytes()
+	}
 	old := h.sessions[operator]
 	h.sessions[operator] = s
 	err := h.replayLocked(s)
@@ -239,7 +245,7 @@ func (h *Hub) bind(binding *nexusv1.DispatchStreamBindingV1, stream FrameStream)
 		}
 		return nil, err
 	}
-	h.log.Info("cortex dispatch stream bound", "operator", operator, "replaced", old != nil)
+	h.log.Info("cortex dispatch stream bound", "operator", operator, "replaced", old != nil, "inline_input_max_bytes", s.inlineMax)
 	h.notify(operator, true)
 	return s, nil
 }

@@ -239,7 +239,12 @@ type memStream struct {
 	out    chan *nexusv1.DispatchStreamFrameV1 // Builder -> Cortex
 	closed chan struct{}
 	once   sync.Once
+	// inlineMax is the inline offer input bound the Cortex declared on the call (0: none).
+	inlineMax uint64
 }
+
+// InlineInputMaxBytes implements InlineInputDeclarer.
+func (m *memStream) InlineInputMaxBytes() uint64 { return m.inlineMax }
 
 func newMemStream() *memStream {
 	return &memStream{
@@ -328,6 +333,8 @@ type harness struct {
 	clock *fakeClock
 	conn  chan connEvent
 	sinks *recordingSinks
+	// inlineMax is what the streams opened next declare for inline offer input.
+	inlineMax uint64
 }
 
 type connEvent struct {
@@ -384,6 +391,7 @@ type served struct {
 // open starts Serve on a fresh stream and sends frame first.
 func (h *harness) open(first *nexusv1.DispatchStreamFrameV1) *served {
 	s := &served{stream: newMemStream(), nonce: first.GetStreamNonce(), result: make(chan error, 1)}
+	s.stream.inlineMax = h.inlineMax
 	s.stream.in <- first
 	go func() { s.result <- h.hub.Serve(context.Background(), s.stream) }()
 	return s

@@ -39,6 +39,15 @@ type FrameStream interface {
 	Send(*nexusv1.DispatchStreamFrameV1) error
 }
 
+// InlineInputDeclarer is implemented by a FrameStream whose Cortex declared, when it opened the
+// stream, that it decodes DispatchOfferV1.inline_input (wire dispatch.InlineInputCapabilityHeader).
+// A stream that does not implement it, or reports 0, never gets inline input: a Cortex built
+// before the field refuses, in its strict decoder, every offer that carries it.
+type InlineInputDeclarer interface {
+	// InlineInputMaxBytes is the largest inline_input the Cortex takes; 0 when it declared none.
+	InlineInputMaxBytes() uint64
+}
+
 var (
 	// ErrBindingInvalid refuses a stream whose first frame is not a valid binding: a missing or
 	// malformed binding, another chain or Builder, a nonce or signature that does not match the
@@ -64,6 +73,11 @@ var (
 	ErrBindingKeyRetired = errors.New("dispatch stream ended: the Cortex key that bound it is no longer current; bind again")
 	// ErrNotConnected means a downlink message has no stream to go to.
 	ErrNotConnected = errors.New("cortex dispatch stream not connected")
+	// ErrInlineUndeclared means an offer with inline input was not queued: by the time it was
+	// stored, the Cortex's stream was one that did not declare it decodes that much inline input
+	// (it reconnected between the reservation and the send, or has no stream). The offer is
+	// dropped, not kept for replay; the caller treats its ticket as never delivered.
+	ErrInlineUndeclared = errors.New("cortex dispatch stream did not declare the offer's inline input")
 )
 
 // Default stream timing and retention. They are deployment choices, not protocol parameters.
@@ -72,6 +86,15 @@ const (
 	DefaultKeepaliveInterval = 5 * time.Second
 	DefaultKeepaliveMisses   = 3
 	DefaultMaxPending        = 1024
+	// DefaultMaxPendingInlineBytes bounds, per Cortex, the inline offer input held for it: in
+	// unacknowledged offers and reserved for offers being issued. It is 16 offers of the
+	// recommended 256 KiB bound; a Cortex acknowledges an offer within milliseconds, so only one
+	// that stopped acknowledging reaches it, and it then gets offers without inline input.
+	DefaultMaxPendingInlineBytes = 4 << 20
+	// DefaultMaxPendingInlineBytesTotal bounds the same over every Cortex.
+	DefaultMaxPendingInlineBytesTotal = 256 << 20
+	// inlineSweepInterval is how often expired inline offers are dropped from the retention.
+	inlineSweepInterval = time.Second
 )
 
 // Config is the identity and the timing of the streams one Builder serves.
@@ -88,6 +111,13 @@ type Config struct {
 	// MaxPending bounds the unacknowledged downlink messages kept per Cortex; the oldest are dropped
 	// beyond it and the Cortex recovers those facts from chain queries.
 	MaxPending int
+	// MaxPendingInlineBytes bounds the inline offer input kept per Cortex (unacknowledged offers
+	// plus reservations), and MaxPendingInlineBytesTotal the same over all of them. An offer that
+	// would exceed either goes out without inline input. The memory this holds is at most twice
+	// the total: the stored bytes of each unacknowledged offer and, until it is written to the
+	// stream, the frame queued from them.
+	MaxPendingInlineBytes      int
+	MaxPendingInlineBytesTotal int
 }
 
 func (c Config) withDefaults() Config {
@@ -102,6 +132,12 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MaxPending <= 0 {
 		c.MaxPending = DefaultMaxPending
+	}
+	if c.MaxPendingInlineBytes <= 0 {
+		c.MaxPendingInlineBytes = DefaultMaxPendingInlineBytes
+	}
+	if c.MaxPendingInlineBytesTotal <= 0 {
+		c.MaxPendingInlineBytesTotal = DefaultMaxPendingInlineBytesTotal
 	}
 	return c
 }
@@ -193,6 +229,15 @@ type Hub struct {
 	// retained holds the latest signed Verifier broadcast per (kind, task_id, verify_round) for
 	// streams that connect later (see Broadcast).
 	retained map[retainKey]*retainedMessage
+	// inlineHeld is, per Cortex operator, the inline offer input bytes of its unacknowledged
+	// offers plus inlineReserved, the bytes reserved for offers being issued (ReserveInline);
+	// inlineTotal is the sum of inlineHeld.
+	inlineHeld     map[string]int
+	inlineReserved map[string]int
+	inlineTotal    int
+	// sweepStop ends the expired-inline sweep started by Start.
+	sweepStop chan struct{}
+	sweepOnce sync.Once
 }
 
 // New builds a hub and loads the unacknowledged downlink messages left by the previous run.
@@ -215,6 +260,9 @@ func New(log *slog.Logger, cfg Config, keys CortexKeys, store kv.Store, opts ...
 		pending:          make(map[string][]*pendingMessage),
 		nextSeq:          make(map[string]uint64),
 		retained:         make(map[retainKey]*retainedMessage),
+		inlineHeld:       make(map[string]int),
+		inlineReserved:   make(map[string]int),
+		sweepStop:        make(chan struct{}),
 		keepaliveTicks: func(d time.Duration) (<-chan time.Time, func()) {
 			ticker := time.NewTicker(d)
 			return ticker.C, ticker.Stop
@@ -234,11 +282,30 @@ func New(log *slog.Logger, cfg Config, keys CortexKeys, store kv.Store, opts ...
 // is built after the hub it sends through).
 func (h *Hub) SetSinks(s Sinks) { h.sinks.Store(&s) }
 
-// Start is a no-op: streams arrive through Serve. It lets the hub run as an app module.
-func (h *Hub) Start(context.Context) error { return nil }
+// Start runs the hub as an app module. Streams arrive through Serve; Start only starts the sweep
+// that drops inline offers past their accept deadline from the retention, so the input of an
+// expired ticket is not kept for a Cortex that never acknowledges it.
+func (h *Hub) Start(context.Context) error {
+	go func() {
+		ticker := time.NewTicker(inlineSweepInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-h.sweepStop:
+				return
+			case <-ticker.C:
+				h.mu.Lock()
+				h.dropExpiredInlineLocked()
+				h.mu.Unlock()
+			}
+		}
+	}()
+	return nil
+}
 
 // Stop ends every stream and refuses new ones. Unacknowledged messages stay stored.
 func (h *Hub) Stop(context.Context) error {
+	h.sweepOnce.Do(func() { close(h.sweepStop) })
 	h.mu.Lock()
 	h.stopped = true
 	sessions := make([]*session, 0, len(h.sessions))

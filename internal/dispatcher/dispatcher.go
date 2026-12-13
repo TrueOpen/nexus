@@ -42,6 +42,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/dispatchdraw"
 	"github.com/TrueOpen/nexus/internal/dispatchevidence"
+	"github.com/TrueOpen/nexus/internal/dispatchstream"
 	"github.com/TrueOpen/nexus/internal/handraise"
 	"github.com/TrueOpen/nexus/internal/inflight"
 	"github.com/TrueOpen/nexus/internal/kv"
@@ -127,6 +128,21 @@ type Streams interface {
 	Connected(operator string) bool
 	RTT(operator string) (time.Duration, bool)
 }
+
+// InlineStreams is the part of the stream hub that negotiates inline offer input
+// (dispatchstream.Hub implements it). A Streams without it never gets inline input.
+type InlineStreams interface {
+	// InlineInputMax is the largest DispatchOfferV1.inline_input operator's current stream
+	// declared it decodes; 0 when it declared none (a Cortex built before the field).
+	InlineInputMax(operator string) uint64
+	// ReserveInline reserves n bytes of the operator's and the hub's inline backlog bounds for an
+	// offer about to be sent; false sends the offer without inline input. SendBatch takes the
+	// reservation over; ReleaseInline gives back one that was not sent.
+	ReserveInline(operator string, n int) bool
+	ReleaseInline(operator string, n int)
+}
+
+var _ InlineStreams = (*dispatchstream.Hub)(nil)
 
 // Quota is the Worker quota ledger (workerquota.Ledger).
 type Quota interface {
@@ -421,6 +437,8 @@ type order struct {
 	// earliest_submit_height minus one (zero while it does not wait).
 	eshWaitSince   time.Time
 	affinityAnchor *orderAffinityAnchor
+	// lateRevoked holds the tickets whose late accept was answered with a DispatchRevokeV1.
+	lateRevoked map[string]bool
 }
 
 func (o *order) key() string { return stateKey(o.st.SessionID, o.st.Sequence) }
