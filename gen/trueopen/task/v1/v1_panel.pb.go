@@ -39,6 +39,9 @@ const (
 	// The task was drawn without a verified beacon: only the reference group
 	// verifies it.
 	ReferenceArbReasonV1_REFERENCE_ARB_REASON_V1_BEACON_DEGRADED_REF_ONLY ReferenceArbReasonV1 = 5
+	// No pool snapshot of the task's (model, environment class) predates its
+	// draw seed: only the reference group verifies it.
+	ReferenceArbReasonV1_REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT ReferenceArbReasonV1 = 6
 )
 
 // Enum value maps for ReferenceArbReasonV1.
@@ -50,6 +53,7 @@ var (
 		3: "REFERENCE_ARB_REASON_V1_SPLIT_VERDICTS",
 		4: "REFERENCE_ARB_REASON_V1_OUTLIER_DETECTED",
 		5: "REFERENCE_ARB_REASON_V1_BEACON_DEGRADED_REF_ONLY",
+		6: "REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT",
 	}
 	ReferenceArbReasonV1_value = map[string]int32{
 		"REFERENCE_ARB_REASON_V1_UNSPECIFIED":              0,
@@ -58,6 +62,7 @@ var (
 		"REFERENCE_ARB_REASON_V1_SPLIT_VERDICTS":           3,
 		"REFERENCE_ARB_REASON_V1_OUTLIER_DETECTED":         4,
 		"REFERENCE_ARB_REASON_V1_BEACON_DEGRADED_REF_ONLY": 5,
+		"REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT":         6,
 	}
 )
 
@@ -320,8 +325,12 @@ type V1PanelAssignmentState struct {
 	// The Task Builder found the material unreachable for infrastructure
 	// reasons: no seat of this panel is charged for a miss (§3.3 第 3 条).
 	InfraOutageExcused bool `protobuf:"varint,28,opt,name=infra_outage_excused,json=infraOutageExcused,proto3" json:"infra_outage_excused,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// Height the reveals opened; 0 before.
+	RevealOpenHeight uint64 `protobuf:"varint,29,opt,name=reveal_open_height,json=revealOpenHeight,proto3" json:"reveal_open_height,omitempty"`
+	// The judge configuration frozen when the task was sampled.
+	Judge         *V1JudgeSnapshotV1 `protobuf:"bytes,30,opt,name=judge,proto3" json:"judge,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *V1PanelAssignmentState) Reset() {
@@ -550,6 +559,123 @@ func (x *V1PanelAssignmentState) GetInfraOutageExcused() bool {
 	return false
 }
 
+func (x *V1PanelAssignmentState) GetRevealOpenHeight() uint64 {
+	if x != nil {
+		return x.RevealOpenHeight
+	}
+	return 0
+}
+
+func (x *V1PanelAssignmentState) GetJudge() *V1JudgeSnapshotV1 {
+	if x != nil {
+		return x.Judge
+	}
+	return nil
+}
+
+// V1JudgeSnapshotV1 is a model's judge configuration frozen on a panel when
+// the task is sampled (ModelAuditConfigState 10-11).
+type V1JudgeSnapshotV1 struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The model had an audit configuration with a deviation configuration.
+	Configured                  bool     `protobuf:"varint,1,opt,name=configured,proto3" json:"configured,omitempty"`
+	TolMeanLogprobDiffFp_1E6    uint32   `protobuf:"varint,2,opt,name=tol_mean_logprob_diff_fp_1e6,json=tolMeanLogprobDiffFp1e6,proto3" json:"tol_mean_logprob_diff_fp_1e6,omitempty"`
+	TolRankDeltaRateFp_1E6      uint32   `protobuf:"varint,3,opt,name=tol_rank_delta_rate_fp_1e6,json=tolRankDeltaRateFp1e6,proto3" json:"tol_rank_delta_rate_fp_1e6,omitempty"`
+	TolTopkJaccardMeanFp_1E6    uint32   `protobuf:"varint,4,opt,name=tol_topk_jaccard_mean_fp_1e6,json=tolTopkJaccardMeanFp1e6,proto3" json:"tol_topk_jaccard_mean_fp_1e6,omitempty"`
+	StepPrimaryTolerancesFp_1E6 []uint32 `protobuf:"varint,5,rep,packed,name=step_primary_tolerances_fp_1e6,json=stepPrimaryTolerancesFp1e6,proto3" json:"step_primary_tolerances_fp_1e6,omitempty"`
+	StepPassMaxFp_1E6           []uint32 `protobuf:"varint,6,rep,packed,name=step_pass_max_fp_1e6,json=stepPassMaxFp1e6,proto3" json:"step_pass_max_fp_1e6,omitempty"`
+	StepHardRejectMinFp_1E6     []uint32 `protobuf:"varint,7,rep,packed,name=step_hard_reject_min_fp_1e6,json=stepHardRejectMinFp1e6,proto3" json:"step_hard_reject_min_fp_1e6,omitempty"`
+	TolVerifiedBillingUnits     uint64   `protobuf:"varint,8,opt,name=tol_verified_billing_units,json=tolVerifiedBillingUnits,proto3" json:"tol_verified_billing_units,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
+}
+
+func (x *V1JudgeSnapshotV1) Reset() {
+	*x = V1JudgeSnapshotV1{}
+	mi := &file_task_v1_v1_panel_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *V1JudgeSnapshotV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*V1JudgeSnapshotV1) ProtoMessage() {}
+
+func (x *V1JudgeSnapshotV1) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_v1_panel_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use V1JudgeSnapshotV1.ProtoReflect.Descriptor instead.
+func (*V1JudgeSnapshotV1) Descriptor() ([]byte, []int) {
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *V1JudgeSnapshotV1) GetConfigured() bool {
+	if x != nil {
+		return x.Configured
+	}
+	return false
+}
+
+func (x *V1JudgeSnapshotV1) GetTolMeanLogprobDiffFp_1E6() uint32 {
+	if x != nil {
+		return x.TolMeanLogprobDiffFp_1E6
+	}
+	return 0
+}
+
+func (x *V1JudgeSnapshotV1) GetTolRankDeltaRateFp_1E6() uint32 {
+	if x != nil {
+		return x.TolRankDeltaRateFp_1E6
+	}
+	return 0
+}
+
+func (x *V1JudgeSnapshotV1) GetTolTopkJaccardMeanFp_1E6() uint32 {
+	if x != nil {
+		return x.TolTopkJaccardMeanFp_1E6
+	}
+	return 0
+}
+
+func (x *V1JudgeSnapshotV1) GetStepPrimaryTolerancesFp_1E6() []uint32 {
+	if x != nil {
+		return x.StepPrimaryTolerancesFp_1E6
+	}
+	return nil
+}
+
+func (x *V1JudgeSnapshotV1) GetStepPassMaxFp_1E6() []uint32 {
+	if x != nil {
+		return x.StepPassMaxFp_1E6
+	}
+	return nil
+}
+
+func (x *V1JudgeSnapshotV1) GetStepHardRejectMinFp_1E6() []uint32 {
+	if x != nil {
+		return x.StepHardRejectMinFp_1E6
+	}
+	return nil
+}
+
+func (x *V1JudgeSnapshotV1) GetTolVerifiedBillingUnits() uint64 {
+	if x != nil {
+		return x.TolVerifiedBillingUnits
+	}
+	return 0
+}
+
 // V1PanelVoteState is one Verifier's seat on one panel (key (task_id,
 // verifier)).
 type V1PanelVoteState struct {
@@ -582,7 +708,7 @@ type V1PanelVoteState struct {
 
 func (x *V1PanelVoteState) Reset() {
 	*x = V1PanelVoteState{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[1]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -594,7 +720,7 @@ func (x *V1PanelVoteState) String() string {
 func (*V1PanelVoteState) ProtoMessage() {}
 
 func (x *V1PanelVoteState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[1]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -607,7 +733,7 @@ func (x *V1PanelVoteState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use V1PanelVoteState.ProtoReflect.Descriptor instead.
 func (*V1PanelVoteState) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{1}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *V1PanelVoteState) GetTaskId() []byte {
@@ -764,7 +890,7 @@ type ModelEnvVerifyBacklogState struct {
 
 func (x *ModelEnvVerifyBacklogState) Reset() {
 	*x = ModelEnvVerifyBacklogState{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[2]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -776,7 +902,7 @@ func (x *ModelEnvVerifyBacklogState) String() string {
 func (*ModelEnvVerifyBacklogState) ProtoMessage() {}
 
 func (x *ModelEnvVerifyBacklogState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[2]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -789,7 +915,7 @@ func (x *ModelEnvVerifyBacklogState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ModelEnvVerifyBacklogState.ProtoReflect.Descriptor instead.
 func (*ModelEnvVerifyBacklogState) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{2}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *ModelEnvVerifyBacklogState) GetModelId() []byte {
@@ -877,14 +1003,16 @@ type V1MissedPeriodEntryV1 struct {
 	SlashedBps uint32                 `protobuf:"varint,3,opt,name=slashed_bps,json=slashedBps,proto3" json:"slashed_bps,omitempty"`
 	// A seat was missed in the period (not only an unrevealed commit counted
 	// as a miss).
-	TrueMiss      bool `protobuf:"varint,4,opt,name=true_miss,json=trueMiss,proto3" json:"true_miss,omitempty"`
+	TrueMiss bool `protobuf:"varint,4,opt,name=true_miss,json=trueMiss,proto3" json:"true_miss,omitempty"`
+	// The pending penalty of this entry; 0 when none.
+	PenaltyId     uint64 `protobuf:"varint,5,opt,name=penalty_id,json=penaltyId,proto3" json:"penalty_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *V1MissedPeriodEntryV1) Reset() {
 	*x = V1MissedPeriodEntryV1{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[3]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -896,7 +1024,7 @@ func (x *V1MissedPeriodEntryV1) String() string {
 func (*V1MissedPeriodEntryV1) ProtoMessage() {}
 
 func (x *V1MissedPeriodEntryV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[3]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -909,7 +1037,7 @@ func (x *V1MissedPeriodEntryV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use V1MissedPeriodEntryV1.ProtoReflect.Descriptor instead.
 func (*V1MissedPeriodEntryV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{3}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *V1MissedPeriodEntryV1) GetPeriod() uint64 {
@@ -940,6 +1068,13 @@ func (x *V1MissedPeriodEntryV1) GetTrueMiss() bool {
 	return false
 }
 
+func (x *V1MissedPeriodEntryV1) GetPenaltyId() uint64 {
+	if x != nil {
+		return x.PenaltyId
+	}
+	return 0
+}
+
 // V1UnrevealedPeriodEntryV1 is the one record of a settlement period in which
 // a Verifier left a commit unrevealed (R3-01 (a)).
 type V1UnrevealedPeriodEntryV1 struct {
@@ -947,15 +1082,17 @@ type V1UnrevealedPeriodEntryV1 struct {
 	Period uint64                 `protobuf:"varint,1,opt,name=period,proto3" json:"period,omitempty"`
 	Height uint64                 `protobuf:"varint,2,opt,name=height,proto3" json:"height,omitempty"`
 	// V1_VERIFIER_FAULT_KIND_V1_UNREVEALED_AS_MISS or _AS_WRONG.
-	Level         V1VerifierFaultKindV1 `protobuf:"varint,3,opt,name=level,proto3,enum=task.v1.V1VerifierFaultKindV1" json:"level,omitempty"`
-	SlashedBps    uint32                `protobuf:"varint,4,opt,name=slashed_bps,json=slashedBps,proto3" json:"slashed_bps,omitempty"`
+	Level      V1VerifierFaultKindV1 `protobuf:"varint,3,opt,name=level,proto3,enum=task.v1.V1VerifierFaultKindV1" json:"level,omitempty"`
+	SlashedBps uint32                `protobuf:"varint,4,opt,name=slashed_bps,json=slashedBps,proto3" json:"slashed_bps,omitempty"`
+	// The pending penalty of this entry; 0 when none.
+	PenaltyId     uint64 `protobuf:"varint,5,opt,name=penalty_id,json=penaltyId,proto3" json:"penalty_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *V1UnrevealedPeriodEntryV1) Reset() {
 	*x = V1UnrevealedPeriodEntryV1{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[4]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -967,7 +1104,7 @@ func (x *V1UnrevealedPeriodEntryV1) String() string {
 func (*V1UnrevealedPeriodEntryV1) ProtoMessage() {}
 
 func (x *V1UnrevealedPeriodEntryV1) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[4]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -980,7 +1117,7 @@ func (x *V1UnrevealedPeriodEntryV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use V1UnrevealedPeriodEntryV1.ProtoReflect.Descriptor instead.
 func (*V1UnrevealedPeriodEntryV1) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{4}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *V1UnrevealedPeriodEntryV1) GetPeriod() uint64 {
@@ -1011,6 +1148,83 @@ func (x *V1UnrevealedPeriodEntryV1) GetSlashedBps() uint32 {
 	return 0
 }
 
+func (x *V1UnrevealedPeriodEntryV1) GetPenaltyId() uint64 {
+	if x != nil {
+		return x.PenaltyId
+	}
+	return 0
+}
+
+// V1WrongVoteEntryV1 is one revealed wrong vote finding (H3): the settlement
+// period of the finding, the height it was found and the penalty it queued.
+type V1WrongVoteEntryV1 struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Period        uint64                 `protobuf:"varint,1,opt,name=period,proto3" json:"period,omitempty"`
+	JudgedHeight  uint64                 `protobuf:"varint,2,opt,name=judged_height,json=judgedHeight,proto3" json:"judged_height,omitempty"`
+	PenaltyId     uint64                 `protobuf:"varint,3,opt,name=penalty_id,json=penaltyId,proto3" json:"penalty_id,omitempty"`
+	Tombstone     bool                   `protobuf:"varint,4,opt,name=tombstone,proto3" json:"tombstone,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *V1WrongVoteEntryV1) Reset() {
+	*x = V1WrongVoteEntryV1{}
+	mi := &file_task_v1_v1_panel_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *V1WrongVoteEntryV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*V1WrongVoteEntryV1) ProtoMessage() {}
+
+func (x *V1WrongVoteEntryV1) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_v1_panel_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use V1WrongVoteEntryV1.ProtoReflect.Descriptor instead.
+func (*V1WrongVoteEntryV1) Descriptor() ([]byte, []int) {
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *V1WrongVoteEntryV1) GetPeriod() uint64 {
+	if x != nil {
+		return x.Period
+	}
+	return 0
+}
+
+func (x *V1WrongVoteEntryV1) GetJudgedHeight() uint64 {
+	if x != nil {
+		return x.JudgedHeight
+	}
+	return 0
+}
+
+func (x *V1WrongVoteEntryV1) GetPenaltyId() uint64 {
+	if x != nil {
+		return x.PenaltyId
+	}
+	return 0
+}
+
+func (x *V1WrongVoteEntryV1) GetTombstone() bool {
+	if x != nil {
+		return x.Tombstone
+	}
+	return false
+}
+
 // V1VerifierStandingState is a Verifier's fault ledger (key verifier). It is
 // kept when the bond exits and pruned only when every entry has aged out.
 type V1VerifierStandingState struct {
@@ -1020,13 +1234,16 @@ type V1VerifierStandingState struct {
 	MissedPeriods_30D           []*V1MissedPeriodEntryV1     `protobuf:"bytes,3,rep,name=missed_periods_30d,json=missedPeriods30d,proto3" json:"missed_periods_30d,omitempty"`
 	WrongVoteHeights_90D        []uint64                     `protobuf:"varint,4,rep,packed,name=wrong_vote_heights_90d,json=wrongVoteHeights90d,proto3" json:"wrong_vote_heights_90d,omitempty"`
 	UnrevealedCommitPeriods_90D []*V1UnrevealedPeriodEntryV1 `protobuf:"bytes,5,rep,name=unrevealed_commit_periods_90d,json=unrevealedCommitPeriods90d,proto3" json:"unrevealed_commit_periods_90d,omitempty"`
-	unknownFields               protoimpl.UnknownFields
-	sizeCache                   protoimpl.SizeCache
+	// Revealed wrong vote findings inside the wrong-vote window (supersedes
+	// the bare heights of field 4, which is no longer written).
+	WrongVotes_90D []*V1WrongVoteEntryV1 `protobuf:"bytes,6,rep,name=wrong_votes_90d,json=wrongVotes90d,proto3" json:"wrong_votes_90d,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *V1VerifierStandingState) Reset() {
 	*x = V1VerifierStandingState{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[5]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1038,7 +1255,7 @@ func (x *V1VerifierStandingState) String() string {
 func (*V1VerifierStandingState) ProtoMessage() {}
 
 func (x *V1VerifierStandingState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[5]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1051,7 +1268,7 @@ func (x *V1VerifierStandingState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use V1VerifierStandingState.ProtoReflect.Descriptor instead.
 func (*V1VerifierStandingState) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{5}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *V1VerifierStandingState) GetVerifier() string {
@@ -1089,6 +1306,13 @@ func (x *V1VerifierStandingState) GetUnrevealedCommitPeriods_90D() []*V1Unreveal
 	return nil
 }
 
+func (x *V1VerifierStandingState) GetWrongVotes_90D() []*V1WrongVoteEntryV1 {
+	if x != nil {
+		return x.WrongVotes_90D
+	}
+	return nil
+}
+
 // V1VerifierPendingPenaltyState is a Verifier slash waiting out the
 // publication window (key penalty_id). The suspension it comes with is
 // already in force.
@@ -1102,13 +1326,19 @@ type V1VerifierPendingPenaltyState struct {
 	Tombstone       bool                   `protobuf:"varint,6,opt,name=tombstone,proto3" json:"tombstone,omitempty"`
 	CreatedHeight   uint64                 `protobuf:"varint,7,opt,name=created_height,json=createdHeight,proto3" json:"created_height,omitempty"`
 	ExecuteAtHeight uint64                 `protobuf:"varint,8,opt,name=execute_at_height,json=executeAtHeight,proto3" json:"execute_at_height,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Frozen by the review authority or x/gov: it waits for a governance
+	// decision and does not execute at execute_at_height.
+	ManualHold bool `protobuf:"varint,9,opt,name=manual_hold,json=manualHold,proto3" json:"manual_hold,omitempty"`
+	// Executions that failed; past V1VerifierPenaltyMaxAttempts the penalty is
+	// held for governance.
+	FailedAttempts uint32 `protobuf:"varint,10,opt,name=failed_attempts,json=failedAttempts,proto3" json:"failed_attempts,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *V1VerifierPendingPenaltyState) Reset() {
 	*x = V1VerifierPendingPenaltyState{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[6]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1120,7 +1350,7 @@ func (x *V1VerifierPendingPenaltyState) String() string {
 func (*V1VerifierPendingPenaltyState) ProtoMessage() {}
 
 func (x *V1VerifierPendingPenaltyState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[6]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1133,7 +1363,7 @@ func (x *V1VerifierPendingPenaltyState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use V1VerifierPendingPenaltyState.ProtoReflect.Descriptor instead.
 func (*V1VerifierPendingPenaltyState) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{6}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *V1VerifierPendingPenaltyState) GetPenaltyId() uint64 {
@@ -1192,6 +1422,228 @@ func (x *V1VerifierPendingPenaltyState) GetExecuteAtHeight() uint64 {
 	return 0
 }
 
+func (x *V1VerifierPendingPenaltyState) GetManualHold() bool {
+	if x != nil {
+		return x.ManualHold
+	}
+	return false
+}
+
+func (x *V1VerifierPendingPenaltyState) GetFailedAttempts() uint32 {
+	if x != nil {
+		return x.FailedAttempts
+	}
+	return 0
+}
+
+// V1TaskEnvClassState is what a V1 task's panel draw uses of its Worker,
+// frozen when the dispatch record was admitted (key task_id): the Worker's
+// environment class and address set (S1, H2).
+type V1TaskEnvClassState struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	TaskId          []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	EnvClassId      string                 `protobuf:"bytes,2,opt,name=env_class_id,json=envClassId,proto3" json:"env_class_id,omitempty"`
+	WorkerAddresses []string               `protobuf:"bytes,3,rep,name=worker_addresses,json=workerAddresses,proto3" json:"worker_addresses,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *V1TaskEnvClassState) Reset() {
+	*x = V1TaskEnvClassState{}
+	mi := &file_task_v1_v1_panel_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *V1TaskEnvClassState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*V1TaskEnvClassState) ProtoMessage() {}
+
+func (x *V1TaskEnvClassState) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_v1_panel_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use V1TaskEnvClassState.ProtoReflect.Descriptor instead.
+func (*V1TaskEnvClassState) Descriptor() ([]byte, []int) {
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *V1TaskEnvClassState) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *V1TaskEnvClassState) GetEnvClassId() string {
+	if x != nil {
+		return x.EnvClassId
+	}
+	return ""
+}
+
+func (x *V1TaskEnvClassState) GetWorkerAddresses() []string {
+	if x != nil {
+		return x.WorkerAddresses
+	}
+	return nil
+}
+
+// V1PoolSnapshotEntryV1 is one independent Verifier of a pool snapshot: its
+// address set, in-flight cap and whether it had a free slot.
+type V1PoolSnapshotEntryV1 struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	OperatorAddress string                 `protobuf:"bytes,1,opt,name=operator_address,json=operatorAddress,proto3" json:"operator_address,omitempty"`
+	Addresses       []string               `protobuf:"bytes,2,rep,name=addresses,proto3" json:"addresses,omitempty"`
+	Capacity        uint64                 `protobuf:"varint,3,opt,name=capacity,proto3" json:"capacity,omitempty"`
+	Idle            bool                   `protobuf:"varint,4,opt,name=idle,proto3" json:"idle,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *V1PoolSnapshotEntryV1) Reset() {
+	*x = V1PoolSnapshotEntryV1{}
+	mi := &file_task_v1_v1_panel_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *V1PoolSnapshotEntryV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*V1PoolSnapshotEntryV1) ProtoMessage() {}
+
+func (x *V1PoolSnapshotEntryV1) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_v1_panel_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use V1PoolSnapshotEntryV1.ProtoReflect.Descriptor instead.
+func (*V1PoolSnapshotEntryV1) Descriptor() ([]byte, []int) {
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *V1PoolSnapshotEntryV1) GetOperatorAddress() string {
+	if x != nil {
+		return x.OperatorAddress
+	}
+	return ""
+}
+
+func (x *V1PoolSnapshotEntryV1) GetAddresses() []string {
+	if x != nil {
+		return x.Addresses
+	}
+	return nil
+}
+
+func (x *V1PoolSnapshotEntryV1) GetCapacity() uint64 {
+	if x != nil {
+		return x.Capacity
+	}
+	return 0
+}
+
+func (x *V1PoolSnapshotEntryV1) GetIdle() bool {
+	if x != nil {
+		return x.Idle
+	}
+	return false
+}
+
+// V1PoolSnapshotState is the eligible independent Verifier pool of a (model,
+// environment class) at a height (key (model_id, environment class hash,
+// height)), taken when a dispatch record of the pair is admitted and the
+// latest snapshot is older than the refresh interval (H2). A panel is drawn
+// from the latest snapshot at or below its task's anchor height, so no change
+// made once the draw seed can be known reaches the pool of that draw; a
+// member that is no longer eligible or idle at the draw is skipped.
+type V1PoolSnapshotState struct {
+	state         protoimpl.MessageState   `protogen:"open.v1"`
+	ModelId       []byte                   `protobuf:"bytes,1,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
+	EnvClassId    string                   `protobuf:"bytes,2,opt,name=env_class_id,json=envClassId,proto3" json:"env_class_id,omitempty"`
+	Height        uint64                   `protobuf:"varint,3,opt,name=height,proto3" json:"height,omitempty"`
+	Entries       []*V1PoolSnapshotEntryV1 `protobuf:"bytes,4,rep,name=entries,proto3" json:"entries,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *V1PoolSnapshotState) Reset() {
+	*x = V1PoolSnapshotState{}
+	mi := &file_task_v1_v1_panel_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *V1PoolSnapshotState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*V1PoolSnapshotState) ProtoMessage() {}
+
+func (x *V1PoolSnapshotState) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_v1_panel_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use V1PoolSnapshotState.ProtoReflect.Descriptor instead.
+func (*V1PoolSnapshotState) Descriptor() ([]byte, []int) {
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *V1PoolSnapshotState) GetModelId() []byte {
+	if x != nil {
+		return x.ModelId
+	}
+	return nil
+}
+
+func (x *V1PoolSnapshotState) GetEnvClassId() string {
+	if x != nil {
+		return x.EnvClassId
+	}
+	return ""
+}
+
+func (x *V1PoolSnapshotState) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *V1PoolSnapshotState) GetEntries() []*V1PoolSnapshotEntryV1 {
+	if x != nil {
+		return x.Entries
+	}
+	return nil
+}
+
 // ReferenceVerifierState is one registered reference Verifier of the
 // operator (key operator_address).
 type ReferenceVerifierState struct {
@@ -1206,7 +1658,7 @@ type ReferenceVerifierState struct {
 
 func (x *ReferenceVerifierState) Reset() {
 	*x = ReferenceVerifierState{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[7]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1218,7 +1670,7 @@ func (x *ReferenceVerifierState) String() string {
 func (*ReferenceVerifierState) ProtoMessage() {}
 
 func (x *ReferenceVerifierState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[7]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1231,7 +1683,7 @@ func (x *ReferenceVerifierState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReferenceVerifierState.ProtoReflect.Descriptor instead.
 func (*ReferenceVerifierState) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{7}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ReferenceVerifierState) GetOperatorAddress() string {
@@ -1273,7 +1725,7 @@ type ExemptValidatorState struct {
 
 func (x *ExemptValidatorState) Reset() {
 	*x = ExemptValidatorState{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[8]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1285,7 +1737,7 @@ func (x *ExemptValidatorState) String() string {
 func (*ExemptValidatorState) ProtoMessage() {}
 
 func (x *ExemptValidatorState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[8]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1298,7 +1750,7 @@ func (x *ExemptValidatorState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExemptValidatorState.ProtoReflect.Descriptor instead.
 func (*ExemptValidatorState) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{8}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ExemptValidatorState) GetValidatorAddress() string {
@@ -1324,7 +1776,7 @@ type OperatorEnvClassState struct {
 
 func (x *OperatorEnvClassState) Reset() {
 	*x = OperatorEnvClassState{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[9]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1336,7 +1788,7 @@ func (x *OperatorEnvClassState) String() string {
 func (*OperatorEnvClassState) ProtoMessage() {}
 
 func (x *OperatorEnvClassState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[9]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1349,7 +1801,7 @@ func (x *OperatorEnvClassState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OperatorEnvClassState.ProtoReflect.Descriptor instead.
 func (*OperatorEnvClassState) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{9}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *OperatorEnvClassState) GetOperatorAddress() string {
@@ -1390,7 +1842,7 @@ type V1PanelSeqState struct {
 
 func (x *V1PanelSeqState) Reset() {
 	*x = V1PanelSeqState{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[10]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1402,7 +1854,7 @@ func (x *V1PanelSeqState) String() string {
 func (*V1PanelSeqState) ProtoMessage() {}
 
 func (x *V1PanelSeqState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[10]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1415,7 +1867,7 @@ func (x *V1PanelSeqState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use V1PanelSeqState.ProtoReflect.Descriptor instead.
 func (*V1PanelSeqState) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{10}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *V1PanelSeqState) GetNextPenaltyId() uint64 {
@@ -1438,13 +1890,15 @@ type V1PanelGenesisState struct {
 	ReferenceVerifiers []*ReferenceVerifierState        `protobuf:"bytes,7,rep,name=reference_verifiers,json=referenceVerifiers,proto3" json:"reference_verifiers,omitempty"`
 	ExemptValidators   []*ExemptValidatorState          `protobuf:"bytes,8,rep,name=exempt_validators,json=exemptValidators,proto3" json:"exempt_validators,omitempty"`
 	OperatorEnvClasses []*OperatorEnvClassState         `protobuf:"bytes,9,rep,name=operator_env_classes,json=operatorEnvClasses,proto3" json:"operator_env_classes,omitempty"`
+	TaskEnvClasses     []*V1TaskEnvClassState           `protobuf:"bytes,10,rep,name=task_env_classes,json=taskEnvClasses,proto3" json:"task_env_classes,omitempty"`
+	PoolSnapshots      []*V1PoolSnapshotState           `protobuf:"bytes,11,rep,name=pool_snapshots,json=poolSnapshots,proto3" json:"pool_snapshots,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
 
 func (x *V1PanelGenesisState) Reset() {
 	*x = V1PanelGenesisState{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[11]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1456,7 +1910,7 @@ func (x *V1PanelGenesisState) String() string {
 func (*V1PanelGenesisState) ProtoMessage() {}
 
 func (x *V1PanelGenesisState) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[11]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1469,7 +1923,7 @@ func (x *V1PanelGenesisState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use V1PanelGenesisState.ProtoReflect.Descriptor instead.
 func (*V1PanelGenesisState) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{11}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *V1PanelGenesisState) GetSeq() *V1PanelSeqState {
@@ -1535,6 +1989,20 @@ func (x *V1PanelGenesisState) GetOperatorEnvClasses() []*OperatorEnvClassState {
 	return nil
 }
 
+func (x *V1PanelGenesisState) GetTaskEnvClasses() []*V1TaskEnvClassState {
+	if x != nil {
+		return x.TaskEnvClasses
+	}
+	return nil
+}
+
+func (x *V1PanelGenesisState) GetPoolSnapshots() []*V1PoolSnapshotState {
+	if x != nil {
+		return x.PoolSnapshots
+	}
+	return nil
+}
+
 // EventV1PanelAssigned is emitted when a sampled task's panel is drawn or the
 // task is handed to the reference group.
 type EventV1PanelAssigned struct {
@@ -1551,7 +2019,7 @@ type EventV1PanelAssigned struct {
 
 func (x *EventV1PanelAssigned) Reset() {
 	*x = EventV1PanelAssigned{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[12]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1563,7 +2031,7 @@ func (x *EventV1PanelAssigned) String() string {
 func (*EventV1PanelAssigned) ProtoMessage() {}
 
 func (x *EventV1PanelAssigned) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[12]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1576,7 +2044,7 @@ func (x *EventV1PanelAssigned) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventV1PanelAssigned.ProtoReflect.Descriptor instead.
 func (*EventV1PanelAssigned) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{12}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *EventV1PanelAssigned) GetTaskId() []byte {
@@ -1631,7 +2099,7 @@ type EventV1PanelRevealOpened struct {
 
 func (x *EventV1PanelRevealOpened) Reset() {
 	*x = EventV1PanelRevealOpened{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[13]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1643,7 +2111,7 @@ func (x *EventV1PanelRevealOpened) String() string {
 func (*EventV1PanelRevealOpened) ProtoMessage() {}
 
 func (x *EventV1PanelRevealOpened) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[13]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1656,7 +2124,7 @@ func (x *EventV1PanelRevealOpened) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventV1PanelRevealOpened.ProtoReflect.Descriptor instead.
 func (*EventV1PanelRevealOpened) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{13}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *EventV1PanelRevealOpened) GetTaskId() []byte {
@@ -1679,7 +2147,7 @@ type EventV1PanelBackupActivated struct {
 
 func (x *EventV1PanelBackupActivated) Reset() {
 	*x = EventV1PanelBackupActivated{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[14]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1691,7 +2159,7 @@ func (x *EventV1PanelBackupActivated) String() string {
 func (*EventV1PanelBackupActivated) ProtoMessage() {}
 
 func (x *EventV1PanelBackupActivated) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[14]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1704,7 +2172,7 @@ func (x *EventV1PanelBackupActivated) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventV1PanelBackupActivated.ProtoReflect.Descriptor instead.
 func (*EventV1PanelBackupActivated) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{14}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *EventV1PanelBackupActivated) GetTaskId() []byte {
@@ -1749,7 +2217,7 @@ type EventV1ReferenceArbRequested struct {
 
 func (x *EventV1ReferenceArbRequested) Reset() {
 	*x = EventV1ReferenceArbRequested{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[15]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1761,7 +2229,7 @@ func (x *EventV1ReferenceArbRequested) String() string {
 func (*EventV1ReferenceArbRequested) ProtoMessage() {}
 
 func (x *EventV1ReferenceArbRequested) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[15]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1774,7 +2242,7 @@ func (x *EventV1ReferenceArbRequested) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventV1ReferenceArbRequested.ProtoReflect.Descriptor instead.
 func (*EventV1ReferenceArbRequested) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{15}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *EventV1ReferenceArbRequested) GetTaskId() []byte {
@@ -1812,7 +2280,7 @@ type EventV1PanelConcluded struct {
 
 func (x *EventV1PanelConcluded) Reset() {
 	*x = EventV1PanelConcluded{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[16]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1824,7 +2292,7 @@ func (x *EventV1PanelConcluded) String() string {
 func (*EventV1PanelConcluded) ProtoMessage() {}
 
 func (x *EventV1PanelConcluded) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[16]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1837,7 +2305,7 @@ func (x *EventV1PanelConcluded) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventV1PanelConcluded.ProtoReflect.Descriptor instead.
 func (*EventV1PanelConcluded) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{16}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *EventV1PanelConcluded) GetTaskId() []byte {
@@ -1884,7 +2352,7 @@ type EventV1VerifierFault struct {
 
 func (x *EventV1VerifierFault) Reset() {
 	*x = EventV1VerifierFault{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[17]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1896,7 +2364,7 @@ func (x *EventV1VerifierFault) String() string {
 func (*EventV1VerifierFault) ProtoMessage() {}
 
 func (x *EventV1VerifierFault) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[17]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1909,7 +2377,7 @@ func (x *EventV1VerifierFault) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventV1VerifierFault.ProtoReflect.Descriptor instead.
 func (*EventV1VerifierFault) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{17}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *EventV1VerifierFault) GetVerifier() string {
@@ -1975,7 +2443,7 @@ type EventV1VerifierPenaltyExecuted struct {
 
 func (x *EventV1VerifierPenaltyExecuted) Reset() {
 	*x = EventV1VerifierPenaltyExecuted{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[18]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1987,7 +2455,7 @@ func (x *EventV1VerifierPenaltyExecuted) String() string {
 func (*EventV1VerifierPenaltyExecuted) ProtoMessage() {}
 
 func (x *EventV1VerifierPenaltyExecuted) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[18]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2000,7 +2468,7 @@ func (x *EventV1VerifierPenaltyExecuted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventV1VerifierPenaltyExecuted.ProtoReflect.Descriptor instead.
 func (*EventV1VerifierPenaltyExecuted) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{18}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *EventV1VerifierPenaltyExecuted) GetPenaltyId() uint64 {
@@ -2046,7 +2514,7 @@ type EventModelEnvDispatchPaused struct {
 
 func (x *EventModelEnvDispatchPaused) Reset() {
 	*x = EventModelEnvDispatchPaused{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[19]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2058,7 +2526,7 @@ func (x *EventModelEnvDispatchPaused) String() string {
 func (*EventModelEnvDispatchPaused) ProtoMessage() {}
 
 func (x *EventModelEnvDispatchPaused) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[19]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2071,7 +2539,7 @@ func (x *EventModelEnvDispatchPaused) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventModelEnvDispatchPaused.ProtoReflect.Descriptor instead.
 func (*EventModelEnvDispatchPaused) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{19}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *EventModelEnvDispatchPaused) GetModelId() []byte {
@@ -2115,7 +2583,7 @@ type EventModelEnvDispatchResumed struct {
 
 func (x *EventModelEnvDispatchResumed) Reset() {
 	*x = EventModelEnvDispatchResumed{}
-	mi := &file_task_v1_v1_panel_proto_msgTypes[20]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2127,7 +2595,7 @@ func (x *EventModelEnvDispatchResumed) String() string {
 func (*EventModelEnvDispatchResumed) ProtoMessage() {}
 
 func (x *EventModelEnvDispatchResumed) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_v1_panel_proto_msgTypes[20]
+	mi := &file_task_v1_v1_panel_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2140,7 +2608,7 @@ func (x *EventModelEnvDispatchResumed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EventModelEnvDispatchResumed.ProtoReflect.Descriptor instead.
 func (*EventModelEnvDispatchResumed) Descriptor() ([]byte, []int) {
-	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{20}
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *EventModelEnvDispatchResumed) GetModelId() []byte {
@@ -2171,11 +2639,136 @@ func (x *EventModelEnvDispatchResumed) GetHeight() uint64 {
 	return 0
 }
 
+// EventV1VerifierPenaltyResolved is emitted when the review authority or
+// x/gov cancels, holds or applies a pending Verifier penalty.
+type EventV1VerifierPenaltyResolved struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	PenaltyId uint64                 `protobuf:"varint,1,opt,name=penalty_id,json=penaltyId,proto3" json:"penalty_id,omitempty"`
+	Verifier  string                 `protobuf:"bytes,2,opt,name=verifier,proto3" json:"verifier,omitempty"`
+	// PendingCheatResolutionActionV1 value: 1 CANCEL, 2 HOLD, 3 APPLY.
+	Action        uint32 `protobuf:"varint,3,opt,name=action,proto3" json:"action,omitempty"`
+	Authority     string `protobuf:"bytes,4,opt,name=authority,proto3" json:"authority,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EventV1VerifierPenaltyResolved) Reset() {
+	*x = EventV1VerifierPenaltyResolved{}
+	mi := &file_task_v1_v1_panel_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventV1VerifierPenaltyResolved) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventV1VerifierPenaltyResolved) ProtoMessage() {}
+
+func (x *EventV1VerifierPenaltyResolved) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_v1_panel_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventV1VerifierPenaltyResolved.ProtoReflect.Descriptor instead.
+func (*EventV1VerifierPenaltyResolved) Descriptor() ([]byte, []int) {
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *EventV1VerifierPenaltyResolved) GetPenaltyId() uint64 {
+	if x != nil {
+		return x.PenaltyId
+	}
+	return 0
+}
+
+func (x *EventV1VerifierPenaltyResolved) GetVerifier() string {
+	if x != nil {
+		return x.Verifier
+	}
+	return ""
+}
+
+func (x *EventV1VerifierPenaltyResolved) GetAction() uint32 {
+	if x != nil {
+		return x.Action
+	}
+	return 0
+}
+
+func (x *EventV1VerifierPenaltyResolved) GetAuthority() string {
+	if x != nil {
+		return x.Authority
+	}
+	return ""
+}
+
+// EventV1VerifierPenaltyHeld is emitted when a pending Verifier penalty
+// failed V1VerifierPenaltyMaxAttempts times and waits for governance.
+type EventV1VerifierPenaltyHeld struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PenaltyId     uint64                 `protobuf:"varint,1,opt,name=penalty_id,json=penaltyId,proto3" json:"penalty_id,omitempty"`
+	Verifier      string                 `protobuf:"bytes,2,opt,name=verifier,proto3" json:"verifier,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EventV1VerifierPenaltyHeld) Reset() {
+	*x = EventV1VerifierPenaltyHeld{}
+	mi := &file_task_v1_v1_panel_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventV1VerifierPenaltyHeld) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventV1VerifierPenaltyHeld) ProtoMessage() {}
+
+func (x *EventV1VerifierPenaltyHeld) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_v1_panel_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventV1VerifierPenaltyHeld.ProtoReflect.Descriptor instead.
+func (*EventV1VerifierPenaltyHeld) Descriptor() ([]byte, []int) {
+	return file_task_v1_v1_panel_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *EventV1VerifierPenaltyHeld) GetPenaltyId() uint64 {
+	if x != nil {
+		return x.PenaltyId
+	}
+	return 0
+}
+
+func (x *EventV1VerifierPenaltyHeld) GetVerifier() string {
+	if x != nil {
+		return x.Verifier
+	}
+	return ""
+}
+
 var File_task_v1_v1_panel_proto protoreflect.FileDescriptor
 
 const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"\n" +
-	"\x16task/v1/v1_panel.proto\x12\atask.v1\x1a\x14task/v1/result.proto\x1a\x16task/v1/v1_audit.proto\"\xab\v\n" +
+	"\x16task/v1/v1_panel.proto\x12\atask.v1\x1a\x14task/v1/result.proto\x1a\x16task/v1/v1_audit.proto\"\x8b\f\n" +
 	"\x16V1PanelAssignmentState\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x121\n" +
 	"\x15required_env_class_id\x18\x02 \x01(\tR\x12requiredEnvClassId\x12+\n" +
@@ -2205,7 +2798,20 @@ const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"\x1bbacklog_pause_seq_at_assign\x18\x19 \x01(\x04R\x17backlogPauseSeqAtAssign\x12<\n" +
 	"\x1areference_requested_height\x18\x1a \x01(\x04R\x18referenceRequestedHeight\x12%\n" +
 	"\x0esampled_height\x18\x1b \x01(\x04R\rsampledHeight\x120\n" +
-	"\x14infra_outage_excused\x18\x1c \x01(\bR\x12infraOutageExcused\"\x9f\x06\n" +
+	"\x14infra_outage_excused\x18\x1c \x01(\bR\x12infraOutageExcused\x12,\n" +
+	"\x12reveal_open_height\x18\x1d \x01(\x04R\x10revealOpenHeight\x120\n" +
+	"\x05judge\x18\x1e \x01(\v2\x1a.task.v1.V1JudgeSnapshotV1R\x05judge\"\xda\x03\n" +
+	"\x11V1JudgeSnapshotV1\x12\x1e\n" +
+	"\n" +
+	"configured\x18\x01 \x01(\bR\n" +
+	"configured\x12=\n" +
+	"\x1ctol_mean_logprob_diff_fp_1e6\x18\x02 \x01(\rR\x17tolMeanLogprobDiffFp1e6\x129\n" +
+	"\x1atol_rank_delta_rate_fp_1e6\x18\x03 \x01(\rR\x15tolRankDeltaRateFp1e6\x12=\n" +
+	"\x1ctol_topk_jaccard_mean_fp_1e6\x18\x04 \x01(\rR\x17tolTopkJaccardMeanFp1e6\x12B\n" +
+	"\x1estep_primary_tolerances_fp_1e6\x18\x05 \x03(\rR\x1astepPrimaryTolerancesFp1e6\x12.\n" +
+	"\x14step_pass_max_fp_1e6\x18\x06 \x03(\rR\x10stepPassMaxFp1e6\x12;\n" +
+	"\x1bstep_hard_reject_min_fp_1e6\x18\a \x03(\rR\x16stepHardRejectMinFp1e6\x12;\n" +
+	"\x1atol_verified_billing_units\x18\b \x01(\x04R\x17tolVerifiedBillingUnits\"\x9f\x06\n" +
 	"\x10V1PanelVoteState\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x1a\n" +
 	"\bverifier\x18\x02 \x01(\tR\bverifier\x12\x1d\n" +
@@ -2241,25 +2847,36 @@ const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"\fpause_reason\x18\t \x01(\rR\vpauseReason\x12\x1b\n" +
 	"\tpause_seq\x18\n" +
 	" \x01(\x04R\bpauseSeq\x12-\n" +
-	"\x12reference_timeouts\x18\v \x01(\x04R\x11referenceTimeouts\"\x85\x01\n" +
+	"\x12reference_timeouts\x18\v \x01(\x04R\x11referenceTimeouts\"\xa4\x01\n" +
 	"\x15V1MissedPeriodEntryV1\x12\x16\n" +
 	"\x06period\x18\x01 \x01(\x04R\x06period\x12\x16\n" +
 	"\x06height\x18\x02 \x01(\x04R\x06height\x12\x1f\n" +
 	"\vslashed_bps\x18\x03 \x01(\rR\n" +
 	"slashedBps\x12\x1b\n" +
-	"\ttrue_miss\x18\x04 \x01(\bR\btrueMiss\"\xa2\x01\n" +
+	"\ttrue_miss\x18\x04 \x01(\bR\btrueMiss\x12\x1d\n" +
+	"\n" +
+	"penalty_id\x18\x05 \x01(\x04R\tpenaltyId\"\xc1\x01\n" +
 	"\x19V1UnrevealedPeriodEntryV1\x12\x16\n" +
 	"\x06period\x18\x01 \x01(\x04R\x06period\x12\x16\n" +
 	"\x06height\x18\x02 \x01(\x04R\x06height\x124\n" +
 	"\x05level\x18\x03 \x01(\x0e2\x1e.task.v1.V1VerifierFaultKindV1R\x05level\x12\x1f\n" +
 	"\vslashed_bps\x18\x04 \x01(\rR\n" +
-	"slashedBps\"\xce\x02\n" +
+	"slashedBps\x12\x1d\n" +
+	"\n" +
+	"penalty_id\x18\x05 \x01(\x04R\tpenaltyId\"\x8e\x01\n" +
+	"\x12V1WrongVoteEntryV1\x12\x16\n" +
+	"\x06period\x18\x01 \x01(\x04R\x06period\x12#\n" +
+	"\rjudged_height\x18\x02 \x01(\x04R\fjudgedHeight\x12\x1d\n" +
+	"\n" +
+	"penalty_id\x18\x03 \x01(\x04R\tpenaltyId\x12\x1c\n" +
+	"\ttombstone\x18\x04 \x01(\bR\ttombstone\"\x93\x03\n" +
 	"\x17V1VerifierStandingState\x12\x1a\n" +
 	"\bverifier\x18\x01 \x01(\tR\bverifier\x12-\n" +
 	"\x12consecutive_misses\x18\x02 \x01(\rR\x11consecutiveMisses\x12L\n" +
 	"\x12missed_periods_30d\x18\x03 \x03(\v2\x1e.task.v1.V1MissedPeriodEntryV1R\x10missedPeriods30d\x123\n" +
 	"\x16wrong_vote_heights_90d\x18\x04 \x03(\x04R\x13wrongVoteHeights90d\x12e\n" +
-	"\x1dunrevealed_commit_periods_90d\x18\x05 \x03(\v2\".task.v1.V1UnrevealedPeriodEntryV1R\x1aunrevealedCommitPeriods90d\"\xb5\x02\n" +
+	"\x1dunrevealed_commit_periods_90d\x18\x05 \x03(\v2\".task.v1.V1UnrevealedPeriodEntryV1R\x1aunrevealedCommitPeriods90d\x12C\n" +
+	"\x0fwrong_votes_90d\x18\x06 \x03(\v2\x1b.task.v1.V1WrongVoteEntryV1R\rwrongVotes90d\"\xff\x02\n" +
 	"\x1dV1VerifierPendingPenaltyState\x12\x1d\n" +
 	"\n" +
 	"penalty_id\x18\x01 \x01(\x04R\tpenaltyId\x12\x1a\n" +
@@ -2269,7 +2886,27 @@ const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"\tslash_bps\x18\x05 \x01(\rR\bslashBps\x12\x1c\n" +
 	"\ttombstone\x18\x06 \x01(\bR\ttombstone\x12%\n" +
 	"\x0ecreated_height\x18\a \x01(\x04R\rcreatedHeight\x12*\n" +
-	"\x11execute_at_height\x18\b \x01(\x04R\x0fexecuteAtHeight\"\x9c\x01\n" +
+	"\x11execute_at_height\x18\b \x01(\x04R\x0fexecuteAtHeight\x12\x1f\n" +
+	"\vmanual_hold\x18\t \x01(\bR\n" +
+	"manualHold\x12'\n" +
+	"\x0ffailed_attempts\x18\n" +
+	" \x01(\rR\x0efailedAttempts\"{\n" +
+	"\x13V1TaskEnvClassState\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12 \n" +
+	"\fenv_class_id\x18\x02 \x01(\tR\n" +
+	"envClassId\x12)\n" +
+	"\x10worker_addresses\x18\x03 \x03(\tR\x0fworkerAddresses\"\x90\x01\n" +
+	"\x15V1PoolSnapshotEntryV1\x12)\n" +
+	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\x12\x1c\n" +
+	"\taddresses\x18\x02 \x03(\tR\taddresses\x12\x1a\n" +
+	"\bcapacity\x18\x03 \x01(\x04R\bcapacity\x12\x12\n" +
+	"\x04idle\x18\x04 \x01(\bR\x04idle\"\xa4\x01\n" +
+	"\x13V1PoolSnapshotState\x12\x19\n" +
+	"\bmodel_id\x18\x01 \x01(\fR\amodelId\x12 \n" +
+	"\fenv_class_id\x18\x02 \x01(\tR\n" +
+	"envClassId\x12\x16\n" +
+	"\x06height\x18\x03 \x01(\x04R\x06height\x128\n" +
+	"\aentries\x18\x04 \x03(\v2\x1e.task.v1.V1PoolSnapshotEntryV1R\aentries\"\x9c\x01\n" +
 	"\x16ReferenceVerifierState\x12)\n" +
 	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\x12\x16\n" +
 	"\x06active\x18\x02 \x01(\bR\x06active\x12\x1b\n" +
@@ -2284,7 +2921,7 @@ const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"\x0fdeclared_height\x18\x03 \x01(\x04R\x0edeclaredHeight\x12\x17\n" +
 	"\ain_pool\x18\x04 \x01(\bR\x06inPool\"9\n" +
 	"\x0fV1PanelSeqState\x12&\n" +
-	"\x0fnext_penalty_id\x18\x01 \x01(\x04R\rnextPenaltyId\"\xf1\x04\n" +
+	"\x0fnext_penalty_id\x18\x01 \x01(\x04R\rnextPenaltyId\"\xfe\x05\n" +
 	"\x13V1PanelGenesisState\x12*\n" +
 	"\x03seq\x18\x01 \x01(\v2\x18.task.v1.V1PanelSeqStateR\x03seq\x127\n" +
 	"\x06panels\x18\x02 \x03(\v2\x1f.task.v1.V1PanelAssignmentStateR\x06panels\x12/\n" +
@@ -2294,7 +2931,10 @@ const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"\x11pending_penalties\x18\x06 \x03(\v2&.task.v1.V1VerifierPendingPenaltyStateR\x10pendingPenalties\x12P\n" +
 	"\x13reference_verifiers\x18\a \x03(\v2\x1f.task.v1.ReferenceVerifierStateR\x12referenceVerifiers\x12J\n" +
 	"\x11exempt_validators\x18\b \x03(\v2\x1d.task.v1.ExemptValidatorStateR\x10exemptValidators\x12P\n" +
-	"\x14operator_env_classes\x18\t \x03(\v2\x1e.task.v1.OperatorEnvClassStateR\x12operatorEnvClasses\"\xf1\x01\n" +
+	"\x14operator_env_classes\x18\t \x03(\v2\x1e.task.v1.OperatorEnvClassStateR\x12operatorEnvClasses\x12F\n" +
+	"\x10task_env_classes\x18\n" +
+	" \x03(\v2\x1c.task.v1.V1TaskEnvClassStateR\x0etaskEnvClasses\x12C\n" +
+	"\x0epool_snapshots\x18\v \x03(\v2\x1c.task.v1.V1PoolSnapshotStateR\rpoolSnapshots\"\xf1\x01\n" +
 	"\x14EventV1PanelAssigned\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x16\n" +
 	"\x06worker\x18\x02 \x01(\tR\x06worker\x12 \n" +
@@ -2347,14 +2987,25 @@ const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"\fenv_class_id\x18\x02 \x01(\tR\n" +
 	"envClassId\x12\x16\n" +
 	"\x06reason\x18\x03 \x01(\rR\x06reason\x12\x16\n" +
-	"\x06height\x18\x04 \x01(\x04R\x06height*\xaf\x02\n" +
+	"\x06height\x18\x04 \x01(\x04R\x06height\"\x91\x01\n" +
+	"\x1eEventV1VerifierPenaltyResolved\x12\x1d\n" +
+	"\n" +
+	"penalty_id\x18\x01 \x01(\x04R\tpenaltyId\x12\x1a\n" +
+	"\bverifier\x18\x02 \x01(\tR\bverifier\x12\x16\n" +
+	"\x06action\x18\x03 \x01(\rR\x06action\x12\x1c\n" +
+	"\tauthority\x18\x04 \x01(\tR\tauthority\"W\n" +
+	"\x1aEventV1VerifierPenaltyHeld\x12\x1d\n" +
+	"\n" +
+	"penalty_id\x18\x01 \x01(\x04R\tpenaltyId\x12\x1a\n" +
+	"\bverifier\x18\x02 \x01(\tR\bverifier*\xdd\x02\n" +
 	"\x14ReferenceArbReasonV1\x12'\n" +
 	"#REFERENCE_ARB_REASON_V1_UNSPECIFIED\x10\x00\x12,\n" +
 	"(REFERENCE_ARB_REASON_V1_NO_INITIAL_PANEL\x10\x01\x120\n" +
 	",REFERENCE_ARB_REASON_V1_INSUFFICIENT_REVEALS\x10\x02\x12*\n" +
 	"&REFERENCE_ARB_REASON_V1_SPLIT_VERDICTS\x10\x03\x12,\n" +
 	"(REFERENCE_ARB_REASON_V1_OUTLIER_DETECTED\x10\x04\x124\n" +
-	"0REFERENCE_ARB_REASON_V1_BEACON_DEGRADED_REF_ONLY\x10\x05*\xe7\x01\n" +
+	"0REFERENCE_ARB_REASON_V1_BEACON_DEGRADED_REF_ONLY\x10\x05\x12,\n" +
+	"(REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT\x10\x06*\xe7\x01\n" +
 	"\x0eV1PanelStageV1\x12!\n" +
 	"\x1dV1_PANEL_STAGE_V1_UNSPECIFIED\x10\x00\x12)\n" +
 	"%V1_PANEL_STAGE_V1_AWAITING_ASSIGNMENT\x10\x01\x12'\n" +
@@ -2387,64 +3038,76 @@ func file_task_v1_v1_panel_proto_rawDescGZIP() []byte {
 }
 
 var file_task_v1_v1_panel_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_task_v1_v1_panel_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_task_v1_v1_panel_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_task_v1_v1_panel_proto_goTypes = []any{
 	(ReferenceArbReasonV1)(0),              // 0: task.v1.ReferenceArbReasonV1
 	(V1PanelStageV1)(0),                    // 1: task.v1.V1PanelStageV1
 	(V1SampleVerdictV1)(0),                 // 2: task.v1.V1SampleVerdictV1
 	(V1VerifierFaultKindV1)(0),             // 3: task.v1.V1VerifierFaultKindV1
 	(*V1PanelAssignmentState)(nil),         // 4: task.v1.V1PanelAssignmentState
-	(*V1PanelVoteState)(nil),               // 5: task.v1.V1PanelVoteState
-	(*ModelEnvVerifyBacklogState)(nil),     // 6: task.v1.ModelEnvVerifyBacklogState
-	(*V1MissedPeriodEntryV1)(nil),          // 7: task.v1.V1MissedPeriodEntryV1
-	(*V1UnrevealedPeriodEntryV1)(nil),      // 8: task.v1.V1UnrevealedPeriodEntryV1
-	(*V1VerifierStandingState)(nil),        // 9: task.v1.V1VerifierStandingState
-	(*V1VerifierPendingPenaltyState)(nil),  // 10: task.v1.V1VerifierPendingPenaltyState
-	(*ReferenceVerifierState)(nil),         // 11: task.v1.ReferenceVerifierState
-	(*ExemptValidatorState)(nil),           // 12: task.v1.ExemptValidatorState
-	(*OperatorEnvClassState)(nil),          // 13: task.v1.OperatorEnvClassState
-	(*V1PanelSeqState)(nil),                // 14: task.v1.V1PanelSeqState
-	(*V1PanelGenesisState)(nil),            // 15: task.v1.V1PanelGenesisState
-	(*EventV1PanelAssigned)(nil),           // 16: task.v1.EventV1PanelAssigned
-	(*EventV1PanelRevealOpened)(nil),       // 17: task.v1.EventV1PanelRevealOpened
-	(*EventV1PanelBackupActivated)(nil),    // 18: task.v1.EventV1PanelBackupActivated
-	(*EventV1ReferenceArbRequested)(nil),   // 19: task.v1.EventV1ReferenceArbRequested
-	(*EventV1PanelConcluded)(nil),          // 20: task.v1.EventV1PanelConcluded
-	(*EventV1VerifierFault)(nil),           // 21: task.v1.EventV1VerifierFault
-	(*EventV1VerifierPenaltyExecuted)(nil), // 22: task.v1.EventV1VerifierPenaltyExecuted
-	(*EventModelEnvDispatchPaused)(nil),    // 23: task.v1.EventModelEnvDispatchPaused
-	(*EventModelEnvDispatchResumed)(nil),   // 24: task.v1.EventModelEnvDispatchResumed
-	(*MetricSummaryV1)(nil),                // 25: task.v1.MetricSummaryV1
-	(BillingCheckVerdictV1)(0),             // 26: task.v1.BillingCheckVerdictV1
-	(AuditConclusionV1)(0),                 // 27: task.v1.AuditConclusionV1
+	(*V1JudgeSnapshotV1)(nil),              // 5: task.v1.V1JudgeSnapshotV1
+	(*V1PanelVoteState)(nil),               // 6: task.v1.V1PanelVoteState
+	(*ModelEnvVerifyBacklogState)(nil),     // 7: task.v1.ModelEnvVerifyBacklogState
+	(*V1MissedPeriodEntryV1)(nil),          // 8: task.v1.V1MissedPeriodEntryV1
+	(*V1UnrevealedPeriodEntryV1)(nil),      // 9: task.v1.V1UnrevealedPeriodEntryV1
+	(*V1WrongVoteEntryV1)(nil),             // 10: task.v1.V1WrongVoteEntryV1
+	(*V1VerifierStandingState)(nil),        // 11: task.v1.V1VerifierStandingState
+	(*V1VerifierPendingPenaltyState)(nil),  // 12: task.v1.V1VerifierPendingPenaltyState
+	(*V1TaskEnvClassState)(nil),            // 13: task.v1.V1TaskEnvClassState
+	(*V1PoolSnapshotEntryV1)(nil),          // 14: task.v1.V1PoolSnapshotEntryV1
+	(*V1PoolSnapshotState)(nil),            // 15: task.v1.V1PoolSnapshotState
+	(*ReferenceVerifierState)(nil),         // 16: task.v1.ReferenceVerifierState
+	(*ExemptValidatorState)(nil),           // 17: task.v1.ExemptValidatorState
+	(*OperatorEnvClassState)(nil),          // 18: task.v1.OperatorEnvClassState
+	(*V1PanelSeqState)(nil),                // 19: task.v1.V1PanelSeqState
+	(*V1PanelGenesisState)(nil),            // 20: task.v1.V1PanelGenesisState
+	(*EventV1PanelAssigned)(nil),           // 21: task.v1.EventV1PanelAssigned
+	(*EventV1PanelRevealOpened)(nil),       // 22: task.v1.EventV1PanelRevealOpened
+	(*EventV1PanelBackupActivated)(nil),    // 23: task.v1.EventV1PanelBackupActivated
+	(*EventV1ReferenceArbRequested)(nil),   // 24: task.v1.EventV1ReferenceArbRequested
+	(*EventV1PanelConcluded)(nil),          // 25: task.v1.EventV1PanelConcluded
+	(*EventV1VerifierFault)(nil),           // 26: task.v1.EventV1VerifierFault
+	(*EventV1VerifierPenaltyExecuted)(nil), // 27: task.v1.EventV1VerifierPenaltyExecuted
+	(*EventModelEnvDispatchPaused)(nil),    // 28: task.v1.EventModelEnvDispatchPaused
+	(*EventModelEnvDispatchResumed)(nil),   // 29: task.v1.EventModelEnvDispatchResumed
+	(*EventV1VerifierPenaltyResolved)(nil), // 30: task.v1.EventV1VerifierPenaltyResolved
+	(*EventV1VerifierPenaltyHeld)(nil),     // 31: task.v1.EventV1VerifierPenaltyHeld
+	(*MetricSummaryV1)(nil),                // 32: task.v1.MetricSummaryV1
+	(BillingCheckVerdictV1)(0),             // 33: task.v1.BillingCheckVerdictV1
+	(AuditConclusionV1)(0),                 // 34: task.v1.AuditConclusionV1
 }
 var file_task_v1_v1_panel_proto_depIdxs = []int32{
 	0,  // 0: task.v1.V1PanelAssignmentState.reference_arb_reason:type_name -> task.v1.ReferenceArbReasonV1
 	1,  // 1: task.v1.V1PanelAssignmentState.stage:type_name -> task.v1.V1PanelStageV1
-	25, // 2: task.v1.V1PanelVoteState.metric_summary:type_name -> task.v1.MetricSummaryV1
-	26, // 3: task.v1.V1PanelVoteState.billing_check_verdict:type_name -> task.v1.BillingCheckVerdictV1
-	2,  // 4: task.v1.V1PanelVoteState.sample_verdict:type_name -> task.v1.V1SampleVerdictV1
-	3,  // 5: task.v1.V1UnrevealedPeriodEntryV1.level:type_name -> task.v1.V1VerifierFaultKindV1
-	7,  // 6: task.v1.V1VerifierStandingState.missed_periods_30d:type_name -> task.v1.V1MissedPeriodEntryV1
-	8,  // 7: task.v1.V1VerifierStandingState.unrevealed_commit_periods_90d:type_name -> task.v1.V1UnrevealedPeriodEntryV1
-	3,  // 8: task.v1.V1VerifierPendingPenaltyState.kind:type_name -> task.v1.V1VerifierFaultKindV1
-	14, // 9: task.v1.V1PanelGenesisState.seq:type_name -> task.v1.V1PanelSeqState
-	4,  // 10: task.v1.V1PanelGenesisState.panels:type_name -> task.v1.V1PanelAssignmentState
-	5,  // 11: task.v1.V1PanelGenesisState.votes:type_name -> task.v1.V1PanelVoteState
-	6,  // 12: task.v1.V1PanelGenesisState.backlogs:type_name -> task.v1.ModelEnvVerifyBacklogState
-	9,  // 13: task.v1.V1PanelGenesisState.standings:type_name -> task.v1.V1VerifierStandingState
-	10, // 14: task.v1.V1PanelGenesisState.pending_penalties:type_name -> task.v1.V1VerifierPendingPenaltyState
-	11, // 15: task.v1.V1PanelGenesisState.reference_verifiers:type_name -> task.v1.ReferenceVerifierState
-	12, // 16: task.v1.V1PanelGenesisState.exempt_validators:type_name -> task.v1.ExemptValidatorState
-	13, // 17: task.v1.V1PanelGenesisState.operator_env_classes:type_name -> task.v1.OperatorEnvClassState
-	0,  // 18: task.v1.EventV1ReferenceArbRequested.reason:type_name -> task.v1.ReferenceArbReasonV1
-	27, // 19: task.v1.EventV1PanelConcluded.conclusion:type_name -> task.v1.AuditConclusionV1
-	3,  // 20: task.v1.EventV1VerifierFault.kind:type_name -> task.v1.V1VerifierFaultKindV1
-	21, // [21:21] is the sub-list for method output_type
-	21, // [21:21] is the sub-list for method input_type
-	21, // [21:21] is the sub-list for extension type_name
-	21, // [21:21] is the sub-list for extension extendee
-	0,  // [0:21] is the sub-list for field type_name
+	5,  // 2: task.v1.V1PanelAssignmentState.judge:type_name -> task.v1.V1JudgeSnapshotV1
+	32, // 3: task.v1.V1PanelVoteState.metric_summary:type_name -> task.v1.MetricSummaryV1
+	33, // 4: task.v1.V1PanelVoteState.billing_check_verdict:type_name -> task.v1.BillingCheckVerdictV1
+	2,  // 5: task.v1.V1PanelVoteState.sample_verdict:type_name -> task.v1.V1SampleVerdictV1
+	3,  // 6: task.v1.V1UnrevealedPeriodEntryV1.level:type_name -> task.v1.V1VerifierFaultKindV1
+	8,  // 7: task.v1.V1VerifierStandingState.missed_periods_30d:type_name -> task.v1.V1MissedPeriodEntryV1
+	9,  // 8: task.v1.V1VerifierStandingState.unrevealed_commit_periods_90d:type_name -> task.v1.V1UnrevealedPeriodEntryV1
+	10, // 9: task.v1.V1VerifierStandingState.wrong_votes_90d:type_name -> task.v1.V1WrongVoteEntryV1
+	3,  // 10: task.v1.V1VerifierPendingPenaltyState.kind:type_name -> task.v1.V1VerifierFaultKindV1
+	14, // 11: task.v1.V1PoolSnapshotState.entries:type_name -> task.v1.V1PoolSnapshotEntryV1
+	19, // 12: task.v1.V1PanelGenesisState.seq:type_name -> task.v1.V1PanelSeqState
+	4,  // 13: task.v1.V1PanelGenesisState.panels:type_name -> task.v1.V1PanelAssignmentState
+	6,  // 14: task.v1.V1PanelGenesisState.votes:type_name -> task.v1.V1PanelVoteState
+	7,  // 15: task.v1.V1PanelGenesisState.backlogs:type_name -> task.v1.ModelEnvVerifyBacklogState
+	11, // 16: task.v1.V1PanelGenesisState.standings:type_name -> task.v1.V1VerifierStandingState
+	12, // 17: task.v1.V1PanelGenesisState.pending_penalties:type_name -> task.v1.V1VerifierPendingPenaltyState
+	16, // 18: task.v1.V1PanelGenesisState.reference_verifiers:type_name -> task.v1.ReferenceVerifierState
+	17, // 19: task.v1.V1PanelGenesisState.exempt_validators:type_name -> task.v1.ExemptValidatorState
+	18, // 20: task.v1.V1PanelGenesisState.operator_env_classes:type_name -> task.v1.OperatorEnvClassState
+	13, // 21: task.v1.V1PanelGenesisState.task_env_classes:type_name -> task.v1.V1TaskEnvClassState
+	15, // 22: task.v1.V1PanelGenesisState.pool_snapshots:type_name -> task.v1.V1PoolSnapshotState
+	0,  // 23: task.v1.EventV1ReferenceArbRequested.reason:type_name -> task.v1.ReferenceArbReasonV1
+	34, // 24: task.v1.EventV1PanelConcluded.conclusion:type_name -> task.v1.AuditConclusionV1
+	3,  // 25: task.v1.EventV1VerifierFault.kind:type_name -> task.v1.V1VerifierFaultKindV1
+	26, // [26:26] is the sub-list for method output_type
+	26, // [26:26] is the sub-list for method input_type
+	26, // [26:26] is the sub-list for extension type_name
+	26, // [26:26] is the sub-list for extension extendee
+	0,  // [0:26] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_v1_panel_proto_init() }
@@ -2460,7 +3123,7 @@ func file_task_v1_v1_panel_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_v1_panel_proto_rawDesc), len(file_task_v1_v1_panel_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   21,
+			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

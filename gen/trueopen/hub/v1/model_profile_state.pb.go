@@ -877,8 +877,11 @@ type VerifierDeviationConfigV1 struct {
 	TolTopkJaccardMeanFp_1E6 uint32 `protobuf:"varint,3,opt,name=tol_topk_jaccard_mean_fp_1e6,json=tolTopkJaccardMeanFp1e6,proto3" json:"tol_topk_jaccard_mean_fp_1e6,omitempty"`
 	// One tolerance per primary slot of a step-sampled profile.
 	StepPrimaryTolerancesFp_1E6 []uint32 `protobuf:"varint,4,rep,packed,name=step_primary_tolerances_fp_1e6,json=stepPrimaryTolerancesFp1e6,proto3" json:"step_primary_tolerances_fp_1e6,omitempty"`
-	unknownFields               protoimpl.UnknownFields
-	sizeCache                   protoimpl.SizeCache
+	// Largest difference of two Verifiers' measured billed units; 0 requires
+	// the same count.
+	TolVerifiedBillingUnits uint64 `protobuf:"varint,5,opt,name=tol_verified_billing_units,json=tolVerifiedBillingUnits,proto3" json:"tol_verified_billing_units,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *VerifierDeviationConfigV1) Reset() {
@@ -937,6 +940,13 @@ func (x *VerifierDeviationConfigV1) GetStepPrimaryTolerancesFp_1E6() []uint32 {
 		return x.StepPrimaryTolerancesFp_1E6
 	}
 	return nil
+}
+
+func (x *VerifierDeviationConfigV1) GetTolVerifiedBillingUnits() uint64 {
+	if x != nil {
+		return x.TolVerifiedBillingUnits
+	}
+	return 0
 }
 
 // StepSlotThresholdV1 is the pass and hard-reject line of one primary metric
@@ -1087,12 +1097,13 @@ const file_hub_v1_model_profile_state_proto_rawDesc = "" +
 	"\x15allowed_env_class_ids\x18\t \x03(\tR\x12allowedEnvClassIds\x12L\n" +
 	"\x10deviation_config\x18\n" +
 	" \x01(\v2!.hub.v1.VerifierDeviationConfigV1R\x0fdeviationConfig\x12M\n" +
-	"\x14step_slot_thresholds\x18\v \x03(\v2\x1b.hub.v1.StepSlotThresholdV1R\x12stepSlotThresholds\"\x98\x02\n" +
+	"\x14step_slot_thresholds\x18\v \x03(\v2\x1b.hub.v1.StepSlotThresholdV1R\x12stepSlotThresholds\"\xd5\x02\n" +
 	"\x19VerifierDeviationConfigV1\x12=\n" +
 	"\x1ctol_mean_logprob_diff_fp_1e6\x18\x01 \x01(\rR\x17tolMeanLogprobDiffFp1e6\x129\n" +
 	"\x1atol_rank_delta_rate_fp_1e6\x18\x02 \x01(\rR\x15tolRankDeltaRateFp1e6\x12=\n" +
 	"\x1ctol_topk_jaccard_mean_fp_1e6\x18\x03 \x01(\rR\x17tolTopkJaccardMeanFp1e6\x12B\n" +
-	"\x1estep_primary_tolerances_fp_1e6\x18\x04 \x03(\rR\x1astepPrimaryTolerancesFp1e6\"\xb0\x01\n" +
+	"\x1estep_primary_tolerances_fp_1e6\x18\x04 \x03(\rR\x1astepPrimaryTolerancesFp1e6\x12;\n" +
+	"\x1atol_verified_billing_units\x18\x05 \x01(\x04R\x17tolVerifiedBillingUnits\"\xb0\x01\n" +
 	"\x13StepSlotThresholdV1\x12\x1d\n" +
 	"\n" +
 	"slot_index\x18\x01 \x01(\rR\tslotIndex\x12\x1f\n" +

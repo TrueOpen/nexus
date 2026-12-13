@@ -1004,8 +1004,11 @@ type VerificationParamsV1 struct {
 	MinAvailEntityShareBpsPure uint32 `protobuf:"varint,190,opt,name=min_avail_entity_share_bps_pure,json=minAvailEntityShareBpsPure,proto3" json:"min_avail_entity_share_bps_pure,omitempty"`
 	// In-flight verification cap of a Verifier that declared none.
 	DefaultVerifierMaxConcurrent uint32 `protobuf:"varint,191,opt,name=default_verifier_max_concurrent,json=defaultVerifierMaxConcurrent,proto3" json:"default_verifier_max_concurrent,omitempty"`
-	unknownFields                protoimpl.UnknownFields
-	sizeCache                    protoimpl.SizeCache
+	// Every panel is reference-majority (no purely random panel). It stays on
+	// until the persistent entity graph is in place.
+	ForceReferenceMajority bool `protobuf:"varint,192,opt,name=force_reference_majority,json=forceReferenceMajority,proto3" json:"force_reference_majority,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *VerificationParamsV1) Reset() {
@@ -1777,6 +1780,13 @@ func (x *VerificationParamsV1) GetDefaultVerifierMaxConcurrent() uint32 {
 		return x.DefaultVerifierMaxConcurrent
 	}
 	return 0
+}
+
+func (x *VerificationParamsV1) GetForceReferenceMajority() bool {
+	if x != nil {
+		return x.ForceReferenceMajority
+	}
+	return false
 }
 
 // EvidenceLimitParamsV1 bounds evidence payloads and supported version catalogs.
@@ -2962,7 +2972,7 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"\ak_stake\x18\t \x01(\rR\x06kStake\x127\n" +
 	"\x18candidate_weight_ppm_max\x18\n" +
 	" \x01(\rR\x15candidateWeightPpmMax\x12U\n" +
-	"(max_weighted_draw_attempts_per_selection\x18\v \x01(\rR#maxWeightedDrawAttemptsPerSelection\"\x8e6\n" +
+	"(max_weighted_draw_attempts_per_selection\x18\v \x01(\rR#maxWeightedDrawAttemptsPerSelection\"\xc96\n" +
 	"\x14VerificationParamsV1\x12B\n" +
 	"\x1eworker_infer_timeout_slash_bps\x18\x01 \x01(\rR\x1aworkerInferTimeoutSlashBps\x12D\n" +
 	"\x1fresult_reveal_missing_slash_bps\x18\x04 \x01(\rR\x1bresultRevealMissingSlashBps\x125\n" +
@@ -3069,7 +3079,8 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"\x16cheat_review_authority\x18\xaa\x01 \x01(\tR\x14cheatReviewAuthority\x12<\n" +
 	"\x1amax_audit_lifecycle_blocks\x18\xab\x01 \x01(\x04R\x17maxAuditLifecycleBlocks\x12D\n" +
 	"\x1fmin_avail_entity_share_bps_pure\x18\xbe\x01 \x01(\rR\x1aminAvailEntityShareBpsPure\x12F\n" +
-	"\x1fdefault_verifier_max_concurrent\x18\xbf\x01 \x01(\rR\x1cdefaultVerifierMaxConcurrentJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x06\x10\aR\x19verifier_miss_jail_blocksR#verifier_result_missing_jail_blocksR!verifier_miss_clear_success_count\"\xc0\b\n" +
+	"\x1fdefault_verifier_max_concurrent\x18\xbf\x01 \x01(\rR\x1cdefaultVerifierMaxConcurrent\x129\n" +
+	"\x18force_reference_majority\x18\xc0\x01 \x01(\bR\x16forceReferenceMajorityJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x06\x10\aR\x19verifier_miss_jail_blocksR#verifier_result_missing_jail_blocksR!verifier_miss_clear_success_count\"\xc0\b\n" +
 	"\x15EvidenceLimitParamsV1\x12A\n" +
 	"\x1dmax_evidence_retention_blocks\x18\x02 \x01(\x04R\x1amaxEvidenceRetentionBlocks\x12Y\n" +
 	"*max_infer_evidence_commitments_per_receipt\x18\x03 \x01(\rR%maxInferEvidenceCommitmentsPerReceipt\x12J\n" +

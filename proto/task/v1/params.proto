@@ -383,6 +383,9 @@ message VerificationParamsV1 {
   uint32 min_avail_entity_share_bps_pure = 190;
   // In-flight verification cap of a Verifier that declared none.
   uint32 default_verifier_max_concurrent = 191;
+  // Every panel is reference-majority (no purely random panel). It stays on
+  // until the persistent entity graph is in place.
+  bool force_reference_majority = 192;
 }
 
 // EvidenceLimitParamsV1 bounds evidence payloads and supported version catalogs.

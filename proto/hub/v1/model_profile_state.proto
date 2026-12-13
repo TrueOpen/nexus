@@ -187,6 +187,9 @@ message VerifierDeviationConfigV1 {
   uint32 tol_topk_jaccard_mean_fp_1e6 = 3;
   // One tolerance per primary slot of a step-sampled profile.
   repeated uint32 step_primary_tolerances_fp_1e6 = 4;
+  // Largest difference of two Verifiers' measured billed units; 0 requires
+  // the same count.
+  uint64 tol_verified_billing_units = 5;
 }
 
 // StepSlotThresholdV1 is the pass and hard-reject line of one primary metric

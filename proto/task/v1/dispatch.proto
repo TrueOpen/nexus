@@ -208,6 +208,18 @@ enum DispatchRejectCodeV1 {
   // A dispatch attempt's reject_reason does not match its outcome: a
   // rejected attempt must carry a reason and every other outcome must not.
   DISPATCH_REJECT_CODE_V1_REJECT_REASON_INVALID = 39;
+  // V1 protocol, C3. New dispatch of the order's (model, environment class)
+  // is paused for the reference backlog; retry after the resume event.
+  DISPATCH_REJECT_CODE_V1_MODEL_ENV_BACKLOG_PAUSED = 41;
+  // No active reference Verifier covers the (model, environment class), or
+  // none ever did.
+  DISPATCH_REJECT_CODE_V1_MODEL_ENV_UNCOVERED = 42;
+  // The winner is locked to the Verifier role.
+  DISPATCH_REJECT_CODE_V1_WORKER_ROLE_LOCKED = 43;
+  // The winner is linked to a bonded third-party validator.
+  DISPATCH_REJECT_CODE_V1_THIRD_PARTY_VALIDATOR = 44;
+  // The winner's environment class is not allowed for the model.
+  DISPATCH_REJECT_CODE_V1_ENV_CLASS_NOT_ALLOWED = 45;
 }
 // DispatchProfileV1 defines the canonical DispatchProfileV1 fields.
 message DispatchProfileV1 {

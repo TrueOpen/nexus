@@ -70,6 +70,12 @@ service Msg {
   rpc SetOperatorExemptValidators(MsgSetOperatorExemptValidators) returns (MsgSetOperatorExemptValidatorsResponse);
   // DeclareOperatorEnvClass declares a node's environment class.
   rpc DeclareOperatorEnvClass(MsgDeclareOperatorEnvClass) returns (MsgDeclareOperatorEnvClassResponse);
+  // ResolveVerifierPenalty cancels, holds or applies pending Verifier penalties.
+  rpc ResolveVerifierPenalty(MsgResolveVerifierPenalty) returns (MsgResolveVerifierPenaltyResponse);
+  // ResumeModelEnvDispatch lifts a (model, environment class) dispatch pause (x/gov).
+  rpc ResumeModelEnvDispatch(MsgResumeModelEnvDispatch) returns (MsgResumeModelEnvDispatchResponse);
+  // PruneEnvPoolMember removes an operator that can no longer serve from its pool.
+  rpc PruneEnvPoolMember(MsgPruneEnvPoolMember) returns (MsgPruneEnvPoolMemberResponse);
   // SubmitWorkerEvidence accepts one strict-encoded objective Worker proof.
   rpc SubmitWorkerEvidence(MsgSubmitWorkerEvidence) returns (MsgSubmitWorkerEvidenceResponse);
   // SubmitVerifierValueEvidence accepts bounded committed-value contradictions.

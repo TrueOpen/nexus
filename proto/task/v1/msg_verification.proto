@@ -598,7 +598,48 @@ message MsgSetOperatorExemptValidatorsResponse {
 message MsgDeclareOperatorEnvClass {
   string operator_address = 1;
   string env_class_id = 2;
+  // A model whose audit configuration allows env_class_id (S1).
+  bytes model_id = 3;
 }
 
 // MsgDeclareOperatorEnvClassResponse is empty.
 message MsgDeclareOperatorEnvClassResponse {}
+
+// MsgResolveVerifierPenalty acts on pending Verifier penalties inside their
+// publication window (C3, LEAD_DECISIONS 7): x/gov may CANCEL, HOLD or
+// APPLY; the cheat review authority (verification.cheat_review_authority)
+// may only CANCEL or HOLD. CANCEL removes the penalty and the fault ledger
+// entry it belongs to and lifts the Verifier's automatic suspension.
+message MsgResolveVerifierPenalty {
+  repeated uint64 penalty_ids = 1;
+  PendingCheatResolutionActionV1 action = 2;
+  string reason = 3;
+  string authority = 4;
+}
+
+// MsgResolveVerifierPenaltyResponse reports how many penalties changed.
+message MsgResolveVerifierPenaltyResponse {
+  uint32 resolved = 1;
+}
+
+// MsgResumeModelEnvDispatch is x/gov lifting the dispatch pause of a
+// (model, environment class) (C3, M2).
+message MsgResumeModelEnvDispatch {
+  bytes model_id = 1;
+  string env_class_id = 2;
+  string authority = 3;
+}
+
+// MsgResumeModelEnvDispatchResponse is empty.
+message MsgResumeModelEnvDispatchResponse {}
+
+// MsgPruneEnvPoolMember removes an operator from its environment class pool
+// once it can no longer serve (no bond row, bond exited or tombstoned, or no
+// longer locked to the Verifier role); anyone may submit it (C3, M3).
+message MsgPruneEnvPoolMember {
+  string operator_address = 1;
+  string submitter_address = 2;
+}
+
+// MsgPruneEnvPoolMemberResponse is empty.
+message MsgPruneEnvPoolMemberResponse {}
