@@ -29,8 +29,11 @@ import (
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 
 	"connectrpc.com/connect"
+	"github.com/TrueOpen/wire/dispatch"
 	"golang.org/x/net/http2"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	authv1beta1 "cosmossdk.io/api/cosmos/auth/v1beta1"
 	cmtv1beta1 "cosmossdk.io/api/cosmos/base/tendermint/v1beta1"
@@ -439,6 +442,64 @@ func (c *client) QueryOutputStreamLimits(ctx context.Context) (OutputStreamLimit
 		return OutputStreamLimits{}, fmt.Errorf("query task params: evidence.min_output_stream_frame_bytes is zero")
 	}
 	return limits, nil
+}
+
+// QueryAudioDurationToleranceBps reads VerificationParamsV1.audio_duration_header_tolerance_bps
+// (protobuf field number 126, clamped to 10..2000 bps per C6/D5). Supports both regenerated
+// proto descriptors containing field 126 and pre-merge descriptors via unknown-field varint scan.
+func (c *client) QueryAudioDurationToleranceBps(ctx context.Context) (uint64, error) {
+	resp, err := c.taskQuery.Params(ctx, connect.NewRequest(&taskv1.QueryTaskParamsRequest{}))
+	if err != nil {
+		return 0, applicationQueryError("task params", err)
+	}
+	verif := resp.Msg.GetParams().GetVerification()
+	val := extractVerificationParam126(verif)
+	if val == 0 {
+		return dispatch.DefaultAudioDurationToleranceBps, nil
+	}
+	return dispatch.ClampAudioDurationToleranceBps(val), nil
+}
+
+func extractVerificationParam126(verif *taskv1.VerificationParamsV1) uint64 {
+	if verif == nil {
+		return 0
+	}
+	mr := verif.ProtoReflect()
+	if fd := mr.Descriptor().Fields().ByNumber(protoreflect.FieldNumber(126)); fd != nil {
+		v := mr.Get(fd)
+		switch fd.Kind() {
+		case protoreflect.Uint32Kind, protoreflect.Uint64Kind:
+			return v.Uint()
+		case protoreflect.Int32Kind, protoreflect.Int64Kind:
+			if v.Int() > 0 {
+				return uint64(v.Int())
+			}
+		}
+	}
+	raw := mr.GetUnknown()
+	var last uint64
+	for len(raw) > 0 {
+		num, typ, n := protowire.ConsumeTag(raw)
+		if n < 0 {
+			break
+		}
+		raw = raw[n:]
+		if num == 126 && typ == protowire.VarintType {
+			v, vn := protowire.ConsumeVarint(raw)
+			if vn < 0 {
+				break
+			}
+			last = v
+			raw = raw[vn:]
+			continue
+		}
+		skip := protowire.ConsumeFieldValue(num, typ, raw)
+		if skip < 0 {
+			break
+		}
+		raw = raw[skip:]
+	}
+	return last
 }
 
 // QueryInferReceipt reads the output_hash and infer_receipt_hash of the task's accepted

@@ -203,6 +203,12 @@ type SessionEventTracker interface {
 	UntrackSessionEvents(sessionID string)
 }
 
+// AudioToleranceParamsReader reads VerificationParamsV1.audio_duration_header_tolerance_bps (tag 126)
+// from task.v1.Query/Params when present on chain (dev/C6/DESIGN.md §2.3, Issue 3).
+type AudioToleranceParamsReader interface {
+	QueryAudioDurationToleranceBps(ctx context.Context) (uint64, error)
+}
+
 type stubClient struct {
 	log      *slog.Logger
 	cfg      config.ChainConfig

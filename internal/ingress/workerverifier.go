@@ -17,6 +17,7 @@ import (
 	"github.com/TrueOpen/wire/dispatch"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
+	"github.com/TrueOpen/nexus/internal/billingcheck"
 	"github.com/TrueOpen/nexus/internal/hash32text"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/servicekey"
@@ -80,8 +81,14 @@ func (s *service) SubmitInferReceipt(
 				inlineIDs = decoded
 			}
 		}
+		var seg *dispatch.CanonicalTextSegmentsV1
+		if rawSegHdr := req.Header().Get(dispatch.BillingSegmentsHeader); rawSegHdr != "" {
+			if decodedSeg, segErr := billingcheck.DecodeSegmentsHeader(rawSegHdr); segErr == nil {
+				seg = decodedSeg
+			}
+		}
 		s.billingCheck.ObserveInferReceiptSubmission(
-			receipt.SessionID, receipt.TaskID, receipt.GeneratedTokenCount, promptPtr, inlineIDs,
+			receipt.SessionID, receipt.TaskID, receipt.GeneratedTokenCount, promptPtr, inlineIDs, seg,
 		)
 	}
 	response := &nexusv1.SubmitInferReceiptResponse{

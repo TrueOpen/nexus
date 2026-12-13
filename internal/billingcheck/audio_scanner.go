@@ -1,7 +1,6 @@
 package billingcheck
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,23 +15,135 @@ import (
 	"github.com/TrueOpen/wire/dispatch"
 )
 
+// TaskDataOutputURIPrefix routes non-inline output audio Range probes directly against
+// Nexus's local taskdata.Store (64 KiB head/tail OpenRange + streaming OpenStored) without
+// buffering multi-megabyte audio artifacts in memory during upload.
+const TaskDataOutputURIPrefix = "taskdata://output/"
+
+// FormatTaskDataOutputURI encodes a local taskdata OUTPUT object reference as a RemoteURI
+// consumable by CompositeRangeFetcher.
+func FormatTaskDataOutputURI(taskHash, sessionID, taskID, contentHash string) string {
+	return TaskDataOutputURIPrefix +
+		strings.TrimSpace(taskHash) + "/" +
+		strings.TrimSpace(sessionID) + "/" +
+		strings.TrimSpace(taskID) + "/" +
+		strings.TrimSpace(contentHash)
+}
+
+func parseTaskDataOutputURI(uri string) (taskHash, sessionID, taskID, contentHash string, ok bool) {
+	if !strings.HasPrefix(uri, TaskDataOutputURIPrefix) {
+		return "", "", "", "", false
+	}
+	parts := strings.Split(strings.TrimPrefix(uri, TaskDataOutputURIPrefix), "/")
+	if len(parts) != 4 || parts[0] == "" || parts[1] == "" || parts[2] == "" || parts[3] == "" {
+		return "", "", "", "", false
+	}
+	return parts[0], parts[1], parts[2], parts[3], true
+}
+
 // AudioVerifyJob describes one asynchronous zero-decode audio duration billing check
 // (TTS audio output or ASR audio-in input; dev/C6/DESIGN.md §3.2, N-12).
 type AudioVerifyJob struct {
-	SessionID            string
-	TaskID               string
-	MinerReportedMS      uint64
-	InlineBytes          []byte
-	RemoteURI            string
-	ExpectedTotalBytes   int64
-	KnownContentSHA256   *[32]byte
+	SessionID          string
+	TaskID             string
+	MinerReportedMS    uint64
+	InlineBytes        []byte
+	RemoteURI          string
+	ExpectedTotalBytes int64
+	KnownContentSHA256 *[32]byte
 }
 
-// RangeFetcher abstracts HTTP Range / MediaCAS head+tail probing and linear frame-header
-// streaming for large audio artifacts (> 8 MiB ASR input / > 2 MiB TTS output, N-12).
+// RangeFetcher abstracts HTTP Range / MediaCAS / TaskData head+tail probing and linear
+// frame-header streaming for large audio artifacts (> 8 MiB ASR input / > 2 MiB TTS output, N-12).
 type RangeFetcher interface {
 	FetchHeadTail(ctx context.Context, uri string, windowBytes int) (head, tail []byte, totalSize int64, err error)
 	OpenStream(ctx context.Context, uri string) (io.ReadCloser, int64, error)
+}
+
+// TaskDataObjectCallbacks adapts taskdata.Store's 64 KiB range and streaming readers without
+// introducing a package dependency cycle.
+type TaskDataObjectCallbacks struct {
+	ObjectSize func(ctx context.Context, taskHash, sessionID, taskID, contentHash string) (uint64, error)
+	OpenRange  func(ctx context.Context, taskHash, sessionID, taskID, contentHash string, offset, length uint64) (io.ReadCloser, error)
+	OpenStream func(ctx context.Context, taskHash, sessionID, taskID, contentHash string) (io.ReadCloser, uint64, error)
+}
+
+// CompositeRangeFetcher dispatches taskdata://output/... URIs to local 64 KiB Store range reads
+// and http(s):// URIs (SeaweedFS / MediaCAS / object storage) to HTTPRangeFetcher.
+type CompositeRangeFetcher struct {
+	httpFetcher *HTTPRangeFetcher
+	taskData    TaskDataObjectCallbacks
+}
+
+// NewCompositeRangeFetcher constructs a RangeFetcher supporting both taskdata:// and http(s):// URIs.
+func NewCompositeRangeFetcher(httpClient *http.Client, td TaskDataObjectCallbacks) *CompositeRangeFetcher {
+	return &CompositeRangeFetcher{
+		httpFetcher: NewHTTPRangeFetcher(httpClient),
+		taskData:    td,
+	}
+}
+
+// FetchHeadTail reads at most windowBytes (default 64 KiB) from the start and end of uri.
+func (c *CompositeRangeFetcher) FetchHeadTail(ctx context.Context, uri string, windowBytes int) ([]byte, []byte, int64, error) {
+	if windowBytes <= 0 {
+		windowBytes = dispatch.AudioHeadTailRangeBytes
+	}
+	if th, sid, tid, ch, ok := parseTaskDataOutputURI(uri); ok {
+		if c.taskData.ObjectSize == nil || c.taskData.OpenRange == nil {
+			return nil, nil, 0, errors.New("taskdata audio range reader not configured")
+		}
+		sizeU64, err := c.taskData.ObjectSize(ctx, th, sid, tid, ch)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		if sizeU64 == 0 {
+			return nil, nil, 0, errors.New("empty taskdata audio object")
+		}
+		win := uint64(windowBytes)
+		headLen := win
+		if sizeU64 < headLen {
+			headLen = sizeU64
+		}
+		headRC, err := c.taskData.OpenRange(ctx, th, sid, tid, ch, 0, headLen)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		head, hErr := io.ReadAll(io.LimitReader(headRC, int64(headLen)+1))
+		_ = headRC.Close()
+		if hErr != nil {
+			return nil, nil, 0, hErr
+		}
+		if sizeU64 <= headLen {
+			return head, head, int64(sizeU64), nil
+		}
+		tailOffset := sizeU64 - win
+		tailRC, err := c.taskData.OpenRange(ctx, th, sid, tid, ch, tailOffset, win)
+		if err != nil {
+			return head, nil, int64(sizeU64), nil
+		}
+		tail, tErr := io.ReadAll(io.LimitReader(tailRC, int64(win)+1))
+		_ = tailRC.Close()
+		if tErr != nil {
+			return head, nil, int64(sizeU64), nil
+		}
+		return head, tail, int64(sizeU64), nil
+	}
+	return c.httpFetcher.FetchHeadTail(ctx, uri, windowBytes)
+}
+
+// OpenStream opens a sequential ReadCloser over uri without loading the full artifact in RAM.
+func (c *CompositeRangeFetcher) OpenStream(ctx context.Context, uri string) (io.ReadCloser, int64, error) {
+	if th, sid, tid, ch, ok := parseTaskDataOutputURI(uri); ok {
+		if c.taskData.OpenStream == nil {
+			return nil, 0, errors.New("taskdata audio stream reader not configured")
+		}
+		rc, sizeU64, err := c.taskData.OpenStream(ctx, th, sid, tid, ch)
+		if err != nil {
+			return nil, 0, err
+		}
+		return rc, int64(sizeU64), nil
+	}
+	return c.httpFetcher.OpenStream(ctx, uri)
 }
 
 // HTTPRangeFetcher performs 64 KiB head/tail HTTP Range requests and streaming GETs.
@@ -120,7 +231,6 @@ func (f *HTTPRangeFetcher) OpenStream(ctx context.Context, uri string) (io.ReadC
 }
 
 func parseContentRangeTotal(contentRange string, contentLen int64, status int, readLen int) int64 {
-	// Format: "bytes 0-65535/12345678"
 	if idx := strings.LastIndex(contentRange, "/"); idx >= 0 {
 		totalStr := strings.TrimSpace(contentRange[idx+1:])
 		if totalStr != "*" {
@@ -143,18 +253,38 @@ func (s *Service) ObserveAudioBilling(job AudioVerifyJob) {
 	if !s.Enabled() {
 		return
 	}
+	sNorm, tNorm := normalizeID(job.SessionID), normalizeID(job.TaskID)
+	sh := s.shardFor(tNorm)
+	sh.mu.Lock()
+	st := sh.getOrCreateLocked(sNorm, tNorm)
+	if strings.TrimSpace(job.RemoteURI) != "" {
+		st.audioRemoteURI = job.RemoteURI
+		st.audioExpectedBytes = job.ExpectedTotalBytes
+		if job.KnownContentSHA256 != nil {
+			cp := *job.KnownContentSHA256
+			st.audioKnownSHA = &cp
+		}
+	}
+	if job.MinerReportedMS == 0 && st.workerMetaAudioDurationMS > 0 {
+		job.MinerReportedMS = st.workerMetaAudioDurationMS
+	}
+	sh.mu.Unlock()
+	if job.MinerReportedMS == 0 {
+		return
+	}
+
 	jobCopy := job
 	if len(job.InlineBytes) > 0 {
 		jobCopy.InlineBytes = append([]byte(nil), job.InlineBytes...)
 	}
 	select {
 	case s.queue <- verifyJob{
-		sessionID: normalizeID(job.SessionID),
-		taskID:    normalizeID(job.TaskID),
+		sessionID: sNorm,
+		taskID:    tNorm,
 		audioJob:  &jobCopy,
 	}:
 	default:
-		s.recordUncoveredOnOverflow(job.SessionID, job.TaskID)
+		s.recordUncoveredOnOverflow(sNorm, tNorm)
 	}
 }
 
@@ -196,24 +326,25 @@ func (s *Service) processAudioJob(job AudioVerifyJob) {
 		MinerReportedMS:    job.MinerReportedMS,
 		Scan:               scan,
 		AudioContentSHA256: contentSHA,
-		ToleranceBps:       s.cfg.AudioDurationToleranceBps,
+		ToleranceBps:       s.AudioDurationToleranceBps(),
 	})
 	if err != nil {
 		return
 	}
 
 	rec := &AttestationRecord{
-		SessionID:              sNorm,
-		TaskID:                 tNorm,
-		UnitKind:               dispatch.BillingUnitAudioDurationUnits,
-		BillingStatus:          chk.Status,
-		BillingAnomalyClass:    chk.AnomalyClass,
-		AttestedBillingUnits:   chk.AttestedBillingUnits,
-		CanonicalContentSHA256: contentSHA,
-		CanonicalContentHex:    "0x" + hex.EncodeToString(contentSHA[:]),
-		RuleVersion:            chk.RuleVersion,
-		Reason:                 chk.Reason,
-		UpdatedAt:              time.Now().UTC(),
+		SessionID:               sNorm,
+		TaskID:                  tNorm,
+		UnitKind:                dispatch.BillingUnitAudioDurationUnits,
+		BillingStatus:           chk.Status,
+		BillingAnomalyClass:     chk.AnomalyClass,
+		AttestedBillingUnits:    chk.AttestedBillingUnits,
+		MeasuredAudioDurationMS: scan.DurationMS,
+		CanonicalContentSHA256:  contentSHA,
+		CanonicalContentHex:     "0x" + hex.EncodeToString(contentSHA[:]),
+		RuleVersion:             chk.RuleVersion,
+		Reason:                  chk.Reason,
+		UpdatedAt:               time.Now().UTC(),
 	}
 	var alertKind string
 	switch chk.Status {
@@ -282,6 +413,5 @@ func (s *Service) scanAudioArtifact(ctx context.Context, job AudioVerifyJob) (di
 			copy(contentSHA[:], hasher.Sum(nil))
 		}
 	}
-	_ = bytes.Equal
 	return scan, contentSHA, nil
 }

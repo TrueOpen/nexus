@@ -24,6 +24,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/hash32text"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
+	"github.com/TrueOpen/nexus/internal/sdkauth"
 	"github.com/TrueOpen/nexus/internal/servicekey"
 	"github.com/TrueOpen/nexus/internal/signer"
 )
@@ -51,6 +52,20 @@ type AuditPathVerifier func(ctx context.Context, proof dispatch.InlineMediaDeliv
 // VerifiedAudioObserver receives verified inline audio deliveries for async C6 audio billing checks.
 type VerifiedAudioObserver func(sessionID, taskID string, proof dispatch.InlineMediaDeliveryProofV1, audioBytes []byte)
 
+// TaskOwnerLookup resolves the canonical Bech32 owner address of (sessionID, taskID).
+type TaskOwnerLookup func(ctx context.Context, sessionID, taskID string) (string, error)
+
+// RequestAuthConfig configures per-request cryptographic RequestAuth (EIP-712 SDKRequest)
+// verification on inline media download requests (Issue 7).
+type RequestAuthConfig struct {
+	Chain                 sdkauth.Chain
+	SessionKeys           sdkauth.SessionKeys
+	MaxSessionGrantBlocks uint64
+	ReplayCache           sdkauth.ReplayCache
+	TaskOwner             TaskOwnerLookup
+	Now                   func() time.Time
+}
+
 // Deps bundles dependencies for Relay.
 type Deps struct {
 	ChainID         string
@@ -59,6 +74,7 @@ type Deps struct {
 	ServiceKeys     ServiceKeyLookup
 	VerifyAuditPath AuditPathVerifier
 	OnVerifiedAudio VerifiedAudioObserver
+	RequestAuth     RequestAuthConfig
 	APIKeys         []string
 	Metrics         *opsmetrics.Registry
 	Log             *slog.Logger
@@ -106,6 +122,12 @@ func New(cfg config.InlineMediaConfig, deps Deps) *Relay {
 	if deps.AddressPrefix == "" {
 		deps.AddressPrefix = "trueopen"
 	}
+	if deps.RequestAuth.ReplayCache == nil {
+		deps.RequestAuth.ReplayCache = sdkauth.NewMemoryReplayCache()
+	}
+	if deps.RequestAuth.Now == nil {
+		deps.RequestAuth.Now = time.Now
+	}
 	keys := make(map[string]struct{}, len(deps.APIKeys))
 	for _, k := range deps.APIKeys {
 		if trimmed := strings.TrimSpace(k); trimmed != "" {
@@ -140,17 +162,79 @@ func entryKey(sessionNorm, taskNorm string) string {
 	return sessionNorm + "|" + taskNorm
 }
 
-func (r *Relay) checkAPIKey(req *http.Request) bool {
-	if len(r.apiKeys) == 0 {
-		return true
+func (r *Relay) verifyDownloadRequestAuth(ctx context.Context, req *http.Request, sNorm, tNorm string) (int, error) {
+	rawHdr := strings.TrimSpace(req.Header.Get(dispatch.RequestAuthHeader))
+	if rawHdr == "" {
+		return http.StatusUnauthorized, errors.New("missing Trueopen-Request-Auth header")
 	}
-	auth := strings.TrimSpace(req.Header.Get("Authorization"))
-	token := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-	if token == "" {
-		token = strings.TrimSpace(req.Header.Get("X-Api-Key"))
+	wireAuth, err := dispatch.DecodeRequestAuthHeader(rawHdr)
+	if err != nil {
+		return http.StatusUnauthorized, err
 	}
-	_, ok := r.apiKeys[token]
-	return ok
+	sHex := hash32text.FromInternal(sNorm)
+	tHex := hash32text.FromInternal(tNorm)
+	if wireAuth.SessionID != sHex || wireAuth.TaskID != tHex {
+		return http.StatusUnauthorized, errors.New("request_auth session_id or task_id mismatch")
+	}
+	bodyDigest, err := dispatch.FetchInlineMediaBodyDigest(sHex, tHex)
+	if err != nil {
+		return http.StatusBadRequest, err
+	}
+	var grant *sdkauth.SessionGrant
+	if wireAuth.SessionGrant != nil {
+		grant = &sdkauth.SessionGrant{
+			ChainID:          wireAuth.SessionGrant.ChainID,
+			User:             wireAuth.SessionGrant.User,
+			SessionKey:       wireAuth.SessionGrant.SessionKey,
+			ExpiryHeight:     wireAuth.SessionGrant.ExpiryHeight,
+			GrantNonce:       wireAuth.SessionGrant.GrantNonce,
+			UserSignature:    wireAuth.SessionGrant.UserSignature,
+			SignatureChainID: wireAuth.SessionGrant.SignatureChainID,
+		}
+	}
+	env := &sdkauth.Envelope{
+		RequestDomain:      wireAuth.RequestDomain,
+		ChainID:            wireAuth.ChainID,
+		Method:             wireAuth.Method,
+		Endpoint:           wireAuth.Endpoint,
+		SessionID:          wireAuth.SessionID,
+		TaskID:             wireAuth.TaskID,
+		RequestNonce:       wireAuth.RequestNonce,
+		ExpiryHeightOrTime: wireAuth.ExpiryHeightOrTime,
+		BodyDigest:         wireAuth.BodyDigest,
+		SignerAddress:      wireAuth.SignerAddress,
+		Signature:          wireAuth.Signature,
+		SessionGrant:       grant,
+		SignatureChainID:   wireAuth.SignatureChainID,
+	}
+	vErr := sdkauth.Verify(ctx, env, sdkauth.VerifyOpts{
+		ChainID:               r.deps.ChainID,
+		Method:                dispatch.MethodFetchInlineMedia,
+		NowMS:                 r.deps.RequestAuth.Now().UnixMilli(),
+		Body:                  bodyDigest,
+		Bech32Prefix:          r.deps.AddressPrefix,
+		ReplayCache:           r.deps.RequestAuth.ReplayCache,
+		SessionAllowed:        true,
+		Chain:                 r.deps.RequestAuth.Chain,
+		MaxSessionGrantBlocks: r.deps.RequestAuth.MaxSessionGrantBlocks,
+		SessionKeys:           r.deps.RequestAuth.SessionKeys,
+	})
+	if vErr != nil {
+		if errors.Is(vErr, sdkauth.ErrUnavailable) {
+			return http.StatusServiceUnavailable, vErr
+		}
+		return http.StatusUnauthorized, vErr
+	}
+	if r.deps.RequestAuth.TaskOwner != nil {
+		owner, oErr := r.deps.RequestAuth.TaskOwner(ctx, sNorm, tNorm)
+		if oErr != nil {
+			return http.StatusForbidden, errors.New("task owner unavailable or unknown task")
+		}
+		if strings.TrimSpace(owner) != "" && owner != env.SignerAddress {
+			return http.StatusForbidden, errors.New("signer is not the task owner")
+		}
+	}
+	return http.StatusOK, nil
 }
 
 func (r *Relay) sweepExpiredLocked(now time.Time) {
@@ -237,14 +321,12 @@ func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proo
 }
 
 // UploadHandler handles POST /v1/media/inline/{session_id}/{task_id} from Cortex Workers.
+// Worker upload authenticates strictly via the worker's cryptographic service key signature
+// (never gateway api_keys), and maps transient chain query errors to 503 Service Unavailable.
 func (r *Relay) UploadHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if !r.Enabled() {
 			http.NotFound(w, req)
-			return
-		}
-		if !r.checkAPIKey(req) {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		sNorm, okS := hash32text.ToInternal(req.PathValue("session_id"))
@@ -265,6 +347,10 @@ func (r *Relay) UploadHandler() http.Handler {
 		}
 		outputHash32, err := r.authenticateProof(req.Context(), sNorm, tNorm, proof)
 		if err != nil {
+			if errors.Is(err, servicekey.ErrAuthority) {
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
@@ -405,14 +491,14 @@ func (r *Relay) DownloadHandler() http.Handler {
 			http.NotFound(w, req)
 			return
 		}
-		if !r.checkAPIKey(req) {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
 		sNorm, okS := hash32text.ToInternal(req.PathValue("session_id"))
 		tNorm, okT := hash32text.ToInternal(req.PathValue("task_id"))
 		if !okS || !okT {
 			http.Error(w, "invalid session_id or task_id", http.StatusBadRequest)
+			return
+		}
+		if code, authErr := r.verifyDownloadRequestAuth(req.Context(), req, sNorm, tNorm); authErr != nil {
+			http.Error(w, authErr.Error(), code)
 			return
 		}
 		waitDur := defaultWaitTimeout
@@ -449,6 +535,9 @@ func (r *Relay) DownloadHandler() http.Handler {
 			w.Header().Set(dispatch.InlineMediaOutputHashHeader, hash32text.FromInternal(strings.TrimPrefix(ent.proof.OutputHash, "0x")))
 			w.Header().Set(dispatch.InlineMediaOutputSizeHeader, strconv.FormatUint(ent.proof.OutputSizeBytes, 10))
 			w.Header().Set(dispatch.InlineMediaTaskHashHeader, hash32text.FromInternal(strings.TrimPrefix(ent.proof.TaskHash, "0x")))
+			if proofHdr, pErr := dispatch.EncodeInlineMediaProofHeader(ent.proof); pErr == nil {
+				w.Header().Set(dispatch.InlineMediaProofHeader, proofHdr)
+			}
 			w.WriteHeader(http.StatusOK)
 			headersWritten = true
 		}

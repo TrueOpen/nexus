@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/TrueOpen/wire/dispatch"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
@@ -108,6 +109,13 @@ func (s *service) UploadTaskOutputStream(
 		return mapTaskDataError(err)
 	}
 	defer session.Close()
+	if s.billingCheck != nil && s.billingCheck.Enabled() {
+		if rawSpec := stream.RequestHeader().Get(dispatch.BillingSegmentSpecHeader); rawSpec != "" {
+			if segSpec, specErr := dispatch.DecodeSegmentParserSpecHeader(rawSpec); specErr == nil {
+				s.billingCheck.ObserveOutputStreamSpec(key.SessionID, key.TaskID, segSpec)
+			}
+		}
+	}
 	if err := stream.Send(&nexusv1.UploadTaskOutputStreamResponse{Reply: &nexusv1.UploadTaskOutputStreamResponse_Progress{Progress: progressToPB(progress)}}); err != nil {
 		return err
 	}

@@ -52,15 +52,30 @@ type BillingCheckConfig struct {
 	QueueSize                    int    `yaml:"queue_size"`
 	AudioDurationToleranceBps    uint64 `yaml:"audio_duration_tolerance_bps"`
 	PromptTemplateOverheadTokens uint64 `yaml:"prompt_template_overhead_tokens"`
+	SpecDir                      string `yaml:"spec_dir"`
+	AudioStoreBaseURL            string `yaml:"audio_store_base_url"`
 }
 
-// Validate checks BillingCheckConfig limits.
+// Validate checks BillingCheckConfig limits (audio tolerance 0=default or 10..2000 bps per C6/D5).
 func (c BillingCheckConfig) Validate() error {
 	if c.Workers < 0 || c.QueueSize < 0 {
 		return fmt.Errorf("billing_check workers and queue_size must not be negative")
 	}
-	if c.AudioDurationToleranceBps > 5000 {
-		return fmt.Errorf("billing_check audio_duration_tolerance_bps %d must not exceed 5000 (50%%)", c.AudioDurationToleranceBps)
+	if c.AudioDurationToleranceBps != 0 &&
+		(c.AudioDurationToleranceBps < dispatch.MinAudioDurationToleranceBps ||
+			c.AudioDurationToleranceBps > dispatch.MaxAudioDurationToleranceBps) {
+		return fmt.Errorf(
+			"billing_check audio_duration_tolerance_bps %d must be 0 (default) or within [%d, %d]",
+			c.AudioDurationToleranceBps,
+			dispatch.MinAudioDurationToleranceBps,
+			dispatch.MaxAudioDurationToleranceBps,
+		)
+	}
+	if rawURL := strings.TrimSpace(c.AudioStoreBaseURL); rawURL != "" {
+		parsed, err := url.Parse(rawURL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return fmt.Errorf("billing_check audio_store_base_url %q must be an http(s) URL", rawURL)
+		}
 	}
 	return nil
 }
@@ -1053,6 +1068,8 @@ func applyEnv(cfg *Config) {
 	cfg.BillingCheck.QueueSize = envInt("NEXUS_BILLING_CHECK_QUEUE_SIZE", cfg.BillingCheck.QueueSize)
 	cfg.BillingCheck.AudioDurationToleranceBps = envUint64("NEXUS_BILLING_AUDIO_DURATION_TOLERANCE_BPS", cfg.BillingCheck.AudioDurationToleranceBps)
 	cfg.BillingCheck.PromptTemplateOverheadTokens = envUint64("NEXUS_BILLING_PROMPT_TEMPLATE_OVERHEAD_TOKENS", cfg.BillingCheck.PromptTemplateOverheadTokens)
+	cfg.BillingCheck.SpecDir = env("NEXUS_BILLING_SPEC_DIR", cfg.BillingCheck.SpecDir)
+	cfg.BillingCheck.AudioStoreBaseURL = env("NEXUS_BILLING_AUDIO_STORE_BASE_URL", cfg.BillingCheck.AudioStoreBaseURL)
 	cfg.InlineMedia.MaxOutputBytes = envUint64("NEXUS_INLINE_OUTPUT_MAX_BYTES", cfg.InlineMedia.MaxOutputBytes)
 	cfg.InlineMedia.RetentionTTL = envDuration("NEXUS_INLINE_MEDIA_RETENTION_TTL", cfg.InlineMedia.RetentionTTL)
 	if value, ok := nonEmptyEnv("NEXUS_API_KEYS"); ok {

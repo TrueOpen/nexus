@@ -6,16 +6,19 @@ package billingcheck
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/TrueOpen/wire/dispatch"
@@ -25,6 +28,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/hash32text"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
+	"github.com/TrueOpen/nexus/internal/sdkauth"
 	"github.com/TrueOpen/nexus/internal/servicekey"
 	"github.com/TrueOpen/nexus/internal/signer"
 )
@@ -37,30 +41,23 @@ const (
 	SettlementDispositionNormal = "NORMAL_SETTLEMENT"
 
 	// SettlementDispositionHoldReferenceReview applies when BillingStatus == PENDING (2)
-	// and BillingAnomalyClass == SUSPECTED_MISMATCH (1):
-	//   - User response streaming is NEVER blocked; unverified usage is omitted from API.
-	//   - AttestedBillingDigest (TRUEOPEN_BILLING_ATTEST_V2) is recorded for C1/C6 100%
-	//     mandatory reference-panel arbitration (挂起复核).
-	//   - Nexus NEVER unilaterally slashes or docks miner payout on its own; only on-chain
-	//     reference arbitration adjudicates payout vs slash.
-	//   - Emits structured ops alert log + CounterBillingAlerts metric.
+	// and BillingAnomalyClass == SUSPECTED_MISMATCH (1).
 	SettlementDispositionHoldReferenceReview = "HOLD_FOR_REFERENCE_REVIEW"
 
 	// SettlementDispositionHoldRuleUncoveredNoPenalty applies when BillingStatus == PENDING (2)
-	// and BillingAnomalyClass == RULE_UNCOVERED (2):
-	//   - Triggered when Nexus lacks a registered vocabulary/template spec, encounters an
-	//     uncovered tool-call grammar, or sees an unrecognized proprietary audio container.
-	//   - AttestedBillingDigest is strictly empty (zero32): honest miners are NEVER accused
-	//     or docked due to Nexus's own tokenizer/rule gap.
-	//   - Emits rule-gap ops metric (pending_rule_uncovered) so operators add rule coverage.
+	// and BillingAnomalyClass == RULE_UNCOVERED (2).
 	SettlementDispositionHoldRuleUncoveredNoPenalty = "HOLD_RULE_UNCOVERED_NO_PENALTY"
 )
 
 const (
-	defaultWorkers     = 4
-	defaultQueueSize   = 2048
-	maxRetainedTasks   = 16384
-	maxWorkerMetaBytes = 4 + 4*dispatch.MaxTokenIDCountV1
+	defaultWorkers            = 4
+	defaultQueueSize          = 2048
+	numBillingShards          = 64
+	numFrameStripes           = 8
+	frameStripeQueueSize      = 4096
+	maxTasksPerShard          = 512 // 64 * 512 = 32,768 tasks across shards
+	maxAccumulatedStreamBytes = 4 << 20
+	maxWorkerMetaBytes        = 64 + 4*dispatch.MaxTokenIDCountV1 + maxAccumulatedStreamBytes
 )
 
 // AttemptLookup resolves the current dispatch attempt of a task on this Builder.
@@ -73,13 +70,29 @@ type ServiceKeyLookup interface {
 	QueryCurrentServiceKey(ctx context.Context, participantType, operator string) (chaincli.ServiceKeyState, error)
 }
 
+// TaskOwnerLookup resolves the canonical Bech32 owner address of (sessionID, taskID).
+type TaskOwnerLookup func(ctx context.Context, sessionID, taskID string) (string, error)
+
+// RequestAuthConfig configures per-request cryptographic RequestAuth (EIP-712 SDKRequest)
+// verification on GET /v1/billing/usage/{session_id}/{task_id} queries (Issue 7).
+type RequestAuthConfig struct {
+	Chain                 sdkauth.Chain
+	SessionKeys           sdkauth.SessionKeys
+	MaxSessionGrantBlocks uint64
+	ReplayCache           sdkauth.ReplayCache
+	TaskOwner             TaskOwnerLookup
+	Now                   func() time.Time
+}
+
 // TaskMetaInfo supplies local order metadata needed for async verification.
 type TaskMetaInfo struct {
-	ModelID         string
-	ProfileVersion  uint32
-	InputSizeBytes  uint64
-	MaxOutputTokens uint64
-	Owner           string
+	ModelID           string
+	ProfileVersion    uint32
+	HasInputSizeBytes bool
+	InputSizeBytes    uint64
+	ImageCount        uint64
+	MaxOutputTokens   uint64
+	Owner             string
 }
 
 // TaskMetaLookup resolves order metadata for (sessionID, taskID).
@@ -97,6 +110,7 @@ type AttestationRecord struct {
 	VerifiedPromptTokens     *uint64   `json:"prompt_tokens,omitempty"`
 	VerifiedCompletionTokens *uint64   `json:"completion_tokens,omitempty"`
 	AttestedBillingUnits     uint64    `json:"attested_billing_units"`
+	MeasuredAudioDurationMS  uint64    `json:"measured_audio_duration_ms,omitempty"`
 	CanonicalContentSHA256   [32]byte  `json:"-"`
 	AttestedBillingDigest    [32]byte  `json:"-"`
 	CanonicalContentHex      string    `json:"canonical_content_sha256"`
@@ -104,6 +118,57 @@ type AttestationRecord struct {
 	RuleVersion              uint32    `json:"billing_rule_version"`
 	Reason                   string    `json:"reason,omitempty"`
 	UpdatedAt                time.Time `json:"updated_at"`
+}
+
+// TaskBillingOutcome is the exported task-level verification outcome consumed by C6's
+// BatchReceiptEntryV1 / SlowReceiptAttestationV1 filler and AnomalyTracker (Issue 3).
+type TaskBillingOutcome struct {
+	SessionID                string
+	TaskID                   string
+	UnitKind                 uint32
+	BillingStatus            uint32
+	BillingAnomalyClass      uint32
+	HoldForReview            bool
+	SettlementDisposition    string
+	VerifiedPromptTokens     *uint64
+	VerifiedCompletionTokens *uint64
+	AttestedBillingUnits     uint64
+	MeasuredAudioDurationMS  uint64
+	CanonicalContentSHA256   [32]byte
+	AttestedBillingDigest    [32]byte
+	RuleVersion              uint32
+	Reason                   string
+	UpdatedAt                time.Time
+}
+
+func outcomeFromRecord(rec *AttestationRecord) TaskBillingOutcome {
+	var vp, vc *uint64
+	if rec.VerifiedPromptTokens != nil {
+		v := *rec.VerifiedPromptTokens
+		vp = &v
+	}
+	if rec.VerifiedCompletionTokens != nil {
+		v := *rec.VerifiedCompletionTokens
+		vc = &v
+	}
+	return TaskBillingOutcome{
+		SessionID:                hash32text.FromInternal(rec.SessionID),
+		TaskID:                   hash32text.FromInternal(rec.TaskID),
+		UnitKind:                 rec.UnitKind,
+		BillingStatus:            rec.BillingStatus,
+		BillingAnomalyClass:      rec.BillingAnomalyClass,
+		HoldForReview:            rec.HoldForReview,
+		SettlementDisposition:    rec.SettlementDisposition,
+		VerifiedPromptTokens:     vp,
+		VerifiedCompletionTokens: vc,
+		AttestedBillingUnits:     rec.AttestedBillingUnits,
+		MeasuredAudioDurationMS:  rec.MeasuredAudioDurationMS,
+		CanonicalContentSHA256:   rec.CanonicalContentSHA256,
+		AttestedBillingDigest:    rec.AttestedBillingDigest,
+		RuleVersion:              rec.RuleVersion,
+		Reason:                   rec.Reason,
+		UpdatedAt:                rec.UpdatedAt,
+	}
 }
 
 // VerifiedUsageResponse is the JSON payload returned by GET /v1/billing/usage/{session_id}/{task_id}.
@@ -127,9 +192,17 @@ type taskBillingState struct {
 	taskID    string
 	createdAt time.Time
 
-	acc         *dispatch.CanonicalTextAccumulator
-	finObserved bool
-	inputBytes  uint64
+	// Incremental stream state (updated asynchronously on the task's ordered frame stripe).
+	sseAcc            *dispatch.CanonicalTextAccumulator
+	sawSSEFrames      bool
+	rawStream         []byte
+	streamOverflowed  bool
+	streamSegmentSpec *dispatch.SegmentParserSpecV1
+	finObserved       bool
+
+	hasObservedInputBytes bool
+	inputBytes            uint64
+	imageCount            uint64
 
 	hasWorkerMeta             bool
 	workerMetaPromptTokens    uint64
@@ -137,15 +210,75 @@ type taskBillingState struct {
 	workerMetaTokenIDs        []uint32
 	workerMetaTokenIDsHash    [32]byte
 	workerMetaTicketHash      string
+	workerMetaSegments        *dispatch.CanonicalTextSegmentsV1
+	workerMetaAudioDurationMS uint64
+
+	audioRemoteURI     string
+	audioExpectedBytes int64
+	audioKnownSHA      *[32]byte
 
 	hasReceipt           bool
 	receiptClaimedTokens uint64
 
-	hasTokenCommitment  bool
-	committedTokensHash [32]byte
+	hasTokenCommitment    bool
+	committedInputTokens  uint64
+	committedGenTokens    uint64
+	committedTokensHash   [32]byte
+	committedTokenIDs     []uint32
 
 	record  *AttestationRecord
 	readyCh chan struct{}
+}
+
+type billingShard struct {
+	mu       sync.Mutex
+	tasks    map[string]*taskBillingState
+	byTaskID map[string]*taskBillingState
+	order    []string
+}
+
+func (sh *billingShard) getOrCreateLocked(sNorm, tNorm string) *taskBillingState {
+	k := sNorm + "|" + tNorm
+	st, ok := sh.tasks[k]
+	if !ok {
+		if len(sh.order) >= maxTasksPerShard {
+			oldest := sh.order[0]
+			sh.order = sh.order[1:]
+			if evicted, exists := sh.tasks[oldest]; exists {
+				if sh.byTaskID[evicted.taskID] == evicted {
+					delete(sh.byTaskID, evicted.taskID)
+				}
+				delete(sh.tasks, oldest)
+			}
+		}
+		st = &taskBillingState{
+			sessionID: sNorm,
+			taskID:    tNorm,
+			createdAt: time.Now(),
+			sseAcc:    dispatch.NewCanonicalTextAccumulator(),
+			readyCh:   make(chan struct{}),
+		}
+		sh.tasks[k] = st
+		sh.byTaskID[tNorm] = st
+		sh.order = append(sh.order, k)
+	}
+	return st
+}
+
+type frameEventKind uint8
+
+const (
+	frameEventChunk frameEventKind = iota + 1
+	frameEventFin
+	frameEventBarrier
+)
+
+type frameEvent struct {
+	kind      frameEventKind
+	sessionID string
+	taskID    string
+	chunk     []byte
+	barrierCh chan struct{}
 }
 
 type verifyJob struct {
@@ -161,6 +294,7 @@ type Deps struct {
 	Attempts      AttemptLookup
 	ServiceKeys   ServiceKeyLookup
 	TaskMeta      TaskMetaLookup
+	RequestAuth   RequestAuthConfig
 	APIKeys       []string
 	Metrics       *opsmetrics.Registry
 	AudioFetcher  RangeFetcher
@@ -169,18 +303,22 @@ type Deps struct {
 
 // Service runs asynchronous off-chain billing verification and serves fast verified usage.
 type Service struct {
-	cfg     config.BillingCheckConfig
-	deps    Deps
-	log     *slog.Logger
-	apiKeys map[string]struct{}
+	cfg           config.BillingCheckConfig
+	deps          Deps
+	log           *slog.Logger
+	audioTolBps   atomic.Uint64
+	startedFrames atomic.Bool
 
 	specMu      sync.RWMutex
 	specs       map[string]dispatch.BillingTemplateSpecV1
 	defaultSpec *dispatch.BillingTemplateSpecV1
 
-	mu    sync.Mutex
-	tasks map[string]*taskBillingState
-	order []string
+	shards       [numBillingShards]billingShard
+	frameStripes [numFrameStripes]chan frameEvent
+
+	subMu       sync.RWMutex
+	nextSubID   uint64
+	subscribers map[uint64]func(TaskBillingOutcome)
 
 	queue   chan verifyJob
 	stopCh  chan struct{}
@@ -198,28 +336,36 @@ func New(cfg config.BillingCheckConfig, deps Deps) *Service {
 	if qSize <= 0 {
 		qSize = defaultQueueSize
 	}
-	keys := make(map[string]struct{}, len(deps.APIKeys))
-	for _, k := range deps.APIKeys {
-		if trimmed := strings.TrimSpace(k); trimmed != "" {
-			keys[trimmed] = struct{}{}
-		}
-	}
 	if deps.AudioFetcher == nil {
 		deps.AudioFetcher = NewHTTPRangeFetcher(nil)
 	}
 	if deps.AddressPrefix == "" {
 		deps.AddressPrefix = "trueopen"
 	}
-	return &Service{
-		cfg:     cfg,
-		deps:    deps,
-		log:     log,
-		apiKeys: keys,
-		specs:   make(map[string]dispatch.BillingTemplateSpecV1),
-		tasks:   make(map[string]*taskBillingState),
-		queue:   make(chan verifyJob, qSize),
-		stopCh:  make(chan struct{}),
+	if deps.RequestAuth.ReplayCache == nil {
+		deps.RequestAuth.ReplayCache = sdkauth.NewMemoryReplayCache()
 	}
+	if deps.RequestAuth.Now == nil {
+		deps.RequestAuth.Now = time.Now
+	}
+	s := &Service{
+		cfg:         cfg,
+		deps:        deps,
+		log:         log,
+		specs:       make(map[string]dispatch.BillingTemplateSpecV1),
+		subscribers: make(map[uint64]func(TaskBillingOutcome)),
+		queue:       make(chan verifyJob, qSize),
+		stopCh:      make(chan struct{}),
+	}
+	s.audioTolBps.Store(dispatch.ClampAudioDurationToleranceBps(cfg.AudioDurationToleranceBps))
+	for i := range s.shards {
+		s.shards[i].tasks = make(map[string]*taskBillingState)
+		s.shards[i].byTaskID = make(map[string]*taskBillingState)
+	}
+	for i := range s.frameStripes {
+		s.frameStripes[i] = make(chan frameEvent, frameStripeQueueSize)
+	}
+	return s
 }
 
 // Enabled reports whether D5 billing verification is active.
@@ -227,10 +373,72 @@ func (s *Service) Enabled() bool {
 	return s != nil && s.cfg.Enabled
 }
 
-// Start launches the async verification worker goroutines.
+// AudioStoreBaseURL returns the configured remote audio-in store base URL (if any) for ASR Range scans.
+func (s *Service) AudioStoreBaseURL() string {
+	if s == nil {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(s.cfg.AudioStoreBaseURL), "/")
+}
+
+// SetAudioDurationToleranceBps updates the active audio header duration tolerance (clamped to 10..2000 bps).
+func (s *Service) SetAudioDurationToleranceBps(bps uint64) {
+	if s == nil {
+		return
+	}
+	s.audioTolBps.Store(dispatch.ClampAudioDurationToleranceBps(bps))
+}
+
+// AudioDurationToleranceBps returns the active clamped audio header duration tolerance (10..2000 bps).
+func (s *Service) AudioDurationToleranceBps() uint64 {
+	if s == nil {
+		return dispatch.DefaultAudioDurationToleranceBps
+	}
+	return dispatch.ClampAudioDurationToleranceBps(s.audioTolBps.Load())
+}
+
+// LoadTemplateSpecsFromDir loads all *.json BillingTemplateSpecV1 (and referenced HuggingFace
+// tokenizer.json vocabularies) from dir and registers them on Service.
+func (s *Service) LoadTemplateSpecsFromDir(dir string) (int, error) {
+	if s == nil || strings.TrimSpace(dir) == "" {
+		return 0, nil
+	}
+	loaded, err := dispatch.LoadBillingTemplateSpecsFromDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	for _, item := range loaded {
+		if item.ModelID == "*" || strings.EqualFold(item.ModelID, "default") {
+			cp := item.Spec
+			s.SetDefaultTemplateSpec(&cp)
+			continue
+		}
+		s.RegisterTemplateSpec(item.ModelID, item.ProfileVersion, item.Spec)
+	}
+	return len(loaded), nil
+}
+
+// Start launches the async frame-accumulator stripes and verification worker goroutines.
 func (s *Service) Start(_ context.Context) error {
 	if !s.Enabled() {
 		return nil
+	}
+	if s.startedFrames.CompareAndSwap(false, true) {
+		for i := 0; i < numFrameStripes; i++ {
+			ch := s.frameStripes[i]
+			s.wg.Add(1)
+			go func(stripeCh <-chan frameEvent) {
+				defer s.wg.Done()
+				for {
+					select {
+					case <-s.stopCh:
+						return
+					case ev := <-stripeCh:
+						s.handleFrameEvent(ev)
+					}
+				}
+			}(ch)
+		}
 	}
 	workers := s.cfg.Workers
 	if workers <= 0 {
@@ -267,6 +475,20 @@ func (s *Service) Stop(_ context.Context) error {
 	})
 	s.wg.Wait()
 	return nil
+}
+
+func shardIndexForTask(tNorm string) uint32 {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(tNorm))
+	return h.Sum32() % numBillingShards
+}
+
+func (s *Service) shardFor(tNorm string) *billingShard {
+	return &s.shards[shardIndexForTask(tNorm)]
+}
+
+func (s *Service) frameStripeFor(tNorm string) chan frameEvent {
+	return s.frameStripes[shardIndexForTask(tNorm)%numFrameStripes]
 }
 
 func profileKey(modelID string, profileVersion uint32) string {
@@ -314,133 +536,247 @@ func normalizeID(raw string) string {
 	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "0x"))
 }
 
-func taskKey(sessionID, taskID string) string {
-	return normalizeID(sessionID) + "|" + normalizeID(taskID)
-}
-
-func (s *Service) getOrCreateLocked(sessionID, taskID string) *taskBillingState {
-	sNorm, tNorm := normalizeID(sessionID), normalizeID(taskID)
-	k := sNorm + "|" + tNorm
-	st, ok := s.tasks[k]
-	if !ok {
-		if len(s.order) >= maxRetainedTasks {
-			oldest := s.order[0]
-			s.order = s.order[1:]
-			delete(s.tasks, oldest)
-		}
-		st = &taskBillingState{
-			sessionID: sNorm,
-			taskID:    tNorm,
-			createdAt: time.Now(),
-			acc:       dispatch.NewCanonicalTextAccumulator(),
-			readyCh:   make(chan struct{}),
-		}
-		s.tasks[k] = st
-		s.order = append(s.order, k)
-	}
-	return st
-}
-
 // ObserveOrderInput records the canonical order input byte size at OpenTask intake.
 func (s *Service) ObserveOrderInput(sessionID, taskID string, inputSizeBytes uint64) {
+	s.ObserveOrderInputWithImages(sessionID, taskID, inputSizeBytes, 0)
+}
+
+// ObserveOrderInputWithImages records the canonical order input byte size and VLM multimodal
+// image count at OpenTask intake (Issue 5).
+func (s *Service) ObserveOrderInputWithImages(sessionID, taskID string, inputSizeBytes, imageCount uint64) {
 	if !s.Enabled() {
 		return
 	}
-	s.mu.Lock()
-	st := s.getOrCreateLocked(sessionID, taskID)
-	if inputSizeBytes > 0 {
-		st.inputBytes = inputSizeBytes
+	sNorm, tNorm := normalizeID(sessionID), normalizeID(taskID)
+	sh := s.shardFor(tNorm)
+	sh.mu.Lock()
+	st := sh.getOrCreateLocked(sNorm, tNorm)
+	st.hasObservedInputBytes = true
+	st.inputBytes = inputSizeBytes
+	if imageCount > st.imageCount {
+		st.imageCount = imageCount
 	}
-	s.mu.Unlock()
+	sh.mu.Unlock()
 }
 
-// ObserveOutputChunk extracts pure normalized content bytes from a forwarded OutputChunkV1
-// (stripping any SSE framing/chunking/timestamps per C6 §2.1 N-11).
+// CountMultimodalImagesJSON counts multimodal image entries in a canonical OpenAI-compatible
+// chat/responses request JSON payload (e.g., {"type":"image_url"}, {"type":"input_image"},
+// or top-level "images":[...]).
+func CountMultimodalImagesJSON(raw []byte) uint64 {
+	if len(raw) == 0 || (!bytes.Contains(raw, []byte("image")) && !bytes.Contains(raw, []byte("data:image/"))) {
+		return 0
+	}
+	var doc any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return 0
+	}
+	return countImagesValue(doc)
+}
+
+func countImagesValue(v any) uint64 {
+	switch val := v.(type) {
+	case map[string]any:
+		var count uint64
+		if typ, ok := val["type"].(string); ok {
+			switch strings.ToLower(strings.TrimSpace(typ)) {
+			case "image_url", "input_image", "image":
+				return 1
+			}
+		}
+		if imgs, ok := val["images"].([]any); ok {
+			count += uint64(len(imgs))
+		}
+		for k, child := range val {
+			if k == "images" {
+				continue
+			}
+			count += countImagesValue(child)
+		}
+		return count
+	case []any:
+		var count uint64
+		for _, item := range val {
+			count += countImagesValue(item)
+		}
+		return count
+	default:
+		return 0
+	}
+}
+
+// ObserveOutputStreamSpec records the optional reasoning/tool-call segment parser specification
+// declared on UploadTaskOutputStream headers.
+func (s *Service) ObserveOutputStreamSpec(sessionID, taskID string, spec dispatch.SegmentParserSpecV1) {
+	if !s.Enabled() || spec == (dispatch.SegmentParserSpecV1{}) {
+		return
+	}
+	sNorm, tNorm := normalizeID(sessionID), normalizeID(taskID)
+	sh := s.shardFor(tNorm)
+	sh.mu.Lock()
+	st := sh.getOrCreateLocked(sNorm, tNorm)
+	cp := spec
+	st.streamSegmentSpec = &cp
+	sh.mu.Unlock()
+}
+
+// ObserveOutputChunk dispatches a frame copy to the task's ordered async stripe channel with
+// zero mutex acquisition on the stream-forwarding hot path (Issue 9).
 func (s *Service) ObserveOutputChunk(sessionID, taskID string, rawChunk []byte) {
 	if !s.Enabled() || len(rawChunk) == 0 {
 		return
 	}
-	s.mu.Lock()
-	st := s.getOrCreateLocked(sessionID, taskID)
-	appendCanonicalChunk(st.acc, rawChunk)
-	s.mu.Unlock()
-}
-
-// appendCanonicalChunk extracts pure normalized delta content when rawChunk uses OpenAI SSE
-// `data: {...}` framing, or appends raw UTF-8 content bytes directly when unframed.
-func appendCanonicalChunk(acc *dispatch.CanonicalTextAccumulator, raw []byte) {
-	trimmed := bytes.TrimSpace(raw)
-	if bytes.HasPrefix(trimmed, []byte("data:")) {
-		parsedAny := false
-		for _, line := range bytes.Split(raw, []byte("\n")) {
-			line = bytes.TrimSpace(line)
-			if len(line) == 0 || bytes.HasPrefix(line, []byte(":")) {
-				continue
-			}
-			if !bytes.HasPrefix(line, []byte("data:")) {
-				parsedAny = false
-				break
-			}
-			payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
-			if bytes.Equal(payload, []byte("[DONE]")) {
-				parsedAny = true
-				continue
-			}
-			var chunk struct {
-				Choices []struct {
-					Delta struct {
-						Content          string `json:"content"`
-						ReasoningContent string `json:"reasoning_content"`
-						ToolCalls        []struct {
-							Index    uint32 `json:"index"`
-							ID       string `json:"id"`
-							Type     string `json:"type"`
-							Function struct {
-								Name      string `json:"name"`
-								Arguments string `json:"arguments"`
-							} `json:"function"`
-						} `json:"tool_calls"`
-					} `json:"delta"`
-				} `json:"choices"`
-			}
-			if err := json.Unmarshal(payload, &chunk); err != nil || len(chunk.Choices) == 0 {
-				parsedAny = false
-				break
-			}
-			parsedAny = true
-			for _, ch := range chunk.Choices {
-				if ch.Delta.Content != "" {
-					acc.AppendVisible([]byte(ch.Delta.Content))
-				}
-				if ch.Delta.ReasoningContent != "" {
-					acc.AppendReasoning([]byte(ch.Delta.ReasoningContent))
-				}
-				for _, tc := range ch.Delta.ToolCalls {
-					acc.AppendToolCallDelta(tc.Index, tc.ID, tc.Type, tc.Function.Name, []byte(tc.Function.Arguments))
-				}
-			}
-		}
-		if parsedAny {
-			return
-		}
+	sNorm, tNorm := normalizeID(sessionID), normalizeID(taskID)
+	cp := make([]byte, len(rawChunk))
+	copy(cp, rawChunk)
+	ev := frameEvent{
+		kind:      frameEventChunk,
+		sessionID: sNorm,
+		taskID:    tNorm,
+		chunk:     cp,
 	}
-	acc.AppendVisible(raw)
+	if !s.startedFrames.Load() {
+		// Synchronous fallback when unit tests invoke ObserveOutputChunk without calling Start.
+		s.handleFrameEvent(ev)
+		return
+	}
+	select {
+	case s.frameStripeFor(tNorm) <- ev:
+	default:
+		sh := s.shardFor(tNorm)
+		sh.mu.Lock()
+		st := sh.getOrCreateLocked(sNorm, tNorm)
+		st.streamOverflowed = true
+		sh.mu.Unlock()
+	}
 }
 
-// ObserveOutputFin records stream completion and triggers async verification if worker
-// token metadata has already arrived.
+// ObserveOutputFin records stream completion on the same ordered stripe as ObserveOutputChunk
+// so all prior chunks are accumulated before verification runs.
 func (s *Service) ObserveOutputFin(sessionID, taskID string) {
 	if !s.Enabled() {
 		return
 	}
-	s.mu.Lock()
-	st := s.getOrCreateLocked(sessionID, taskID)
-	st.finObserved = true
-	readyToVerify := st.hasWorkerMeta || st.hasReceipt
-	s.mu.Unlock()
-	if readyToVerify {
-		s.enqueueTextVerify(sessionID, taskID)
+	sNorm, tNorm := normalizeID(sessionID), normalizeID(taskID)
+	ev := frameEvent{
+		kind:      frameEventFin,
+		sessionID: sNorm,
+		taskID:    tNorm,
 	}
+	if !s.startedFrames.Load() {
+		s.handleFrameEvent(ev)
+		return
+	}
+	select {
+	case s.frameStripeFor(tNorm) <- ev:
+	default:
+		s.handleFrameEvent(ev)
+	}
+}
+
+func (s *Service) flushStripeForTask(tNorm string) {
+	if !s.startedFrames.Load() {
+		return
+	}
+	done := make(chan struct{})
+	select {
+	case s.frameStripeFor(tNorm) <- frameEvent{kind: frameEventBarrier, taskID: tNorm, barrierCh: done}:
+		select {
+		case <-done:
+		case <-s.stopCh:
+		}
+	default:
+	}
+}
+
+func (s *Service) handleFrameEvent(ev frameEvent) {
+	switch ev.kind {
+	case frameEventBarrier:
+		if ev.barrierCh != nil {
+			close(ev.barrierCh)
+		}
+	case frameEventChunk:
+		sh := s.shardFor(ev.taskID)
+		sh.mu.Lock()
+		st := sh.getOrCreateLocked(ev.sessionID, ev.taskID)
+		if !st.streamOverflowed {
+			if appendSSEChunk(st.sseAcc, ev.chunk) {
+				st.sawSSEFrames = true
+			} else if len(st.rawStream)+len(ev.chunk) <= maxAccumulatedStreamBytes {
+				st.rawStream = append(st.rawStream, ev.chunk...)
+			} else {
+				st.streamOverflowed = true
+				st.rawStream = nil
+			}
+		}
+		sh.mu.Unlock()
+	case frameEventFin:
+		sh := s.shardFor(ev.taskID)
+		sh.mu.Lock()
+		st := sh.getOrCreateLocked(ev.sessionID, ev.taskID)
+		st.finObserved = true
+		readyToVerify := st.hasWorkerMeta || st.hasReceipt || st.hasTokenCommitment
+		sh.mu.Unlock()
+		if readyToVerify {
+			s.enqueueTextVerify(ev.sessionID, ev.taskID)
+		}
+	}
+}
+
+// appendSSEChunk parses OpenAI SSE `data: {...}` deltas into acc and returns true when raw
+// was SSE-framed, or false when raw is unframed model token text.
+func appendSSEChunk(acc *dispatch.CanonicalTextAccumulator, raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if !bytes.HasPrefix(trimmed, []byte("data:")) {
+		return false
+	}
+	parsedAny := false
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		if !bytes.HasPrefix(line, []byte("data:")) {
+			return false
+		}
+		payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
+		if bytes.Equal(payload, []byte("[DONE]")) {
+			parsedAny = true
+			continue
+		}
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+					ToolCalls        []struct {
+						Index    uint32 `json:"index"`
+						ID       string `json:"id"`
+						Type     string `json:"type"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
+				} `json:"delta"`
+			} `json:"choices"`
+		}
+		if err := json.Unmarshal(payload, &chunk); err != nil || len(chunk.Choices) == 0 {
+			return false
+		}
+		parsedAny = true
+		for _, ch := range chunk.Choices {
+			if ch.Delta.Content != "" {
+				acc.AppendVisible([]byte(ch.Delta.Content))
+			}
+			if ch.Delta.ReasoningContent != "" {
+				acc.AppendReasoning([]byte(ch.Delta.ReasoningContent))
+			}
+			for _, tc := range ch.Delta.ToolCalls {
+				acc.AppendToolCallDelta(tc.Index, tc.ID, tc.Type, tc.Function.Name, []byte(tc.Function.Arguments))
+			}
+		}
+	}
+	return parsedAny
 }
 
 // ObserveInferReceiptSubmission captures off-chain headers attached to SubmitInferReceipt
@@ -450,14 +786,25 @@ func (s *Service) ObserveInferReceiptSubmission(
 	claimedGeneratedTokens uint64,
 	promptTokens *uint64,
 	inlineTokenIDs []uint32,
+	segments ...*dispatch.CanonicalTextSegmentsV1,
 ) {
 	if !s.Enabled() {
 		return
 	}
-	s.mu.Lock()
-	st := s.getOrCreateLocked(sessionID, taskID)
+	sNorm, tNorm := normalizeID(sessionID), normalizeID(taskID)
+	var optSeg *dispatch.CanonicalTextSegmentsV1
+	if len(segments) > 0 && segments[0] != nil {
+		cp := *segments[0]
+		optSeg = &cp
+	}
+	sh := s.shardFor(tNorm)
+	sh.mu.Lock()
+	st := sh.getOrCreateLocked(sNorm, tNorm)
 	st.hasReceipt = true
 	st.receiptClaimedTokens = claimedGeneratedTokens
+	if optSeg != nil && st.workerMetaSegments == nil {
+		st.workerMetaSegments = optSeg
+	}
 	if !st.hasWorkerMeta && (promptTokens != nil || len(inlineTokenIDs) > 0) {
 		st.hasWorkerMeta = true
 		if promptTokens != nil {
@@ -471,45 +818,77 @@ func (s *Service) ObserveInferReceiptSubmission(
 			}
 		}
 	}
-	s.mu.Unlock()
-	s.enqueueTextVerify(sessionID, taskID)
+	sh.mu.Unlock()
+	s.enqueueTextVerify(sNorm, tNorm)
 }
 
 // ObserveTokenCommitment cross-checks finalized WorkerTokenCommitmentV1.generated_token_ids_hash
 // against the Worker's off-chain token sequence.
 func (s *Service) ObserveTokenCommitment(sessionID, taskID string, generatedTokenIDsHash [32]byte) {
+	s.ObserveVerifiedWorkerTokenBundle(sessionID, taskID, 0, 0, generatedTokenIDsHash, nil)
+}
+
+// ObserveVerifiedWorkerTokenBundle is invoked from taskdata.Service.FinalizeTaskResult when a
+// WORKER_TOKEN_OPENING bundle verifies against InferReceiptV3 (Issue 3 production call site).
+func (s *Service) ObserveVerifiedWorkerTokenBundle(
+	sessionID, taskID string,
+	inputTokenCount, generatedTokenCount uint64,
+	generatedTokenIDsHash [32]byte,
+	generatedTokenIDs []uint32,
+) {
 	if !s.Enabled() {
 		return
 	}
-	s.mu.Lock()
-	st := s.getOrCreateLocked(sessionID, taskID)
+	sNorm, tNorm := normalizeID(sessionID), normalizeID(taskID)
+	sh := s.shardFor(tNorm)
+	sh.mu.Lock()
+	st := sh.getOrCreateLocked(sNorm, tNorm)
 	st.hasTokenCommitment = true
 	st.committedTokensHash = generatedTokenIDsHash
+	if inputTokenCount > 0 {
+		st.committedInputTokens = inputTokenCount
+	}
+	if generatedTokenCount > 0 {
+		st.committedGenTokens = generatedTokenCount
+	}
+	if len(generatedTokenIDs) > 0 {
+		st.committedTokenIDs = append([]uint32(nil), generatedTokenIDs...)
+		if !st.hasWorkerMeta {
+			st.hasWorkerMeta = true
+			st.workerMetaPromptTokens = inputTokenCount
+			st.workerMetaClaimedGenCount = generatedTokenCount
+			st.workerMetaTokenIDs = append([]uint32(nil), generatedTokenIDs...)
+			st.workerMetaTokenIDsHash = generatedTokenIDsHash
+		}
+	}
 	shouldVerify := st.hasWorkerMeta || st.hasReceipt
-	s.mu.Unlock()
+	sh.mu.Unlock()
 	if shouldVerify {
-		s.enqueueTextVerify(sessionID, taskID)
+		s.enqueueTextVerify(sNorm, tNorm)
 	}
 }
 
-func (s *Service) enqueueTextVerify(sessionID, taskID string) {
+func (s *Service) enqueueTextVerify(sNorm, tNorm string) {
 	select {
-	case s.queue <- verifyJob{sessionID: normalizeID(sessionID), taskID: normalizeID(taskID)}:
+	case s.queue <- verifyJob{sessionID: sNorm, taskID: tNorm}:
 	default:
-		// Queue saturated: degrade safely to PENDING + RULE_UNCOVERED without blocking user stream
-		// or falsely accusing an honest miner.
-		s.recordUncoveredOnOverflow(sessionID, taskID)
+		s.recordUncoveredOnOverflow(sNorm, tNorm)
 	}
 }
 
 func (s *Service) recordUncoveredOnOverflow(sessionID, taskID string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	st := s.getOrCreateLocked(sessionID, taskID)
+	sNorm, tNorm := normalizeID(sessionID), normalizeID(taskID)
+	sh := s.shardFor(tNorm)
+	sh.mu.Lock()
+	st := sh.getOrCreateLocked(sNorm, tNorm)
 	if st.record != nil {
+		sh.mu.Unlock()
 		return
 	}
-	contentDigest := st.acc.Digest()
+	contentDigest := st.sseAcc.Digest()
+	if !st.sawSSEFrames && len(st.rawStream) > 0 {
+		contentDigest = dispatch.CanonicalTextContentSHA256(st.rawStream, nil, nil)
+	}
 	rec := &AttestationRecord{
 		SessionID:              st.sessionID,
 		TaskID:                 st.taskID,
@@ -525,11 +904,15 @@ func (s *Service) recordUncoveredOnOverflow(sessionID, taskID string) {
 		Reason:                 "billing_check_queue_overflow",
 		UpdatedAt:              time.Now().UTC(),
 	}
-	s.storeRecordLocked(st, rec)
+	storeRecordLocked(st, rec)
+	outcome := outcomeFromRecord(rec)
+	sh.mu.Unlock()
+
 	s.deps.Metrics.Inc(opsmetrics.CounterBillingChecks, "pending_rule_uncovered")
+	s.notifySubscribers(outcome)
 }
 
-func (s *Service) storeRecordLocked(st *taskBillingState, rec *AttestationRecord) {
+func storeRecordLocked(st *taskBillingState, rec *AttestationRecord) {
 	wasNil := st.record == nil
 	st.record = rec
 	if wasNil {
@@ -537,25 +920,53 @@ func (s *Service) storeRecordLocked(st *taskBillingState, rec *AttestationRecord
 	}
 }
 
-func (s *Service) processTextJob(sessionID, taskID string) {
-	s.mu.Lock()
-	st, ok := s.tasks[sessionID+"|"+taskID]
+func (s *Service) processTextJob(sNorm, tNorm string) {
+	s.flushStripeForTask(tNorm)
+
+	sh := s.shardFor(tNorm)
+	sh.mu.Lock()
+	st, ok := sh.tasks[sNorm+"|"+tNorm]
 	if !ok {
-		s.mu.Unlock()
+		sh.mu.Unlock()
 		return
 	}
-	visible := append([]byte(nil), st.acc.VisibleBytes()...)
-	reasoning := append([]byte(nil), st.acc.ReasoningBytes()...)
-	tools := st.acc.ToolCalls()
+	sawSSE := st.sawSSEFrames
+	var sseVisible, sseReasoning []byte
+	var sseTools []dispatch.CanonicalToolCall
+	if sawSSE {
+		sseVisible = append([]byte(nil), st.sseAcc.VisibleBytes()...)
+		sseReasoning = append([]byte(nil), st.sseAcc.ReasoningBytes()...)
+		sseTools = st.sseAcc.ToolCalls()
+	}
+	rawStream := append([]byte(nil), st.rawStream...)
+	streamOverflowed := st.streamOverflowed
+	var streamSpec *dispatch.SegmentParserSpecV1
+	if st.streamSegmentSpec != nil {
+		cp := *st.streamSegmentSpec
+		streamSpec = &cp
+	}
+	var workerSegments *dispatch.CanonicalTextSegmentsV1
+	if st.workerMetaSegments != nil {
+		cp := *st.workerMetaSegments
+		workerSegments = &cp
+	}
+
+	hasInputBytes := st.hasObservedInputBytes
 	inputBytes := st.inputBytes
+	imageCount := st.imageCount
 	hasMeta := st.hasWorkerMeta
 	promptTokens := st.workerMetaPromptTokens
 	claimedGen := st.workerMetaClaimedGenCount
 	if st.hasReceipt {
 		claimedGen = st.receiptClaimedTokens
+	} else if !hasMeta && st.committedGenTokens > 0 {
+		claimedGen = st.committedGenTokens
 	}
 	equivocatedCount := st.hasWorkerMeta && st.hasReceipt && st.workerMetaClaimedGenCount != st.receiptClaimedTokens
 	ids := append([]uint32(nil), st.workerMetaTokenIDs...)
+	if len(ids) == 0 && len(st.committedTokenIDs) > 0 {
+		ids = append([]uint32(nil), st.committedTokenIDs...)
+	}
 	var expectedHash *[32]byte
 	if st.hasTokenCommitment {
 		cp := st.committedTokensHash
@@ -564,19 +975,23 @@ func (s *Service) processTextJob(sessionID, taskID string) {
 		cp := st.workerMetaTokenIDsHash
 		expectedHash = &cp
 	}
-	s.mu.Unlock()
+	sh.mu.Unlock()
 
 	var meta TaskMetaInfo
 	if s.deps.TaskMeta != nil {
-		if m, found := s.deps.TaskMeta(sessionID, taskID); found {
+		if m, found := s.deps.TaskMeta(sNorm, tNorm); found {
 			meta = m
-			if inputBytes == 0 && m.InputSizeBytes > 0 {
+			if !hasInputBytes && m.HasInputSizeBytes {
+				hasInputBytes = true
 				inputBytes = m.InputSizeBytes
+			}
+			if imageCount == 0 && m.ImageCount > 0 {
+				imageCount = m.ImageCount
 			}
 		}
 	}
 
-	taskID32, err := dispatch.ParseHexHash32(taskID)
+	taskID32, err := dispatch.ParseHexHash32(tNorm)
 	if err != nil {
 		return
 	}
@@ -586,12 +1001,68 @@ func (s *Service) processTextJob(sessionID, taskID string) {
 	}
 
 	var rec AttestationRecord
-	rec.SessionID = sessionID
-	rec.TaskID = taskID
+	rec.SessionID = sNorm
+	rec.TaskID = tNorm
 	rec.UnitKind = dispatch.BillingUnitTextOutputTokens
 	rec.UpdatedAt = time.Now().UTC()
 
-	if equivocatedCount {
+	if streamOverflowed {
+		contentHash := dispatch.CanonicalTextContentSHA256(nil, nil, nil)
+		rec.BillingStatus = dispatch.BillingCheckStatusPending
+		rec.BillingAnomalyClass = dispatch.BillingAnomalyRuleUncovered
+		rec.HoldForReview = true
+		rec.SettlementDisposition = SettlementDispositionHoldRuleUncoveredNoPenalty
+		rec.AttestedBillingUnits = claimedGen
+		rec.CanonicalContentSHA256 = contentHash
+		rec.CanonicalContentHex = "0x" + hex.EncodeToString(contentHash[:])
+		rec.RuleVersion = dispatch.DefaultBillingRuleVersion
+		rec.Reason = "stream_accumulator_cap_exceeded"
+		s.finalizeRecord(sNorm, tNorm, &rec, "")
+		return
+	}
+
+	// Resolve 3-segment canonical output (visible, reasoning, tool_calls) from streamed bytes
+	// and cross-check against any Worker-supplied 3-segment metadata so Workers cannot equivocate.
+	var (
+		visible            []byte
+		reasoning          []byte
+		tools              []dispatch.CanonicalToolCall
+		segmentUncovered   string
+		segmentEquivocated bool
+	)
+	switch {
+	case sawSSE:
+		visible, reasoning, tools = sseVisible, sseReasoning, sseTools
+	case len(rawStream) > 0:
+		splitSpec := buildSplitSpec(spec, streamSpec)
+		seg, uncovered := dispatch.SplitCanonicalTextSegments(rawStream, &splitSpec)
+		if uncovered != "" {
+			segmentUncovered = uncovered
+		}
+		visible, reasoning, tools = seg.VisibleUTF8, seg.ReasoningUTF8, seg.ToolCalls
+		if workerSegments != nil && segmentUncovered == "" {
+			streamDigest := dispatch.CanonicalTextContentSHA256(visible, reasoning, tools)
+			workerDigest := dispatch.CanonicalTextContentSHA256(workerSegments.VisibleUTF8, workerSegments.ReasoningUTF8, workerSegments.ToolCalls)
+			if streamDigest != workerDigest {
+				// If Nexus lacked parser metadata on the raw stream while the Worker provided an explicit
+				// 3-segment split whose concatenation still matches the profile's tokens, check if Nexus had
+				// no parser configured; otherwise flag equivocation.
+				if splitSpec.ReasoningParser == "" && !splitSpec.StartsInReasoningBlock && len(splitSpec.ReasoningOpenTag) == 0 && splitSpec.ToolCallParser == "" {
+					visible, reasoning, tools = workerSegments.VisibleUTF8, workerSegments.ReasoningUTF8, workerSegments.ToolCalls
+				} else {
+					segmentEquivocated = true
+				}
+			}
+		}
+	case workerSegments != nil:
+		visible, reasoning, tools = workerSegments.VisibleUTF8, workerSegments.ReasoningUTF8, workerSegments.ToolCalls
+	}
+
+	if equivocatedCount || segmentEquivocated {
+		reason := "worker_prechain_receipt_token_count_equivocation"
+		if segmentEquivocated {
+			reason = "worker_stream_vs_metadata_segment_equivocation"
+		}
 		contentHash := dispatch.CanonicalTextContentSHA256(visible, reasoning, tools)
 		attDigest, _ := dispatch.AttestedBillingDigest(
 			dispatch.BillingCheckStatusPending,
@@ -613,8 +1084,23 @@ func (s *Service) processTextJob(sessionID, taskID string) {
 		rec.CanonicalContentHex = "0x" + hex.EncodeToString(contentHash[:])
 		rec.AttestedBillingDigestHex = "0x" + hex.EncodeToString(attDigest[:])
 		rec.RuleVersion = dispatch.DefaultBillingRuleVersion
-		rec.Reason = "worker_prechain_receipt_token_count_equivocation"
-		s.finalizeRecord(sessionID, taskID, &rec, "suspected_token_mismatch")
+		rec.Reason = reason
+		s.finalizeRecord(sNorm, tNorm, &rec, "suspected_token_mismatch")
+		return
+	}
+
+	if segmentUncovered != "" {
+		contentHash := dispatch.CanonicalTextContentSHA256(visible, reasoning, tools)
+		rec.BillingStatus = dispatch.BillingCheckStatusPending
+		rec.BillingAnomalyClass = dispatch.BillingAnomalyRuleUncovered
+		rec.HoldForReview = true
+		rec.SettlementDisposition = SettlementDispositionHoldRuleUncoveredNoPenalty
+		rec.AttestedBillingUnits = claimedGen
+		rec.CanonicalContentSHA256 = contentHash
+		rec.CanonicalContentHex = "0x" + hex.EncodeToString(contentHash[:])
+		rec.RuleVersion = dispatch.DefaultBillingRuleVersion
+		rec.Reason = segmentUncovered
+		s.finalizeRecord(sNorm, tNorm, &rec, "")
 		return
 	}
 
@@ -630,7 +1116,7 @@ func (s *Service) processTextJob(sessionID, taskID string) {
 		Spec:                    spec,
 	})
 	if err != nil {
-		s.log.Warn("billingcheck: text verification internal error", "task_id", taskID, "err", err)
+		s.log.Warn("billingcheck: text verification internal error", "task_id", tNorm, "err", err)
 		return
 	}
 
@@ -639,14 +1125,25 @@ func (s *Service) processTextJob(sessionID, taskID string) {
 	rec.RuleVersion = textRes.RuleVersion
 	rec.AttestedBillingUnits = textRes.AttestedBillingUnits
 
-	promptRes := dispatch.PromptTokensCheckResult{Verified: false}
+	var maxTokensPerImage uint64
+	if spec != nil && spec.MaxTokensPerImage > 0 {
+		maxTokensPerImage = spec.MaxTokensPerImage
+	}
+	promptRes := dispatch.PromptTokensCheckResult{
+		Verified:     false,
+		Status:       dispatch.BillingCheckStatusPending,
+		AnomalyClass: dispatch.BillingAnomalyRuleUncovered,
+		Reason:       "missing_worker_prompt_tokens",
+	}
 	if hasMeta {
-		promptRes = dispatch.CheckPromptTokensUpperBound(
-			promptTokens,
-			inputBytes,
-			s.cfg.PromptTemplateOverheadTokens,
-			0,
-		)
+		promptRes = dispatch.CheckPromptTokensUpperBoundWithOptions(dispatch.PromptTokensUpperBoundInput{
+			ReportedPromptTokens:    promptTokens,
+			HasCanonicalPromptBytes: hasInputBytes,
+			CanonicalPromptBytes:    inputBytes,
+			TemplateOverheadTokens:  s.cfg.PromptTemplateOverheadTokens,
+			ImageCount:              imageCount,
+			MaxTokensPerImage:       maxTokensPerImage,
+		})
 	}
 
 	switch {
@@ -659,7 +1156,7 @@ func (s *Service) processTextJob(sessionID, taskID string) {
 		rec.SettlementDisposition = SettlementDispositionNormal
 		rec.VerifiedPromptTokens = &pCopy
 		rec.VerifiedCompletionTokens = &cCopy
-		s.finalizeRecord(sessionID, taskID, &rec, "")
+		s.finalizeRecord(sNorm, tNorm, &rec, "")
 
 	case textRes.AnomalyClass == dispatch.BillingAnomalySuspectedMismatch:
 		rec.BillingStatus = dispatch.BillingCheckStatusPending
@@ -669,10 +1166,10 @@ func (s *Service) processTextJob(sessionID, taskID string) {
 		rec.AttestedBillingDigest = textRes.AttestedBillingDigest
 		rec.AttestedBillingDigestHex = "0x" + hex.EncodeToString(textRes.AttestedBillingDigest[:])
 		rec.Reason = textRes.Reason
-		s.finalizeRecord(sessionID, taskID, &rec, "suspected_token_mismatch")
+		s.finalizeRecord(sNorm, tNorm, &rec, "suspected_token_mismatch")
 
-	case hasMeta && !promptRes.Verified:
-		// Output tokens decoded cleanly, but reported prompt_tokens exceeded deterministic byte upper bound.
+	case hasMeta && !promptRes.Verified && promptRes.AnomalyClass == dispatch.BillingAnomalySuspectedMismatch:
+		// Output tokens decoded cleanly (or uncovered), and observed prompt_tokens exceeded deterministic byte + VLM upper bound.
 		attDigest, _ := dispatch.AttestedBillingDigest(
 			dispatch.BillingCheckStatusPending,
 			dispatch.BillingAnomalySuspectedMismatch,
@@ -690,25 +1187,57 @@ func (s *Service) processTextJob(sessionID, taskID string) {
 		rec.AttestedBillingDigest = attDigest
 		rec.AttestedBillingDigestHex = "0x" + hex.EncodeToString(attDigest[:])
 		rec.Reason = promptRes.Reason
-		s.finalizeRecord(sessionID, taskID, &rec, "suspected_prompt_mismatch")
+		s.finalizeRecord(sNorm, tNorm, &rec, "suspected_prompt_mismatch")
 
 	default:
-		// RULE_UNCOVERED (e.g., missing template spec or missing off-chain metadata):
+		// RULE_UNCOVERED (e.g., missing template spec, uncovered tool-call/reasoning template,
+		// missing observed input bytes after restart, or missing off-chain metadata):
 		// hold for review without penalty or accusation digest.
+		reason := textRes.Reason
+		if reason == "" && hasMeta && !promptRes.Verified {
+			reason = promptRes.Reason
+		}
 		rec.BillingStatus = dispatch.BillingCheckStatusPending
 		rec.BillingAnomalyClass = dispatch.BillingAnomalyRuleUncovered
 		rec.HoldForReview = true
 		rec.SettlementDisposition = SettlementDispositionHoldRuleUncoveredNoPenalty
-		rec.Reason = textRes.Reason
-		s.finalizeRecord(sessionID, taskID, &rec, "")
+		rec.Reason = reason
+		s.finalizeRecord(sNorm, tNorm, &rec, "")
 	}
 }
 
-func (s *Service) finalizeRecord(sessionID, taskID string, rec *AttestationRecord, alertKind string) {
-	s.mu.Lock()
-	st := s.getOrCreateLocked(sessionID, taskID)
-	s.storeRecordLocked(st, rec)
-	s.mu.Unlock()
+func buildSplitSpec(spec *dispatch.BillingTemplateSpecV1, streamSpec *dispatch.SegmentParserSpecV1) dispatch.BillingTemplateSpecV1 {
+	var out dispatch.BillingTemplateSpecV1
+	if spec != nil {
+		out = *spec
+	}
+	if streamSpec != nil {
+		if out.ReasoningParser == "" && streamSpec.ReasoningParser != "" {
+			out.ReasoningParser = streamSpec.ReasoningParser
+		}
+		if !out.StartsInReasoningBlock && streamSpec.StartsInReasoningBlock {
+			out.StartsInReasoningBlock = true
+		}
+		if len(out.ReasoningOpenTag) == 0 && streamSpec.ReasoningOpenTag != "" {
+			out.ReasoningOpenTag = []byte(streamSpec.ReasoningOpenTag)
+		}
+		if len(out.ReasoningCloseTag) == 0 && streamSpec.ReasoningCloseTag != "" {
+			out.ReasoningCloseTag = []byte(streamSpec.ReasoningCloseTag)
+		}
+		if out.ToolCallParser == "" && streamSpec.ToolCallParser != "" {
+			out.ToolCallParser = streamSpec.ToolCallParser
+		}
+	}
+	return out
+}
+
+func (s *Service) finalizeRecord(sNorm, tNorm string, rec *AttestationRecord, alertKind string) {
+	sh := s.shardFor(tNorm)
+	sh.mu.Lock()
+	st := sh.getOrCreateLocked(sNorm, tNorm)
+	storeRecordLocked(st, rec)
+	outcome := outcomeFromRecord(rec)
+	sh.mu.Unlock()
 
 	switch rec.BillingStatus {
 	case dispatch.BillingCheckStatusVerified:
@@ -720,8 +1249,8 @@ func (s *Service) finalizeRecord(sessionID, taskID string, rec *AttestationRecor
 				s.deps.Metrics.Inc(opsmetrics.CounterBillingAlerts, alertKind)
 			}
 			s.log.Warn("billing_anomaly_suspected_mismatch: task held for mandatory C6 reference review",
-				"session_id", sessionID,
-				"task_id", taskID,
+				"session_id", sNorm,
+				"task_id", tNorm,
 				"unit_kind", rec.UnitKind,
 				"attested_billing_units", rec.AttestedBillingUnits,
 				"attested_billing_digest", rec.AttestedBillingDigestHex,
@@ -730,13 +1259,82 @@ func (s *Service) finalizeRecord(sessionID, taskID string, rec *AttestationRecor
 		} else {
 			s.deps.Metrics.Inc(opsmetrics.CounterBillingChecks, "pending_rule_uncovered")
 			s.log.Info("billing_rule_uncovered: task marked rule-uncovered with zero miner penalty",
-				"session_id", sessionID,
-				"task_id", taskID,
+				"session_id", sNorm,
+				"task_id", tNorm,
 				"unit_kind", rec.UnitKind,
 				"settlement_disposition", rec.SettlementDisposition,
 				"reason", rec.Reason)
 		}
 	}
+	s.notifySubscribers(outcome)
+}
+
+func (s *Service) notifySubscribers(outcome TaskBillingOutcome) {
+	s.subMu.RLock()
+	if len(s.subscribers) == 0 {
+		s.subMu.RUnlock()
+		return
+	}
+	fns := make([]func(TaskBillingOutcome), 0, len(s.subscribers))
+	for _, fn := range s.subscribers {
+		fns = append(fns, fn)
+	}
+	s.subMu.RUnlock()
+	for _, fn := range fns {
+		fn(outcome)
+	}
+}
+
+// SubscribeOutcomes registers a callback notified synchronously whenever a task's billing
+// verification outcome is finalized (for C6 AnomalyTracker / SlowReceiptAttestationV1).
+// Calling the returned unsubscribe function removes the listener.
+func (s *Service) SubscribeOutcomes(fn func(TaskBillingOutcome)) func() {
+	if s == nil || fn == nil {
+		return func() {}
+	}
+	s.subMu.Lock()
+	s.nextSubID++
+	id := s.nextSubID
+	s.subscribers[id] = fn
+	s.subMu.Unlock()
+	return func() {
+		s.subMu.Lock()
+		delete(s.subscribers, id)
+		s.subMu.Unlock()
+	}
+}
+
+// LookupTaskOutcome returns the completed billing verification outcome by taskID (with or without
+// 0x prefix) so C6's BatchSubmitInferReceipts / AttestSlowReceipts can read D5's result directly.
+func (s *Service) LookupTaskOutcome(taskID string) (TaskBillingOutcome, bool) {
+	if !s.Enabled() {
+		return TaskBillingOutcome{}, false
+	}
+	tNorm := normalizeID(taskID)
+	sh := s.shardFor(tNorm)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	st, ok := sh.byTaskID[tNorm]
+	if !ok || st.record == nil {
+		return TaskBillingOutcome{}, false
+	}
+	return outcomeFromRecord(st.record), true
+}
+
+// LookupSessionTaskOutcome returns the completed billing verification outcome for (sessionID, taskID).
+func (s *Service) LookupSessionTaskOutcome(sessionID, taskID string) (TaskBillingOutcome, bool) {
+	if !s.Enabled() {
+		return TaskBillingOutcome{}, false
+	}
+	sNorm, tNorm := normalizeID(sessionID), normalizeID(taskID)
+	sh := s.shardFor(tNorm)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	st, ok := sh.tasks[sNorm+"|"+tNorm]
+	if !ok || st.record == nil {
+		return TaskBillingOutcome{}, false
+	}
+	return outcomeFromRecord(st.record), true
 }
 
 // Attestation returns the latest AttestationRecord for (sessionID, taskID), if present.
@@ -744,9 +1342,11 @@ func (s *Service) Attestation(sessionID, taskID string) (AttestationRecord, bool
 	if !s.Enabled() {
 		return AttestationRecord{}, false
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	st, ok := s.tasks[taskKey(sessionID, taskID)]
+	sNorm, tNorm := normalizeID(sessionID), normalizeID(taskID)
+	sh := s.shardFor(tNorm)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	st, ok := sh.tasks[sNorm+"|"+tNorm]
 	if !ok || st.record == nil {
 		return AttestationRecord{}, false
 	}
@@ -760,15 +1360,16 @@ func (s *Service) AwaitVerifiedUsage(ctx context.Context, sessionID, taskID stri
 		return VerifiedUsageResponse{}, false
 	}
 	sNorm, tNorm := normalizeID(sessionID), normalizeID(taskID)
-	s.mu.Lock()
-	st, ok := s.tasks[sNorm+"|"+tNorm]
+	sh := s.shardFor(tNorm)
+	sh.mu.Lock()
+	st, ok := sh.tasks[sNorm+"|"+tNorm]
 	var readyCh <-chan struct{}
 	var rec *AttestationRecord
 	if ok {
 		rec = st.record
 		readyCh = st.readyCh
 	}
-	s.mu.Unlock()
+	sh.mu.Unlock()
 
 	if rec == nil && readyCh != nil && maxWait > 0 {
 		timer := time.NewTimer(maxWait)
@@ -778,11 +1379,11 @@ func (s *Service) AwaitVerifiedUsage(ctx context.Context, sessionID, taskID stri
 		case <-ctx.Done():
 		}
 		timer.Stop()
-		s.mu.Lock()
-		if st2, ok2 := s.tasks[sNorm+"|"+tNorm]; ok2 {
+		sh.mu.Lock()
+		if st2, ok2 := sh.tasks[sNorm+"|"+tNorm]; ok2 {
 			rec = st2.record
 		}
-		s.mu.Unlock()
+		sh.mu.Unlock()
 	}
 
 	if rec == nil {
@@ -812,12 +1413,13 @@ func (s *Service) AwaitVerifiedUsage(ctx context.Context, sessionID, taskID stri
 }
 
 // SubmitWorkerBillingMeta validates a Worker-signed WorkerBillingMetadataProofV1 and
-// raw EncodeTokenIDs payload and schedules async verification immediately (zero chain wait).
+// V1/V2 body (token IDs + optional 3-segment canonical text + optional MeasuredAudioDurationMS)
+// and schedules async verification immediately (zero chain wait).
 func (s *Service) SubmitWorkerBillingMeta(
 	ctx context.Context,
 	sessionID, taskID string,
 	proof dispatch.WorkerBillingMetadataProofV1,
-	rawTokenIDs []byte,
+	rawBody []byte,
 ) error {
 	if !s.Enabled() {
 		return errors.New("billing check disabled")
@@ -867,7 +1469,7 @@ func (s *Service) SubmitWorkerBillingMeta(
 		}
 	}
 
-	ids, err := dispatch.DecodeTokenIDs(rawTokenIDs)
+	ids, segments, err := dispatch.DecodeWorkerBillingMetaBody(rawBody)
 	if err != nil {
 		return err
 	}
@@ -883,32 +1485,56 @@ func (s *Service) SubmitWorkerBillingMeta(
 		return fmt.Errorf("generated_token_ids_hash mismatch")
 	}
 
-	s.mu.Lock()
-	st := s.getOrCreateLocked(sNorm, tNorm)
-	st.hasWorkerMeta = true
-	st.workerMetaPromptTokens = proof.PromptTokens
-	st.workerMetaClaimedGenCount = proof.GeneratedTokenCount
-	st.workerMetaTokenIDs = ids
-	st.workerMetaTokenIDsHash = gotHash
-	st.workerMetaTicketHash = strings.ToLower(strings.TrimPrefix(proof.DispatchTicketHash, "0x"))
-	ready := st.finObserved || st.hasReceipt
-	s.mu.Unlock()
+	sh := s.shardFor(tNorm)
+	sh.mu.Lock()
+	st := sh.getOrCreateLocked(sNorm, tNorm)
+	if proof.MeasuredAudioDurationMS > 0 {
+		st.workerMetaAudioDurationMS = proof.MeasuredAudioDurationMS
+	}
+	audioURI := st.audioRemoteURI
+	audioBytes := st.audioExpectedBytes
+	audioSHA := st.audioKnownSHA
 
-	if ready {
+	isAudioOnlyMeta := proof.MeasuredAudioDurationMS > 0 && proof.GeneratedTokenCount == 0 && proof.PromptTokens == 0 && segments == nil
+	var readyText bool
+	if !isAudioOnlyMeta {
+		st.hasWorkerMeta = true
+		st.workerMetaPromptTokens = proof.PromptTokens
+		st.workerMetaClaimedGenCount = proof.GeneratedTokenCount
+		st.workerMetaTokenIDs = ids
+		st.workerMetaTokenIDsHash = gotHash
+		st.workerMetaTicketHash = strings.ToLower(strings.TrimPrefix(proof.DispatchTicketHash, "0x"))
+		if segments != nil {
+			cp := *segments
+			st.workerMetaSegments = &cp
+		}
+		readyText = st.finObserved || st.hasReceipt
+	}
+	sh.mu.Unlock()
+
+	if proof.MeasuredAudioDurationMS > 0 && audioURI != "" {
+		s.ObserveAudioBilling(AudioVerifyJob{
+			SessionID:          sNorm,
+			TaskID:             tNorm,
+			MinerReportedMS:    proof.MeasuredAudioDurationMS,
+			RemoteURI:          audioURI,
+			ExpectedTotalBytes: audioBytes,
+			KnownContentSHA256: audioSHA,
+		})
+	}
+	if readyText {
 		s.enqueueTextVerify(sNorm, tNorm)
 	}
 	return nil
 }
 
 // WorkerMetaHandler serves POST /v1/billing/worker-meta/{session_id}/{task_id}.
+// Authenticates strictly via the Worker's cryptographic service-key signature (never gateway
+// api_keys) and returns 503 Service Unavailable on transient chain authority errors (Issue 2).
 func (s *Service) WorkerMetaHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.Enabled() {
 			http.NotFound(w, r)
-			return
-		}
-		if !s.checkAPIKey(r) {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
 		sessionID := r.PathValue("session_id")
@@ -920,10 +1546,14 @@ func (s *Service) WorkerMetaHandler() http.Handler {
 		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxWorkerMetaBytes+1))
 		if err != nil || len(body) > maxWorkerMetaBytes {
-			http.Error(w, "invalid token IDs body", http.StatusBadRequest)
+			http.Error(w, "invalid worker billing metadata body", http.StatusBadRequest)
 			return
 		}
 		if err := s.SubmitWorkerBillingMeta(r.Context(), sessionID, taskID, proof, body); err != nil {
+			if errors.Is(err, servicekey.ErrAuthority) {
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
@@ -932,24 +1562,115 @@ func (s *Service) WorkerMetaHandler() http.Handler {
 	})
 }
 
+func (s *Service) verifyUsageRequestAuth(ctx context.Context, r *http.Request, sNorm, tNorm string, waitMS uint64) (int, error) {
+	rawHdr := strings.TrimSpace(r.Header.Get(dispatch.RequestAuthHeader))
+	if rawHdr == "" {
+		return http.StatusUnauthorized, errors.New("missing Trueopen-Request-Auth header")
+	}
+	wireAuth, err := dispatch.DecodeRequestAuthHeader(rawHdr)
+	if err != nil {
+		return http.StatusUnauthorized, err
+	}
+	sHex := hash32text.FromInternal(sNorm)
+	tHex := hash32text.FromInternal(tNorm)
+	if wireAuth.SessionID != sHex || wireAuth.TaskID != tHex {
+		return http.StatusUnauthorized, errors.New("request_auth session_id or task_id mismatch")
+	}
+	bodyDigest, err := dispatch.GetBillingUsageBodyDigest(sHex, tHex, waitMS)
+	if err != nil {
+		return http.StatusBadRequest, err
+	}
+	var grant *sdkauth.SessionGrant
+	if wireAuth.SessionGrant != nil {
+		grant = &sdkauth.SessionGrant{
+			ChainID:          wireAuth.SessionGrant.ChainID,
+			User:             wireAuth.SessionGrant.User,
+			SessionKey:       wireAuth.SessionGrant.SessionKey,
+			ExpiryHeight:     wireAuth.SessionGrant.ExpiryHeight,
+			GrantNonce:       wireAuth.SessionGrant.GrantNonce,
+			UserSignature:    wireAuth.SessionGrant.UserSignature,
+			SignatureChainID: wireAuth.SessionGrant.SignatureChainID,
+		}
+	}
+	env := &sdkauth.Envelope{
+		RequestDomain:      wireAuth.RequestDomain,
+		ChainID:            wireAuth.ChainID,
+		Method:             wireAuth.Method,
+		Endpoint:           wireAuth.Endpoint,
+		SessionID:          wireAuth.SessionID,
+		TaskID:             wireAuth.TaskID,
+		RequestNonce:       wireAuth.RequestNonce,
+		ExpiryHeightOrTime: wireAuth.ExpiryHeightOrTime,
+		BodyDigest:         wireAuth.BodyDigest,
+		SignerAddress:      wireAuth.SignerAddress,
+		Signature:          wireAuth.Signature,
+		SessionGrant:       grant,
+		SignatureChainID:   wireAuth.SignatureChainID,
+	}
+	vErr := sdkauth.Verify(ctx, env, sdkauth.VerifyOpts{
+		ChainID:               s.deps.ChainID,
+		Method:                dispatch.MethodGetBillingUsage,
+		NowMS:                 s.deps.RequestAuth.Now().UnixMilli(),
+		Body:                  bodyDigest,
+		Bech32Prefix:          s.deps.AddressPrefix,
+		ReplayCache:           s.deps.RequestAuth.ReplayCache,
+		SessionAllowed:        true,
+		Chain:                 s.deps.RequestAuth.Chain,
+		MaxSessionGrantBlocks: s.deps.RequestAuth.MaxSessionGrantBlocks,
+		SessionKeys:           s.deps.RequestAuth.SessionKeys,
+	})
+	if vErr != nil {
+		if errors.Is(vErr, sdkauth.ErrUnavailable) {
+			return http.StatusServiceUnavailable, vErr
+		}
+		return http.StatusUnauthorized, vErr
+	}
+	if s.deps.RequestAuth.TaskOwner != nil {
+		owner, oErr := s.deps.RequestAuth.TaskOwner(ctx, sNorm, tNorm)
+		if oErr != nil {
+			return http.StatusForbidden, errors.New("task owner unavailable or unknown task")
+		}
+		if strings.TrimSpace(owner) != "" && owner != env.SignerAddress {
+			return http.StatusForbidden, errors.New("signer is not the task owner")
+		}
+	}
+	return http.StatusOK, nil
+}
+
+// DecodeSegmentsHeader decodes an optional base64url Trueopen-Billing-Segments header.
+func DecodeSegmentsHeader(rawHdr string) (*dispatch.CanonicalTextSegmentsV1, error) {
+	trimmed := strings.TrimSpace(rawHdr)
+	if trimmed == "" {
+		return nil, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	seg, err := dispatch.DecodeCanonicalSegmentsV1(raw)
+	if err != nil {
+		return nil, err
+	}
+	return &seg, nil
+}
+
 // UsageHandler serves GET /v1/billing/usage/{session_id}/{task_id}?wait_ms=<0..500>.
+// Requires a per-request cryptographic RequestAuth signature (Issue 7).
 func (s *Service) UsageHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.Enabled() {
 			http.NotFound(w, r)
 			return
 		}
-		if !s.checkAPIKey(r) {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
 		sessionID := r.PathValue("session_id")
 		taskID := r.PathValue("task_id")
-		if _, okS := hash32text.ToInternal(sessionID); !okS {
+		sNorm, okS := hash32text.ToInternal(sessionID)
+		if !okS {
 			http.Error(w, "invalid session_id", http.StatusBadRequest)
 			return
 		}
-		if _, okT := hash32text.ToInternal(taskID); !okT {
+		tNorm, okT := hash32text.ToInternal(taskID)
+		if !okT {
 			http.Error(w, "invalid task_id", http.StatusBadRequest)
 			return
 		}
@@ -964,7 +1685,11 @@ func (s *Service) UsageHandler() http.Handler {
 				waitMS = parsed
 			}
 		}
-		resp, found := s.AwaitVerifiedUsage(r.Context(), sessionID, taskID, time.Duration(waitMS)*time.Millisecond)
+		if code, authErr := s.verifyUsageRequestAuth(r.Context(), r, sNorm, tNorm, uint64(waitMS)); authErr != nil {
+			http.Error(w, authErr.Error(), code)
+			return
+		}
+		resp, found := s.AwaitVerifiedUsage(r.Context(), sNorm, tNorm, time.Duration(waitMS)*time.Millisecond)
 		if !found {
 			http.Error(w, `{"verified":false,"reason":"not_ready"}`, http.StatusNotFound)
 			return
@@ -972,17 +1697,4 @@ func (s *Service) UsageHandler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 	})
-}
-
-func (s *Service) checkAPIKey(r *http.Request) bool {
-	if len(s.apiKeys) == 0 {
-		return true
-	}
-	auth := strings.TrimSpace(r.Header.Get("Authorization"))
-	token := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-	if token == "" {
-		token = strings.TrimSpace(r.Header.Get("X-Api-Key"))
-	}
-	_, ok := s.apiKeys[token]
-	return ok
 }
