@@ -9,7 +9,7 @@ replace github.com/bytedance/sonic => github.com/bytedance/sonic v1.15.0
 replace github.com/TrueOpen/nexus/gen/trueopen => ./gen/trueopen
 
 // local sibling D3 wire checkout until the inline-dispatch wire release is tagged
-replace github.com/TrueOpen/wire => ../wire
+replace github.com/TrueOpen/wire => ../v1-INTEG1-wire
 
 require (
 	connectrpc.com/connect v1.20.0
