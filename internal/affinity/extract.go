@@ -95,7 +95,12 @@ func deriveConversationID(sysBytes, firstTurnBytes []byte) string {
 // When an order's JSON payload exceeds MaxInspectBytes (64 KiB), it streams prefix fields out of the
 // truncated 64 KiB window so long-context requests still hit prefix cache affinity. It returns
 // (_, false) for non-JSON or unstructured inputs so orders without prefix hints keep pure VRF order.
-func ExtractPrefixFromInput(raw []byte, tenantID, modelKey string) (PrefixRequest, bool) {
+func ExtractPrefixFromInput(raw []byte, tenantID, modelKey string) (req PrefixRequest, ok bool) {
+	defer func() {
+		if recover() != nil {
+			req, ok = PrefixRequest{}, false
+		}
+	}()
 	mayBeTruncated := len(raw) >= MaxInspectBytes
 	if len(raw) > MaxInspectBytes {
 		raw = raw[:MaxInspectBytes]

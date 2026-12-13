@@ -277,7 +277,7 @@ func (d *Dispatcher) orderValueForTokens(
 }
 
 func (d *Dispatcher) trackQuotaTask(o *order) {
-	if o == nil || o.st == nil || o.signed == nil || o.signed.GetOrder() == nil {
+	if d.cfg.Estimator == nil || o == nil || o.st == nil || o.signed == nil || o.signed.GetOrder() == nil {
 		return
 	}
 	ord := o.signed.GetOrder()
@@ -318,7 +318,7 @@ func (d *Dispatcher) trackQuotaTask(o *order) {
 // (sessionID, taskID). Mid-stream progress (final == false) is coalesced by
 // inflight.StreamReconcileTokenStep and only ratchets upward.
 func (d *Dispatcher) ObserveTaskTokens(ctx context.Context, sessionID, taskID string, tokens uint64, final bool) {
-	if sessionID == "" || taskID == "" {
+	if d.cfg.Estimator == nil || sessionID == "" || taskID == "" {
 		return
 	}
 	tKey := sessionID + "|" + taskID

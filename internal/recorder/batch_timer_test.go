@@ -782,3 +782,248 @@ func TestD2SimulatedRecordLatencyDistribution(t *testing.T) {
 		t.Fatalf("200ms timer P95 checkout-to-broadcast = %v, expected <= 260ms", p95)
 	}
 }
+
+type fakeSessionSeqCache struct {
+	mu   sync.Mutex
+	seqs map[string]uint64
+}
+
+func (f *fakeSessionSeqCache) set(sessionID string, next uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.seqs == nil {
+		f.seqs = make(map[string]uint64)
+	}
+	f.seqs[sessionID] = next
+}
+
+func (f *fakeSessionSeqCache) CachedNextExpectedSequence(sessionID string) (uint64, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	v, ok := f.seqs[sessionID]
+	return v, ok
+}
+
+// Round-02 N1 Regression Test: Verifies both escape hatches on same-session sequence hold-back:
+//  1. Immediate release when the session cache's on-chain next_expected_sequence advances past an
+//     earlier entry that is still unrecorded in the local ledger;
+//  2. Bounded-block release after MaxSameSessionHoldBlocks (3 blocks) so a stuck earlier local
+//     entry can never hold later sequences back past their RecordDeadline.
+func TestRecorderSameSessionHoldReleasesOnChainSequenceAdvanceOrMaxHoldBlocks(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("cached_chain_sequence_advance_releases_immediately", func(t *testing.T) {
+		e := newEnv(t)
+		realLedger, err := inflight.NewLedger(kv.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sid := sessionHex(0xaa)
+		sessReader := &staticSessionChain{
+			state: chaincli.SessionState{
+				SessionID: sid, Owner: "trueopen1user", BoundBuilder: builder, BoundChangeHeight: 1,
+				NextExpectedSequence: 0, Balance: "100000", FrozenTotal: "0",
+				FrozenDispatch: &taskv1.DispatchParamsV1{RecordDeadlineBlocks: 20, MaxOrderLifetimeBlocks: 200},
+			},
+			height: 10,
+		}
+		cache, err := inflight.NewSessionCache(inflight.SessionCacheConfig{
+			Read: sessReader.read, LatestHeight: sessReader.latest, Ledger: realLedger,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pre, err := inflight.NewPrechecker(inflight.PrecheckConfig{
+			Builder:  builder,
+			Params:   inflight.Params{OrderFreshnessMarginBlocks: 5, BuilderMaxInflightPerSession: 16, MaxPendingPerSession: 16},
+			Sessions: cache,
+			Ledger:   realLedger,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for seq := uint64(0); seq < 2; seq++ {
+			res, err := pre.Reserve(ctx, inflight.Order{
+				SessionID: sid, Sequence: seq, TaskID: taskIDOf(0xaa, seq), TaskHash: taskIDOf(0xaa, seq),
+				User: "trueopen1user", MaxFee: 100, EarliestSubmitHeight: 10, ExpireHeight: 50,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := realLedger.Commit(res.Reservation); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		seqCache := &fakeSessionSeqCache{}
+		seqCache.set(sid, 0)
+		ts := newTimedSubmitter()
+		r, err := New(Config{
+			ChainID: testChainID, Builder: builder, Signer: servicekey.Static(e.signer, testServiceNonce),
+			Store: kv.NewMemStore(), Ledger: realLedger, Sessions: seqCache, Chain: e.chain, Tx: ts,
+			Tasks: e.tasks, Attempts: e.attempts, Streams: e.streams, Gate: e.gate, Evidence: e.evidence,
+			GasBase: e.gasBase, GasPerEntry: e.gasPerEntry, GasPerByte: e.gasPerByte,
+			BatchInterval: 5 * time.Second, Log: slog.New(slog.DiscardHandler),
+		}, e.params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.SetOrders(e.orders)
+
+		// Sequence 1 enters Recorder while sequence 0 remains stuck in StateDispatching in realLedger.
+		_ = realLedger.MarkAccepted(sid, 1)
+		if err := r.Record(ctx, bundle(0xaa, 1, 11, 50)); err != nil {
+			t.Fatal(err)
+		}
+		r.pack(ctx, 10)
+		if got := len(ts.broadcasts()); got != 0 {
+			t.Fatalf("height 10 broadcast %d txs while chain next_expected_sequence=0, want 0", got)
+		}
+
+		// Session cache learns on-chain next_expected_sequence advanced to 1 (even though local ledger
+		// has not cleared sequence 0 yet): next pack at height 11 releases aa/1 immediately (< 3 blocks).
+		seqCache.set(sid, 1)
+		r.pack(ctx, 11)
+		bcs := ts.broadcasts()
+		if len(bcs) != 1 || !reflect.DeepEqual(entriesOf(bcs[0].msg), []string{"aa/1"}) {
+			t.Fatalf("height 11 after chain sequence advance sent %v, want [aa/1]", bcs)
+		}
+	})
+
+	t.Run("max_hold_blocks_releases_before_deadline", func(t *testing.T) {
+		e := newEnv(t)
+		realLedger, err := inflight.NewLedger(kv.NewMemStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		sid := sessionHex(0xab)
+		sessReader := &staticSessionChain{
+			state: chaincli.SessionState{
+				SessionID: sid, Owner: "trueopen1user", BoundBuilder: builder, BoundChangeHeight: 1,
+				NextExpectedSequence: 0, Balance: "100000", FrozenTotal: "0",
+				FrozenDispatch: &taskv1.DispatchParamsV1{RecordDeadlineBlocks: 20, MaxOrderLifetimeBlocks: 200},
+			},
+			height: 10,
+		}
+		cache, err := inflight.NewSessionCache(inflight.SessionCacheConfig{
+			Read: sessReader.read, LatestHeight: sessReader.latest, Ledger: realLedger,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pre, err := inflight.NewPrechecker(inflight.PrecheckConfig{
+			Builder:  builder,
+			Params:   inflight.Params{OrderFreshnessMarginBlocks: 5, BuilderMaxInflightPerSession: 16, MaxPendingPerSession: 16},
+			Sessions: cache,
+			Ledger:   realLedger,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for seq := uint64(0); seq < 3; seq++ {
+			res, err := pre.Reserve(ctx, inflight.Order{
+				SessionID: sid, Sequence: seq, TaskID: taskIDOf(0xab, seq), TaskHash: taskIDOf(0xab, seq),
+				User: "trueopen1user", MaxFee: 100, EarliestSubmitHeight: 10, ExpireHeight: 50,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := realLedger.Commit(res.Reservation); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		seqCache := &fakeSessionSeqCache{}
+		seqCache.set(sid, 0)
+		ts := newTimedSubmitter()
+		r, err := New(Config{
+			ChainID: testChainID, Builder: builder, Signer: servicekey.Static(e.signer, testServiceNonce),
+			Store: kv.NewMemStore(), Ledger: realLedger, Sessions: seqCache, Chain: e.chain, Tx: ts,
+			Tasks: e.tasks, Attempts: e.attempts, Streams: e.streams, Gate: e.gate, Evidence: e.evidence,
+			GasBase: e.gasBase, GasPerEntry: e.gasPerEntry, GasPerByte: e.gasPerByte,
+			BatchInterval: 5 * time.Second, Log: slog.New(slog.DiscardHandler),
+		}, e.params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.SetOrders(e.orders)
+
+		// Sequences 1 and 2 enter Recorder at height 10 while sequence 0 stays stuck indefinitely.
+		_ = realLedger.MarkAccepted(sid, 1)
+		_ = realLedger.MarkAccepted(sid, 2)
+		if err := r.Record(ctx, bundle(0xab, 2, 12, 50)); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Record(ctx, bundle(0xab, 1, 11, 50)); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, h := range []uint64{10, 11, 12} {
+			r.pack(ctx, h)
+			if got := len(ts.broadcasts()); got != 0 {
+				t.Fatalf("height %d broadcast %d txs before MaxSameSessionHoldBlocks (%d), want 0", h, got, MaxSameSessionHoldBlocks)
+			}
+		}
+
+		// At height 10 + MaxSameSessionHoldBlocks (13), hold timeout fires and broadcasts [ab/1, ab/2].
+		r.pack(ctx, 10+MaxSameSessionHoldBlocks)
+		bcs := ts.broadcasts()
+		if len(bcs) != 1 || !reflect.DeepEqual(entriesOf(bcs[0].msg), []string{"ab/1", "ab/2"}) {
+			t.Fatalf("height %d after MaxSameSessionHoldBlocks sent %v, want [ab/1 ab/2]", 10+MaxSameSessionHoldBlocks, bcs)
+		}
+	})
+}
+
+// Round-02 N5 Regression Test: Governance raising max_dispatch_record_bytes via SetParams clears
+// cached oversize marks so previously-oversize entries are retried automatically without restart.
+func TestRecorderSetParamsClearsOversizeMarksAndRetries(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	ts := newTimedSubmitter()
+
+	tightParams := e.params
+	tightParams.MaxBytes = 80 // smaller than any single DispatchRecordEntryV1
+
+	r, err := New(Config{
+		ChainID: testChainID, Builder: builder, Signer: servicekey.Static(e.signer, testServiceNonce),
+		Store: kv.NewMemStore(), Ledger: e.ledger, Chain: e.chain, Tx: ts,
+		Tasks: e.tasks, Attempts: e.attempts, Streams: e.streams, Gate: e.gate, Evidence: e.evidence,
+		GasBase: e.gasBase, GasPerEntry: e.gasPerEntry, GasPerByte: e.gasPerByte,
+		BatchInterval: 5 * time.Second, Log: slog.New(slog.DiscardHandler),
+	}, tightParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.SetOrders(e.orders)
+
+	if err := r.Record(ctx, bundle(0xcc, 0, 10, 50)); err != nil {
+		t.Fatal(err)
+	}
+	r.pack(ctx, 10)
+	if got := len(ts.broadcasts()); got != 0 {
+		t.Fatalf("tight MaxBytes broadcast %d txs, want 0", got)
+	}
+	r.mu.Lock()
+	markedOversize := len(r.tooLarge)
+	waitingWhileOversize := r.waitingCount
+	r.mu.Unlock()
+	if markedOversize != 1 || waitingWhileOversize != 0 {
+		t.Fatalf("tooLarge=%d waitingCount=%d, want 1 and 0", markedOversize, waitingWhileOversize)
+	}
+
+	// Governance raises max_dispatch_record_bytes; SetParams clears tooLarge and restores waitingCount.
+	r.SetParams(e.params)
+	r.mu.Lock()
+	clearedOversize := len(r.tooLarge)
+	waitingAfterRefresh := r.waitingCount
+	r.mu.Unlock()
+	if clearedOversize != 0 || waitingAfterRefresh != 1 {
+		t.Fatalf("after SetParams: tooLarge=%d waitingCount=%d, want 0 and 1", clearedOversize, waitingAfterRefresh)
+	}
+
+	r.pack(ctx, 11)
+	bcs := ts.broadcasts()
+	if len(bcs) != 1 || !reflect.DeepEqual(entriesOf(bcs[0].msg), []string{"cc/0"}) {
+		t.Fatalf("pack after SetParams sent %v, want [cc/0]", bcs)
+	}
+}

@@ -109,6 +109,13 @@ type sessionSequenceChecker interface {
 	UnrecordedBefore(sessionID string, seq uint64) []uint64
 }
 
+// SessionSequences optionally supplies a session's cached on-chain next_expected_sequence
+// (*inflight.SessionCache) so same-session hold-back releases immediately once the chain's
+// expected sequence has already advanced past an earlier local entry.
+type SessionSequences interface {
+	CachedNextExpectedSequence(sessionID string) (uint64, bool)
+}
+
 // Orders is the dispatcher.
 type Orders interface {
 	// Recorded forgets an order whose dispatch entry the chain admitted at height.
@@ -150,6 +157,7 @@ type Config struct {
 	Signer   servicekey.Signer
 	Store    kv.Store
 	Ledger   Ledger
+	Sessions SessionSequences
 	Chain    Chain
 	Tx       Submitter
 	Tasks    Tasks
@@ -180,6 +188,10 @@ type Config struct {
 const (
 	// DefaultBatchInterval is the proactive batch packing interval when Config.BatchInterval <= 0.
 	DefaultBatchInterval = 200 * time.Millisecond
+	// MaxSameSessionHoldBlocks caps how many blocks pack holds back a higher-sequence entry waiting
+	// for an earlier unready local sequence of the same session before broadcasting anyway, ensuring
+	// a stuck local entry can never drag later entries past their RecordDeadline.
+	MaxSameSessionHoldBlocks = uint64(3)
 	// defaultStopFlushTimeout bounds the final flush on Stop when the caller's context has no deadline.
 	defaultStopFlushTimeout = 5 * time.Second
 	// packWarnInterval spaces repeated pack warnings while records are stopped or below minimum balance.
@@ -263,13 +275,31 @@ func New(cfg Config, params Params) (*Recorder, error) {
 // SetOrders wires the dispatcher, which is built with the Recorder.
 func (r *Recorder) SetOrders(o Orders) { r.orders = o }
 
-// SetParams replaces the params after a params change on chain.
+// SetParams replaces the params after a params change on chain and clears any cached oversize
+// marks so entries previously larger than max_dispatch_record_bytes are retried automatically when
+// governance raises the limit.
 func (r *Recorder) SetParams(p Params) {
 	if p.MinCompensation == nil {
 		p.MinCompensation = new(big.Int)
 	}
 	r.params.Store(&p)
 	r.cfg.Gate.SetMinBalance(p.MinCompensation)
+	r.mu.Lock()
+	if len(r.tooLarge) > 0 {
+		clear(r.tooLarge)
+		for _, e := range r.entries {
+			r.syncWaitingLocked(e)
+		}
+		if r.started.Load() {
+			select {
+			case r.packWake <- struct{}{}:
+			default:
+			}
+		} else {
+			r.maybeWakePackLocked()
+		}
+	}
+	r.mu.Unlock()
 }
 
 func (r *Recorder) batchInterval() time.Duration {

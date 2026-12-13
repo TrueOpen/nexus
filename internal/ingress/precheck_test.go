@@ -16,11 +16,13 @@ import (
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	"github.com/TrueOpen/nexus/gen/trueopen/nexus/v1/nexusv1connect"
+	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/inflight"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/registeredkey"
+	"github.com/TrueOpen/nexus/internal/sdkauth"
 	"github.com/TrueOpen/nexus/internal/types"
 )
 
@@ -28,13 +30,16 @@ import (
 // in-memory transport of newTaskDataClientWithHandler.
 
 type fakePrechecker struct {
-	orders     []inflight.Order
-	result     inflight.Result
-	err        error
-	released   []*inflight.Reservation
-	releaseErr error
-	committed  []*inflight.Reservation
+	orders         []inflight.Order
+	result         inflight.Result
+	err            error
+	released       []*inflight.Reservation
+	releaseErr     error
+	committed      []*inflight.Reservation
+	estimatesQuota bool
 }
+
+func (p *fakePrechecker) EstimatesQuota() bool { return p.estimatesQuota }
 
 func (p *fakePrechecker) Holds(string, uint64, string) bool { return false }
 
@@ -346,4 +351,31 @@ func TestOpenTaskLogsAFailedRelease(t *testing.T) {
 	if len(fake.released) != 1 || !strings.Contains(logs.String(), "disk full") {
 		t.Fatalf("released %d, logs %q", len(fake.released), logs.String())
 	}
+}
+
+// Round-02 N4 Regression Test: tx_fee_reserve format parsing is gated behind quota_estimate.enabled
+// so default switches-off mode preserves baseline cd4cfd1 behavior.
+func TestOpenTaskTxFeeReserveValidatedOnlyWhenQuotaEstimateEnabled(t *testing.T) {
+	h := newRegisteredKeyHeader(t)
+	ord := types.Order{SessionID: "aa", OrderSequence: 1, TaskID: "t1", TaskHash: "bb", User: "trueopen1u"}
+	signed := &taskv1.TaskOrderV3{
+		MaxFee:       &sharedv1.Amount{AtomicUnits: "150000"},
+		TxFeeReserve: &sharedv1.Amount{AtomicUnits: "not-a-uint64"},
+	}
+
+	// Default (quota_estimate.enabled = false): tx_fee_reserve is not parsed or rejected at ingress.
+	offPre := &fakePrechecker{}
+	h.svc.auth.Precheck = offPre
+	if _, err := h.svc.precheckOrder(context.Background(), ord, signed, sdkauth.OrderPrecheck{Wallet: true}); err != nil {
+		t.Fatalf("default mode rejected malformed tx_fee_reserve: %v", err)
+	}
+	if len(offPre.orders) != 1 || offPre.orders[0].TxFeeReserve != 0 {
+		t.Fatalf("default mode TxFeeReserve = %+v, want 0", offPre.orders)
+	}
+
+	// Enabled (quota_estimate.enabled = true): malformed tx_fee_reserve is rejected cleanly.
+	onPre := &fakePrechecker{estimatesQuota: true}
+	h.svc.auth.Precheck = onPre
+	_, err := h.svc.precheckOrder(context.Background(), ord, signed, sdkauth.OrderPrecheck{Wallet: true})
+	wantConnectErr(t, err, connect.CodeInvalidArgument, "tx_fee_reserve")
 }

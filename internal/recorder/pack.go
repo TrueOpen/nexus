@@ -73,15 +73,15 @@ func (r *Recorder) pack(ctx context.Context, height uint64) {
 
 	var maxSeqBySession map[string]uint64
 	seqChecker, hasSeqChecker := r.cfg.Ledger.(sessionSequenceChecker)
-	if hasSeqChecker {
+	if hasSeqChecker || r.cfg.Sessions != nil {
 		r.mu.Lock()
 		for _, e := range r.entries {
 			if !e.Takeover && e.Tx == "" && !e.Withdrawn && r.deadlineLocked(e) > height &&
-				!e.Held && !r.outOfGas[e.ObjectID] && !r.tooLarge[e.ObjectID] && e.Sequence > 0 {
+				!e.Held && !r.outOfGas[e.ObjectID] && !r.tooLarge[e.ObjectID] {
 				if maxSeqBySession == nil {
 					maxSeqBySession = make(map[string]uint64)
 				}
-				if e.Sequence > maxSeqBySession[e.SessionID] {
+				if e.Sequence >= maxSeqBySession[e.SessionID] {
 					maxSeqBySession[e.SessionID] = e.Sequence
 				}
 			}
@@ -90,16 +90,36 @@ func (r *Recorder) pack(ctx context.Context, height uint64) {
 	}
 
 	var unrecordedBySession map[string][]uint64
+	var chainNextBySession map[string]uint64
 	if len(maxSeqBySession) > 0 {
-		unrecordedBySession = make(map[string][]uint64, len(maxSeqBySession))
+		if hasSeqChecker {
+			unrecordedBySession = make(map[string][]uint64, len(maxSeqBySession))
+		}
+		if r.cfg.Sessions != nil {
+			chainNextBySession = make(map[string]uint64, len(maxSeqBySession))
+		}
 		for sid, maxSeq := range maxSeqBySession {
-			if earlier := seqChecker.UnrecordedBefore(sid, maxSeq); len(earlier) > 0 {
-				unrecordedBySession[sid] = earlier
+			if hasSeqChecker && maxSeq > 0 {
+				if earlier := seqChecker.UnrecordedBefore(sid, maxSeq); len(earlier) > 0 {
+					unrecordedBySession[sid] = earlier
+				}
+			}
+			if r.cfg.Sessions != nil {
+				if nextSeq, ok := r.cfg.Sessions.CachedNextExpectedSequence(sid); ok {
+					chainNextBySession[sid] = nextSeq
+				}
 			}
 		}
 	}
 
 	r.mu.Lock()
+	effectiveNextOf := func(sid string) uint64 {
+		next := r.admittedNext[sid]
+		if chainNext := chainNextBySession[sid]; chainNext > next {
+			next = chainNext
+		}
+		return next
+	}
 	var candidates []*entry
 	inFlightSeqs := make(map[string]map[uint64]bool)
 	unreadyMinSeq := make(map[string]uint64)
@@ -126,8 +146,10 @@ func (r *Recorder) pack(ctx context.Context, height uint64) {
 			candidates = append(candidates, e)
 			continue
 		}
-		if cur, exists := unreadyMinSeq[e.SessionID]; !exists || e.Sequence < cur {
-			unreadyMinSeq[e.SessionID] = e.Sequence
+		if e.Sequence >= effectiveNextOf(e.SessionID) {
+			if cur, exists := unreadyMinSeq[e.SessionID]; !exists || e.Sequence < cur {
+				unreadyMinSeq[e.SessionID] = e.Sequence
+			}
 		}
 	}
 	sortEntries(candidates)
@@ -143,29 +165,43 @@ func (r *Recorder) pack(ctx context.Context, height uint64) {
 				continue
 			}
 			sid := e.SessionID
-			if blockedSession[sid] {
-				continue
+			wouldHold := blockedSession[sid]
+			if !wouldHold {
+				if minUnready, hasUnready := unreadyMinSeq[sid]; hasUnready && e.Sequence > minUnready {
+					wouldHold = true
+				}
 			}
-			if minUnready, hasUnready := unreadyMinSeq[sid]; hasUnready && e.Sequence > minUnready {
-				blockedSession[sid] = true
-				continue
-			}
-			missingEarlier := false
-			admitted := r.admittedNext[sid]
-			for _, q := range unrecordedBySession[sid] {
-				if q >= e.Sequence {
+			if !wouldHold {
+				effectiveNext := effectiveNextOf(sid)
+				for _, q := range unrecordedBySession[sid] {
+					if q >= e.Sequence {
+						break
+					}
+					if q < effectiveNext || inFlightSeqs[sid][q] || packedSeqs[sid][q] {
+						continue
+					}
+					wouldHold = true
 					break
 				}
-				if q < admitted || inFlightSeqs[sid][q] || packedSeqs[sid][q] {
+			}
+			if wouldHold {
+				timedOut := false
+				if height > 0 {
+					if e.holdSinceHeight == 0 {
+						e.holdSinceHeight = height
+					} else if height >= e.holdSinceHeight+MaxSameSessionHoldBlocks {
+						timedOut = true
+					}
+					if r.deadlineLocked(e) <= height+1 {
+						timedOut = true
+					}
+				}
+				if !timedOut {
+					blockedSession[sid] = true
 					continue
 				}
-				missingEarlier = true
-				break
 			}
-			if missingEarlier {
-				blockedSession[sid] = true
-				continue
-			}
+			e.holdSinceHeight = 0
 			e.packing = true
 			r.syncWaitingLocked(e)
 			m := packedSeqs[sid]

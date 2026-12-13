@@ -375,11 +375,17 @@ func TestWorkerQuotaEstimationWhenEnabledAndUnrecordedSafety(t *testing.T) {
 		return op7Accepted, skips(e)["worker_quota"], est, e
 	}
 
-	defaultOp7, defaultSkips, _, _ := runScenario(t, false)
+	defaultOp7, defaultSkips, _, eDefault := runScenario(t, false)
 	estOp7, estSkips, est, eEst := runScenario(t, true)
 
 	if defaultOp7 != 2 || defaultSkips != 6 {
 		t.Fatalf("default full-OrderValue admitted %d on op7 (skips %d), want 2 admitted and 6 skipped", defaultOp7, defaultSkips)
+	}
+	eDefault.d.quotaTasksMu.Lock()
+	defaultCachedTasks := len(eDefault.d.quotaTasks)
+	eDefault.d.quotaTasksMu.Unlock()
+	if defaultCachedTasks != 0 {
+		t.Fatalf("default mode cached %d quotaTasks entries with quota_estimate.enabled=false, want 0", defaultCachedTasks)
 	}
 	if estOp7 != 8 || estSkips != 0 {
 		t.Fatalf("experimental estimated mode admitted %d on op7 (skips %d), want 8 admitted and 0 skipped", estOp7, estSkips)

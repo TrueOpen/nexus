@@ -61,6 +61,9 @@ type entry struct {
 	// countedWaiting is set, in memory, while this entry is included in Recorder.waitingCount and
 	// Recorder.waitingBytes (guarded by Recorder.mu).
 	countedWaiting bool
+	// holdSinceHeight records the first observed non-zero chain height at which pack held this entry
+	// back behind an earlier unready local sequence of the same session (guarded by Recorder.mu).
+	holdSinceHeight uint64
 }
 
 // txRecord is one signed record transaction, stored before it is broadcast.

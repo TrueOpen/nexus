@@ -28,6 +28,10 @@ type orderAdmission struct {
 	Takeover *takeover.Admission
 }
 
+type quotaEstimatingPrechecker interface {
+	EstimatesQuota() bool
+}
+
 // precheckOrder runs the dispatching Builder's precheck on an authenticated OpenTask order, before
 // the request nonce is used or the input stored, and reserves an admitted new order in the
 // in-flight ledger (Result.Reservation; the caller releases it if the order fails later). signer
@@ -48,10 +52,12 @@ func (s *service) precheckOrder(
 		return orderAdmission{}, mapTaskDataError(fmt.Errorf("%w: order max_fee is not a uint64 amount", taskdata.ErrRequestMalformed))
 	}
 	var txFeeReserve uint64
-	if rawReserve := signed.GetTxFeeReserve().GetAtomicUnits(); rawReserve != "" {
-		txFeeReserve, err = strconv.ParseUint(rawReserve, 10, 64)
-		if err != nil {
-			return orderAdmission{}, mapTaskDataError(fmt.Errorf("%w: order tx_fee_reserve is not a uint64 amount", taskdata.ErrRequestMalformed))
+	if est, ok := s.auth.Precheck.(quotaEstimatingPrechecker); ok && est.EstimatesQuota() {
+		if rawReserve := signed.GetTxFeeReserve().GetAtomicUnits(); rawReserve != "" {
+			txFeeReserve, err = strconv.ParseUint(rawReserve, 10, 64)
+			if err != nil {
+				return orderAdmission{}, mapTaskDataError(fmt.Errorf("%w: order tx_fee_reserve is not a uint64 amount", taskdata.ErrRequestMalformed))
+			}
 		}
 	}
 	o := inflight.Order{

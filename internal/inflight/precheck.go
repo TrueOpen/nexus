@@ -215,6 +215,11 @@ func NewPrechecker(cfg PrecheckConfig) (*Prechecker, error) {
 	return &Prechecker{cfg: cfg, params: cfg.Params}, nil
 }
 
+// EstimatesQuota reports whether dynamic fee/quota estimation is enabled on this prechecker.
+func (p *Prechecker) EstimatesQuota() bool {
+	return p != nil && p.cfg.Estimator != nil
+}
+
 // SetParams replaces the params, after a params change on chain. Params with a zero in-flight
 // limit are refused and the current ones kept.
 func (p *Prechecker) SetParams(params Params) error {

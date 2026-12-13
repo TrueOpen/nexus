@@ -1,6 +1,7 @@
 package affinity
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -207,4 +208,56 @@ func TestTextSessionAnchorTenantIsolationAndRingContainment(t *testing.T) {
 		t.Fatalf("out-of-ring anchor %s should not hit when ReplicaFanout=1 (got primary=%s anchored=%v)",
 			outOfRing, decA3.Primary.ID, decA3.AnchoredHit)
 	}
+}
+
+// Round-02 N3 Fuzz Test: Exercises both the hand-written truncated-JSON prefix scanner
+// (parseTruncatedInputJSON directly, without recover masking any scanner panic) and
+// ExtractPrefixFromInput end-to-end across arbitrary malformed, nested, escaped, surrogate, and
+// >MaxInspectBytes payloads.
+func FuzzExtractPrefixFromInput(f *testing.F) {
+	padding := strings.Repeat("p", MaxInspectBytes+128)
+	seeds := [][]byte{
+		[]byte(`{}`),
+		[]byte(`{"messages":[{"role":"system","content":"sys"},{"role":"user","content":"hi"}]}`),
+		[]byte(`{"conversation_id":"c1","previous_response_id":"r0","instructions":"be brief","messages":[{"role":"developer","content":[{"type":"text","text":"part1"},{"type":"image_url","image_url":{"url":"https://x"}}]}]}`),
+		[]byte(`{"prompt":["line1","line2"],"env_class_id":"gpu-a"}`),
+		[]byte(`{"loras":[{"sha256":"abcd","scale":0.75},{"hash":"ef01","scale_milli":1250},{"sha256":"nan","scale":1e309}]}`),
+		[]byte(`{"messages":[{"role":"system","content":"unterminated escape \`),
+		[]byte(`{"messages":[{"role":"system","content":"half unicode \u12`),
+		[]byte(`{"messages":[{"role":"system","content":"surrogate \uD83D\uDE00 and lone \uD800`),
+		[]byte(`{"tools":[` + strings.Repeat(`{"name":"fn","schema":{"a":[1,true,null,"x"]}},`, 32) + `],"messages":[{"role":"user","content":"hi`),
+		[]byte("{\x00\xff\xfe\"messages\":[{\"role\":\"user\",\"content\":\"bad\x01ctrl\"}]}"),
+		[]byte(`{` + strings.Repeat(`"a":{"b":[`, 128)),
+		[]byte(`{"messages":[{"role":"system","content":"` + padding),
+	}
+	for _, s := range seeds {
+		f.Add(s, "tenant-fuzz", "model-fuzz:v1")
+	}
+	padTail := bytes.Repeat([]byte("x"), MaxInspectBytes)
+	f.Fuzz(func(t *testing.T, raw []byte, tenantID, modelKey string) {
+		// 1. Direct scanner invocation (no recover wrapper) so any index/slice bug fails fuzzing.
+		window := raw
+		if len(window) > MaxInspectBytes {
+			window = window[:MaxInspectBytes]
+		}
+		trimmed := bytes.TrimSpace(window)
+		if len(trimmed) >= 2 && trimmed[0] == '{' {
+			_, _, _, _ = parseTruncatedInputJSON(trimmed)
+		}
+
+		// 2. End-to-end ExtractPrefixFromInput on raw as-is AND padded past MaxInspectBytes (64 KiB)
+		// so short fuzz mutations always exercise the truncated-window path as well.
+		_, _ = ExtractPrefixFromInput(raw, tenantID, modelKey)
+		if len(raw) > 0 && len(raw) < MaxInspectBytes {
+			padded := make([]byte, 0, MaxInspectBytes+64)
+			padded = append(padded, raw...)
+			need := MaxInspectBytes + 16 - len(padded)
+			if need > 0 {
+				if need <= len(padTail) {
+					padded = append(padded, padTail[:need]...)
+				}
+			}
+			_, _ = ExtractPrefixFromInput(padded, tenantID, modelKey)
+		}
+	})
 }
