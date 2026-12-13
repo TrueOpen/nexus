@@ -907,6 +907,15 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if loraGC != nil {
 		modules = append(modules, loraGC.module())
 	}
+	// C4 audit material plane and heartbeat: nil (nothing started) unless
+	// audit_material.enabled or audit_material.heartbeat_enabled is set.
+	c4Modules, err := newC4Modules(c4Deps{log: log, cfg: &cfg, submitter: taskSubmitter, ring: serviceRing,
+		keys: keyCache, operator: selfAddr, taskHeight: taskChain.LatestHeight})
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("audit_material: %w", err)
+	}
+	modules = append(modules, c4Modules...)
 	if dispatchModule != nil {
 		// Roots are issued once the coordinator follows the chain, and before streams are served.
 		modules = insertBefore(modules, "dispatch-stream", *dispatchModule)

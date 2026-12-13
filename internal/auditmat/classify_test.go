@@ -15,7 +15,7 @@ type testMaterial struct {
 	task     [32]byte
 	key      auditmaterial.Key
 	envelope []byte
-	facts    auditmaterial.Facts
+	facts    TaskFacts
 	lock     LockView
 }
 
@@ -41,7 +41,8 @@ func newTestMaterial(t *testing.T, input, output []byte) testMaterial {
 	fp := auditmaterial.Fingerprint(testChain, task, key)
 	return testMaterial{
 		task: task, key: key, envelope: env,
-		facts: auditmaterial.Facts{
+		facts: TaskFacts{
+			InputHashKnown: true, InputSizeKnown: true, OutputKnown: true,
 			InputSize: uint64(len(input)), InputHash: sha256.Sum256(input),
 			OutputSize: uint64(len(output)), OutputHash: sha256.Sum256(output), MaxPlainBytes: 1 << 20,
 		},
@@ -203,5 +204,22 @@ func TestClassifyReturnsTheKeyToCacheAfterARestart(t *testing.T) {
 	r := Classify(in)
 	if r.UsableKey == nil || *r.UsableKey != m.key {
 		t.Fatal("the fetched-back key must be returned for the cache")
+	}
+}
+
+// An unknown fact is never held against the Worker: the same mismatch that is
+// cause B with a known output fact is a false report when the fact is unknown.
+func TestUnknownFactsAreNotEnforced(t *testing.T) {
+	bad := newTestMaterial(t, []byte("input"), []byte("output"))
+	bad.facts.OutputHash[0] ^= 1
+	in := bad.input()
+	if r := Classify(in); r.Outcome != taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_OBJECT_CORRUPT_REUPLOAD {
+		t.Fatalf("known fact: %v", r.Outcome)
+	}
+	in = bad.input()
+	in.Facts.OutputKnown = false
+	in.Facts.InputHashKnown, in.Facts.InputSizeKnown = false, false
+	if r := Classify(in); r.Outcome != taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_OBJECT_VALID_FALSE_REPORT {
+		t.Fatalf("unknown facts: %v (%s)", r.Outcome, r.Reason)
 	}
 }

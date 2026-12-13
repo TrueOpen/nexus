@@ -37,6 +37,9 @@ type Config struct {
 	Microbatch     MicrobatchConfig     `yaml:"microbatch"`
 	Aggregator     AggregatorConfig     `yaml:"aggregator"`
 	Canary         CanaryConfig         `yaml:"canary"`
+	// AuditMaterial is the V1 audit material plane and heartbeat (C4); both
+	// switches default to off.
+	AuditMaterial AuditMaterialConfig `yaml:"audit_material"`
 }
 
 // DiffusionConfig covers diffusion order handling that is local to this Builder.

@@ -48,9 +48,10 @@ type RecheckInput struct {
 	OwnKey *auditmaterial.Key
 	// WorkerKey is the key the Worker returned; nil when it did not answer.
 	WorkerKey *auditmaterial.Key
-	// Facts are the order and receipt facts of the five checks; the envelope
-	// size and hash are filled from Lock.
-	Facts auditmaterial.Facts
+	// Facts are the order and receipt facts of the five checks (only known
+	// facts are enforced, see TaskFacts); the envelope size and hash are the
+	// fetched object's.
+	Facts TaskFacts
 }
 
 // Ruling is the content of MsgResolveMaterialDispute.
@@ -122,8 +123,7 @@ func Classify(in RecheckInput) Ruling {
 		return infra(observed[:], "no key with the receipt's fingerprint authenticates the envelope")
 	}
 	fp := auditmaterial.Fingerprint(in.ChainID, in.TaskID, *key)
-	facts := in.Facts
-	facts.ChainID, facts.TaskID = in.ChainID, in.TaskID
+	facts := resolveFacts(in.ChainID, in.TaskID, *key, in.Envelope, in.Facts)
 	facts.EnvelopeSize, facts.EnvelopeHash = uint64(len(in.Envelope)), observed
 	result := auditmaterial.CheckEnvelope(in.Envelope, *key, facts)
 	result.Bundle.Zero()
