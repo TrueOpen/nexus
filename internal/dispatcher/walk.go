@@ -886,10 +886,27 @@ func (d *Dispatcher) inlineOfferPayload(ctx context.Context, o *order, operator 
 	return input
 }
 
+// PreparedInputs is the optional side of the dispatcher's input source that opens an INPUT
+// OpenTask has prepared (synced, hash-checked) but not marked READY yet.
+type PreparedInputs interface {
+	OpenPreparedInput(ctx context.Context, sessionID, taskID, taskHash string, inputHash []byte) (io.ReadCloser, uint64, error)
+}
+
 // loadInlineInput reads the order's input of size bytes and checks it against the order's
 // input_hash; nil when it cannot be read or does not match. Caller holds o.mu.
 func (d *Dispatcher) loadInlineInput(ctx context.Context, o *order, size uint64) []byte {
 	rc, stored, err := d.cfg.Inputs.OpenInput(ctx, o.st.SessionID, o.st.TaskID, o.st.TaskHash)
+	if err != nil {
+		// OpenTask hands the order over before it marks the input READY, so the first offer of a
+		// fast walk can run ahead of the INPUT index (not found); the prepared bytes are already
+		// on disk under the order's full key. What is read either way is checked against the
+		// order's input_hash below.
+		if prepared, ok := d.cfg.Inputs.(PreparedInputs); ok {
+			if prc, pstored, perr := prepared.OpenPreparedInput(ctx, o.st.SessionID, o.st.TaskID, o.st.TaskHash, o.signed.GetOrder().GetInputHash()); perr == nil {
+				rc, stored, err = prc, pstored, nil
+			}
+		}
+	}
 	if err != nil {
 		d.log.Warn("inline dispatch input open failed; falling back to post-accept input fetch",
 			"session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "err", err)

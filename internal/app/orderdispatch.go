@@ -602,6 +602,15 @@ func keepOnReplayAt(now func() time.Time) func(string, *nexusv1.DispatchStreamFr
 // storedInputs serves an order's INPUT from the task data store, as uploaded with OpenTask.
 type storedInputs struct{ store *taskdata.Store }
 
+// OpenPreparedInput opens the order's INPUT by its full key while OpenTask has prepared it but
+// not marked it READY yet (taskdata.Store.OpenPreparedInput). inputHash is the order's input_hash.
+func (s storedInputs) OpenPreparedInput(ctx context.Context, sessionID, taskID, taskHash string, inputHash []byte) (io.ReadCloser, uint64, error) {
+	return s.store.OpenPreparedInput(ctx, taskdata.ObjectKey{
+		TaskHash: taskHash, SessionID: sessionID, TaskID: taskID, Kind: taskdata.ObjectKindInput,
+		ContentHash: taskdata.InputContentHash(hex.EncodeToString(inputHash)),
+	})
+}
+
 func (s storedInputs) OpenInput(ctx context.Context, sessionID, taskID, taskHash string) (io.ReadCloser, uint64, error) {
 	ref, err := s.store.ResolveObject(ctx, sessionID, taskID, taskdata.ObjectKindInput)
 	if err != nil {
