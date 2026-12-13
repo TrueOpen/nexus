@@ -33,15 +33,15 @@ type Record struct {
 // OutboxEntry is one receipt waiting to be attested on chain
 // (c4/receipt_outbox/<seq>).
 type OutboxEntry struct {
-	Seq                uint64 `json:"seq"`
-	TaskID             string `json:"task_id"`
-	BundleHash         string `json:"bundle_hash"`
-	SizeBytes          uint64 `json:"size_bytes"`
-	LockedAtHeight     uint64 `json:"locked_at_height"`
-	IsReupload         bool   `json:"is_reupload"`
-	KeyFingerprint     string `json:"key_fingerprint"`
-	EnqueuedUnixMs     int64  `json:"enqueued_unix_ms"`
-	LastSentHeight     uint64 `json:"last_sent_height,omitempty"`
+	Seq            uint64 `json:"seq"`
+	TaskID         string `json:"task_id"`
+	BundleHash     string `json:"bundle_hash"`
+	SizeBytes      uint64 `json:"size_bytes"`
+	LockedAtHeight uint64 `json:"locked_at_height"`
+	IsReupload     bool   `json:"is_reupload"`
+	KeyFingerprint string `json:"key_fingerprint"`
+	EnqueuedUnixMs int64  `json:"enqueued_unix_ms"`
+	LastSentHeight uint64 `json:"last_sent_height,omitempty"`
 }
 
 const (

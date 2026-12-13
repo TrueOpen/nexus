@@ -60,7 +60,9 @@ type PanelView interface {
 type DenyPanel struct{}
 
 // MayDownload refuses.
-func (DenyPanel) MayDownload(context.Context, []byte, string, uint32) (bool, error) { return false, nil }
+func (DenyPanel) MayDownload(context.Context, []byte, string, uint32) (bool, error) {
+	return false, nil
+}
 
 // InReferenceStage reports false.
 func (DenyPanel) InReferenceStage(context.Context, []byte) (bool, error) { return false, nil }

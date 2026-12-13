@@ -73,8 +73,10 @@ func (f *fakeFetcher) FetchAuditKey(context.Context, string, []byte) (auditmater
 
 type allowPanel struct{}
 
-func (allowPanel) MayDownload(context.Context, []byte, string, uint32) (bool, error) { return true, nil }
-func (allowPanel) InReferenceStage(context.Context, []byte) (bool, error)            { return false, nil }
+func (allowPanel) MayDownload(context.Context, []byte, string, uint32) (bool, error) {
+	return true, nil
+}
+func (allowPanel) InReferenceStage(context.Context, []byte) (bool, error) { return false, nil }
 
 type fakeAttester struct {
 	attests  []*taskv1.MsgBatchAttestMaterialReceipts
@@ -161,10 +163,21 @@ func TestRequestAuthenticationRefusesForgeriesAsBusinessErrors(t *testing.T) {
 	}
 	svc.keys = fakeKeys{keys: map[string]servicekey.Key{"trueopen1rfjz7r3u8t65teavh5utquj3kwvsj983p3jclz": {Signer: worker, Nonce: 3}}}
 	cases := map[string]func(m *nexusv1.AuditUploadTicketRequestV1){
-		"wrong signer":  func(m *nexusv1.AuditUploadTicketRequestV1) { m.ServiceSignature = sign(t, other, "nexus.v1.AuditUploadTicketRequestV1", m) },
-		"wrong chain":   func(m *nexusv1.AuditUploadTicketRequestV1) { m.ChainId = "x"; m.ServiceSignature = sign(t, worker, "nexus.v1.AuditUploadTicketRequestV1", m) },
-		"stale request": func(m *nexusv1.AuditUploadTicketRequestV1) { m.IssuedUnixMs -= 600_000; m.ServiceSignature = sign(t, worker, "nexus.v1.AuditUploadTicketRequestV1", m) },
-		"wrong nonce":   func(m *nexusv1.AuditUploadTicketRequestV1) { m.ServiceAuthorizationNonce = 4; m.ServiceSignature = sign(t, worker, "nexus.v1.AuditUploadTicketRequestV1", m) },
+		"wrong signer": func(m *nexusv1.AuditUploadTicketRequestV1) {
+			m.ServiceSignature = sign(t, other, "nexus.v1.AuditUploadTicketRequestV1", m)
+		},
+		"wrong chain": func(m *nexusv1.AuditUploadTicketRequestV1) {
+			m.ChainId = "x"
+			m.ServiceSignature = sign(t, worker, "nexus.v1.AuditUploadTicketRequestV1", m)
+		},
+		"stale request": func(m *nexusv1.AuditUploadTicketRequestV1) {
+			m.IssuedUnixMs -= 600_000
+			m.ServiceSignature = sign(t, worker, "nexus.v1.AuditUploadTicketRequestV1", m)
+		},
+		"wrong nonce": func(m *nexusv1.AuditUploadTicketRequestV1) {
+			m.ServiceAuthorizationNonce = 4
+			m.ServiceSignature = sign(t, worker, "nexus.v1.AuditUploadTicketRequestV1", m)
+		},
 		"tampered after signing": func(m *nexusv1.AuditUploadTicketRequestV1) {
 			m.ServiceSignature = sign(t, worker, "nexus.v1.AuditUploadTicketRequestV1", m)
 			m.BundleSizeBytes++

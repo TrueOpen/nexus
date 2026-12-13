@@ -56,9 +56,11 @@ type fakeHealth struct {
 	monitor *Monitor
 }
 
-func (h *fakeHealth) DCProbeHealthy(time.Time) bool                   { return h.probe }
-func (h *fakeHealth) OldestOutboxPending(time.Time) time.Duration     { return h.outbox }
-func (h *fakeHealth) Confirm(head uint64, now time.Time) WindowStats { return h.monitor.Stats(head, now) }
+func (h *fakeHealth) DCProbeHealthy(time.Time) bool               { return h.probe }
+func (h *fakeHealth) OldestOutboxPending(time.Time) time.Duration { return h.outbox }
+func (h *fakeHealth) Confirm(head uint64, now time.Time) WindowStats {
+	return h.monitor.Stats(head, now)
+}
 
 type rig struct {
 	chain  *fakeChain
