@@ -320,6 +320,14 @@ type fakeHandraises struct {
 	root     *handraise.IssuedRoot
 	current  map[string]*taskv1.StandingHandraiseV1
 	outcomes []outcomeCall
+	// observers are told of each handraise setRoot issues, as the registry tells of an accepted one.
+	observers []func(string, *taskv1.StandingHandraiseV1)
+}
+
+func (h *fakeHandraises) Observe(f func(string, *taskv1.StandingHandraiseV1)) {
+	h.mu.Lock()
+	h.observers = append(h.observers, f)
+	h.mu.Unlock()
 }
 
 func (h *fakeHandraises) LatestRoot() (*handraise.IssuedRoot, bool) {
@@ -354,7 +362,15 @@ func (h *fakeHandraises) RecordOutcome(operator string, _ uint64, rejected bool)
 // setRoot issues a root whose admitted leaves are the given operators, each with free slots.
 func (h *fakeHandraises) setRoot(digest byte, free uint32, operators ...string) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	defer func() {
+		observers := h.observers
+		h.mu.Unlock()
+		for _, op := range operators {
+			for _, f := range observers {
+				f(op, h.current[op])
+			}
+		}
+	}()
 	root := &handraise.IssuedRoot{Root: &taskv1.SignedHandraiseRootV1{ChainId: testChainID, RootHeight: uint64(digest), ServiceAuthorizationNonce: testBuilderNonce},
 		Digest: fill32(digest)}
 	for _, op := range operators {

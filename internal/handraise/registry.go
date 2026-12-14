@@ -174,6 +174,18 @@ type Registry struct {
 	// last is the last verified standing handraise per operator, for display. It survives
 	// Withdraw and expiry but not a restart: it lives in memory only.
 	last map[string]LastStanding
+	// observers are told of every handraise Accept stores, on the goroutine that accepted it
+	// (the operator's uplink, in stream order). Set before Start.
+	observers []func(operator string, h *taskv1.StandingHandraiseV1)
+}
+
+// Observe adds f to the observers of accepted handraises: the dispatcher's slot book switches to a
+// Worker's newer handraise when it arrives, so the tickets still unanswered then are the ones it
+// carries (D9 round-02). Call before the registry accepts handraises.
+func (r *Registry) Observe(f func(operator string, h *taskv1.StandingHandraiseV1)) {
+	r.mu.Lock()
+	r.observers = append(r.observers, f)
+	r.mu.Unlock()
 }
 
 // LastStanding is what an operator's last verified standing handraise offered, and when it
@@ -280,7 +292,16 @@ func (r *Registry) Accept(ctx context.Context, operator string, h *taskv1.Standi
 		}
 		return err
 	}
-	return r.store(operator, got)
+	if err := r.store(operator, got); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	observers := r.observers
+	r.mu.Unlock()
+	for _, f := range observers {
+		f(operator, got.msg)
+	}
+	return nil
 }
 
 // Current returns operator's current handraise, if it has one that has not expired.

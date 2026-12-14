@@ -54,6 +54,31 @@ func TestSlotBookCarriesUnansweredTicketsIntoANewerHandraise(t *testing.T) {
 	}
 }
 
+// D9 round-02 (r02c on the mock engine): the book switched to a newer handraise only on its next
+// use, so a ticket unanswered when the handraise arrived but answered before the next dispatch was
+// dropped from the count, although the Worker leased it after signing. The switch at arrival keeps
+// it.
+func TestSlotBookSwitchesWhenTheHandraiseArrives(t *testing.T) {
+	b := &slotBook{used: map[string]slotUse{}}
+	now := time.Unix(1000, 0)
+	dl := now.Add(time.Second)
+	h0 := testHandraise(0, 4)
+	b.tryDispatch("w", h0, [32]byte{1}, dl, now)
+	b.settle("w", hb(1), true)
+	b.tryDispatch("w", h0, [32]byte{2}, dl, now)
+	// The Worker leased ticket 1 and signed h1 (3 free); h1 arrives while ticket 2 is unanswered.
+	h1 := testHandraise(1, 3)
+	b.observe("w", h1, now)
+	b.settle("w", hb(2), true) // ticket 2 accepted after h1 arrived: leased after h1 was signed
+	b.tryDispatch("w", h1, [32]byte{3}, dl, now)
+	b.settle("w", hb(3), true)
+	b.tryDispatch("w", h1, [32]byte{4}, dl, now)
+	b.settle("w", hb(4), true)
+	if free, _, _ := b.tryDispatch("w", h1, [32]byte{5}, dl, now); free {
+		t.Fatal("the fifth ticket to a Worker with four leases and a three-slot handraise had a free slot")
+	}
+}
+
 // An accepted ticket is not counted twice: a handraise arriving after its accept already excludes
 // its lease.
 func TestSlotBookDoesNotCountAnAnsweredTicketTwice(t *testing.T) {

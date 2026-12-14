@@ -16,7 +16,7 @@ import (
 // travel on one stream and this Builder handles them in order, so every ticket answered before a
 // new handraise arrives is already in that handraise's count. The tickets still unanswered when
 // it arrives may not be: the Worker may lease them after it signed. They are carried into the new
-// handraise's count (D9 round-02): without that the book restarted at zero, this Builder took a
+// handraise's count, at its arrival (observe) (D9 round-02): without that the book restarted at zero, this Builder took a
 // full Worker for one with free slots, and the Worker's no_free_slot rejects counted as rejects
 // with a free slot — a full Worker was suspended for its reject rate (D9 round-01, r01c).
 //
@@ -53,6 +53,24 @@ func (b *slotBook) switchLocked(operator string, current *taskv1.StandingHandrai
 		return u
 	}
 	return slotUse{issued: issued, nonce: nonce, used: uint32(len(u.pending)), pending: u.pending}
+}
+
+// observe switches operator's book to current as it arrives on the operator's stream. The book
+// also switches on first use (a handraise that arrived before this process watched), but only an
+// arrival-time switch sees exactly the tickets still unanswered when the handraise came: one
+// answered between its arrival and the next dispatch was leased after the Worker signed it.
+func (b *slotBook) observe(operator string, current *taskv1.StandingHandraiseV1, now time.Time) {
+	if current == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	u := b.switchLocked(operator, current, now)
+	if u.used == 0 && len(u.pending) == 0 {
+		delete(b.used, operator)
+		return
+	}
+	b.used[operator] = u
 }
 
 // tryDispatch atomically reports whether operator has a local free slot under current and reserves
