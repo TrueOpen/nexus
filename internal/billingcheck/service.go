@@ -60,6 +60,14 @@ const (
 	maxWorkerMetaBytes        = 64 + 4*dispatch.MaxTokenIDCountV1 + maxAccumulatedStreamBytes
 )
 
+// RULE_UNCOVERED reasons for output streams this Builder could not hold in full.
+const (
+	// ReasonOutputStreamFramesDropped: a frame was dropped because the task's frame stripe was full.
+	ReasonOutputStreamFramesDropped = "output_stream_frames_dropped"
+	// ReasonStreamAccumulatorCapExceeded: the stream exceeded maxAccumulatedStreamBytes (4 MiB).
+	ReasonStreamAccumulatorCapExceeded = "stream_accumulator_cap_exceeded"
+)
+
 // AttemptLookup resolves the current dispatch attempt of a task on this Builder.
 type AttemptLookup interface {
 	Current(taskID string) (attempt.Attempt, bool)
@@ -200,9 +208,13 @@ type taskBillingState struct {
 	sawChunk          bool
 	nextSeq           uint64
 	streamIncomplete  bool // a seq gap, or the stream was joined mid-way (e.g. after a restart)
-	streamOverflowed  bool
+	streamOverflowed  bool // the accumulated stream exceeded maxAccumulatedStreamBytes
 	streamSegmentSpec *dispatch.SegmentParserSpecV1
 	finObserved       bool
+	// framesDropped is set when a frame of this task was dropped because its stripe channel was
+	// full. Unlike the per-attempt marks it is never cleared: a seq-0 frame still queued behind the
+	// drop (or a later replay) cannot prove the dropped bytes were re-delivered.
+	framesDropped bool
 
 	hasObservedInputBytes bool
 	inputBytes            uint64
@@ -800,7 +812,7 @@ func (s *Service) ObserveOutputChunk(sessionID, taskID string, seq uint64, rawCh
 		sh := s.shardFor(tNorm)
 		sh.mu.Lock()
 		st := sh.getOrCreateLocked(sNorm, tNorm)
-		st.streamOverflowed = true
+		st.framesDropped = true
 		sh.mu.Unlock()
 	}
 }
@@ -821,10 +833,19 @@ func (s *Service) ObserveOutputFin(sessionID, taskID string) {
 		s.handleFrameEvent(ev)
 		return
 	}
+	ch := s.frameStripeFor(tNorm)
 	select {
-	case s.frameStripeFor(tNorm) <- ev:
+	case ch <- ev:
 	default:
-		s.handleFrameEvent(ev)
+		// The stripe is full. Handling the Fin here would put it ahead of this task's frames still
+		// queued, and a queued seq-0 frame would then clear it: the task would never be verified.
+		// Deliver it behind them instead, off the forwarding path.
+		go func() {
+			select {
+			case ch <- ev:
+			case <-s.stopCh:
+			}
+		}()
 	}
 }
 
@@ -1045,6 +1066,7 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 	sawChunk := st.sawChunk
 	rawStream := append([]byte(nil), st.rawStream...)
 	streamOverflowed := st.streamOverflowed
+	framesDropped := st.framesDropped
 	streamIncomplete := st.streamIncomplete
 	var streamSpec *dispatch.SegmentParserSpecV1
 	if st.streamSegmentSpec != nil {
@@ -1118,11 +1140,15 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 	}
 
 	// The Builder can only vouch for content it saw in full. A stream it joined mid-way (restart,
-	// reconnect after a gap), one too large to hold, or one it never saw before the commitment
-	// arrived is a Nexus-side limitation: rule uncovered, never an accusation.
+	// reconnect after a gap), one whose frames it dropped under load, one too large to hold, or one
+	// it never saw before the commitment arrived is a Nexus-side limitation: rule uncovered, never
+	// an accusation.
 	switch {
+	case framesDropped:
+		ruleUncovered(ReasonOutputStreamFramesDropped, dispatch.CanonicalTextContentSHA256(nil, nil, nil))
+		return
 	case streamOverflowed:
-		ruleUncovered("stream_accumulator_cap_exceeded", dispatch.CanonicalTextContentSHA256(nil, nil, nil))
+		ruleUncovered(ReasonStreamAccumulatorCapExceeded, dispatch.CanonicalTextContentSHA256(nil, nil, nil))
 		return
 	case !finObserved || !sawChunk:
 		ruleUncovered("output_stream_not_observed_on_this_builder", dispatch.CanonicalTextContentSHA256(rawStream, nil, nil))
