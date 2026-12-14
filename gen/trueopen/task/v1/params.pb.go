@@ -940,6 +940,58 @@ type VerificationParamsV1 struct {
 	ProbeRefusalWindowBlocks uint64 `protobuf:"varint,84,opt,name=probe_refusal_window_blocks,json=probeRefusalWindowBlocks,proto3" json:"probe_refusal_window_blocks,omitempty"`
 	// Probe refusals inside the window that count as one late submission.
 	ProbeRefusalThreshold uint32 `protobuf:"varint,85,opt,name=probe_refusal_threshold,json=probeRefusalThreshold,proto3" json:"probe_refusal_threshold,omitempty"`
+	// V1 protocol, C3: Verifier panel, reference group and Verifier faults.
+	// Independent Verifier entities a (model, environment class) pool needs,
+	// idle, for a purely random panel; below it the reference group takes the
+	// majority of the panel.
+	MinIndependentVerifiersPure uint32 `protobuf:"varint,86,opt,name=min_independent_verifiers_pure,json=minIndependentVerifiersPure,proto3" json:"min_independent_verifiers_pure,omitempty"`
+	// Substitute Verifiers drawn with a purely random panel.
+	BackupVerifierCount uint32 `protobuf:"varint,87,opt,name=backup_verifier_count,json=backupVerifierCount,proto3" json:"backup_verifier_count,omitempty"`
+	// Worker upload window after the draw.
+	UploadWindowBlocks uint64 `protobuf:"varint,88,opt,name=upload_window_blocks,json=uploadWindowBlocks,proto3" json:"upload_window_blocks,omitempty"`
+	// Worker re-upload window after a corrupt-material ruling.
+	ReuploadWindowBlocks uint64 `protobuf:"varint,89,opt,name=reupload_window_blocks,json=reuploadWindowBlocks,proto3" json:"reupload_window_blocks,omitempty"`
+	// Whole verification window after the material is locked.
+	VerifyWindowBlocks uint64 `protobuf:"varint,90,opt,name=verify_window_blocks,json=verifyWindowBlocks,proto3" json:"verify_window_blocks,omitempty"`
+	// Commit window of the three primary Verifiers after the material lock.
+	PrimaryCommitWindowBlocks uint64 `protobuf:"varint,91,opt,name=primary_commit_window_blocks,json=primaryCommitWindowBlocks,proto3" json:"primary_commit_window_blocks,omitempty"`
+	// Commit window of a substitute after it is woken.
+	BackupCommitWindowBlocks uint64 `protobuf:"varint,92,opt,name=backup_commit_window_blocks,json=backupCommitWindowBlocks,proto3" json:"backup_commit_window_blocks,omitempty"`
+	// Window the reference group has for an arbitration.
+	ReferenceWindowBlocks uint64 `protobuf:"varint,93,opt,name=reference_window_blocks,json=referenceWindowBlocks,proto3" json:"reference_window_blocks,omitempty"`
+	// Reference arbitration fee as a share of the three-seat panel fee.
+	ReferenceArbFeeBpsOfPanel uint32 `protobuf:"varint,94,opt,name=reference_arb_fee_bps_of_panel,json=referenceArbFeeBpsOfPanel,proto3" json:"reference_arb_fee_bps_of_panel,omitempty"`
+	// Highest in-flight verification count a Verifier may declare.
+	MaxVerifierInflightCap uint32 `protobuf:"varint,95,opt,name=max_verifier_inflight_cap,json=maxVerifierInflightCap,proto3" json:"max_verifier_inflight_cap,omitempty"`
+	// Floor of the reference backlog that pauses new dispatch of a (model,
+	// environment class).
+	MinRefBacklogPauseFloor uint32 `protobuf:"varint,96,opt,name=min_ref_backlog_pause_floor,json=minRefBacklogPauseFloor,proto3" json:"min_ref_backlog_pause_floor,omitempty"`
+	// Propagation grace of a dispatch pause, against the order's
+	// earliest_submit_height.
+	PausePropagationGraceBlocks uint64 `protobuf:"varint,97,opt,name=pause_propagation_grace_blocks,json=pausePropagationGraceBlocks,proto3" json:"pause_propagation_grace_blocks,omitempty"`
+	// Slash of a Verifier's first revealed wrong vote inside the window.
+	VerifierWrongVoteSlashTier1Bps uint32 `protobuf:"varint,98,opt,name=verifier_wrong_vote_slash_tier1_bps,json=verifierWrongVoteSlashTier1Bps,proto3" json:"verifier_wrong_vote_slash_tier1_bps,omitempty"`
+	// Rolling window of the revealed wrong votes.
+	VerifierWrongVoteWindowBlocks uint64 `protobuf:"varint,99,opt,name=verifier_wrong_vote_window_blocks,json=verifierWrongVoteWindowBlocks,proto3" json:"verifier_wrong_vote_window_blocks,omitempty"`
+	// Suspension after a revealed wrong vote or an escalated unrevealed commit.
+	VerifierWrongVoteSuspendBlocks uint64 `protobuf:"varint,100,opt,name=verifier_wrong_vote_suspend_blocks,json=verifierWrongVoteSuspendBlocks,proto3" json:"verifier_wrong_vote_suspend_blocks,omitempty"`
+	// Missed periods inside the miss window that are not charged.
+	VerifierMissFreePeriods uint32 `protobuf:"varint,101,opt,name=verifier_miss_free_periods,json=verifierMissFreePeriods,proto3" json:"verifier_miss_free_periods,omitempty"`
+	// Slash of every further missed period inside the window.
+	VerifierMissSlashBps uint32 `protobuf:"varint,102,opt,name=verifier_miss_slash_bps,json=verifierMissSlashBps,proto3" json:"verifier_miss_slash_bps,omitempty"`
+	// Rolling window of the missed periods.
+	VerifierMissWindowBlocks uint64 `protobuf:"varint,103,opt,name=verifier_miss_window_blocks,json=verifierMissWindowBlocks,proto3" json:"verifier_miss_window_blocks,omitempty"`
+	// Suspension after consecutive misses or a missed period.
+	VerifierMissSuspendBlocks uint64 `protobuf:"varint,104,opt,name=verifier_miss_suspend_blocks,json=verifierMissSuspendBlocks,proto3" json:"verifier_miss_suspend_blocks,omitempty"`
+	// Consecutive missed seats that suspend a Verifier.
+	VerifierConsecutiveMissEvict uint32 `protobuf:"varint,105,opt,name=verifier_consecutive_miss_evict,json=verifierConsecutiveMissEvict,proto3" json:"verifier_consecutive_miss_evict,omitempty"`
+	// V1 protocol, C4 (106, 107; 108-115 reserved for C4).
+	// Largest output (bytes) the Task Builder relays inline instead of through
+	// the output bucket. Read by Nexus and Cortex; the chain only checks its range.
+	InlineOutputMaxBytes uint64 `protobuf:"varint,106,opt,name=inline_output_max_bytes,json=inlineOutputMaxBytes,proto3" json:"inline_output_max_bytes,omitempty"`
+	// Largest input (bytes) pushed inline with the dispatch instead of through
+	// presigned storage. Read by Nexus and Cortex; the chain only checks its range.
+	InlineInputMaxBytes uint64 `protobuf:"varint,107,opt,name=inline_input_max_bytes,json=inlineInputMaxBytes,proto3" json:"inline_input_max_bytes,omitempty"`
 	// Allowed deviation, in basis points (with a 500 ms floor), between the audio
 	// container/frame-header duration scanned by the Task Builder and the
 	// duration reported on the Worker's receipt (C6, tag 126). 10..2000 when the
@@ -964,8 +1016,17 @@ type VerificationParamsV1 struct {
 	CheatReviewAuthority string `protobuf:"bytes,170,opt,name=cheat_review_authority,json=cheatReviewAuthority,proto3" json:"cheat_review_authority,omitempty"`
 	// Hard cap on the life of one audit, counted from its draw height.
 	MaxAuditLifecycleBlocks uint64 `protobuf:"varint,171,opt,name=max_audit_lifecycle_blocks,json=maxAuditLifecycleBlocks,proto3" json:"max_audit_lifecycle_blocks,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// V1 protocol, C3.
+	// Idle entities of a (model, environment class) pool, as a share of its
+	// active entities, a purely random panel needs (R3-07).
+	MinAvailEntityShareBpsPure uint32 `protobuf:"varint,190,opt,name=min_avail_entity_share_bps_pure,json=minAvailEntityShareBpsPure,proto3" json:"min_avail_entity_share_bps_pure,omitempty"`
+	// In-flight verification cap of a Verifier that declared none.
+	DefaultVerifierMaxConcurrent uint32 `protobuf:"varint,191,opt,name=default_verifier_max_concurrent,json=defaultVerifierMaxConcurrent,proto3" json:"default_verifier_max_concurrent,omitempty"`
+	// Every panel is reference-majority (no purely random panel). It stays on
+	// until the persistent entity graph is in place.
+	ForceReferenceMajority bool `protobuf:"varint,192,opt,name=force_reference_majority,json=forceReferenceMajority,proto3" json:"force_reference_majority,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *VerificationParamsV1) Reset() {
@@ -1550,6 +1611,160 @@ func (x *VerificationParamsV1) GetProbeRefusalThreshold() uint32 {
 	return 0
 }
 
+func (x *VerificationParamsV1) GetMinIndependentVerifiersPure() uint32 {
+	if x != nil {
+		return x.MinIndependentVerifiersPure
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetBackupVerifierCount() uint32 {
+	if x != nil {
+		return x.BackupVerifierCount
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetUploadWindowBlocks() uint64 {
+	if x != nil {
+		return x.UploadWindowBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetReuploadWindowBlocks() uint64 {
+	if x != nil {
+		return x.ReuploadWindowBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetVerifyWindowBlocks() uint64 {
+	if x != nil {
+		return x.VerifyWindowBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetPrimaryCommitWindowBlocks() uint64 {
+	if x != nil {
+		return x.PrimaryCommitWindowBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetBackupCommitWindowBlocks() uint64 {
+	if x != nil {
+		return x.BackupCommitWindowBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetReferenceWindowBlocks() uint64 {
+	if x != nil {
+		return x.ReferenceWindowBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetReferenceArbFeeBpsOfPanel() uint32 {
+	if x != nil {
+		return x.ReferenceArbFeeBpsOfPanel
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetMaxVerifierInflightCap() uint32 {
+	if x != nil {
+		return x.MaxVerifierInflightCap
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetMinRefBacklogPauseFloor() uint32 {
+	if x != nil {
+		return x.MinRefBacklogPauseFloor
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetPausePropagationGraceBlocks() uint64 {
+	if x != nil {
+		return x.PausePropagationGraceBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetVerifierWrongVoteSlashTier1Bps() uint32 {
+	if x != nil {
+		return x.VerifierWrongVoteSlashTier1Bps
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetVerifierWrongVoteWindowBlocks() uint64 {
+	if x != nil {
+		return x.VerifierWrongVoteWindowBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetVerifierWrongVoteSuspendBlocks() uint64 {
+	if x != nil {
+		return x.VerifierWrongVoteSuspendBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetVerifierMissFreePeriods() uint32 {
+	if x != nil {
+		return x.VerifierMissFreePeriods
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetVerifierMissSlashBps() uint32 {
+	if x != nil {
+		return x.VerifierMissSlashBps
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetVerifierMissWindowBlocks() uint64 {
+	if x != nil {
+		return x.VerifierMissWindowBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetVerifierMissSuspendBlocks() uint64 {
+	if x != nil {
+		return x.VerifierMissSuspendBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetVerifierConsecutiveMissEvict() uint32 {
+	if x != nil {
+		return x.VerifierConsecutiveMissEvict
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetInlineOutputMaxBytes() uint64 {
+	if x != nil {
+		return x.InlineOutputMaxBytes
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetInlineInputMaxBytes() uint64 {
+	if x != nil {
+		return x.InlineInputMaxBytes
+	}
+	return 0
+}
+
 func (x *VerificationParamsV1) GetAudioDurationHeaderToleranceBps() uint32 {
 	if x != nil {
 		return x.AudioDurationHeaderToleranceBps
@@ -1597,6 +1812,27 @@ func (x *VerificationParamsV1) GetMaxAuditLifecycleBlocks() uint64 {
 		return x.MaxAuditLifecycleBlocks
 	}
 	return 0
+}
+
+func (x *VerificationParamsV1) GetMinAvailEntityShareBpsPure() uint32 {
+	if x != nil {
+		return x.MinAvailEntityShareBpsPure
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetDefaultVerifierMaxConcurrent() uint32 {
+	if x != nil {
+		return x.DefaultVerifierMaxConcurrent
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetForceReferenceMajority() bool {
+	if x != nil {
+		return x.ForceReferenceMajority
+	}
+	return false
 }
 
 // EvidenceLimitParamsV1 bounds evidence payloads and supported version catalogs.
@@ -2782,7 +3018,7 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"\ak_stake\x18\t \x01(\rR\x06kStake\x127\n" +
 	"\x18candidate_weight_ppm_max\x18\n" +
 	" \x01(\rR\x15candidateWeightPpmMax\x12U\n" +
-	"(max_weighted_draw_attempts_per_selection\x18\v \x01(\rR#maxWeightedDrawAttemptsPerSelection\"\xa8,\n" +
+	"(max_weighted_draw_attempts_per_selection\x18\v \x01(\rR#maxWeightedDrawAttemptsPerSelection\"\xc78\n" +
 	"\x14VerificationParamsV1\x12B\n" +
 	"\x1eworker_infer_timeout_slash_bps\x18\x01 \x01(\rR\x1aworkerInferTimeoutSlashBps\x12D\n" +
 	"\x1fresult_reveal_missing_slash_bps\x18\x04 \x01(\rR\x1bresultRevealMissingSlashBps\x125\n" +
@@ -2862,14 +3098,39 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"\x19probe_root_cadence_blocks\x18R \x01(\x04R\x16probeRootCadenceBlocks\x121\n" +
 	"\x15probe_root_ttl_blocks\x18S \x01(\x04R\x12probeRootTtlBlocks\x12=\n" +
 	"\x1bprobe_refusal_window_blocks\x18T \x01(\x04R\x18probeRefusalWindowBlocks\x126\n" +
-	"\x17probe_refusal_threshold\x18U \x01(\rR\x15probeRefusalThreshold\x12L\n" +
+	"\x17probe_refusal_threshold\x18U \x01(\rR\x15probeRefusalThreshold\x12C\n" +
+	"\x1emin_independent_verifiers_pure\x18V \x01(\rR\x1bminIndependentVerifiersPure\x122\n" +
+	"\x15backup_verifier_count\x18W \x01(\rR\x13backupVerifierCount\x120\n" +
+	"\x14upload_window_blocks\x18X \x01(\x04R\x12uploadWindowBlocks\x124\n" +
+	"\x16reupload_window_blocks\x18Y \x01(\x04R\x14reuploadWindowBlocks\x120\n" +
+	"\x14verify_window_blocks\x18Z \x01(\x04R\x12verifyWindowBlocks\x12?\n" +
+	"\x1cprimary_commit_window_blocks\x18[ \x01(\x04R\x19primaryCommitWindowBlocks\x12=\n" +
+	"\x1bbackup_commit_window_blocks\x18\\ \x01(\x04R\x18backupCommitWindowBlocks\x126\n" +
+	"\x17reference_window_blocks\x18] \x01(\x04R\x15referenceWindowBlocks\x12A\n" +
+	"\x1ereference_arb_fee_bps_of_panel\x18^ \x01(\rR\x19referenceArbFeeBpsOfPanel\x129\n" +
+	"\x19max_verifier_inflight_cap\x18_ \x01(\rR\x16maxVerifierInflightCap\x12<\n" +
+	"\x1bmin_ref_backlog_pause_floor\x18` \x01(\rR\x17minRefBacklogPauseFloor\x12C\n" +
+	"\x1epause_propagation_grace_blocks\x18a \x01(\x04R\x1bpausePropagationGraceBlocks\x12K\n" +
+	"#verifier_wrong_vote_slash_tier1_bps\x18b \x01(\rR\x1everifierWrongVoteSlashTier1Bps\x12H\n" +
+	"!verifier_wrong_vote_window_blocks\x18c \x01(\x04R\x1dverifierWrongVoteWindowBlocks\x12J\n" +
+	"\"verifier_wrong_vote_suspend_blocks\x18d \x01(\x04R\x1everifierWrongVoteSuspendBlocks\x12;\n" +
+	"\x1averifier_miss_free_periods\x18e \x01(\rR\x17verifierMissFreePeriods\x125\n" +
+	"\x17verifier_miss_slash_bps\x18f \x01(\rR\x14verifierMissSlashBps\x12=\n" +
+	"\x1bverifier_miss_window_blocks\x18g \x01(\x04R\x18verifierMissWindowBlocks\x12?\n" +
+	"\x1cverifier_miss_suspend_blocks\x18h \x01(\x04R\x19verifierMissSuspendBlocks\x12E\n" +
+	"\x1fverifier_consecutive_miss_evict\x18i \x01(\rR\x1cverifierConsecutiveMissEvict\x125\n" +
+	"\x17inline_output_max_bytes\x18j \x01(\x04R\x14inlineOutputMaxBytes\x123\n" +
+	"\x16inline_input_max_bytes\x18k \x01(\x04R\x13inlineInputMaxBytes\x12L\n" +
 	"#audio_duration_header_tolerance_bps\x18~ \x01(\rR\x1faudioDurationHeaderToleranceBps\x12B\n" +
 	"\x1espeech_max_billing_duration_ms\x18\x7f \x01(\x04R\x1aspeechMaxBillingDurationMs\x12J\n" +
 	"!builder_heartbeat_interval_blocks\x18\x96\x01 \x01(\x04R\x1ebuilderHeartbeatIntervalBlocks\x12C\n" +
 	"\x1ebilling_attest_max_hold_blocks\x18\x97\x01 \x01(\x04R\x1abillingAttestMaxHoldBlocks\x12X\n" +
 	"\x1faudit_pool_treasury_min_reserve\x18\x98\x01 \x01(\v2\x11.shared.v1.AmountR\x1bauditPoolTreasuryMinReserve\x125\n" +
 	"\x16cheat_review_authority\x18\xaa\x01 \x01(\tR\x14cheatReviewAuthority\x12<\n" +
-	"\x1amax_audit_lifecycle_blocks\x18\xab\x01 \x01(\x04R\x17maxAuditLifecycleBlocksJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x06\x10\aR\x19verifier_miss_jail_blocksR#verifier_result_missing_jail_blocksR!verifier_miss_clear_success_count\"\xc0\b\n" +
+	"\x1amax_audit_lifecycle_blocks\x18\xab\x01 \x01(\x04R\x17maxAuditLifecycleBlocks\x12D\n" +
+	"\x1fmin_avail_entity_share_bps_pure\x18\xbe\x01 \x01(\rR\x1aminAvailEntityShareBpsPure\x12F\n" +
+	"\x1fdefault_verifier_max_concurrent\x18\xbf\x01 \x01(\rR\x1cdefaultVerifierMaxConcurrent\x129\n" +
+	"\x18force_reference_majority\x18\xc0\x01 \x01(\bR\x16forceReferenceMajorityJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x06\x10\aR\x19verifier_miss_jail_blocksR#verifier_result_missing_jail_blocksR!verifier_miss_clear_success_count\"\xc0\b\n" +
 	"\x15EvidenceLimitParamsV1\x12A\n" +
 	"\x1dmax_evidence_retention_blocks\x18\x02 \x01(\x04R\x1amaxEvidenceRetentionBlocks\x12Y\n" +
 	"*max_infer_evidence_commitments_per_receipt\x18\x03 \x01(\rR%maxInferEvidenceCommitmentsPerReceipt\x12J\n" +

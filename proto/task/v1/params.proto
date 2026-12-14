@@ -314,7 +314,61 @@ message VerificationParamsV1 {
   // Probe refusals inside the window that count as one late submission.
   uint32 probe_refusal_threshold = 85;
 
-  // Fields 86-125 are assigned to C3-C5 in the tag registry.
+  // V1 protocol, C3: Verifier panel, reference group and Verifier faults.
+  // Independent Verifier entities a (model, environment class) pool needs,
+  // idle, for a purely random panel; below it the reference group takes the
+  // majority of the panel.
+  uint32 min_independent_verifiers_pure = 86;
+  // Substitute Verifiers drawn with a purely random panel.
+  uint32 backup_verifier_count = 87;
+  // Worker upload window after the draw.
+  uint64 upload_window_blocks = 88;
+  // Worker re-upload window after a corrupt-material ruling.
+  uint64 reupload_window_blocks = 89;
+  // Whole verification window after the material is locked.
+  uint64 verify_window_blocks = 90;
+  // Commit window of the three primary Verifiers after the material lock.
+  uint64 primary_commit_window_blocks = 91;
+  // Commit window of a substitute after it is woken.
+  uint64 backup_commit_window_blocks = 92;
+  // Window the reference group has for an arbitration.
+  uint64 reference_window_blocks = 93;
+  // Reference arbitration fee as a share of the three-seat panel fee.
+  uint32 reference_arb_fee_bps_of_panel = 94;
+  // Highest in-flight verification count a Verifier may declare.
+  uint32 max_verifier_inflight_cap = 95;
+  // Floor of the reference backlog that pauses new dispatch of a (model,
+  // environment class).
+  uint32 min_ref_backlog_pause_floor = 96;
+  // Propagation grace of a dispatch pause, against the order's
+  // earliest_submit_height.
+  uint64 pause_propagation_grace_blocks = 97;
+  // Slash of a Verifier's first revealed wrong vote inside the window.
+  uint32 verifier_wrong_vote_slash_tier1_bps = 98;
+  // Rolling window of the revealed wrong votes.
+  uint64 verifier_wrong_vote_window_blocks = 99;
+  // Suspension after a revealed wrong vote or an escalated unrevealed commit.
+  uint64 verifier_wrong_vote_suspend_blocks = 100;
+  // Missed periods inside the miss window that are not charged.
+  uint32 verifier_miss_free_periods = 101;
+  // Slash of every further missed period inside the window.
+  uint32 verifier_miss_slash_bps = 102;
+  // Rolling window of the missed periods.
+  uint64 verifier_miss_window_blocks = 103;
+  // Suspension after consecutive misses or a missed period.
+  uint64 verifier_miss_suspend_blocks = 104;
+  // Consecutive missed seats that suspend a Verifier.
+  uint32 verifier_consecutive_miss_evict = 105;
+
+  // V1 protocol, C4 (106, 107; 108-115 reserved for C4).
+  // Largest output (bytes) the Task Builder relays inline instead of through
+  // the output bucket. Read by Nexus and Cortex; the chain only checks its range.
+  uint64 inline_output_max_bytes = 106;
+  // Largest input (bytes) pushed inline with the dispatch instead of through
+  // presigned storage. Read by Nexus and Cortex; the chain only checks its range.
+  uint64 inline_input_max_bytes = 107;
+
+  // Fields 108-125 are reserved for C4-C5 in the tag registry.
 
   // Allowed deviation, in basis points (with a 500 ms floor), between the audio
   // container/frame-header duration scanned by the Task Builder and the
@@ -344,6 +398,16 @@ message VerificationParamsV1 {
   string cheat_review_authority = 170;
   // Hard cap on the life of one audit, counted from its draw height.
   uint64 max_audit_lifecycle_blocks = 171;
+
+  // V1 protocol, C3.
+  // Idle entities of a (model, environment class) pool, as a share of its
+  // active entities, a purely random panel needs (R3-07).
+  uint32 min_avail_entity_share_bps_pure = 190;
+  // In-flight verification cap of a Verifier that declared none.
+  uint32 default_verifier_max_concurrent = 191;
+  // Every panel is reference-majority (no purely random panel). It stays on
+  // until the persistent entity graph is in place.
+  bool force_reference_majority = 192;
 }
 
 // EvidenceLimitParamsV1 bounds evidence payloads and supported version catalogs.

@@ -3,6 +3,8 @@ package task.v1;
 
 import "shared/v1/amount.proto";
 import "task/v1/v1_audit.proto";
+import "task/v1/v1_panel.proto";
+import "task/v1/v1_probe.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
 
@@ -142,6 +144,10 @@ message MaterialLockState {
   uint64 late_period = 17;
   // Height the late window opened; zero when it never did.
   uint64 late_opened_height = 18;
+  // V1 protocol, C4: operator address of the Task Builder that holds the
+  // locked material (the batch submitter, or the signer of a self-rescued
+  // receipt). Verifiers download from it and only it rules on the material.
+  string holder_builder = 19;
 }
 
 // MinerEscalationState is the escalation after a Worker's hard reject
@@ -207,6 +213,11 @@ message V1LatePeriodEntryV1 {
   uint64 height = 2;
   // The 5% late slash was charged for this period.
   bool charged = 3;
+  // V1 protocol, C5: this entry is a booked probe refusal (MsgReportProbeRefusal),
+  // not a late material. Refusal entries count towards the free periods like
+  // every entry but are never merged per period, and a late material of the
+  // same period is not merged into one.
+  bool probe_refusal = 4;
 }
 
 // V1UnsubmittedEntryV1 is one audit whose material was never delivered.
@@ -366,6 +377,9 @@ message ProbeBatchRootState {
   string issuer = 4;
   uint64 committed_height = 5;
   uint64 valid_until_height = 6;
+  // V1 protocol, C5: the height the root is pruned at unless a hold keeps it,
+  // fixed with the parameters in force when it was committed.
+  uint64 prune_height = 7;
 }
 
 // ProbeUsedSaltState records that a probe leaf salt of one root was used
@@ -426,6 +440,13 @@ message V1ConsequenceGenesisState {
   repeated V1DeadlineRetryState deadline_retries = 17;
   repeated V1BatchPruneState batch_prunes = 18;
   repeated MinerV1GateState miner_v1_gates = 19;
+  // V1 protocol, C3: the Verifier panel state, nested here so that C3 needs no
+  // new task.v1.GenesisState field number. Numbers from 100 on are C3's; C2
+  // keeps the numbers below.
+  V1PanelGenesisState v1_panel = 100;
+  // V1 protocol, C5: the probe refusal ledgers and probe root holds, nested
+  // here for the same reason. Numbers from 200 on are C5's.
+  V1ProbeGenesisState v1_probe = 200;
 }
 
 // ---- Events ----------------------------------------------------------------

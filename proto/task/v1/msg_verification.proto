@@ -7,10 +7,12 @@ import "task/v1/commit.proto";
 import "task/v1/dispatch.proto";
 import "task/v1/evidence.proto";
 import "task/v1/infer_receipt.proto";
+import "task/v1/msg_assignment.proto";
 import "task/v1/open_verify.proto";
 import "task/v1/result.proto";
 import "task/v1/v1_audit.proto";
 import "task/v1/v1_consequence.proto";
+import "task/v1/v1_panel.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
 
@@ -501,6 +503,38 @@ message MsgDeclareProbeBatch {
 // MsgDeclareProbeBatchResponse is empty.
 message MsgDeclareProbeBatchResponse {}
 
+// MsgReportProbeRefusal reports that the targeted Worker refused a probe order
+// for a reason other than capacity (C2 §2.1 第 3 条, C5 §3.1 第 3 条). The
+// chain checks that the probe was committed before it was issued, that the
+// Worker had a standing handraise covering the order's model and a free slot
+// at the issue height, that the Worker signed the refusal of exactly this
+// ticket, and that the reason is not one of the capacity or operating reasons
+// (NO_CAPACITY, PROFILE_UNAVAILABLE, LIABILITY_EXHAUSTED, EXPIRED). The
+// refusal is entered in the Worker's rolling ledger; probe_refusal_threshold
+// of them inside probe_refusal_window_blocks count as one late submission.
+// The signer is the current service address of an active Task Builder.
+message MsgReportProbeRefusal {
+  StandingHandraiseV1 standing_handraise = 1;
+  DispatchTicketV1 probe_ticket = 2;
+  uint64 root_id = 3;
+  ProbeKindV1 probe_kind = 4;
+  bytes salt = 5;
+  repeated bytes merkle_proof = 6;
+  DispatchRejectV1 worker_reject = 7;
+  // The probe order: it fixes the task id and hash of the ticket and its
+  // issue height earliest_submit_height (R3-10).
+  SignedOrderV2 signed_probe_order = 8;
+  // The handraise root the ticket names (handraise_root_digest).
+  SignedHandraiseRootV1 bound_handraise_root = 9;
+  string submitter_address = 10;
+}
+
+// MsgReportProbeRefusalResponse reports the Worker's ledger after the refusal.
+message MsgReportProbeRefusalResponse {
+  uint32 refusals_in_window = 1;
+  bool late_booked = 2;
+}
+
 // MsgResolvePendingCheatEffect acts on pending cheat effects inside their
 // publication window. x/gov may CANCEL, HOLD or APPLY; the cheat review
 // authority may only CANCEL or HOLD.
@@ -515,3 +549,118 @@ message MsgResolvePendingCheatEffect {
 message MsgResolvePendingCheatEffectResponse {
   uint32 resolved = 1;
 }
+
+// MsgSubmitReferenceVerdict is the reference group's arbitration of a V1
+// task (C3). Any active reference Verifier covering the task's model and
+// environment class may submit it while the task is with the reference
+// group and its material is locked; the first valid one concludes the task.
+// A step-sampled profile carries step_primary_metrics_fp_1e6 and an empty
+// metric_summary; a logprob profile the reverse.
+message MsgSubmitReferenceVerdict {
+  bytes task_id = 1;
+  string reference_operator = 2;
+  MetricSummaryV1 metric_summary = 3;
+  repeated uint32 step_primary_metrics_fp_1e6 = 4;
+  bool isolated_position_breach = 5;
+  BillingCheckVerdictV1 billing_check_verdict = 6;
+  uint64 verified_billing_units = 7;
+  // Digest of the reference group's evidence package, kept off chain.
+  bytes evidence_digest = 8;
+}
+
+// MsgSubmitReferenceVerdictResponse reports the conclusion.
+message MsgSubmitReferenceVerdictResponse {
+  AuditConclusionV1 conclusion = 1;
+  shared.v1.MutationStatusV1 status = 2;
+}
+
+// ReferenceVerifierEntry registers or updates one reference Verifier.
+message ReferenceVerifierEntry {
+  string operator_address = 1;
+  bool active = 2;
+  repeated bytes model_ids = 3;
+  repeated string env_class_ids = 4;
+}
+
+// MsgSetReferenceVerifiers is governance's registration of the operator's
+// reference Verifier group (C3). An entry replaces the operator's row; an
+// inactive entry with no models removes it.
+message MsgSetReferenceVerifiers {
+  repeated ReferenceVerifierEntry entries = 1;
+  string authority = 2;
+}
+
+// MsgSetReferenceVerifiersResponse reports the number of rows written.
+message MsgSetReferenceVerifiersResponse {
+  uint32 updated = 1;
+}
+
+// MsgSetOperatorExemptValidators is governance's registration (or removal)
+// of validators the operator runs, exempt from the third-party Worker
+// separation (C3).
+message MsgSetOperatorExemptValidators {
+  // Validator operator addresses (valoper bech32).
+  repeated string validator_addresses = 1;
+  bool exempt = 2;
+  string authority = 3;
+}
+
+// MsgSetOperatorExemptValidatorsResponse reports the number of rows changed.
+message MsgSetOperatorExemptValidatorsResponse {
+  uint32 updated = 1;
+}
+
+// MsgDeclareOperatorEnvClass declares the GPU or CPU environment class of a
+// Worker or Verifier node (C3).
+message MsgDeclareOperatorEnvClass {
+  string operator_address = 1;
+  string env_class_id = 2;
+  // A model whose audit configuration allows env_class_id (S1).
+  bytes model_id = 3;
+}
+
+// MsgDeclareOperatorEnvClassResponse is empty.
+message MsgDeclareOperatorEnvClassResponse {}
+
+// MsgResolveVerifierPenalty acts on pending Verifier penalties inside their
+// publication window (C3, LEAD_DECISIONS 7): x/gov may CANCEL, HOLD or
+// APPLY; the cheat review authority (verification.cheat_review_authority)
+// may only CANCEL or HOLD. CANCEL removes the penalty and the fault ledger
+// entry it belongs to and shortens the Verifier's automatic suspension to
+// what its remaining findings impose. A ledger entry is a whole settlement
+// period's finding: cancelling the penalty of a period's first wrong vote
+// also forgives the wrong votes of that period merged into it, which are not
+// charged again; to keep the period charged, HOLD instead.
+message MsgResolveVerifierPenalty {
+  repeated uint64 penalty_ids = 1;
+  PendingCheatResolutionActionV1 action = 2;
+  string reason = 3;
+  string authority = 4;
+}
+
+// MsgResolveVerifierPenaltyResponse reports how many penalties changed.
+message MsgResolveVerifierPenaltyResponse {
+  uint32 resolved = 1;
+}
+
+// MsgResumeModelEnvDispatch is x/gov lifting the dispatch pause of a
+// (model, environment class) (C3, M2).
+message MsgResumeModelEnvDispatch {
+  bytes model_id = 1;
+  string env_class_id = 2;
+  string authority = 3;
+}
+
+// MsgResumeModelEnvDispatchResponse is empty.
+message MsgResumeModelEnvDispatchResponse {}
+
+// MsgPruneEnvPoolMember removes an operator from its environment class pool
+// once it can no longer serve (no bond row, bond exited or tombstoned, or no
+// longer locked to the Verifier role); anyone may submit it (C3, M3).
+message MsgPruneEnvPoolMember {
+  string operator_address = 1;
+  string submitter_address = 2;
+}
+
+// MsgPruneEnvPoolMemberResponse is empty.
+message MsgPruneEnvPoolMemberResponse {}

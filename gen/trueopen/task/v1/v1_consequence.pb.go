@@ -426,8 +426,12 @@ type MaterialLockState struct {
 	LatePeriod uint64 `protobuf:"varint,17,opt,name=late_period,json=latePeriod,proto3" json:"late_period,omitempty"`
 	// Height the late window opened; zero when it never did.
 	LateOpenedHeight uint64 `protobuf:"varint,18,opt,name=late_opened_height,json=lateOpenedHeight,proto3" json:"late_opened_height,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// V1 protocol, C4: operator address of the Task Builder that holds the
+	// locked material (the batch submitter, or the signer of a self-rescued
+	// receipt). Verifiers download from it and only it rules on the material.
+	HolderBuilder string `protobuf:"bytes,19,opt,name=holder_builder,json=holderBuilder,proto3" json:"holder_builder,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MaterialLockState) Reset() {
@@ -584,6 +588,13 @@ func (x *MaterialLockState) GetLateOpenedHeight() uint64 {
 		return x.LateOpenedHeight
 	}
 	return 0
+}
+
+func (x *MaterialLockState) GetHolderBuilder() string {
+	if x != nil {
+		return x.HolderBuilder
+	}
+	return ""
 }
 
 // MinerEscalationState is the escalation after a Worker's hard reject
@@ -1003,7 +1014,12 @@ type V1LatePeriodEntryV1 struct {
 	Period uint64                 `protobuf:"varint,1,opt,name=period,proto3" json:"period,omitempty"`
 	Height uint64                 `protobuf:"varint,2,opt,name=height,proto3" json:"height,omitempty"`
 	// The 5% late slash was charged for this period.
-	Charged       bool `protobuf:"varint,3,opt,name=charged,proto3" json:"charged,omitempty"`
+	Charged bool `protobuf:"varint,3,opt,name=charged,proto3" json:"charged,omitempty"`
+	// V1 protocol, C5: this entry is a booked probe refusal (MsgReportProbeRefusal),
+	// not a late material. Refusal entries count towards the free periods like
+	// every entry but are never merged per period, and a late material of the
+	// same period is not merged into one.
+	ProbeRefusal  bool `protobuf:"varint,4,opt,name=probe_refusal,json=probeRefusal,proto3" json:"probe_refusal,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1055,6 +1071,13 @@ func (x *V1LatePeriodEntryV1) GetHeight() uint64 {
 func (x *V1LatePeriodEntryV1) GetCharged() bool {
 	if x != nil {
 		return x.Charged
+	}
+	return false
+}
+
+func (x *V1LatePeriodEntryV1) GetProbeRefusal() bool {
+	if x != nil {
+		return x.ProbeRefusal
 	}
 	return false
 }
@@ -2077,8 +2100,11 @@ type ProbeBatchRootState struct {
 	Issuer           string                 `protobuf:"bytes,4,opt,name=issuer,proto3" json:"issuer,omitempty"`
 	CommittedHeight  uint64                 `protobuf:"varint,5,opt,name=committed_height,json=committedHeight,proto3" json:"committed_height,omitempty"`
 	ValidUntilHeight uint64                 `protobuf:"varint,6,opt,name=valid_until_height,json=validUntilHeight,proto3" json:"valid_until_height,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// V1 protocol, C5: the height the root is pruned at unless a hold keeps it,
+	// fixed with the parameters in force when it was committed.
+	PruneHeight   uint64 `protobuf:"varint,7,opt,name=prune_height,json=pruneHeight,proto3" json:"prune_height,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ProbeBatchRootState) Reset() {
@@ -2149,6 +2175,13 @@ func (x *ProbeBatchRootState) GetCommittedHeight() uint64 {
 func (x *ProbeBatchRootState) GetValidUntilHeight() uint64 {
 	if x != nil {
 		return x.ValidUntilHeight
+	}
+	return 0
+}
+
+func (x *ProbeBatchRootState) GetPruneHeight() uint64 {
+	if x != nil {
+		return x.PruneHeight
 	}
 	return 0
 }
@@ -2456,8 +2489,15 @@ type V1ConsequenceGenesisState struct {
 	DeadlineRetries            []*V1DeadlineRetryState          `protobuf:"bytes,17,rep,name=deadline_retries,json=deadlineRetries,proto3" json:"deadline_retries,omitempty"`
 	BatchPrunes                []*V1BatchPruneState             `protobuf:"bytes,18,rep,name=batch_prunes,json=batchPrunes,proto3" json:"batch_prunes,omitempty"`
 	MinerV1Gates               []*MinerV1GateState              `protobuf:"bytes,19,rep,name=miner_v1_gates,json=minerV1Gates,proto3" json:"miner_v1_gates,omitempty"`
-	unknownFields              protoimpl.UnknownFields
-	sizeCache                  protoimpl.SizeCache
+	// V1 protocol, C3: the Verifier panel state, nested here so that C3 needs no
+	// new task.v1.GenesisState field number. Numbers from 100 on are C3's; C2
+	// keeps the numbers below.
+	V1Panel *V1PanelGenesisState `protobuf:"bytes,100,opt,name=v1_panel,json=v1Panel,proto3" json:"v1_panel,omitempty"`
+	// V1 protocol, C5: the probe refusal ledgers and probe root holds, nested
+	// here for the same reason. Numbers from 200 on are C5's.
+	V1Probe       *V1ProbeGenesisState `protobuf:"bytes,200,opt,name=v1_probe,json=v1Probe,proto3" json:"v1_probe,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *V1ConsequenceGenesisState) Reset() {
@@ -2619,6 +2659,20 @@ func (x *V1ConsequenceGenesisState) GetBatchPrunes() []*V1BatchPruneState {
 func (x *V1ConsequenceGenesisState) GetMinerV1Gates() []*MinerV1GateState {
 	if x != nil {
 		return x.MinerV1Gates
+	}
+	return nil
+}
+
+func (x *V1ConsequenceGenesisState) GetV1Panel() *V1PanelGenesisState {
+	if x != nil {
+		return x.V1Panel
+	}
+	return nil
+}
+
+func (x *V1ConsequenceGenesisState) GetV1Probe() *V1ProbeGenesisState {
+	if x != nil {
+		return x.V1Probe
 	}
 	return nil
 }
@@ -4338,7 +4392,7 @@ var File_task_v1_v1_consequence_proto protoreflect.FileDescriptor
 
 const file_task_v1_v1_consequence_proto_rawDesc = "" +
 	"\n" +
-	"\x1ctask/v1/v1_consequence.proto\x12\atask.v1\x1a\x16shared/v1/amount.proto\x1a\x16task/v1/v1_audit.proto\"\xff\x05\n" +
+	"\x1ctask/v1/v1_consequence.proto\x12\atask.v1\x1a\x16shared/v1/amount.proto\x1a\x16task/v1/v1_audit.proto\x1a\x16task/v1/v1_panel.proto\x1a\x16task/v1/v1_probe.proto\"\xa6\x06\n" +
 	"\x11MaterialLockState\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x16\n" +
 	"\x06worker\x18\x02 \x01(\tR\x06worker\x12\x1f\n" +
@@ -4362,7 +4416,8 @@ const file_task_v1_v1_consequence_proto_rawDesc = "" +
 	"\x0fdispatch_period\x18\x10 \x01(\x04R\x0edispatchPeriod\x12\x1f\n" +
 	"\vlate_period\x18\x11 \x01(\x04R\n" +
 	"latePeriod\x12,\n" +
-	"\x12late_opened_height\x18\x12 \x01(\x04R\x10lateOpenedHeight\"\x9e\x04\n" +
+	"\x12late_opened_height\x18\x12 \x01(\x04R\x10lateOpenedHeight\x12%\n" +
+	"\x0eholder_builder\x18\x13 \x01(\tR\rholderBuilder\"\x9e\x04\n" +
 	"\x14MinerEscalationState\x12\x16\n" +
 	"\x06worker\x18\x01 \x01(\tR\x06worker\x12\x16\n" +
 	"\x06active\x18\x02 \x01(\bR\x06active\x12#\n" +
@@ -4397,11 +4452,12 @@ const file_task_v1_v1_consequence_proto_rawDesc = "" +
 	"\x04tier\x18\x03 \x01(\rR\x04tier\"h\n" +
 	"\x16MinerCheatHistoryState\x12\x16\n" +
 	"\x06worker\x18\x01 \x01(\tR\x06worker\x126\n" +
-	"\aentries\x18\x02 \x03(\v2\x1c.task.v1.CheatHistoryEntryV1R\aentries\"_\n" +
+	"\aentries\x18\x02 \x03(\v2\x1c.task.v1.CheatHistoryEntryV1R\aentries\"\x84\x01\n" +
 	"\x13V1LatePeriodEntryV1\x12\x16\n" +
 	"\x06period\x18\x01 \x01(\x04R\x06period\x12\x16\n" +
 	"\x06height\x18\x02 \x01(\x04R\x06height\x12\x18\n" +
-	"\acharged\x18\x03 \x01(\bR\acharged\"d\n" +
+	"\acharged\x18\x03 \x01(\bR\acharged\x12#\n" +
+	"\rprobe_refusal\x18\x04 \x01(\bR\fprobeRefusal\"d\n" +
 	"\x14V1UnsubmittedEntryV1\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\x04R\beffectId\x12\x16\n" +
 	"\x06height\x18\x02 \x01(\x04R\x06height\x12\x17\n" +
@@ -4494,7 +4550,7 @@ const file_task_v1_v1_consequence_proto_rawDesc = "" +
 	"\x06worker\x18\x01 \x01(\tR\x06worker\x12\x16\n" +
 	"\x06period\x18\x02 \x01(\x04R\x06period\x12=\n" +
 	"\x11pool_subsidy_paid\x18\x03 \x01(\v2\x11.shared.v1.AmountR\x0fpoolSubsidyPaid\x12I\n" +
-	"\x17pool_subsidy_reimbursed\x18\x04 \x01(\v2\x11.shared.v1.AmountR\x15poolSubsidyReimbursed\"\xe9\x01\n" +
+	"\x17pool_subsidy_reimbursed\x18\x04 \x01(\v2\x11.shared.v1.AmountR\x15poolSubsidyReimbursed\"\x8c\x02\n" +
 	"\x13ProbeBatchRootState\x12\x17\n" +
 	"\aroot_id\x18\x01 \x01(\x04R\x06rootId\x12\x1f\n" +
 	"\vslot_height\x18\x02 \x01(\x04R\n" +
@@ -4502,7 +4558,8 @@ const file_task_v1_v1_consequence_proto_rawDesc = "" +
 	"\x0fcommitment_root\x18\x03 \x01(\fR\x0ecommitmentRoot\x12\x16\n" +
 	"\x06issuer\x18\x04 \x01(\tR\x06issuer\x12)\n" +
 	"\x10committed_height\x18\x05 \x01(\x04R\x0fcommittedHeight\x12,\n" +
-	"\x12valid_until_height\x18\x06 \x01(\x04R\x10validUntilHeight\"Z\n" +
+	"\x12valid_until_height\x18\x06 \x01(\x04R\x10validUntilHeight\x12!\n" +
+	"\fprune_height\x18\a \x01(\x04R\vpruneHeight\"Z\n" +
 	"\x12ProbeUsedSaltState\x12\x17\n" +
 	"\aroot_id\x18\x01 \x01(\x04R\x06rootId\x12\x12\n" +
 	"\x04salt\x18\x02 \x01(\fR\x04salt\x12\x17\n" +
@@ -4522,7 +4579,7 @@ const file_task_v1_v1_consequence_proto_rawDesc = "" +
 	"\finfra_outage\x18\x03 \x01(\rR\vinfraOutage\x12%\n" +
 	"\x0eobject_corrupt\x18\x04 \x01(\rR\robjectCorrupt\x12!\n" +
 	"\ffalse_report\x18\x05 \x01(\rR\vfalseReport\x12%\n" +
-	"\x0esecond_corrupt\x18\x06 \x01(\rR\rsecondCorrupt\"\xe4\v\n" +
+	"\x0esecond_corrupt\x18\x06 \x01(\rR\rsecondCorrupt\"\xd7\f\n" +
 	"\x19V1ConsequenceGenesisState\x120\n" +
 	"\x03seq\x18\x01 \x01(\v2\x1e.task.v1.V1ConsequenceSeqStateR\x03seq\x12A\n" +
 	"\x0ematerial_locks\x18\x02 \x03(\v2\x1a.task.v1.MaterialLockStateR\rmaterialLocks\x12T\n" +
@@ -4543,7 +4600,9 @@ const file_task_v1_v1_consequence_proto_rawDesc = "" +
 	"\x16penalty_summary_prunes\x18\x10 \x03(\v2#.task.v1.V1PenaltySummaryPruneStateR\x14penaltySummaryPrunes\x12H\n" +
 	"\x10deadline_retries\x18\x11 \x03(\v2\x1d.task.v1.V1DeadlineRetryStateR\x0fdeadlineRetries\x12=\n" +
 	"\fbatch_prunes\x18\x12 \x03(\v2\x1a.task.v1.V1BatchPruneStateR\vbatchPrunes\x12?\n" +
-	"\x0eminer_v1_gates\x18\x13 \x03(\v2\x19.task.v1.MinerV1GateStateR\fminerV1Gates\"\xc0\x01\n" +
+	"\x0eminer_v1_gates\x18\x13 \x03(\v2\x19.task.v1.MinerV1GateStateR\fminerV1Gates\x127\n" +
+	"\bv1_panel\x18d \x01(\v2\x1c.task.v1.V1PanelGenesisStateR\av1Panel\x128\n" +
+	"\bv1_probe\x18\xc8\x01 \x01(\v2\x1c.task.v1.V1ProbeGenesisStateR\av1Probe\"\xc0\x01\n" +
 	"\x15EventV1MaterialLocked\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x16\n" +
 	"\x06worker\x18\x02 \x01(\tR\x06worker\x12\x1f\n" +
@@ -4796,7 +4855,9 @@ var file_task_v1_v1_consequence_proto_goTypes = []any{
 	(*EventProbeTaskRevealed)(nil),                    // 50: task.v1.EventProbeTaskRevealed
 	(*EventProbeBatchDeclared)(nil),                   // 51: task.v1.EventProbeBatchDeclared
 	(*v1.Amount)(nil),                                 // 52: shared.v1.Amount
-	(AuditConclusionV1)(0),                            // 53: task.v1.AuditConclusionV1
+	(*V1PanelGenesisState)(nil),                       // 53: task.v1.V1PanelGenesisState
+	(*V1ProbeGenesisState)(nil),                       // 54: task.v1.V1ProbeGenesisState
+	(AuditConclusionV1)(0),                            // 55: task.v1.AuditConclusionV1
 }
 var file_task_v1_v1_consequence_proto_depIdxs = []int32{
 	5,  // 0: task.v1.MaterialLockState.phase:type_name -> task.v1.V1MaterialPhaseV1
@@ -4829,28 +4890,30 @@ var file_task_v1_v1_consequence_proto_depIdxs = []int32{
 	20, // 27: task.v1.V1ConsequenceGenesisState.deadline_retries:type_name -> task.v1.V1DeadlineRetryState
 	22, // 28: task.v1.V1ConsequenceGenesisState.batch_prunes:type_name -> task.v1.V1BatchPruneState
 	21, // 29: task.v1.V1ConsequenceGenesisState.miner_v1_gates:type_name -> task.v1.MinerV1GateState
-	5,  // 30: task.v1.EventV1MaterialWindowExpired.expired_phase:type_name -> task.v1.V1MaterialPhaseV1
-	1,  // 31: task.v1.EventV1MaterialDisputeResolved.outcome:type_name -> task.v1.MaterialDisputeOutcomeV1
-	52, // 32: task.v1.EventV1LateSubmissionCharged.slashed:type_name -> shared.v1.Amount
-	3,  // 33: task.v1.EventPendingCheatConfirmed.effect_kind:type_name -> task.v1.PendingCheatEffectKindV1
-	2,  // 34: task.v1.EventPendingCheatResolved.action:type_name -> task.v1.PendingCheatResolutionActionV1
-	52, // 35: task.v1.EventPendingCheatExecuted.slash_base:type_name -> shared.v1.Amount
-	52, // 36: task.v1.EventPendingCheatExecuted.slash_requested:type_name -> shared.v1.Amount
-	52, // 37: task.v1.EventPendingCheatExecuted.slash_applied:type_name -> shared.v1.Amount
-	52, // 38: task.v1.EventPendingCheatExecuted.batch_forfeited:type_name -> shared.v1.Amount
-	52, // 39: task.v1.EventPendingCheatExecuted.batch_clawed_back:type_name -> shared.v1.Amount
-	52, // 40: task.v1.EventPendingCheatExecuted.paid_to_routing_and_gas:type_name -> shared.v1.Amount
-	52, // 41: task.v1.EventPendingCheatExecuted.paid_to_audit_pool:type_name -> shared.v1.Amount
-	52, // 42: task.v1.EventPendingCheatExecuted.paid_to_security_fund:type_name -> shared.v1.Amount
-	52, // 43: task.v1.EventWorkerBatchPublishing.worker_due:type_name -> shared.v1.Amount
-	0,  // 44: task.v1.EventProbeTaskRevealed.probe_kind:type_name -> task.v1.ProbeKindV1
-	53, // 45: task.v1.EventProbeTaskRevealed.conclusion:type_name -> task.v1.AuditConclusionV1
-	0,  // 46: task.v1.EventProbeBatchDeclared.probe_kind:type_name -> task.v1.ProbeKindV1
-	47, // [47:47] is the sub-list for method output_type
-	47, // [47:47] is the sub-list for method input_type
-	47, // [47:47] is the sub-list for extension type_name
-	47, // [47:47] is the sub-list for extension extendee
-	0,  // [0:47] is the sub-list for field type_name
+	53, // 30: task.v1.V1ConsequenceGenesisState.v1_panel:type_name -> task.v1.V1PanelGenesisState
+	54, // 31: task.v1.V1ConsequenceGenesisState.v1_probe:type_name -> task.v1.V1ProbeGenesisState
+	5,  // 32: task.v1.EventV1MaterialWindowExpired.expired_phase:type_name -> task.v1.V1MaterialPhaseV1
+	1,  // 33: task.v1.EventV1MaterialDisputeResolved.outcome:type_name -> task.v1.MaterialDisputeOutcomeV1
+	52, // 34: task.v1.EventV1LateSubmissionCharged.slashed:type_name -> shared.v1.Amount
+	3,  // 35: task.v1.EventPendingCheatConfirmed.effect_kind:type_name -> task.v1.PendingCheatEffectKindV1
+	2,  // 36: task.v1.EventPendingCheatResolved.action:type_name -> task.v1.PendingCheatResolutionActionV1
+	52, // 37: task.v1.EventPendingCheatExecuted.slash_base:type_name -> shared.v1.Amount
+	52, // 38: task.v1.EventPendingCheatExecuted.slash_requested:type_name -> shared.v1.Amount
+	52, // 39: task.v1.EventPendingCheatExecuted.slash_applied:type_name -> shared.v1.Amount
+	52, // 40: task.v1.EventPendingCheatExecuted.batch_forfeited:type_name -> shared.v1.Amount
+	52, // 41: task.v1.EventPendingCheatExecuted.batch_clawed_back:type_name -> shared.v1.Amount
+	52, // 42: task.v1.EventPendingCheatExecuted.paid_to_routing_and_gas:type_name -> shared.v1.Amount
+	52, // 43: task.v1.EventPendingCheatExecuted.paid_to_audit_pool:type_name -> shared.v1.Amount
+	52, // 44: task.v1.EventPendingCheatExecuted.paid_to_security_fund:type_name -> shared.v1.Amount
+	52, // 45: task.v1.EventWorkerBatchPublishing.worker_due:type_name -> shared.v1.Amount
+	0,  // 46: task.v1.EventProbeTaskRevealed.probe_kind:type_name -> task.v1.ProbeKindV1
+	55, // 47: task.v1.EventProbeTaskRevealed.conclusion:type_name -> task.v1.AuditConclusionV1
+	0,  // 48: task.v1.EventProbeBatchDeclared.probe_kind:type_name -> task.v1.ProbeKindV1
+	49, // [49:49] is the sub-list for method output_type
+	49, // [49:49] is the sub-list for method input_type
+	49, // [49:49] is the sub-list for extension type_name
+	49, // [49:49] is the sub-list for extension extendee
+	0,  // [0:49] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_v1_consequence_proto_init() }
@@ -4859,6 +4922,8 @@ func file_task_v1_v1_consequence_proto_init() {
 		return
 	}
 	file_task_v1_v1_audit_proto_init()
+	file_task_v1_v1_panel_proto_init()
+	file_task_v1_v1_probe_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

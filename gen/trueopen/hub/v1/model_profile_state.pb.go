@@ -742,8 +742,21 @@ type ModelAuditConfigState struct {
 	GrayProbeTriggerCount  uint32 `protobuf:"varint,6,opt,name=gray_probe_trigger_count,json=grayProbeTriggerCount,proto3" json:"gray_probe_trigger_count,omitempty"`
 	GrayWatchTriggerCount  uint32 `protobuf:"varint,7,opt,name=gray_watch_trigger_count,json=grayWatchTriggerCount,proto3" json:"gray_watch_trigger_count,omitempty"`
 	PanelVerifyRatioBps    uint32 `protobuf:"varint,8,opt,name=panel_verify_ratio_bps,json=panelVerifyRatioBps,proto3" json:"panel_verify_ratio_bps,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// V1 protocol, C3. Environment classes a Worker or Verifier of the model may
+	// declare; a Worker is dispatched in one only while a reference Verifier
+	// covers it.
+	AllowedEnvClassIds []string `protobuf:"bytes,9,rep,name=allowed_env_class_ids,json=allowedEnvClassIds,proto3" json:"allowed_env_class_ids,omitempty"`
+	// Deviation tolerances between two Verifiers' recomputed metrics.
+	DeviationConfig *VerifierDeviationConfigV1 `protobuf:"bytes,10,opt,name=deviation_config,json=deviationConfig,proto3" json:"deviation_config,omitempty"`
+	// Primary metric slots of a step-sampled profile, at most four; empty for a
+	// logprob profile.
+	StepSlotThresholds []*StepSlotThresholdV1 `protobuf:"bytes,11,rep,name=step_slot_thresholds,json=stepSlotThresholds,proto3" json:"step_slot_thresholds,omitempty"`
+	// V1 protocol, C4: Workers and Task Builders can produce and check the V1
+	// audit material of this model's profiles. With the V1 protocol on, the
+	// dispatch of an order of a model without it is refused.
+	V1AuditMaterialSupported bool `protobuf:"varint,12,opt,name=v1_audit_material_supported,json=v1AuditMaterialSupported,proto3" json:"v1_audit_material_supported,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *ModelAuditConfigState) Reset() {
@@ -832,6 +845,195 @@ func (x *ModelAuditConfigState) GetPanelVerifyRatioBps() uint32 {
 	return 0
 }
 
+func (x *ModelAuditConfigState) GetAllowedEnvClassIds() []string {
+	if x != nil {
+		return x.AllowedEnvClassIds
+	}
+	return nil
+}
+
+func (x *ModelAuditConfigState) GetDeviationConfig() *VerifierDeviationConfigV1 {
+	if x != nil {
+		return x.DeviationConfig
+	}
+	return nil
+}
+
+func (x *ModelAuditConfigState) GetStepSlotThresholds() []*StepSlotThresholdV1 {
+	if x != nil {
+		return x.StepSlotThresholds
+	}
+	return nil
+}
+
+func (x *ModelAuditConfigState) GetV1AuditMaterialSupported() bool {
+	if x != nil {
+		return x.V1AuditMaterialSupported
+	}
+	return false
+}
+
+// VerifierDeviationConfigV1 is the largest difference two honest Verifiers'
+// metrics may show (V1 protocol, C3). A logprob profile compares the capped
+// mean of MetricSummaryV1 field 3 and, when non-zero, fields 6 and 7; the
+// fields with isolated batching spikes (4, 5, 8) are never compared. A
+// step-sampled profile compares each primary slot.
+type VerifierDeviationConfigV1 struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// MetricSummaryV1.mean_abs_logprob_diff_fp_1e6.
+	TolMeanLogprobDiffFp_1E6 uint32 `protobuf:"varint,1,opt,name=tol_mean_logprob_diff_fp_1e6,json=tolMeanLogprobDiffFp1e6,proto3" json:"tol_mean_logprob_diff_fp_1e6,omitempty"`
+	// MetricSummaryV1.rank_delta_nonzero_rate_fp_1e6; 0 skips the comparison.
+	TolRankDeltaRateFp_1E6 uint32 `protobuf:"varint,2,opt,name=tol_rank_delta_rate_fp_1e6,json=tolRankDeltaRateFp1e6,proto3" json:"tol_rank_delta_rate_fp_1e6,omitempty"`
+	// MetricSummaryV1.topk_jaccard_mean_fp_1e6; 0 skips the comparison.
+	TolTopkJaccardMeanFp_1E6 uint32 `protobuf:"varint,3,opt,name=tol_topk_jaccard_mean_fp_1e6,json=tolTopkJaccardMeanFp1e6,proto3" json:"tol_topk_jaccard_mean_fp_1e6,omitempty"`
+	// One tolerance per primary slot of a step-sampled profile.
+	StepPrimaryTolerancesFp_1E6 []uint32 `protobuf:"varint,4,rep,packed,name=step_primary_tolerances_fp_1e6,json=stepPrimaryTolerancesFp1e6,proto3" json:"step_primary_tolerances_fp_1e6,omitempty"`
+	// Largest difference of two Verifiers' measured billed units; 0 requires
+	// the same count.
+	TolVerifiedBillingUnits uint64 `protobuf:"varint,5,opt,name=tol_verified_billing_units,json=tolVerifiedBillingUnits,proto3" json:"tol_verified_billing_units,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
+}
+
+func (x *VerifierDeviationConfigV1) Reset() {
+	*x = VerifierDeviationConfigV1{}
+	mi := &file_hub_v1_model_profile_state_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *VerifierDeviationConfigV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*VerifierDeviationConfigV1) ProtoMessage() {}
+
+func (x *VerifierDeviationConfigV1) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_model_profile_state_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use VerifierDeviationConfigV1.ProtoReflect.Descriptor instead.
+func (*VerifierDeviationConfigV1) Descriptor() ([]byte, []int) {
+	return file_hub_v1_model_profile_state_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *VerifierDeviationConfigV1) GetTolMeanLogprobDiffFp_1E6() uint32 {
+	if x != nil {
+		return x.TolMeanLogprobDiffFp_1E6
+	}
+	return 0
+}
+
+func (x *VerifierDeviationConfigV1) GetTolRankDeltaRateFp_1E6() uint32 {
+	if x != nil {
+		return x.TolRankDeltaRateFp_1E6
+	}
+	return 0
+}
+
+func (x *VerifierDeviationConfigV1) GetTolTopkJaccardMeanFp_1E6() uint32 {
+	if x != nil {
+		return x.TolTopkJaccardMeanFp_1E6
+	}
+	return 0
+}
+
+func (x *VerifierDeviationConfigV1) GetStepPrimaryTolerancesFp_1E6() []uint32 {
+	if x != nil {
+		return x.StepPrimaryTolerancesFp_1E6
+	}
+	return nil
+}
+
+func (x *VerifierDeviationConfigV1) GetTolVerifiedBillingUnits() uint64 {
+	if x != nil {
+		return x.TolVerifiedBillingUnits
+	}
+	return 0
+}
+
+// StepSlotThresholdV1 is the pass and hard-reject line of one primary metric
+// slot of a step-sampled profile (V1 protocol, C3).
+type StepSlotThresholdV1 struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 0..3, the index into ProofVerdictResultV1.primary_metrics_fp_1e6.
+	SlotIndex uint32 `protobuf:"varint,1,opt,name=slot_index,json=slotIndex,proto3" json:"slot_index,omitempty"`
+	// Informational name, e.g. "den_crmse".
+	MetricName string `protobuf:"bytes,2,opt,name=metric_name,json=metricName,proto3" json:"metric_name,omitempty"`
+	// At most this value the slot passes.
+	PassMaxFp_1E6 uint32 `protobuf:"varint,3,opt,name=pass_max_fp_1e6,json=passMaxFp1e6,proto3" json:"pass_max_fp_1e6,omitempty"`
+	// At least this value the slot is a hard reject; in between it is GRAY.
+	HardRejectMinFp_1E6 uint32 `protobuf:"varint,4,opt,name=hard_reject_min_fp_1e6,json=hardRejectMinFp1e6,proto3" json:"hard_reject_min_fp_1e6,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *StepSlotThresholdV1) Reset() {
+	*x = StepSlotThresholdV1{}
+	mi := &file_hub_v1_model_profile_state_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StepSlotThresholdV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StepSlotThresholdV1) ProtoMessage() {}
+
+func (x *StepSlotThresholdV1) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_model_profile_state_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StepSlotThresholdV1.ProtoReflect.Descriptor instead.
+func (*StepSlotThresholdV1) Descriptor() ([]byte, []int) {
+	return file_hub_v1_model_profile_state_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *StepSlotThresholdV1) GetSlotIndex() uint32 {
+	if x != nil {
+		return x.SlotIndex
+	}
+	return 0
+}
+
+func (x *StepSlotThresholdV1) GetMetricName() string {
+	if x != nil {
+		return x.MetricName
+	}
+	return ""
+}
+
+func (x *StepSlotThresholdV1) GetPassMaxFp_1E6() uint32 {
+	if x != nil {
+		return x.PassMaxFp_1E6
+	}
+	return 0
+}
+
+func (x *StepSlotThresholdV1) GetHardRejectMinFp_1E6() uint32 {
+	if x != nil {
+		return x.HardRejectMinFp_1E6
+	}
+	return 0
+}
+
 var File_hub_v1_model_profile_state_proto protoreflect.FileDescriptor
 
 const file_hub_v1_model_profile_state_proto_rawDesc = "" +
@@ -893,7 +1095,7 @@ const file_hub_v1_model_profile_state_proto_rawDesc = "" +
 	"\"_last_freeze_risk_window_evaluated\"Y\n" +
 	"\x13RegistrationReceipt\x12\x19\n" +
 	"\bmodel_id\x18\x01 \x01(\fR\amodelId\x12'\n" +
-	"\x0fprofile_version\x18\x02 \x01(\rR\x0eprofileVersion\"\xb4\x03\n" +
+	"\x0fprofile_version\x18\x02 \x01(\rR\x0eprofileVersion\"\xc3\x05\n" +
 	"\x15ModelAuditConfigState\x12\x19\n" +
 	"\bmodel_id\x18\x01 \x01(\fR\amodelId\x12.\n" +
 	"\x13override_floor_tier\x18\x02 \x01(\bR\x11overrideFloorTier\x12=\n" +
@@ -902,7 +1104,25 @@ const file_hub_v1_model_profile_state_proto_rawDesc = "" +
 	"\x19gray_window_trigger_count\x18\x05 \x01(\rR\x16grayWindowTriggerCount\x127\n" +
 	"\x18gray_probe_trigger_count\x18\x06 \x01(\rR\x15grayProbeTriggerCount\x127\n" +
 	"\x18gray_watch_trigger_count\x18\a \x01(\rR\x15grayWatchTriggerCount\x123\n" +
-	"\x16panel_verify_ratio_bps\x18\b \x01(\rR\x13panelVerifyRatioBps*\xef\x01\n" +
+	"\x16panel_verify_ratio_bps\x18\b \x01(\rR\x13panelVerifyRatioBps\x121\n" +
+	"\x15allowed_env_class_ids\x18\t \x03(\tR\x12allowedEnvClassIds\x12L\n" +
+	"\x10deviation_config\x18\n" +
+	" \x01(\v2!.hub.v1.VerifierDeviationConfigV1R\x0fdeviationConfig\x12M\n" +
+	"\x14step_slot_thresholds\x18\v \x03(\v2\x1b.hub.v1.StepSlotThresholdV1R\x12stepSlotThresholds\x12=\n" +
+	"\x1bv1_audit_material_supported\x18\f \x01(\bR\x18v1AuditMaterialSupported\"\xd5\x02\n" +
+	"\x19VerifierDeviationConfigV1\x12=\n" +
+	"\x1ctol_mean_logprob_diff_fp_1e6\x18\x01 \x01(\rR\x17tolMeanLogprobDiffFp1e6\x129\n" +
+	"\x1atol_rank_delta_rate_fp_1e6\x18\x02 \x01(\rR\x15tolRankDeltaRateFp1e6\x12=\n" +
+	"\x1ctol_topk_jaccard_mean_fp_1e6\x18\x03 \x01(\rR\x17tolTopkJaccardMeanFp1e6\x12B\n" +
+	"\x1estep_primary_tolerances_fp_1e6\x18\x04 \x03(\rR\x1astepPrimaryTolerancesFp1e6\x12;\n" +
+	"\x1atol_verified_billing_units\x18\x05 \x01(\x04R\x17tolVerifiedBillingUnits\"\xb0\x01\n" +
+	"\x13StepSlotThresholdV1\x12\x1d\n" +
+	"\n" +
+	"slot_index\x18\x01 \x01(\rR\tslotIndex\x12\x1f\n" +
+	"\vmetric_name\x18\x02 \x01(\tR\n" +
+	"metricName\x12%\n" +
+	"\x0fpass_max_fp_1e6\x18\x03 \x01(\rR\fpassMaxFp1e6\x122\n" +
+	"\x16hard_reject_min_fp_1e6\x18\x04 \x01(\rR\x12hardRejectMinFp1e6*\xef\x01\n" +
 	"\x12ModelProfileStatus\x12$\n" +
 	" MODEL_PROFILE_STATUS_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fMODEL_PROFILE_STATUS_REGISTERED\x10\x01\x12\x1f\n" +
@@ -933,7 +1153,7 @@ func file_hub_v1_model_profile_state_proto_rawDescGZIP() []byte {
 }
 
 var file_hub_v1_model_profile_state_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_hub_v1_model_profile_state_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
+var file_hub_v1_model_profile_state_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_hub_v1_model_profile_state_proto_goTypes = []any{
 	(ModelProfileStatus)(0),            // 0: hub.v1.ModelProfileStatus
 	(ModelStatusSource)(0),             // 1: hub.v1.ModelStatusSource
@@ -942,38 +1162,42 @@ var file_hub_v1_model_profile_state_proto_goTypes = []any{
 	(*ProfileState)(nil),               // 4: hub.v1.ProfileState
 	(*RegistrationReceipt)(nil),        // 5: hub.v1.RegistrationReceipt
 	(*ModelAuditConfigState)(nil),      // 6: hub.v1.ModelAuditConfigState
-	(v1.TaskType)(0),                   // 7: shared.v1.TaskType
-	(v1.GenerationType)(0),             // 8: shared.v1.GenerationType
-	(*v1.VerificationProfile)(nil),     // 9: shared.v1.VerificationProfile
-	(*v1.VerificationThresholds)(nil),  // 10: shared.v1.VerificationThresholds
-	(*v1.BatchVerification)(nil),       // 11: shared.v1.BatchVerification
-	(*v1.PricingProfile)(nil),          // 12: shared.v1.PricingProfile
-	(*v1.TimeoutBootstrapProfile)(nil), // 13: shared.v1.TimeoutBootstrapProfile
-	(*v1.ProfileSourceRefV1)(nil),      // 14: shared.v1.ProfileSourceRefV1
-	(*v1.ParserRefV1)(nil),             // 15: shared.v1.ParserRefV1
-	(*v1.Amount)(nil),                  // 16: shared.v1.Amount
+	(*VerifierDeviationConfigV1)(nil),  // 7: hub.v1.VerifierDeviationConfigV1
+	(*StepSlotThresholdV1)(nil),        // 8: hub.v1.StepSlotThresholdV1
+	(v1.TaskType)(0),                   // 9: shared.v1.TaskType
+	(v1.GenerationType)(0),             // 10: shared.v1.GenerationType
+	(*v1.VerificationProfile)(nil),     // 11: shared.v1.VerificationProfile
+	(*v1.VerificationThresholds)(nil),  // 12: shared.v1.VerificationThresholds
+	(*v1.BatchVerification)(nil),       // 13: shared.v1.BatchVerification
+	(*v1.PricingProfile)(nil),          // 14: shared.v1.PricingProfile
+	(*v1.TimeoutBootstrapProfile)(nil), // 15: shared.v1.TimeoutBootstrapProfile
+	(*v1.ProfileSourceRefV1)(nil),      // 16: shared.v1.ProfileSourceRefV1
+	(*v1.ParserRefV1)(nil),             // 17: shared.v1.ParserRefV1
+	(*v1.Amount)(nil),                  // 18: shared.v1.Amount
 }
 var file_hub_v1_model_profile_state_proto_depIdxs = []int32{
 	0,  // 0: hub.v1.ModelState.status:type_name -> hub.v1.ModelProfileStatus
 	1,  // 1: hub.v1.ModelState.status_source:type_name -> hub.v1.ModelStatusSource
-	7,  // 2: hub.v1.ProfileState.task_types:type_name -> shared.v1.TaskType
-	8,  // 3: hub.v1.ProfileState.generation_type:type_name -> shared.v1.GenerationType
-	9,  // 4: hub.v1.ProfileState.verification_profile:type_name -> shared.v1.VerificationProfile
-	10, // 5: hub.v1.ProfileState.verification_thresholds:type_name -> shared.v1.VerificationThresholds
-	11, // 6: hub.v1.ProfileState.batch_verification:type_name -> shared.v1.BatchVerification
-	12, // 7: hub.v1.ProfileState.pricing_profile:type_name -> shared.v1.PricingProfile
-	13, // 8: hub.v1.ProfileState.timeout_bootstrap_profile:type_name -> shared.v1.TimeoutBootstrapProfile
+	9,  // 2: hub.v1.ProfileState.task_types:type_name -> shared.v1.TaskType
+	10, // 3: hub.v1.ProfileState.generation_type:type_name -> shared.v1.GenerationType
+	11, // 4: hub.v1.ProfileState.verification_profile:type_name -> shared.v1.VerificationProfile
+	12, // 5: hub.v1.ProfileState.verification_thresholds:type_name -> shared.v1.VerificationThresholds
+	13, // 6: hub.v1.ProfileState.batch_verification:type_name -> shared.v1.BatchVerification
+	14, // 7: hub.v1.ProfileState.pricing_profile:type_name -> shared.v1.PricingProfile
+	15, // 8: hub.v1.ProfileState.timeout_bootstrap_profile:type_name -> shared.v1.TimeoutBootstrapProfile
 	0,  // 9: hub.v1.ProfileState.status:type_name -> hub.v1.ModelProfileStatus
 	2,  // 10: hub.v1.ProfileState.status_source:type_name -> hub.v1.ProfileStatusSource
-	14, // 11: hub.v1.ProfileState.source:type_name -> shared.v1.ProfileSourceRefV1
-	15, // 12: hub.v1.ProfileState.tool_call_parser:type_name -> shared.v1.ParserRefV1
-	15, // 13: hub.v1.ProfileState.reasoning_parser:type_name -> shared.v1.ParserRefV1
-	16, // 14: hub.v1.ModelAuditConfigState.floor_tier_amount:type_name -> shared.v1.Amount
-	15, // [15:15] is the sub-list for method output_type
-	15, // [15:15] is the sub-list for method input_type
-	15, // [15:15] is the sub-list for extension type_name
-	15, // [15:15] is the sub-list for extension extendee
-	0,  // [0:15] is the sub-list for field type_name
+	16, // 11: hub.v1.ProfileState.source:type_name -> shared.v1.ProfileSourceRefV1
+	17, // 12: hub.v1.ProfileState.tool_call_parser:type_name -> shared.v1.ParserRefV1
+	17, // 13: hub.v1.ProfileState.reasoning_parser:type_name -> shared.v1.ParserRefV1
+	18, // 14: hub.v1.ModelAuditConfigState.floor_tier_amount:type_name -> shared.v1.Amount
+	7,  // 15: hub.v1.ModelAuditConfigState.deviation_config:type_name -> hub.v1.VerifierDeviationConfigV1
+	8,  // 16: hub.v1.ModelAuditConfigState.step_slot_thresholds:type_name -> hub.v1.StepSlotThresholdV1
+	17, // [17:17] is the sub-list for method output_type
+	17, // [17:17] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_hub_v1_model_profile_state_proto_init() }
@@ -988,7 +1212,7 @@ func file_hub_v1_model_profile_state_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hub_v1_model_profile_state_proto_rawDesc), len(file_hub_v1_model_profile_state_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   4,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
