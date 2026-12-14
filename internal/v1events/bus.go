@@ -405,15 +405,21 @@ func (b *Bus) step(ctx context.Context, cur cursor, found bool) (cursor, bool, e
 	if cur.Pos.Height > tip {
 		return cur, false, fmt.Errorf("v1events: cursor height %d is above chain %q tip %d: the store describes a chain that no longer exists", cur.Pos.Height, network, tip)
 	}
+	// Read only up to the latest height minus one: CometBFT reports a block
+	// as the latest before its results are stored, and /block_results of
+	// that height then answers 500 "could not find results" (package B
+	// real-chain run: about two a minute, each a retry with backoff). The
+	// lag is counted against the last readable height.
+	readable := tip - 1
 	startHeight := cur.Pos.Height
 	if cur.Done && cur.Pos == blockEnd(cur.Pos.Height) {
 		startHeight++
 	}
-	b.noteTip(tip, cur)
-	if startHeight > tip {
+	b.noteTip(readable, cur)
+	if startHeight > readable {
 		return cur, false, nil
 	}
-	end := tip
+	end := readable
 	if end-startHeight+1 > b.cfg.MaxBlocksPerPage {
 		end = startHeight + b.cfg.MaxBlocksPerPage - 1
 	}
@@ -436,7 +442,7 @@ func (b *Bus) step(ctx context.Context, cur cursor, found bool) (cursor, bool, e
 		if err := kv.WriteDeferred(b.store, b.cursorOp(cur)); err != nil {
 			return cur, true, fmt.Errorf("v1events: write cursor: %w", err)
 		}
-		b.noteTip(tip, cur)
+		b.noteTip(readable, cur)
 	}
 	return cur, len(blocks) > 0, readErr
 }

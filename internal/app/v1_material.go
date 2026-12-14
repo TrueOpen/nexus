@@ -3,7 +3,12 @@ package app
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
+	"strings"
+	"time"
 
+	"github.com/TrueOpen/nexus/internal/auditmat"
 	"github.com/TrueOpen/nexus/internal/v1material"
 )
 
@@ -24,6 +29,17 @@ func registerV1Material(w *v1Wiring) error {
 	m := w.material
 	if m == nil || m.svc == nil {
 		return nil
+	}
+	if pc := w.cfg.V1.Material.DownloadProxy; pc.Enabled() {
+		handler, err := m.svc.EnableDownloadProxy(auditmat.ProxyConfig{PublicBaseURL: pc.PublicBaseURL, MaxConcurrent: pc.MaxConcurrent})
+		if err != nil {
+			return err
+		}
+		w.modules = append(w.modules, downloadProxyModule(strings.TrimSpace(pc.Listen), handler, w))
+		w.log.Info("audit material download proxy enabled: a report is ruled false only after an observed whole download",
+			"listen", pc.Listen, "public_base_url", pc.PublicBaseURL)
+	} else {
+		w.log.Warn("audit material download proxy off: Verifiers download from presigned storage addresses, so an intact material is never ruled a false report")
 	}
 	if w.events == nil {
 		v1On, err := v1ChainCheck(w.cfg.Chain)
@@ -52,6 +68,26 @@ func registerV1Material(w *v1Wiring) error {
 	w.modules = append(w.modules, module{"v1-material", svc.Start, svc.Stop})
 	w.log.Info("V1 material reports enabled: this Task Builder rechecks and rules on the material it holds", "holder", w.selfAddr)
 	return nil
+}
+
+// downloadProxyModule serves the download proxy on its own listener. No
+// write timeout: a large object streams for as long as the receiver reads.
+func downloadProxyModule(listen string, h http.Handler, w *v1Wiring) module {
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	return module{name: "v1-material-download-proxy",
+		start: func(context.Context) error {
+			ln, err := net.Listen("tcp", listen)
+			if err != nil {
+				return err
+			}
+			go func() {
+				if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					w.log.Error("audit material download proxy stopped", "error", err)
+				}
+			}()
+			return nil
+		},
+		stop: func(ctx context.Context) error { return srv.Shutdown(ctx) }}
 }
 
 // v1MaterialChain adds the silent-outage threshold to the material plane's chain reads.

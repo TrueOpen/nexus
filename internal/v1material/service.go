@@ -9,8 +9,13 @@
 //   - the events that keep the material plane's panel cache current
 //     (auditmat.ChainPanel made by NewEventPanel);
 //   - the serve ledger: how this Task Builder answered each Verifier's
-//     download requests, and when it was down, so that a report is never
-//     ruled false when this Task Builder itself failed the reporter.
+//     download requests, which Verifiers received the whole locked object
+//     through its download proxy, and when it was down. A report is ruled
+//     false only when the reporter received the whole object before it
+//     reported, and this Task Builder neither failed it nor was down in
+//     between (LEAD_DECISIONS 第 1 条); otherwise an intact object is ruled
+//     infrastructure. A report from a Verifier that never asked for the
+//     material is counted per Verifier for governance review.
 //
 // One report is one ruling (the chain closes the reporter's open report when
 // it accepts a ruling, and refuses a second one). A queued report is dropped
@@ -68,12 +73,17 @@ const (
 	// NSAlive holds the last height this process was known alive ("alive")
 	// and the down intervals found at startup ("gaps").
 	NSAlive kv.Namespace = "v1material/alive"
+	// NSNoDownload counts, per Verifier operator, its BUILDER_UNAVAILABLE
+	// reports on material this Task Builder holds that it never asked to
+	// download (noDownloadRecord); key = the operator address.
+	NSNoDownload kv.Namespace = "v1material/report_without_download"
 )
 
 // CounterV1Material is the opsmetrics counter of this package; labels:
 // queued, ruled_infra, ruled_false_report, ruled_corrupt, ruled_expired,
 // guarded (a false-report ruling turned into an infrastructure one by the
-// serve ledger), resolved, dropped, late, send_error.
+// serve ledger), resolved, dropped, late, send_error, delivered (the proxy
+// sent a whole object), report_without_download.
 const CounterV1Material = "v1_material"
 
 // Defaults.
@@ -151,8 +161,11 @@ type Deps struct {
 // Stats are the service counters (tests, the operator summary).
 type Stats struct {
 	Queued, Sent, Resolved, Dropped, Guarded, Late, SendErrors uint64
-	Rulings                                                    map[string]uint64
-	Pending                                                    int
+	// ReportsWithoutDownload counts the reports whose reporter never asked
+	// for the material (one per report).
+	ReportsWithoutDownload uint64
+	Rulings                map[string]uint64
+	Pending                int
 }
 
 // Service is the recheck trigger and the serve ledger.
@@ -209,6 +222,8 @@ type disputeRecord struct {
 	Outcome     int32  `json:"outcome,omitempty"`
 	LastError   string `json:"last_error,omitempty"`
 	AlertedLate bool   `json:"alerted_late,omitempty"`
+	// NoDownloadCounted: this report was counted in NSNoDownload.
+	NoDownloadCounted bool `json:"no_download_counted,omitempty"`
 }
 
 func disputeKey(taskHex, reporter string, stage int32) string {
@@ -217,9 +232,23 @@ func disputeKey(taskHex, reporter string, stage int32) string {
 
 // serveRecord is how this Task Builder answered one Verifier on one task.
 type serveRecord struct {
-	LastOKHeight    uint64 `json:"last_ok_height,omitempty"`
-	LastFaultHeight uint64 `json:"last_fault_height,omitempty"`
-	FaultWhy        string `json:"fault_why,omitempty"`
+	// LastAttemptHeight is the last authenticated download request, whatever
+	// its answer.
+	LastAttemptHeight uint64 `json:"last_attempt_height,omitempty"`
+	// LastIssuedHeight is the last request answered with an address.
+	LastIssuedHeight uint64 `json:"last_issued_height,omitempty"`
+	LastFaultHeight  uint64 `json:"last_fault_height,omitempty"`
+	FaultWhy         string `json:"fault_why,omitempty"`
+	// Deliveries are the heights the proxy wrote a whole locked object to
+	// the Verifier, by bundle hash (hex); the earliest per bundle is kept.
+	Deliveries map[string]uint64 `json:"deliveries,omitempty"`
+}
+
+// noDownloadRecord is one Verifier's count of reports without a download.
+type noDownloadRecord struct {
+	Count      uint64 `json:"count"`
+	LastTask   string `json:"last_task"`
+	LastHeight uint64 `json:"last_height"`
 }
 
 func serveKey(taskHex, verifier string) string { return taskHex + "|" + verifier }
@@ -422,7 +451,37 @@ func (s *Service) disputes(prefix string) (map[string]disputeRecord, error) {
 }
 
 // ObserveServe implements auditmat.ServeObserver.
-func (s *Service) ObserveServe(taskID []byte, verifier string, height uint64, served bool, why string) {
+func (s *Service) ObserveServe(taskID []byte, verifier string, height uint64, outcome auditmat.ServeOutcome, why string) {
+	s.updateServe(taskID, verifier, func(rec *serveRecord) {
+		rec.LastAttemptHeight = max(rec.LastAttemptHeight, height)
+		switch outcome {
+		case auditmat.ServeIssued:
+			rec.LastIssuedHeight = max(rec.LastIssuedHeight, height)
+		case auditmat.ServeFault:
+			rec.LastFaultHeight, rec.FaultWhy = max(rec.LastFaultHeight, height), truncate(why, 200)
+			s.d.Log.Warn("a Verifier's download failed on this Task Builder's side; a report of it is not ruled false",
+				"task", hex.EncodeToString(taskID), "verifier", verifier, "height", height, "why", rec.FaultWhy)
+		}
+	})
+}
+
+// ObserveDelivered implements auditmat.ServeObserver.
+func (s *Service) ObserveDelivered(taskID []byte, verifier string, height uint64, bundleHash []byte, size uint64) {
+	bundle := hex.EncodeToString(bundleHash)
+	s.updateServe(taskID, verifier, func(rec *serveRecord) {
+		if rec.Deliveries == nil {
+			rec.Deliveries = map[string]uint64{}
+		}
+		if h, ok := rec.Deliveries[bundle]; !ok || height < h {
+			rec.Deliveries[bundle] = height
+		}
+	})
+	s.inc("delivered")
+	s.d.Log.Info("a Verifier received the whole locked object through the download proxy", "task", hex.EncodeToString(taskID),
+		"verifier", verifier, "height", height, "bytes", size)
+}
+
+func (s *Service) updateServe(taskID []byte, verifier string, change func(*serveRecord)) {
 	if len(taskID) != 32 || verifier == "" {
 		return
 	}
@@ -433,13 +492,7 @@ func (s *Service) ObserveServe(taskID []byte, verifier string, height uint64, se
 	if raw, found, err := s.d.Store.GetWithError(NSServe, key); err == nil && found {
 		_ = json.Unmarshal(raw, &rec)
 	}
-	if served {
-		rec.LastOKHeight = max(rec.LastOKHeight, height)
-	} else {
-		rec.LastFaultHeight, rec.FaultWhy = max(rec.LastFaultHeight, height), truncate(why, 200)
-		s.d.Log.Warn("a Verifier's download failed on this Task Builder's side; a report of it is not ruled false",
-			"task", hex.EncodeToString(taskID), "verifier", verifier, "height", height, "why", rec.FaultWhy)
-	}
+	change(&rec)
 	val, _ := json.Marshal(rec)
 	if err := s.d.Store.Set(NSServe, key, val); err != nil {
 		s.d.Log.Warn("serve ledger write failed", "error", err)
@@ -679,7 +732,8 @@ func (s *Service) process(ctx context.Context, head uint64, key string, rec disp
 		s.retry(key, rec, head, 1, "recheck: "+err.Error())
 		return
 	}
-	ruling = s.guard(rec, ruling)
+	s.countNoDownload(key, &rec)
+	ruling = s.guard(rec, view.GetMaterial().GetBundleHash(), ruling)
 	msg := ruling.ToMsg(taskID, rec.Reporter, s.d.Tx.Address())
 	sim, simErr := s.d.Tx.SimulateDispute(ctx, msg)
 	if simErr == nil && !sim.OK {
@@ -714,17 +768,16 @@ func (s *Service) process(ctx context.Context, head uint64, key string, rec disp
 		"attempt", rec.Attempts)
 }
 
-// guard turns a false-report ruling into an infrastructure one when this
-// Task Builder itself failed the reporter on the current material: a
-// download it answered with its own fault, or a down interval of this
-// process between the lock and the report that no later successful download
-// of the reporter followed. The reporter could not have read the material
-// through no fault of its own; never rule it false (宁可漏罚，不误罚).
-func (s *Service) guard(rec disputeRecord, r auditmat.Ruling) auditmat.Ruling {
+// guard turns a false-report ruling into an infrastructure one unless this
+// Task Builder saw the reporter receive the whole locked object (the bundle
+// the chain locked) through its download proxy between the lock and the
+// report, and neither failed the reporter nor was down in that interval
+// (LEAD_DECISIONS 第 1 条: never rule an honest reporter false).
+func (s *Service) guard(rec disputeRecord, lockedBundle []byte, r auditmat.Ruling) auditmat.Ruling {
 	if r.Outcome != taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_OBJECT_VALID_FALSE_REPORT {
 		return r
 	}
-	why := s.holderFault(rec)
+	why := s.notProvenFalse(rec, lockedBundle)
 	if why == "" {
 		return r
 	}
@@ -732,26 +785,31 @@ func (s *Service) guard(rec disputeRecord, r auditmat.Ruling) auditmat.Ruling {
 	s.stats.Guarded++
 	s.mu.Unlock()
 	s.inc("guarded")
-	s.d.Log.Warn("the material is intact but this Task Builder failed the reporter; ruling infrastructure, not a false report",
+	s.d.Log.Warn("the material is intact but the report is not proven false; ruling infrastructure",
 		"task", rec.TaskID, "reporter", rec.Reporter, "why", why)
 	return auditmat.Ruling{
 		Outcome:            taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_INFRA_OUTAGE_EXTEND,
 		ObservedBundleHash: bytes.Clone(r.ObservedBundleHash),
 		UsableKey:          r.UsableKey,
-		Reason:             "this Task Builder failed the reporter: " + why,
+		Reason:             "the report is not proven false: " + why,
 	}
 }
 
-// holderFault returns why this Task Builder may have failed the reporter on
-// the material locked at rec.LockedHeight ("" when nothing says so).
-func (s *Service) holderFault(rec disputeRecord) string {
+func (s *Service) serveRecord(rec disputeRecord) (serveRecord, error) {
 	var sr serveRecord
-	if raw, found, err := s.d.Store.GetWithError(NSServe, serveKey(rec.TaskID, rec.Reporter)); err != nil {
+	raw, found, err := s.d.Store.GetWithError(NSServe, serveKey(rec.TaskID, rec.Reporter))
+	if err != nil || !found {
+		return sr, err
+	}
+	return sr, json.Unmarshal(raw, &sr)
+}
+
+// notProvenFalse returns why the report cannot be ruled false ("" when it
+// can).
+func (s *Service) notProvenFalse(rec disputeRecord, lockedBundle []byte) string {
+	sr, err := s.serveRecord(rec)
+	if err != nil {
 		return "the serve ledger could not be read: " + err.Error()
-	} else if found {
-		if err := json.Unmarshal(raw, &sr); err != nil {
-			return "the serve ledger is unreadable"
-		}
 	}
 	if sr.LastFaultHeight != 0 && sr.LastFaultHeight >= rec.LockedHeight {
 		return fmt.Sprintf("its download at height %d failed here: %s", sr.LastFaultHeight, sr.FaultWhy)
@@ -761,11 +819,63 @@ func (s *Service) holderFault(rec disputeRecord) string {
 		return "the down intervals could not be read: " + err.Error()
 	}
 	for _, g := range gaps {
-		if g.To >= rec.LockedHeight && g.From <= rec.ReportHeight && sr.LastOKHeight <= g.To {
+		if g.To >= rec.LockedHeight && g.From <= rec.ReportHeight {
 			return fmt.Sprintf("this Task Builder was down between heights %d and %d", g.From, g.To)
 		}
 	}
+	h, ok := sr.Deliveries[hex.EncodeToString(lockedBundle)]
+	if !ok || h < rec.LockedHeight || h > rec.ReportHeight {
+		return "this Task Builder did not see the reporter receive the whole locked object before the report"
+	}
 	return ""
+}
+
+// countNoDownload counts a report whose reporter never asked this Task
+// Builder for the material it reports unavailable (LEAD_DECISIONS 第 1 条:
+// an off-chain indicator for governance review).
+func (s *Service) countNoDownload(key string, rec *disputeRecord) {
+	if rec.NoDownloadCounted {
+		return
+	}
+	sr, err := s.serveRecord(*rec)
+	if err != nil || sr.LastAttemptHeight >= rec.LockedHeight && sr.LastAttemptHeight != 0 {
+		return
+	}
+	rec.NoDownloadCounted = true
+	s.storeMu.Lock()
+	var nd noDownloadRecord
+	if raw, found, err := s.d.Store.GetWithError(NSNoDownload, rec.Reporter); err == nil && found {
+		_ = json.Unmarshal(raw, &nd)
+	}
+	nd.Count++
+	nd.LastTask, nd.LastHeight = rec.TaskID, rec.ReportHeight
+	val, _ := json.Marshal(nd)
+	if err := s.d.Store.Set(NSNoDownload, rec.Reporter, val); err != nil {
+		s.d.Log.Warn("report-without-download count not written", "error", err)
+	}
+	s.storeMu.Unlock()
+	s.mu.Lock()
+	s.stats.ReportsWithoutDownload++
+	s.mu.Unlock()
+	s.inc("report_without_download")
+	s.d.Log.Warn("a Verifier reported the material unavailable without ever asking for it", "alert", "v1_material_report_without_download",
+		"task", rec.TaskID, "reporter", rec.Reporter, "report_height", rec.ReportHeight, "material_locked_height", rec.LockedHeight,
+		"reporter_total", nd.Count)
+	s.update(key, *rec)
+}
+
+// ReportsWithoutDownload returns, per Verifier operator, how many of its
+// reports never asked for the material (diagnostics).
+func (s *Service) ReportsWithoutDownload() map[string]uint64 {
+	out := map[string]uint64{}
+	_ = s.d.Store.Scan(NSNoDownload, func(key string, val []byte) bool {
+		var nd noDownloadRecord
+		if json.Unmarshal(val, &nd) == nil {
+			out[key] = nd.Count
+		}
+		return true
+	})
+	return out
 }
 
 func (s *Service) gaps() ([]gap, error) {
@@ -835,7 +945,7 @@ func (s *Service) gc(head uint64) {
 	var stale []string
 	_ = s.d.Store.Scan(NSServe, func(key string, val []byte) bool {
 		var rec serveRecord
-		if json.Unmarshal(val, &rec) != nil || max(rec.LastOKHeight, rec.LastFaultHeight) < floor {
+		if json.Unmarshal(val, &rec) != nil || max(rec.LastAttemptHeight, rec.LastFaultHeight) < floor {
 			stale = append(stale, key)
 		}
 		return true

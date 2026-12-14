@@ -39,17 +39,23 @@ func TestV1MaterialRegistration(t *testing.T) {
 		chainV1  bool
 		material *c4Material
 		events   bool
+		proxy    bool
 		want     string
 		modules  int
 	}{
-		{"no material plane", true, nil, true, "", 0},
-		{"V1 chain without the event bus", true, plane, false, "needs v1.events.enabled", 0},
-		{"pre-V1 chain without the event bus", false, plane, false, "", 0},
-		{"wired", true, plane, true, "", 1},
+		{"no material plane", true, nil, true, false, "", 0},
+		{"V1 chain without the event bus", true, plane, false, false, "needs v1.events.enabled", 0},
+		{"pre-V1 chain without the event bus", false, plane, false, false, "", 0},
+		{"wired", true, plane, true, false, "", 1},
+		{"wired with the download proxy", true, plane, true, true, "", 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			withV1Chain(t, tc.chainV1)
-			w := &v1Wiring{log: log, cfg: &config.Config{}, store: kv.NewMemStore(), selfAddr: "trueopen1me", material: tc.material}
+			cfg := &config.Config{}
+			if tc.proxy {
+				cfg.V1.Material.DownloadProxy = config.V1DownloadProxyConfig{Listen: "127.0.0.1:0", PublicBaseURL: "https://material.example"}
+			}
+			w := &v1Wiring{log: log, cfg: cfg, store: kv.NewMemStore(), selfAddr: "trueopen1me", material: tc.material}
 			if tc.events {
 				w.events = newBus()
 			}

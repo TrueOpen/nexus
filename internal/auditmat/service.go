@@ -206,20 +206,38 @@ type Service struct {
 	// observer learns the outcome of every authenticated download request
 	// (package B); nil when none is set.
 	observer ServeObserver
+	// proxy streams the locked objects to the Verifiers (package B); nil
+	// leaves the downloads to presigned storage addresses.
+	proxy *downloadProxy
 }
 
-// ServeObserver learns how this Task Builder answered each authenticated
-// Verifier's download request (package B, 第 6 项): served is true when it
-// returned a download address; false when this Task Builder failed the
-// request (its panel view could not be read, the chain view, its own record,
-// the object, the key or the presign failed) after the caller was admitted or
-// could not be checked. A refusal the chain decides (the caller holds no seat,
-// the material is not locked, another Task Builder holds it) is not reported.
-// The recheck must not rule a report false when this Task Builder itself
-// failed the reporter (see internal/v1material). Called on the request
-// goroutine; it must be quick.
+// ServeOutcome is how this Task Builder answered one authenticated download
+// request.
+type ServeOutcome int
+
+const (
+	// ServeRefused: the chain's answer refused it (the caller holds no seat,
+	// the material is not locked, another Task Builder holds it).
+	ServeRefused ServeOutcome = iota
+	// ServeFault: this Task Builder failed it (its panel view could not be
+	// read, the chain view, its own record, the object, the key, the presign
+	// or the proxy failed).
+	ServeFault
+	// ServeIssued: a download address (and the key) was returned.
+	ServeIssued
+)
+
+// ServeObserver learns how this Task Builder served each Verifier (package B,
+// 第 6 项, LEAD_DECISIONS 第 1 条): every authenticated download request, and
+// every complete delivery of the locked object through the download proxy
+// (EnableDownloadProxy). The recheck rules a report false only when this Task
+// Builder saw the reporter receive the whole object before the report (see
+// internal/v1material). Called on the request goroutine; it must be quick.
 type ServeObserver interface {
-	ObserveServe(taskID []byte, verifier string, height uint64, served bool, why string)
+	ObserveServe(taskID []byte, verifier string, height uint64, outcome ServeOutcome, why string)
+	// ObserveDelivered: the proxy wrote all bytes of the locked bundle
+	// bundleHash (size bytes) to verifier.
+	ObserveDelivered(taskID []byte, verifier string, height uint64, bundleHash []byte, size uint64)
 }
 
 // SetServeObserver sets the download observer (nil removes it).
@@ -229,14 +247,16 @@ func (s *Service) SetServeObserver(o ServeObserver) {
 	s.mu.Unlock()
 }
 
-func (s *Service) observeServe(ctx context.Context, m *nexusv1.AuditDownloadRequestV1, served bool, why string) {
+func (s *Service) serveObserver() ServeObserver {
 	s.mu.Lock()
-	o := s.observer
-	s.mu.Unlock()
-	if o == nil {
-		return
+	defer s.mu.Unlock()
+	return s.observer
+}
+
+func (s *Service) observeServe(ctx context.Context, m *nexusv1.AuditDownloadRequestV1, outcome ServeOutcome, why string) {
+	if o := s.serveObserver(); o != nil {
+		o.ObserveServe(m.GetTaskId(), m.GetVerifierOperatorAddress(), s.height(context.WithoutCancel(ctx)), outcome, why)
 	}
-	o.ObserveServe(m.GetTaskId(), m.GetVerifierOperatorAddress(), s.height(context.WithoutCancel(ctx)), served, why)
 }
 
 // New builds the service. panel may be nil (DenyPanel). Keys found in the
@@ -1002,30 +1022,33 @@ func (s *Service) download(ctx context.Context, m *nexusv1.AuditDownloadRequestV
 	}
 	allowed, err := s.panel.MayDownload(ctx, m.GetTaskId(), m.GetVerifierOperatorAddress(), m.GetVerifyRound())
 	if err != nil {
-		s.observeServe(ctx, m, false, "panel view unavailable")
+		s.observeServe(ctx, m, ServeFault, "panel view unavailable")
 		return nil, s.fault(ctx, "panel", err)
 	}
 	if !allowed {
+		s.observeServe(ctx, m, ServeRefused, "not a seat")
 		return nil, business(connect.CodePermissionDenied, "UNAUTHORIZED: not a Verifier of the task")
 	}
 	view, err := s.chain.AuditMaterial(ctx, m.GetTaskId())
 	if err != nil {
-		s.observeServe(ctx, m, false, "chain view unavailable")
+		s.observeServe(ctx, m, ServeFault, "chain view unavailable")
 		return nil, s.fault(ctx, "chain view", err)
 	}
 	lock := view.GetMaterial()
 	if lock.GetPhase() != taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_LOCKED {
+		s.observeServe(ctx, m, ServeRefused, "material not locked")
 		return nil, business(connect.CodeFailedPrecondition, "the task's material is not locked")
 	}
 	if err := s.notHolder(lock); err != nil {
+		s.observeServe(ctx, m, ServeRefused, "not the holder")
 		return nil, err
 	}
 	resp, err := s.serve(ctx, m, view, lock)
 	if err != nil {
-		s.observeServe(ctx, m, false, err.Error())
+		s.observeServe(ctx, m, ServeFault, err.Error())
 		return nil, err
 	}
-	s.observeServe(ctx, m, true, "")
+	s.observeServe(ctx, m, ServeIssued, "")
 	return resp, nil
 }
 
@@ -1053,11 +1076,23 @@ func (s *Service) serve(ctx context.Context, m *nexusv1.AuditDownloadRequestV1, 
 		return nil, internal("audit key: %v", err)
 	}
 	defer key.Zero()
-	getURL, err := dc.S3.PresignDownload(rec.LockedKey, rec.LockedVersionID, s.cfg.DownloadTTL)
-	if err != nil {
+	hash, _ := hex.DecodeString(rec.BundleHash)
+	var getURL string
+	s.mu.Lock()
+	proxy := s.proxy
+	s.mu.Unlock()
+	if proxy != nil {
+		// Package B: the bytes go through this Task Builder, which sees
+		// whether the Verifier received all of them.
+		getURL, err = proxy.issue(proxyGrant{taskID: append([]byte(nil), m.GetTaskId()...), verifier: m.GetVerifierOperatorAddress(),
+			dc: dc, key: rec.LockedKey, version: rec.LockedVersionID, size: rec.SizeBytes, bundle: hash,
+			expires: s.cfg.Now().Add(s.cfg.DownloadTTL)})
+		if err != nil {
+			return nil, internal("download proxy: %v", err)
+		}
+	} else if getURL, err = dc.S3.PresignDownload(rec.LockedKey, rec.LockedVersionID, s.cfg.DownloadTTL); err != nil {
 		return nil, internal("presign: %v", err)
 	}
-	hash, _ := hex.DecodeString(rec.BundleHash)
 	return &nexusv1.AuditDownloadResponseV1{
 		GetUrl: getURL, ExpiresUnixMs: uint64(s.cfg.Now().Add(s.cfg.DownloadTTL).UnixMilli()), DcId: rec.DCID,
 		LockedVersionId: rec.LockedVersionID, BundleHash: hash, BundleSizeBytes: rec.SizeBytes, AuditKey: key.Bytes(),

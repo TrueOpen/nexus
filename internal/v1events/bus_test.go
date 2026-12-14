@@ -57,12 +57,17 @@ type fakeBlock struct {
 	finalize []cometEvent
 }
 
-// fakeChain serves /status and /block_results like a CometBFT 0.38 RPC.
+// fakeChain serves /status and /block_results like a CometBFT 0.38 RPC. tip
+// is the last height whose results are stored; like a real node, /status
+// already reports tip+1, whose results are not there yet (500 "could not find
+// results").
 type fakeChain struct {
 	mu      sync.Mutex
 	chainID string
 	tip     uint64
-	blocks  map[uint64]fakeBlock
+	// latestReads counts /block_results requests of the reported latest height.
+	latestReads atomic.Int64
+	blocks      map[uint64]fakeBlock
 	// failHeight answers 500 for that height once per entry in failures.
 	failHeight uint64
 	failures   int
@@ -78,9 +83,14 @@ func (f *fakeChain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	switch r.URL.Path {
 	case "/status":
-		fmt.Fprintf(w, `{"result":{"node_info":{"network":%q},"sync_info":{"latest_block_height":"%d"}}}`, f.chainID, f.tip)
+		fmt.Fprintf(w, `{"result":{"node_info":{"network":%q},"sync_info":{"latest_block_height":"%d"}}}`, f.chainID, f.tip+1)
 	case "/block_results":
 		h, _ := strconv.ParseUint(r.URL.Query().Get("height"), 10, 64)
+		if h == f.tip+1 {
+			f.latestReads.Add(1)
+			http.Error(w, `{"jsonrpc":"2.0","id":-1,"error":{"code":-32603,"message":"Internal error","data":"could not find results for height"}}`, http.StatusInternalServerError)
+			return
+		}
 		if h == 0 || h > f.tip {
 			http.Error(w, `{"error":"height not available"}`, http.StatusInternalServerError)
 			return
@@ -270,6 +280,43 @@ func TestBusDeliversRegisteredEventsInChainOrder(t *testing.T) {
 	must(t, b2.Stop(context.Background()))
 	if strings.Join(again.list(), " ") != "C50" {
 		t.Fatalf("after restart delivered %v, want [C50]", again.list())
+	}
+}
+
+// Package B: the bus never asks for the results of the height CometBFT
+// reports as the latest (they may not be stored yet); that block is read once
+// a later one is reported.
+func TestBusNeverReadsTheLatestHeight(t *testing.T) {
+	chain := newFakeChain()
+	chain.blocks[4] = fakeBlock{txs: []fakeTx{{events: []cometEvent{sdkTypedEvent(t, concluded(1, 4))}}}}
+	chain.tip = 3
+	srv := httptest.NewServer(chain)
+	defer srv.Close()
+	b := newTestBus(t, kv.NewMemStore(), srv.URL)
+	var got seen
+	must(t, b.Register("task.v1.EventTaskAuditConcluded", func(_ context.Context, ev Event) ([]kv.WriteOp, error) {
+		got.add(strconv.FormatUint(ev.Position.Height, 10))
+		return nil, nil
+	}))
+	must(t, b.Start(context.Background()))
+	waitFor(t, "readable tip", func() bool { return b.Stats().CursorHeight == 3 })
+	time.Sleep(50 * time.Millisecond)
+	if len(got.list()) != 0 || b.Stats().LagBlocks != 0 {
+		t.Fatalf("delivered %v from the latest height; stats %+v", got.list(), b.Stats())
+	}
+	chain.mu.Lock()
+	chain.tip = 4 // block 4's results are stored, the node reports 5
+	chain.mu.Unlock()
+	waitFor(t, "block 4", func() bool { return b.Stats().CursorHeight == 4 })
+	must(t, b.Stop(context.Background()))
+	if strings.Join(got.list(), ",") != "4" {
+		t.Fatalf("delivered %v, want block 4", got.list())
+	}
+	if n := chain.latestReads.Load(); n != 0 {
+		t.Fatalf("%d reads of the latest height", n)
+	}
+	if s := b.Stats(); s.HandlerErrors != 0 || s.LastError != "" {
+		t.Fatalf("stats %+v", s)
 	}
 }
 

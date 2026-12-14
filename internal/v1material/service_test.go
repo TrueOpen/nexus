@@ -205,6 +205,7 @@ func builderUnavailable() taskv1.DataUnavailableReasonV1 {
 // queue. A sent ruling is not sent again while its event is awaited.
 func TestAReportOnHeldMaterialIsRuledOnce(t *testing.T) {
 	r := newRig(t)
+	r.svc.ObserveDelivered(taskA, reporter, 115, bundleA, 1000)
 	r.report(t, 120, reporter, self, builderUnavailable(), 110)
 	if st := r.svc.Stats(); st.Queued != 1 || st.Pending != 1 {
 		t.Fatalf("stats %+v", st)
@@ -381,43 +382,55 @@ func TestALateRulingIsAlertedOnce(t *testing.T) {
 	}
 }
 
-// Never rule an honest reporter false (宁可漏罚，不误罚): when this Task
-// Builder failed the reporter's own download on the current material, the
-// intact material is ruled infrastructure; a failure on an older material, or
-// another Verifier's failure, does not change a false-report ruling.
-func TestAFalseReportIsRuledInfraWhenThisBuilderFailedTheReporter(t *testing.T) {
-	r := newRig(t)
-	r.svc.ObserveServe(taskA, reporter, 100, false, "older material") // before the lock at 110
-	r.svc.ObserveServe(taskA, "trueopen1someoneelse", 115, false, "presign failed")
-	r.svc.ObserveServe(taskA, reporter, 112, true, "")
-	r.report(t, 120, reporter, self, builderUnavailable(), 110)
-	r.tickAt(121)
-	if len(r.tx.sent) != 1 || r.tx.sent[0].GetOutcome() != taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_OBJECT_VALID_FALSE_REPORT {
-		t.Fatalf("ruling %v", r.tx.sent)
+// LEAD_DECISIONS 第 1 条: an intact object makes a report false only when this
+// Task Builder saw the reporter receive the whole locked bundle through its
+// proxy between the lock and the report. Without that (no download, only an
+// address issued, another bundle, a delivery outside the interval) or when
+// this Task Builder failed the reporter, the ruling is infrastructure. A
+// failure on an older material or another Verifier's failure does not count.
+func TestAReportIsFalseOnlyAfterAnObservedWholeDelivery(t *testing.T) {
+	infra := taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_INFRA_OUTAGE_EXTEND
+	falseReport := taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_OBJECT_VALID_FALSE_REPORT
+	issued, fault := auditmat.ServeIssued, auditmat.ServeFault
+	cases := []struct {
+		name string
+		prep func(r *rig)
+		want taskv1.MaterialDisputeOutcomeV1
+	}{
+		{"delivered whole before the report", func(r *rig) {
+			r.svc.ObserveServe(taskA, reporter, 100, fault, "older material") // before the lock at 110
+			r.svc.ObserveServe(taskA, "trueopen1someoneelse", 115, fault, "presign failed")
+			r.svc.ObserveServe(taskA, reporter, 112, issued, "")
+			r.svc.ObserveDelivered(taskA, reporter, 112, bundleA, 1000)
+		}, falseReport},
+		{"never asked", func(*rig) {}, infra},
+		{"address issued, never fully received", func(r *rig) { r.svc.ObserveServe(taskA, reporter, 112, issued, "") }, infra},
+		{"another bundle delivered", func(r *rig) { r.svc.ObserveDelivered(taskA, reporter, 112, bytes.Repeat([]byte{9}, 32), 1000) }, infra},
+		{"delivered after the report", func(r *rig) { r.svc.ObserveDelivered(taskA, reporter, 121, bundleA, 1000) }, infra},
+		{"delivered before the lock", func(r *rig) { r.svc.ObserveDelivered(taskA, reporter, 105, bundleA, 1000) }, infra},
+		{"delivered, then failed here", func(r *rig) {
+			r.svc.ObserveDelivered(taskA, reporter, 112, bundleA, 1000)
+			r.svc.ObserveServe(taskA, reporter, 115, fault, "audit key: fetch key from the Worker: timeout")
+		}, infra},
 	}
-
-	r2 := newRig(t)
-	r2.svc.ObserveServe(taskA, reporter, 112, true, "")
-	r2.svc.ObserveServe(taskA, reporter, 115, false, "audit key: fetch key from the Worker: timeout")
-	r2.report(t, 120, reporter, self, builderUnavailable(), 110)
-	r2.tickAt(121)
-	if len(r2.tx.sent) != 1 {
-		t.Fatalf("sent %d", len(r2.tx.sent))
+	for _, tc := range cases {
+		r := newRig(t)
+		tc.prep(r)
+		r.report(t, 120, reporter, self, builderUnavailable(), 110)
+		r.tickAt(121)
+		if len(r.tx.sent) != 1 || r.tx.sent[0].GetOutcome() != tc.want {
+			t.Fatalf("%s: ruling %v", tc.name, r.tx.sent)
+		}
+		if m := r.tx.sent[0]; tc.want == infra && (m.GetFailedCheckItem() != 0 || !bytes.Equal(m.GetObservedBundleHash(), bundleA) ||
+			len(m.GetUsedKeyFingerprint()) != 0 || r.svc.Stats().Guarded != 1) {
+			t.Fatalf("%s: guarded ruling %v stats %+v", tc.name, m, r.svc.Stats())
+		}
 	}
-	m := r2.tx.sent[0]
-	if m.GetOutcome() != taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_INFRA_OUTAGE_EXTEND || m.GetFailedCheckItem() != 0 ||
-		!bytes.Equal(m.GetObservedBundleHash(), bundleA) || len(m.GetUsedKeyFingerprint()) != 0 {
-		t.Fatalf("guarded ruling %v", m)
-	}
-	if st := r2.svc.Stats(); st.Guarded != 1 {
-		t.Fatalf("stats %+v", st)
-	}
-	// A ruling against the Worker (corrupt) or an infrastructure ruling is
-	// never touched by the ledger.
+	// A ruling against the Worker (corrupt) is never touched by the ledger.
 	r3 := newRig(t)
 	r3.rc.ruling = auditmat.Ruling{Outcome: taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_OBJECT_CORRUPT_REUPLOAD,
 		ObservedBundleHash: bundleA, FailedCheckItem: 3, UsedKeyFingerprint: bytes.Repeat([]byte{1}, 32)}
-	r3.svc.ObserveServe(taskA, reporter, 115, false, "x")
+	r3.svc.ObserveServe(taskA, reporter, 115, fault, "x")
 	r3.report(t, 120, reporter, self, builderUnavailable(), 110)
 	r3.tickAt(121)
 	if len(r3.tx.sent) != 1 || r3.tx.sent[0].GetFailedCheckItem() != 3 {
@@ -425,34 +438,54 @@ func TestAFalseReportIsRuledInfraWhenThisBuilderFailedTheReporter(t *testing.T) 
 	}
 }
 
+// LEAD_DECISIONS 第 1 条: a report from a Verifier that never asked for the
+// material is counted once per report, per Verifier; a Verifier that asked
+// (whatever the answer) is not counted.
+func TestAReportWithoutADownloadIsCounted(t *testing.T) {
+	r := newRig(t)
+	r.svc.ObserveServe(taskA, "trueopen1tried", 112, auditmat.ServeRefused, "not a seat")
+	r.report(t, 120, reporter, self, builderUnavailable(), 110)
+	r.report(t, 120, "trueopen1tried", self, builderUnavailable(), 110)
+	r.rc.err = errors.New("hold") // the record is looked at twice before it is ruled
+	r.tickAt(121)
+	r.rc.err = nil
+	r.tickAt(122)
+	if st := r.svc.Stats(); st.ReportsWithoutDownload != 1 {
+		t.Fatalf("stats %+v", st)
+	}
+	if got := r.svc.ReportsWithoutDownload(); got[reporter] != 1 || got["trueopen1tried"] != 0 {
+		t.Fatalf("per Verifier %v", got)
+	}
+	r.restart() // persisted
+	if got := r.svc.ReportsWithoutDownload(); got[reporter] != 1 {
+		t.Fatalf("after a restart %v", got)
+	}
+}
+
 // A Task Builder that was down between the lock and the report may have
-// failed the reporter: the intact material is ruled infrastructure unless the
-// reporter was served after the process came back.
+// failed the reporter: the intact material is ruled infrastructure, even if
+// the reporter received the object before or after; a down interval before
+// the lock does not matter.
 func TestADownIntervalGuardsAFalseReport(t *testing.T) {
+	falseReport := taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_OBJECT_VALID_FALSE_REPORT
 	r := newRig(t)
 	r.tickAt(100) // alive at 100
 	r.restart()   // down until 130
 	r.tickAt(130)
+	r.svc.ObserveDelivered(taskA, reporter, 131, bundleA, 1000)
 	r.report(t, 135, reporter, self, builderUnavailable(), 110)
 	r.tickAt(136)
 	if len(r.tx.sent) != 1 || r.tx.sent[0].GetOutcome() != taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_INFRA_OUTAGE_EXTEND {
 		t.Fatalf("ruling %v", r.tx.sent)
 	}
-	// Served after the restart: the report is false.
-	r.svc.ObserveServe(taskA, "trueopen1verifier2", 131, true, "")
-	r.report(t, 140, "trueopen1verifier2", self, builderUnavailable(), 110)
-	r.tickAt(141)
-	if len(r.tx.sent) != 2 || r.tx.sent[1].GetOutcome() != taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_OBJECT_VALID_FALSE_REPORT {
-		t.Fatalf("ruling %v", r.tx.sent)
-	}
-	// A down interval before the lock does not matter.
 	r2 := newRig(t)
 	r2.tickAt(50)
 	r2.restart()
 	r2.tickAt(80)
+	r2.svc.ObserveDelivered(taskA, reporter, 115, bundleA, 1000)
 	r2.report(t, 120, reporter, self, builderUnavailable(), 110)
 	r2.tickAt(121)
-	if len(r2.tx.sent) != 1 || r2.tx.sent[0].GetOutcome() != taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_OBJECT_VALID_FALSE_REPORT {
+	if len(r2.tx.sent) != 1 || r2.tx.sent[0].GetOutcome() != falseReport {
 		t.Fatalf("ruling %v", r2.tx.sent)
 	}
 }
@@ -462,7 +495,7 @@ func TestADownIntervalGuardsAFalseReport(t *testing.T) {
 func TestTheConclusionClearsTheTaskAndPanelEventsReachTheCache(t *testing.T) {
 	r := newRig(t)
 	r.rc.err = errors.New("down")
-	r.svc.ObserveServe(taskA, reporter, 115, true, "")
+	r.svc.ObserveServe(taskA, reporter, 115, auditmat.ServeIssued, "")
 	r.report(t, 120, reporter, self, builderUnavailable(), 110)
 	r.tickAt(121)
 	r.deliver(t, r.svc.onAssigned, 100, &taskv1.EventV1PanelAssigned{TaskId: taskA, PrimaryVerifiers: []string{"a", "b", "c"}})
