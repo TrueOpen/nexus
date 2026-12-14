@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"testing"
 
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
@@ -144,6 +145,21 @@ func TestSpeechUploadStoresCanonicalWAV(t *testing.T) {
 	}
 	if meta.State != StateStored || meta.MediaType != diffusion.MediaTypeAudioWAV || meta.SizeBytes != uint64(len(file)) || len(confirm.Signature) == 0 {
 		t.Fatalf("unexpected stored speech output: %+v", meta)
+	}
+
+	// The D5 audio scan reads the WAV's head right after the commit, before the object is READY:
+	// the serving range read refuses it, the Builder's own stored-range read serves it.
+	if _, err := env.store.OpenRange(ctx, meta.Key, 0, 44); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("OpenRange(STORED) = %v, want ErrNotFound", err)
+	}
+	rc, err := env.store.OpenStoredRange(ctx, meta.Key, 0, 44)
+	if err != nil {
+		t.Fatalf("OpenStoredRange(STORED) = %v", err)
+	}
+	head, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(head) != string(file[:44]) {
+		t.Fatalf("OpenStoredRange returned %x, want the WAV header", head)
 	}
 
 	// An exact retry returns the same confirmation.

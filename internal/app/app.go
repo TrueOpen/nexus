@@ -945,7 +945,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 				return meta.SizeBytes, nil
 			},
 			OpenRange: func(ctx context.Context, taskHash, sessionID, taskID, contentHash string, offset, length uint64) (io.ReadCloser, error) {
-				return taskStore.OpenRange(ctx, taskdata.ObjectKey{
+				// The scan runs right after the upload commits, before the object is READY.
+				return taskStore.OpenStoredRange(ctx, taskdata.ObjectKey{
 					TaskHash: taskHash, SessionID: sessionID, TaskID: taskID,
 					Kind: taskdata.ObjectKindOutput, ContentHash: contentHash,
 				}, offset, length)
