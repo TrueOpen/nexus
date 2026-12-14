@@ -18,7 +18,7 @@ func TestDispatchDefaultsAreValid(t *testing.T) {
 		got.GPUHardBlockRejectRatePPM != 500_000 || got.GPUHardBlockMinSamples != 20 || got.GPUHardBlockMinCandidates != 10 ||
 		got.InlineInputMaxBytes != 0 || DefaultInlineInputMaxBytes != 0 ||
 		got.InlineBacklogMaxBytesPerCortex != 4<<20 || got.InlineBacklogMaxBytesTotal != 256<<20 ||
-		got.RecordGasBase != 200_000 || got.RecordGasPerEntry != 150_000 || got.RecordGasPerByte != 150 || got.AnswerGasBase != 300_000 || got.AnswerGasPerByte != 30 ||
+		got.RecordGasBase != 200_000 || got.RecordGasPerEntry != 150_000 || got.RecordGasPerByte != 270 || got.AnswerGasBase != 300_000 || got.AnswerGasPerByte != 30 ||
 		got.EnableNonblockingSticky || got.EnablePrefixAffinity || got.QuotaEstimate.Enabled {
 		t.Fatalf("dispatch defaults = %+v", got)
 	}

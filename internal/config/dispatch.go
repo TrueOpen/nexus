@@ -346,7 +346,7 @@ func defaultDispatch() DispatchConfig {
 		HandraiseIssuedHeightToleranceBlocks: 3,
 		RecordGasBase:                        200_000,
 		RecordGasPerEntry:                    150_000,
-		RecordGasPerByte:                     150,
+		RecordGasPerByte:                     DefaultRecordGasPerByte,
 		RecordGasMax:                         DefaultRecordGasMax,
 		RecordBatchIntervalMs:                DefaultRecordBatchIntervalMs,
 		QuotaEstimate:                        defaultQuotaEstimate(),
@@ -362,6 +362,15 @@ const DefaultFailedOrderRetention = 24 * time.Hour
 
 // maxFailedOrderRetention bounds dispatch.failed_order_retention.
 const maxFailedOrderRetention = 30 * 24 * time.Hour
+
+// DefaultRecordGasPerByte is the default dispatch.record_gas_per_byte (I5 item 4). With 150 the
+// formula fell short of what records use: I4 Run A had record transactions out of gas and sent
+// again at twice the gas (one entry of about 2,200 bytes: 853,456 wanted, 856,785 used), and the
+// I5 measurement run (37 records, 1 to 4 entries of about 2,050 bytes each) used up to 1.24 times
+// the formula (4 entries, 8,130 bytes: 3,132,246 used, formula 2,524,375). 270 puts the formula of
+// one entry at about 1.13 M (1.3 times the largest single entry seen) and of four at about 3.75 M
+// (1.2 times; a batch's simulation, raised by 1.3, covers the rest).
+const DefaultRecordGasPerByte = 270
 
 // DefaultRecordGasMax is the record transaction gas cap when dispatch.record_gas_max is unset or 0.
 const DefaultRecordGasMax = 20_000_000
