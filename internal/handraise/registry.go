@@ -436,7 +436,7 @@ func (r *Registry) verify(ctx context.Context, operator string, got *held) error
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	member, err := r.opts.Pool.IsEligibleMember(ctx, got.msg.GetMember())
-	if errors.Is(err, ErrInvalidSnapshot) {
+	if errors.Is(err, ErrInvalidSnapshot) || errors.Is(err, ErrVerifierLocked) {
 		return fmt.Errorf("%w: %w", ErrNotEligible, err)
 	}
 	if err != nil {

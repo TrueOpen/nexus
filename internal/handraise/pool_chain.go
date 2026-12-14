@@ -26,6 +26,27 @@ type PoolQuerier interface {
 	QueryCandidatePoolSnapshotMember(ctx context.Context, key chaincli.CandidatePoolMemberKey) (*hubv1.CandidatePoolSnapshotMemberViewV1, error)
 }
 
+// RoleLockReader reads an operator's V1 service role lock (chaincli's client implements it). When
+// the PoolQuerier is one, a Verifier-locked operator is no dispatch candidate.
+type RoleLockReader interface {
+	ServiceRoleLock(ctx context.Context, operator string) (hubv1.ServiceRoleLockV1, error)
+}
+
+// ErrVerifierLocked refuses the handraise of an operator locked to the Verifier role
+// (MsgSwitchServiceRoleLock VERIFIER): the chain refuses a dispatch record naming it
+// (DISPATCH_REJECT_CODE_V1_WORKER_ROLE_LOCKED), so a ticket offered to it can only be answered
+// NO_CAPACITY and costs the order a skip (I3 item 4).
+var ErrVerifierLocked = errors.New("operator is locked to the Verifier role")
+
+// roleLockTTL is how long a role lock read is reused. The lock changes only by the operator's own
+// MsgSwitchServiceRoleLock, which needs no open obligations; a switch is seen within this time.
+const roleLockTTL = 30 * time.Second
+
+type roleLockEntry struct {
+	role hubv1.ServiceRoleLockV1
+	at   time.Time
+}
+
 // ChainPool implements CandidatePool on the chain's current candidate pool snapshot. A handraise
 // must name the current snapshot; membership, eligibility inputs and per-profile support are the
 // snapshot's frozen views, so they are cached for as long as the snapshot stays current. Every
@@ -39,6 +60,7 @@ type ChainPool struct {
 	currentWeightRule uint32
 	currentAt         time.Time
 	views             map[memberViewKey]*hubv1.CandidatePoolSnapshotMemberViewV1
+	roles             map[string]roleLockEntry
 }
 
 type memberViewKey struct {
@@ -49,7 +71,8 @@ type memberViewKey struct {
 
 // NewChainPool reads the candidate pool through chain.
 func NewChainPool(chain PoolQuerier) *ChainPool {
-	return &ChainPool{chain: chain, now: time.Now, views: map[memberViewKey]*hubv1.CandidatePoolSnapshotMemberViewV1{}}
+	return &ChainPool{chain: chain, now: time.Now, views: map[memberViewKey]*hubv1.CandidatePoolSnapshotMemberViewV1{},
+		roles: map[string]roleLockEntry{}}
 }
 
 // IsEligibleMember implements CandidatePool: member names the current snapshot, the snapshot
@@ -91,7 +114,35 @@ func (p *ChainPool) IsEligibleMember(ctx context.Context, member *taskv1.Candida
 	} else if in.GetCandidateJailFactorPpm() == 0 {
 		return false, nil
 	}
+	if p.verifierLocked(ctx, member.GetOperatorAddress()) {
+		return false, fmt.Errorf("%w: %s", ErrVerifierLocked, member.GetOperatorAddress())
+	}
 	return true, nil
+}
+
+// verifierLocked reports an operator whose service bond is locked to the Verifier role, read at
+// most every roleLockTTL. A failed read admits the operator (its last known role while one is
+// cached): the chain still refuses a record naming a Verifier-locked Worker, and a ticket to it
+// only costs a skip, so a chain hiccup must not empty the roster.
+func (p *ChainPool) verifierLocked(ctx context.Context, operator string) bool {
+	reader, ok := p.chain.(RoleLockReader)
+	if !ok {
+		return false
+	}
+	p.mu.Lock()
+	entry, cached := p.roles[operator]
+	p.mu.Unlock()
+	if cached && p.now().Sub(entry.at) < roleLockTTL {
+		return entry.role == hubv1.ServiceRoleLockV1_SERVICE_ROLE_LOCK_V1_VERIFIER
+	}
+	role, err := reader.ServiceRoleLock(ctx, operator)
+	if err != nil {
+		return cached && entry.role == hubv1.ServiceRoleLockV1_SERVICE_ROLE_LOCK_V1_VERIFIER
+	}
+	p.mu.Lock()
+	p.roles[operator] = roleLockEntry{role: role, at: p.now()}
+	p.mu.Unlock()
+	return role == hubv1.ServiceRoleLockV1_SERVICE_ROLE_LOCK_V1_VERIFIER
 }
 
 // HasFreshSupport implements CandidatePool with the current snapshot's frozen support of profile.

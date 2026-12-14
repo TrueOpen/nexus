@@ -275,3 +275,20 @@ func (c *stubClient) QueryVrfKey(context.Context, string, string) (VrfKey, error
 func (c *stubClient) QueryBeacon(context.Context, uint64) (*hubv1.BeaconState, error) {
 	return nil, ErrNotFound
 }
+
+// ServiceRoleLock reads the operator's V1 service role lock (hub ServiceBond):
+// UNSPECIFIED when the operator has no service bond. A Verifier-locked operator is
+// no dispatch candidate (handraise.ChainPool, I3 item 4).
+func (c *client) ServiceRoleLock(ctx context.Context, operator string) (hubv1.ServiceRoleLockV1, error) {
+	if operator == "" || strings.TrimSpace(operator) != operator {
+		return hubv1.ServiceRoleLockV1_SERVICE_ROLE_LOCK_V1_UNSPECIFIED, fmt.Errorf("query service bond: operator is empty or padded")
+	}
+	resp, err := c.hubQuery.ServiceBond(ctx, connect.NewRequest(&hubv1.QueryServiceBondRequest{OperatorAddress: operator}))
+	if connect.CodeOf(err) == connect.CodeNotFound {
+		return hubv1.ServiceRoleLockV1_SERVICE_ROLE_LOCK_V1_UNSPECIFIED, nil
+	}
+	if err != nil {
+		return hubv1.ServiceRoleLockV1_SERVICE_ROLE_LOCK_V1_UNSPECIFIED, applicationQueryError("service bond", err)
+	}
+	return resp.Msg.GetBond().GetRoleLock(), nil
+}
