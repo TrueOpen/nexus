@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"strings"
@@ -42,14 +43,17 @@ func registerV1Material(w *v1Wiring) error {
 		w.log.Warn("audit material download proxy off: Verifiers download from presigned storage addresses, so an intact material is never ruled a false report")
 	}
 	if w.events == nil {
+		// round-01 L1: refuse unless the chain is confirmed not to run V1;
+		// then keep checking, since governance may switch V1 on later.
 		v1On, err := v1ChainCheck(w.cfg.Chain)
 		if err != nil {
-			w.log.Warn("could not read whether the chain runs the V1 protocol at startup", "err", err)
+			return fmt.Errorf("audit_material.enabled without v1.events: could not confirm the chain does not run the V1 protocol (%v); enable v1.events (chain.comet_rpc)", err)
 		}
 		if v1On {
 			return errors.New("audit_material.enabled on a V1 chain needs v1.events.enabled (chain.comet_rpc): the holder must rule on material reports")
 		}
-		w.log.Warn("audit material plane without the V1 event bus: material reports are not ruled on and the panel view is not cached")
+		w.log.Warn("audit material plane without the V1 event bus (the chain does not run V1): material reports are not ruled on")
+		w.modules = append(w.modules, v1SwitchWatchModule(w))
 		return nil
 	}
 	svc := v1material.New(v1material.Config{Self: w.selfAddr}, v1material.Deps{
@@ -68,6 +72,30 @@ func registerV1Material(w *v1Wiring) error {
 	w.modules = append(w.modules, module{"v1-material", svc.Start, svc.Stop})
 	w.log.Info("V1 material reports enabled: this Task Builder rechecks and rules on the material it holds", "holder", w.selfAddr)
 	return nil
+}
+
+// v1SwitchWatchInterval is how often a node without the V1 event bus checks
+// whether the chain switched V1 on.
+var v1SwitchWatchInterval = 5 * time.Minute
+
+// v1SwitchWatchModule alerts every interval once the chain runs V1 while this
+// node has no event bus to rule on material reports with.
+func v1SwitchWatchModule(w *v1Wiring) module {
+	return c4LoopModule("v1-material-switch-watch", func(ctx context.Context) {
+		t := time.NewTicker(v1SwitchWatchInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			if on, err := v1ChainCheck(w.cfg.Chain); err == nil && on {
+				w.log.Error("the chain now runs the V1 protocol but this node has no V1 event bus: it rules on no material report; restart with v1.events.enabled",
+					"alert", "v1_material_without_event_bus")
+			}
+		}
+	})
 }
 
 // downloadProxyModule serves the download proxy on its own listener. No

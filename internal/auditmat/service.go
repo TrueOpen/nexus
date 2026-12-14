@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"connectrpc.com/connect"
@@ -209,6 +210,8 @@ type Service struct {
 	// proxy streams the locked objects to the Verifiers (package B); nil
 	// leaves the downloads to presigned storage addresses.
 	proxy *downloadProxy
+	// lastHeight is the last chain height read (round-01 D1-b).
+	lastHeight atomic.Uint64
 }
 
 // ServeOutcome is how this Task Builder answered one authenticated download
@@ -225,6 +228,9 @@ const (
 	ServeFault
 	// ServeIssued: a download address (and the key) was returned.
 	ServeIssued
+	// ServeCancelled: the caller went away before the answer (its own
+	// choice; not this Task Builder's fault).
+	ServeCancelled
 )
 
 // ServeObserver learns how this Task Builder served each Verifier (package B,
@@ -254,6 +260,9 @@ func (s *Service) serveObserver() ServeObserver {
 }
 
 func (s *Service) observeServe(ctx context.Context, m *nexusv1.AuditDownloadRequestV1, outcome ServeOutcome, why string) {
+	if outcome == ServeFault && ctx.Err() != nil {
+		outcome = ServeCancelled
+	}
 	if o := s.serveObserver(); o != nil {
 		o.ObserveServe(m.GetTaskId(), m.GetVerifierOperatorAddress(), s.height(context.WithoutCancel(ctx)), outcome, why)
 	}
@@ -364,12 +373,19 @@ func connectErr(err error) error {
 	return connect.NewError(connect.CodeInternal, err)
 }
 
+// height is the chain height, or the last one read when the chain does not
+// answer (0 only before the first answer).
 func (s *Service) height(ctx context.Context) uint64 {
 	h, err := s.chain.LatestHeight(ctx)
-	if err != nil {
-		return 0
+	if err != nil || h == 0 {
+		return s.lastHeight.Load()
 	}
-	return h
+	for {
+		old := s.lastHeight.Load()
+		if h <= old || s.lastHeight.CompareAndSwap(old, h) {
+			return h
+		}
+	}
 }
 
 // checkAddress refuses an operator address that is not a canonical Bech32
@@ -1099,9 +1115,34 @@ func (s *Service) serve(ctx context.Context, m *nexusv1.AuditDownloadRequestV1, 
 	}, nil
 }
 
+// Recheck step deadlines (package B round-01 H1): the facts, the Worker's
+// key and the object read each have their own deadline, so that a slow read
+// of a large object never leaves the facts read without time.
+const (
+	RecheckFactsTimeout = 20 * time.Second
+	RecheckKeyTimeout   = 20 * time.Second
+	// The object read is allowed RecheckReadBase plus RecheckReadPerMiB for
+	// every MiB of the envelope, read in slices of RecheckSliceBytes.
+	RecheckReadBase   = 60 * time.Second
+	RecheckReadPerMiB = time.Second
+	RecheckSliceBytes = 8 << 20
+)
+
+// ErrFactsUnavailable is a recheck that could not read the chain's facts of
+// the task: it rules nothing (the caller retries), since without the facts
+// nothing proves a report false (package B round-01 H1).
+var ErrFactsUnavailable = errors.New("auditmat: the chain's facts of the task could not be read")
+
 // Recheck rules on a Verifier's BUILDER_UNAVAILABLE report of a V1 task
 // (C4 §3.1). It always asks the Worker for its key when the locked object
 // reads back intact, as P-1 requires, before any ruling against the Worker.
+//
+// Package B round-01 H1: when the object reads back intact but the chain's
+// facts cannot be read, Recheck returns ErrFactsUnavailable (retry); when the
+// chain states no facts at all, it rules infrastructure. It never rules a
+// false report on facts it could not read, nor when the input fact is
+// unknown. The memory of the read and its checks (three times the envelope)
+// is taken from the confirmation memory budget.
 func (s *Service) Recheck(ctx context.Context, taskID []byte) (Ruling, error) {
 	th := taskHex(taskID)
 	view, err := s.chain.AuditMaterial(ctx, taskID)
@@ -1130,32 +1171,75 @@ func (s *Service) Recheck(ctx context.Context, taskID []byte) (Ruling, error) {
 	rec, found, err := s.store.Record(th, hex.EncodeToString(lock.GetBundleHash()))
 	if err == nil && found {
 		if dc := s.dcByID(rec.DCID); dc != nil {
-			if env, err := dc.S3.GetVersion(ctx, rec.LockedKey, rec.LockedVersionID, rec.SizeBytes); err == nil {
+			weight, err := s.budget.acquire(ctx, int64(min(rec.SizeBytes, 1<<60))*3)
+			if err != nil {
+				return Ruling{}, fmt.Errorf("memory budget: %w", err)
+			}
+			defer s.budget.release(weight)
+			if env, err := s.readLocked(ctx, dc, rec); err == nil {
 				in.Fetched, in.Envelope = true, env
+			} else if ctx.Err() != nil {
+				return Ruling{}, fmt.Errorf("locked read: %w", ctx.Err())
 			}
 		}
 	}
 	if in.Fetched && bytes.Equal(sha256Bytes(in.Envelope), lock.GetBundleHash()) {
-		facts, err := s.chain.Facts(ctx, taskID)
-		if err != nil {
-			// Without the facts nothing can be held against the Worker.
-			facts = TaskFacts{Worker: rec.Worker}
+		fctx, cancel := context.WithTimeout(ctx, RecheckFactsTimeout)
+		facts, err := s.chain.Facts(fctx, taskID)
+		cancel()
+		switch {
+		case errors.Is(err, ErrNotFound):
+			// The chain states no facts (compacted task, no receipt): nothing
+			// can be held against anyone.
+			return infra(sha256Bytes(in.Envelope), "the chain states no facts of the task"), nil
+		case err != nil:
+			return Ruling{}, fmt.Errorf("%w: %v", ErrFactsUnavailable, err)
 		}
 		in.Facts = facts
 		if k, ok := s.heldKey(keyID(rec.TaskID, rec.BundleHash)); ok {
 			in.OwnKey = &k
 		}
 		if s.fetcher != nil {
-			if k, err := s.fetcher.FetchAuditKey(ctx, recordTarget(rec), taskID); err == nil {
+			kctx, cancel := context.WithTimeout(ctx, RecheckKeyTimeout)
+			if k, err := s.fetcher.FetchAuditKey(kctx, recordTarget(rec), taskID); err == nil {
 				in.WorkerKey = &k
 			}
+			cancel()
 		}
 	}
 	r := Classify(in)
+	if r.Outcome == taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_OBJECT_VALID_FALSE_REPORT && !in.Facts.InputHashKnown {
+		// The input fact holds for every task; without it the checks proved
+		// nothing about the material.
+		key := r.UsableKey
+		r = infra(r.ObservedBundleHash, "the input fact is unknown: the report is not proven false")
+		r.UsableKey = key
+	}
 	if r.UsableKey != nil && found {
 		s.holdKey(keyID(rec.TaskID, rec.BundleHash), *r.UsableKey)
 	}
 	return r, nil
+}
+
+// readLocked reads a locked object in slices (each its own storage request),
+// within RecheckReadBase plus RecheckReadPerMiB per MiB.
+func (s *Service) readLocked(ctx context.Context, dc *DC, rec Record) ([]byte, error) {
+	if rec.SizeBytes == 0 || rec.SizeBytes > s.cfg.MaxBundleBytes {
+		return nil, fmt.Errorf("locked object size %d out of range", rec.SizeBytes)
+	}
+	rctx, cancel := context.WithTimeout(ctx, RecheckReadBase+time.Duration(rec.SizeBytes>>20)*RecheckReadPerMiB)
+	defer cancel()
+	out := make([]byte, 0, rec.SizeBytes)
+	for off := uint64(0); off < rec.SizeBytes; {
+		n := min(uint64(RecheckSliceBytes), rec.SizeBytes-off)
+		part, err := dc.S3.GetVersionSlice(rctx, rec.LockedKey, rec.LockedVersionID, off, n)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, part...)
+		off += n
+	}
+	return out, nil
 }
 
 func sha256Bytes(b []byte) []byte { h := sha256.Sum256(b); return h[:] }

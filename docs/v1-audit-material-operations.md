@@ -1,0 +1,65 @@
+# V1 audit material: Task Builder operations
+
+This covers what a Task Builder operator must set up and know for the V1 audit
+material plane (C4) and its package B wiring: rulings on "material
+unavailable" reports, the download proxy, and manual outages.
+
+## Required configuration on a V1 chain
+
+- `audit_material.enabled: true` and `audit_material.heartbeat_enabled: true`.
+- `v1.events.enabled: true` with `chain.comet_rpc`. Without the event bus this
+  Task Builder rules on no material report; on a V1 chain (or when nexus cannot
+  confirm the chain is not V1) the start is refused. A node started on a
+  pre-V1 chain without the bus logs the alert `v1_material_without_event_bus`
+  every five minutes once the chain switches V1 on: restart it with the bus.
+- `v1.material.download_proxy` (strongly recommended):
+
+  ```yaml
+  v1:
+    material:
+      download_proxy:
+        listen: 127.0.0.1:9443                  # plain HTTP, local only
+        public_base_url: https://material.example.org   # a TLS terminator in front of listen
+        max_concurrent: 16
+  ```
+
+  Verifiers download the sealed object from `public_base_url` with a normal
+  HTTPS client, so the terminator needs a publicly trusted certificate (the
+  ingress certificate is self-signed and pinned on chain; Verifiers do not use
+  it for this download). The object is ciphertext and the Verifier checks its
+  SHA-256 against the chain; the key only travels over the signed ingress RPC.
+  Each stream holds one 8 MiB slice in memory, counted against
+  `audit_material.confirm_memory_bytes`.
+
+## How a report is ruled
+
+- A report is ruled a false report (the Verifier is charged a miss) only when
+  this Task Builder saw the reporter receive the whole locked object through
+  the download proxy between the lock and the report, and in that interval it
+  neither failed nor refused the reporter, was not down or stalled, and its
+  serve ledger wrote every outcome. Otherwise an intact object is ruled
+  infrastructure. **With the proxy off, an intact object is never ruled a
+  false report.**
+- Reports made without a whole download are counted per Verifier (log alert
+  `v1_material_report_never_asked` / `v1_material_report_without_full_download`,
+  metric `v1_material{report_never_asked|report_without_full_download}`, store
+  `v1material/report_without_download`). Hand persistent outliers to
+  governance review; the chain keeps the holder's own counts
+  (`V1MaterialHolderStats`).
+- A ruling still missing at half `builder_silent_outage_threshold_blocks`
+  after the report logs `v1_material_ruling_late`; a report the chain refuses
+  every ruling on logs `v1_material_ruling_refused`.
+
+## Manual outages (runbook)
+
+- The heartbeat declares a manual outage when the self-checks fail and renews
+  it by this Task Builder's own declaration row; it lifts its own row when the
+  checks pass again. Another Task Builder's lift does not touch this row.
+- While this Task Builder is still failing its self-checks, it declares again
+  about five blocks after its row disappears. **A governance lift therefore does
+  not end the outage of a Task Builder that is still down.** To end such a
+  Task Builder's outage, governance must take it out of the active BuilderSet
+  (its row is then evicted and it is no longer selected), not lift the
+  declarations.
+- The declared duration is clipped to `outage_extension_max_blocks`; the last
+  value read is used while the parameter cannot be read.

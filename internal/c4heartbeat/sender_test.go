@@ -32,9 +32,13 @@ type fakeChain struct {
 	asked       []string
 	// maxDuration is outage_extension_max_blocks (0 unset).
 	maxDuration uint64
+	maxErr      error
 }
 
 func (c *fakeChain) OutageExtensionMaxBlocks(context.Context) (uint64, error) {
+	if c.maxErr != nil {
+		return 0, c.maxErr
+	}
 	return c.maxDuration, nil
 }
 
@@ -676,6 +680,14 @@ func TestTheDeclarationRespectsTheChainsMaximumDuration(t *testing.T) {
 	last := r.tx.outages[len(r.tx.outages)-1]
 	if last.GetActive() || last.GetMaxDurationBlocks() != 0 || last.GetRetroactiveFromHeight() != 0 {
 		t.Fatalf("lift %v", last)
+	}
+	// round-01 L3: while the parameter cannot be read, the last value read
+	// still bounds the declaration.
+	r.chain.maxErr = errors.New("params unavailable")
+	r.health.probe = false
+	r.advance(t, 10)
+	if last := r.tx.outages[len(r.tx.outages)-1]; !last.GetActive() || last.GetMaxDurationBlocks() != 100 {
+		t.Fatalf("declaration with the parameter unreadable: %v", last)
 	}
 }
 

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -45,7 +46,7 @@ func TestV1MaterialRegistration(t *testing.T) {
 	}{
 		{"no material plane", true, nil, true, false, "", 0},
 		{"V1 chain without the event bus", true, plane, false, false, "needs v1.events.enabled", 0},
-		{"pre-V1 chain without the event bus", false, plane, false, false, "", 0},
+		{"pre-V1 chain without the event bus", false, plane, false, false, "", 1},
 		{"wired", true, plane, true, false, "", 1},
 		{"wired with the download proxy", true, plane, true, true, "", 2},
 	} {
@@ -66,10 +67,30 @@ func TestV1MaterialRegistration(t *testing.T) {
 			if len(w.modules) != tc.modules {
 				t.Fatalf("%d modules, want %d", len(w.modules), tc.modules)
 			}
-			if tc.modules > 0 && !w.events.HasHandlers() {
+			if tc.events && tc.modules > 0 && !w.events.HasHandlers() {
 				t.Fatal("no handler registered")
 			}
 		})
 	}
 	_ = v1material.EventDataUnavailableReported
+}
+
+// round-01 L1: without the event bus, a chain that cannot be confirmed to be
+// pre-V1 refuses the start.
+func TestV1MaterialWithoutEventsRefusesAnUnconfirmedChain(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	prev := v1ChainCheck
+	v1ChainCheck = func(config.ChainConfig) (bool, error) { return false, errors.New("unreachable") }
+	t.Cleanup(func() { v1ChainCheck = prev })
+	st, err := auditmat.OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	chain := &c4Chain{}
+	w := &v1Wiring{log: log, cfg: &config.Config{}, store: kv.NewMemStore(), selfAddr: "trueopen1me",
+		material: &c4Material{svc: auditmat.New(auditmat.Config{ChainID: "c"}, chain, nil, nil, nil, nil, st, nil, nil, log), chain: chain}}
+	if err := registerV1Material(w); err == nil || !strings.Contains(err.Error(), "could not confirm") {
+		t.Fatalf("err = %v", err)
+	}
 }

@@ -40,6 +40,7 @@ type fakeChain struct {
 	facts    map[string]TaskFacts
 	builders map[string][]string
 	viewErr  error
+	factsErr error
 }
 
 func (c *fakeChain) LatestHeight(context.Context) (uint64, error) {
@@ -76,6 +77,9 @@ func (c *fakeChain) view(id []byte) *taskv1.V1AuditMaterialViewV1 {
 func (c *fakeChain) Facts(_ context.Context, id []byte) (TaskFacts, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.factsErr != nil {
+		return TaskFacts{}, c.factsErr
+	}
 	return c.facts[hex.EncodeToString(id)], nil
 }
 

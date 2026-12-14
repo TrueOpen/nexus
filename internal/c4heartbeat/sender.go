@@ -148,6 +148,9 @@ type Sender struct {
 	ownExpires uint64
 	// duration is max_duration_blocks of the last declaration sent.
 	duration uint64
+	// maxDuration is the last outage_extension_max_blocks read (0 none yet);
+	// used while the parameter cannot be read (round-01 L3).
+	maxDuration uint64
 	// liftPending is set when the Builder recovered while an outage it
 	// declared may still be in force; liftTriedAt is the last attempt.
 	liftPending bool
@@ -371,8 +374,11 @@ func (s *Sender) declareLocked(ctx context.Context, head uint64, now time.Time) 
 	}
 	// The chain refuses a duration above outage_extension_max_blocks.
 	duration := uint64(OutageDurationBlocks)
-	if limit, err := s.chain.OutageExtensionMaxBlocks(ctx); err == nil && limit > 0 && limit < duration {
-		duration = limit
+	if limit, err := s.chain.OutageExtensionMaxBlocks(ctx); err == nil && limit > 0 {
+		s.maxDuration = limit
+	}
+	if s.maxDuration > 0 && s.maxDuration < duration {
+		duration = s.maxDuration
 	}
 	s.duration = duration
 	msg := &taskv1.MsgSetInfraOutage{
