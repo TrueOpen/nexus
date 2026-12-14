@@ -151,6 +151,10 @@ type Coordinator struct {
 	outputRecoveryPending bool
 	recoveryCleanup       map[string]struct{}
 	outputFinalized       map[string]struct{}
+	// dropping holds, under mu, the owner of a task being dropped with an abandoned task record,
+	// from the moment it leaves tasks until its record is registered (dropTask): TaskOwner reads it,
+	// so the task's reader never finds neither the task nor its record.
+	dropping map[string]string
 
 	jmu      sync.Mutex
 	journals map[string]*journal // per-task event journal; kept after task close until its tombstone expires
@@ -473,6 +477,7 @@ func New(log *slog.Logger, chain chaincli.Client, rl relay.Custodian, store kv.S
 		recoveryCleanup:    make(map[string]struct{}),
 		outputFinalized:    make(map[string]struct{}),
 		journals:           make(map[string]*journal),
+		dropping:           make(map[string]string),
 		abandoned:          make(map[string]int64),
 		abandonedRetention: DefaultAbandonedTaskRetention,
 		now:                time.Now,
@@ -1117,6 +1122,12 @@ func (c *Coordinator) TaskOwner(_ context.Context, sessionID, taskID string) (st
 		fsm.mu.Unlock()
 		return owner, nil
 	}
+	c.mu.RLock()
+	owner, dropping := c.dropping[taskKey(sessionID, taskID)]
+	c.mu.RUnlock()
+	if dropping {
+		return owner, nil
+	}
 	if recipient, known, err := c.terminalRecipient(sessionID, taskID); err != nil {
 		return "", err
 	} else if known {
@@ -1541,12 +1552,34 @@ func (c *Coordinator) dropTask(key string, expected *taskFSM, keepRecord bool) {
 	c.retireAbandonedAttempt(expected.sessionID, expected.taskID)
 	removed := false
 	var trackedKey chaincli.TaskKey
+	var owner string
+	if keepRecord {
+		expected.mu.Lock()
+		owner = expected.user
+		expected.mu.Unlock()
+	}
 	c.mu.Lock()
 	if c.tasks[key] == expected {
 		delete(c.tasks, key)
 		trackedKey = c.trackedTasks[key]
 		delete(c.trackedTasks, key)
 		removed = true
+		if keepRecord {
+			// Between here and the record's registration below the task is in neither: a
+			// GetTaskEvents in that window answered NotFound (D9, 12 of 993 rejections in a burst,
+			// each holding a gateway session for the order window). TaskOwner reads this.
+			if c.dropping == nil {
+				c.dropping = make(map[string]string)
+			}
+			c.dropping[key] = owner
+			defer func() {
+				c.mu.Lock()
+				if c.dropping[key] == owner {
+					delete(c.dropping, key)
+				}
+				c.mu.Unlock()
+			}()
+		}
 	}
 	c.mu.Unlock()
 	if trackedKey.SessionID != "" {

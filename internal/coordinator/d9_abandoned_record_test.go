@@ -64,3 +64,25 @@ func TestDispatchedResendClearsTheRecord(t *testing.T) {
 		t.Fatal("a dispatched resend kept the earlier attempt's abandoned record")
 	}
 }
+
+// A task being dropped with a record is still owned while it is in neither the task map nor the
+// record index (the window between the two in dropTask, where GetTaskEvents answered NotFound).
+func TestTaskOwnerCoversTheDropWindow(t *testing.T) {
+	c, _ := newTaskTrackingCoordinator(t, kv.NewMemStore())
+	o := abandonedTestOrder()
+	key := taskKey(o.SessionID, o.TaskID)
+	c.mu.Lock()
+	c.dropping[key] = abandonedTestOwner
+	c.mu.Unlock()
+	if owner, err := c.TaskOwner(context.Background(), o.SessionID, o.TaskID); err != nil || owner != abandonedTestOwner {
+		t.Fatalf("TaskOwner in the drop window = %q, %v", owner, err)
+	}
+	// After a real drop the window entry is gone and the record answers.
+	o2 := startAbandonedTestTask(t, c)
+	c.mu.RLock()
+	_, left := c.dropping[taskKey(o2.SessionID, o2.TaskID)]
+	c.mu.RUnlock()
+	if left {
+		t.Fatal("dropTask left its window entry behind")
+	}
+}
