@@ -18,17 +18,32 @@ unavailable" reports, the download proxy, and manual outages.
   v1:
     material:
       download_proxy:
-        listen: 127.0.0.1:9443                  # plain HTTP, local only
-        public_base_url: https://material.example.org   # a TLS terminator in front of listen
+        listen: 0.0.0.0:9443
+        public_base_url: https://material.example.org:9443
+        tls_cert_file: /etc/nexus/material/fullchain.pem   # publicly trusted, for material.example.org
+        tls_key_file: /etc/nexus/material/privkey.pem
         max_concurrent: 16
   ```
 
-  Verifiers download the sealed object from `public_base_url` with a normal
-  HTTPS client, so the terminator needs a publicly trusted certificate (the
-  ingress certificate is self-signed and pinned on chain; Verifiers do not use
-  it for this download). The object is ciphertext and the Verifier checks its
-  SHA-256 against the chain; the key only travels over the signed ingress RPC.
-  Each stream holds one 8 MiB slice in memory, counted against
+  nexus terminates this listener's TLS itself, with a publicly trusted
+  certificate (Verifiers download with a normal HTTPS client; the ingress
+  certificate is self-signed and pinned on chain, and is not used here). A
+  report is ruled false only after the Verifier's TCP stack acknowledged every
+  byte **on nexus' own connection**, so:
+
+  - **Never put an L7 proxy, a TLS terminator or a CDN in front of the download
+    proxy.** It would acknowledge the bytes itself; a Verifier whose own link
+    then broke would be ruled a false report.
+  - A load balancer in front is allowed only as plain TCP pass-through (L4,
+    e.g. TCP mode without TLS termination and without proxying buffering); the
+    TLS session must end at nexus.
+  - Without `tls_cert_file`/`tls_key_file` the proxy refuses to start;
+    `allow_insecure_http: true` (plain `http://` public URL) is for
+    development stacks only.
+
+  The object is ciphertext and the Verifier checks its SHA-256 against the
+  chain; the key only travels over the signed ingress RPC. Each stream holds
+  one 8 MiB slice in memory, counted against
   `audit_material.confirm_memory_bytes`.
 
 ## How a report is ruled

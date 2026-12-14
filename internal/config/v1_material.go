@@ -16,16 +16,26 @@ type V1MaterialConfig struct {
 // (LEAD_DECISIONS 第 1 条): GetAuditDownloadURL hands out one-time addresses
 // of this Task Builder, which streams the locked object and records whether
 // the Verifier received all of it; only then may a report that the material is
-// unavailable be ruled false. Off (both fields empty): the addresses are
-// presigned storage addresses, and an intact material is never ruled a false
-// report.
+// unavailable be ruled false. Off (listen and public_base_url empty): the
+// addresses are presigned storage addresses, and an intact material is never
+// ruled a false report.
+//
+// nexus terminates the proxy's TLS itself with a publicly trusted certificate
+// (tls_cert_file, tls_key_file): a delivery counts only once the receiver's
+// TCP stack acknowledged every byte on nexus' own connection, so nothing may
+// terminate TCP or TLS in front of it (a load balancer may only pass TCP
+// through, L4).
 type V1DownloadProxyConfig struct {
-	// Listen is the proxy's own plain HTTP listener (host:port).
+	// Listen is the proxy's listener (host:port).
 	Listen string `yaml:"listen"`
-	// PublicBaseURL is where Verifiers reach that listener: an https URL whose
-	// certificate a Verifier trusts (a TLS terminator in front of Listen).
+	// PublicBaseURL is where Verifiers reach that listener (https://host[:port]).
 	PublicBaseURL string `yaml:"public_base_url"`
-	// AllowInsecureHTTP accepts an http:// PublicBaseURL (tests only).
+	// TLSCertFile / TLSKeyFile are a publicly trusted certificate (PEM chain)
+	// and its key for PublicBaseURL's host. Required unless AllowInsecureHTTP.
+	TLSCertFile string `yaml:"tls_cert_file"`
+	TLSKeyFile  string `yaml:"tls_key_file"`
+	// AllowInsecureHTTP serves plain HTTP and accepts an http:// PublicBaseURL
+	// (development stacks only).
 	AllowInsecureHTTP bool `yaml:"allow_insecure_http"`
 	// MaxConcurrent bounds the streams in flight (0: 16).
 	MaxConcurrent int `yaml:"max_concurrent"`
@@ -49,11 +59,16 @@ func (c V1MaterialConfig) Validate() error {
 	if err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.User != nil {
 		return fmt.Errorf("v1.material.download_proxy.public_base_url %q must be scheme://host[:port]", p.PublicBaseURL)
 	}
+	tlsSet := strings.TrimSpace(p.TLSCertFile) != "" || strings.TrimSpace(p.TLSKeyFile) != ""
 	switch {
-	case u.Scheme == "https":
-	case u.Scheme == "http" && p.AllowInsecureHTTP:
-	default:
+	case p.AllowInsecureHTTP:
+		if u.Scheme != "http" || tlsSet {
+			return fmt.Errorf("v1.material.download_proxy.allow_insecure_http serves plain http: public_base_url must be http:// and no TLS files set")
+		}
+	case u.Scheme != "https":
 		return fmt.Errorf("v1.material.download_proxy.public_base_url must be https (http only with allow_insecure_http)")
+	case strings.TrimSpace(p.TLSCertFile) == "" || strings.TrimSpace(p.TLSKeyFile) == "":
+		return fmt.Errorf("v1.material.download_proxy needs tls_cert_file and tls_key_file: nexus terminates the proxy's TLS itself (no TLS terminator in front)")
 	}
 	if p.MaxConcurrent < 0 || p.MaxConcurrent > 1024 {
 		return fmt.Errorf("v1.material.download_proxy.max_concurrent must be between 0 and 1024")

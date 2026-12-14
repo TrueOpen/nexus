@@ -23,16 +23,17 @@ import (
 //
 // A delivery is recorded only when every byte was written and the receiving
 // TCP stack acknowledged all of them (Linux SIOCOUTQ reaches 0 within
-// AckTimeout): bytes buffered on this side but never received are no
-// delivery. With a TLS terminator in front, the acknowledging peer is the
-// terminator. On other systems no delivery is ever recorded (no report is then
-// ruled false).
+// AckTimeout) on nexus' own connection: bytes buffered on this side but never
+// received are no delivery. nexus therefore terminates the proxy's TLS itself
+// (a publicly trusted certificate, v1.material.download_proxy.tls_cert_file);
+// nothing may terminate TCP or TLS in front of it, since such a terminator
+// would acknowledge the bytes for a Verifier that never received them (a load
+// balancer may only pass TCP through). On other systems no delivery is ever
+// recorded (no report is then ruled false).
 //
 // The object is the sealed envelope: without the key, which only the signed
 // RPC returns, it is opaque, and the Verifier checks its SHA-256 against the
-// chain. The proxy listens on its own plain HTTP listener; in production a TLS
-// terminator with a publicly trusted certificate fronts it
-// (v1.material.download_proxy.public_base_url).
+// chain.
 
 // ProxyPath is the URL path prefix of a proxied object.
 const ProxyPath = "/v1/audit-material/object/"

@@ -221,7 +221,7 @@ func TestDownloadProxyReportsOnlyWholeDeliveries(t *testing.T) {
 	if resp.StatusCode != 200 || !bytes.Equal(got, obj.body) {
 		t.Fatalf("status %d, %d bytes", resp.StatusCode, len(got))
 	}
-	if _, delivered := obs.snapshot(); len(delivered) != 1 || delivered[0] != "trueopen1verifier:beef:10000" {
+	if delivered := waitDelivered(obs, 1); len(delivered) != 1 || delivered[0] != "trueopen1verifier:beef:10000" {
 		t.Fatalf("delivered %v", delivered)
 	}
 	// One use.
@@ -299,6 +299,45 @@ func TestDownloadProxyNeedsTheReceiversAcknowledgement(t *testing.T) {
 		t.Fatalf("delivered without the receiver's acknowledgement: %v", delivered)
 	}
 	conn.Close()
+}
+
+// The proxy on nexus' own TLS: the acknowledgement is read on the TLS
+// connection's TCP connection, and a whole download over TLS is a delivery.
+func TestDownloadProxyOverItsOwnTLS(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("deliveries are confirmed with SIOCOUTQ (Linux)")
+	}
+	const size = 100_000
+	svc, obj, obs, h, clock := proxyRig(t, size, 30_000)
+	srv := httptest.NewUnstartedServer(h)
+	srv.Config.ConnContext = ProxyConnContext
+	srv.StartTLS()
+	defer srv.Close()
+	resp, err := srv.Client().Get(srv.URL + grantFor(svc, size, clock().Add(time.Minute)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !bytes.Equal(got, obj.body) {
+		t.Fatalf("%d bytes", len(got))
+	}
+	if delivered := waitDelivered(obs, 1); len(delivered) != 1 {
+		t.Fatalf("delivered %v", delivered)
+	}
+}
+
+// waitDelivered waits (up to 5 s) for n deliveries: the proxy records one
+// after the receiver's acknowledgement, which may follow the receiver's read.
+func waitDelivered(obs *recordingObserver, n int) []string {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		_, delivered := obs.snapshot()
+		if len(delivered) >= n || time.Now().After(deadline) {
+			return delivered
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // The proxy is bounded: with every slot in use another request is refused

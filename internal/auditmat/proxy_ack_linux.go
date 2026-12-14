@@ -14,6 +14,10 @@ import (
 // waitAcked waits until the receiving TCP stack acknowledged every byte
 // written on conn (SIOCOUTQ: written but unacknowledged bytes reach 0).
 func waitAcked(ctx context.Context, conn net.Conn, timeout time.Duration) bool {
+	// nexus' own TLS connection: the acknowledged bytes are its TCP's.
+	if tc, ok := conn.(interface{ NetConn() net.Conn }); ok {
+		conn = tc.NetConn()
+	}
 	sc, ok := conn.(syscall.Conn)
 	if !ok {
 		return false

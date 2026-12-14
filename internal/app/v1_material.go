@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/TrueOpen/nexus/internal/auditmat"
+	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/v1material"
 )
 
@@ -36,7 +38,11 @@ func registerV1Material(w *v1Wiring) error {
 		if err != nil {
 			return err
 		}
-		w.modules = append(w.modules, downloadProxyModule(strings.TrimSpace(pc.Listen), handler, w))
+		mod, err := downloadProxyModule(pc, handler, w)
+		if err != nil {
+			return err
+		}
+		w.modules = append(w.modules, mod)
 		w.log.Info("audit material download proxy enabled: a report is ruled false only after an observed whole download",
 			"listen", pc.Listen, "public_base_url", pc.PublicBaseURL)
 	} else {
@@ -98,16 +104,31 @@ func v1SwitchWatchModule(w *v1Wiring) module {
 	})
 }
 
-// downloadProxyModule serves the download proxy on its own listener. No
-// write timeout: a large object streams for as long as the receiver reads.
-func downloadProxyModule(listen string, h http.Handler, w *v1Wiring) module {
+// downloadProxyModule serves the download proxy on its own listener, with
+// nexus' own TLS (a delivery is judged on nexus' own connection; nothing may
+// terminate TLS in front). Plain HTTP only with allow_insecure_http (development
+// stacks). No write timeout: a large object streams for as long as the
+// receiver reads.
+func downloadProxyModule(pc config.V1DownloadProxyConfig, h http.Handler, w *v1Wiring) (module, error) {
+	var tlsCfg *tls.Config
+	if !pc.AllowInsecureHTTP {
+		cert, err := tls.LoadX509KeyPair(pc.TLSCertFile, pc.TLSKeyFile)
+		if err != nil {
+			return module{}, fmt.Errorf("v1.material.download_proxy TLS certificate: %w", err)
+		}
+		tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
+	}
+	listen := strings.TrimSpace(pc.Listen)
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second,
-		ConnContext: auditmat.ProxyConnContext}
+		ConnContext: auditmat.ProxyConnContext, TLSConfig: tlsCfg}
 	return module{name: "v1-material-download-proxy",
 		start: func(context.Context) error {
 			ln, err := net.Listen("tcp", listen)
 			if err != nil {
 				return err
+			}
+			if tlsCfg != nil {
+				ln = tls.NewListener(ln, tlsCfg)
 			}
 			go func() {
 				if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -116,7 +137,7 @@ func downloadProxyModule(listen string, h http.Handler, w *v1Wiring) module {
 			}()
 			return nil
 		},
-		stop: func(ctx context.Context) error { return srv.Shutdown(ctx) }}
+		stop: func(ctx context.Context) error { return srv.Shutdown(ctx) }}, nil
 }
 
 // v1MaterialChain adds the silent-outage threshold to the material plane's chain reads.
