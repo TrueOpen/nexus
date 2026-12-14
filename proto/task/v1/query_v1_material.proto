@@ -1,0 +1,81 @@
+syntax = "proto3";
+package task.v1;
+
+import "task/v1/v1_audit.proto";
+import "task/v1/v1_consequence.proto";
+import "task/v1/v1_panel.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
+
+// V1 protocol, C4: read-only views the Task Builder and the Worker use to run
+// the audit material pipeline (upload, lock, self-rescue, re-upload, dispute
+// and cleanup). Every answer is a projection of rows C1 and C2 already keep;
+// these queries add no state. The audit trigger kind and audit rate of a task
+// are deliberately not part of any answer.
+
+// QueryV1AuditMaterialRequest selects one task.
+message QueryV1AuditMaterialRequest {
+  bytes task_id = 1;
+}
+
+// V1AuditMaterialViewV1 is the material-relevant part of one task's V1 audit.
+message V1AuditMaterialViewV1 {
+  bytes task_id = 1;
+  // True when the task has a V1 audit record at all.
+  bool audit_known = 2;
+  // True when the draw sampled the task.
+  bool sampled = 3;
+  // UNSPECIFIED while the audit is open.
+  AuditConclusionV1 conclusion = 4;
+  // Height the task was drawn at; zero before the draw.
+  uint64 draw_height = 5;
+  // Anchor height whose beacons seed the draw; zero before the task is queued.
+  uint64 anchor_height = 6;
+  string worker = 7;
+  // True when a material row exists (sampled V1 audits only).
+  bool material_known = 8;
+  // The material row, when material_known.
+  MaterialLockState material = 9;
+  // The C3 Verifier panel of a sampled task, once drawn. The Task Builder
+  // serves a version-pinned download only to a current seat occupant, or to an
+  // active reference Verifier of the model and environment class while the
+  // reference stage is open.
+  V1PanelAssignmentState panel = 10;
+  // Active reference Verifiers registered for the panel's model and
+  // environment class (at most 64), when a panel exists.
+  repeated string reference_verifiers = 11;
+}
+
+// QueryV1AuditMaterialResponse answers QueryV1AuditMaterialRequest. An unknown
+// task is NotFound; a known task without a V1 audit has audit_known false.
+message QueryV1AuditMaterialResponse {
+  V1AuditMaterialViewV1 view = 1;
+}
+
+// QueryV1DrawHeightSeedRequest selects one anchor height.
+message QueryV1DrawHeightSeedRequest {
+  uint64 anchor_height = 1;
+}
+
+// QueryV1DrawHeightSeedResponse returns the draw seed row of one anchor height.
+// A height without a row (nothing anchored there, or already pruned) is
+// NotFound.
+message QueryV1DrawHeightSeedResponse {
+  DrawHeightSeedState seed = 1;
+}
+
+// QueryV1OutageClockRequest has no fields: the outage clock is global.
+message QueryV1OutageClockRequest {}
+
+// QueryV1OutageClockResponse returns the global outage clock, so that a Task
+// Builder in a self-declared outage can see that another Builder lifted it
+// (C4 code audit round 2 N2) and declare again at once.
+message QueryV1OutageClockResponse {
+  // False before the first V1 activity created the clock.
+  bool known = 1;
+  OutagePauseClockState clock = 2;
+  // Height of the state the answer was read at.
+  uint64 height = 3;
+  // manual_outage_active and height below manual_outage_expires_height.
+  bool manual_outage_in_force = 4;
+}

@@ -30,6 +30,39 @@ message ServiceBondState {
   // Why dispatch is paused, as a bit set: 1 = an anchor audit awaits a late
   // submission, 2 = a service unbonding was requested, 4 = jailed.
   uint32 pause_reasons = 15;
+  // V1 protocol, C3. Every field below is written only while the V1 protocol
+  // is on; a bond that never saw it keeps them all at zero.
+  // Owner of the stake; empty means operator_address.
+  string stake_owner_address = 16;
+  // Recipient of the operator's verification fees; empty means
+  // operator_address.
+  string revenue_recipient_address = 17;
+  // One-way role of the operator.
+  ServiceRoleLockV1 role_lock = 18;
+  // The Verifier asked not to be drawn (MsgSetVerifierServicePause).
+  bool verifier_paused = 19;
+  // Height of the last pause change, the start of the resume cooldown.
+  uint64 verifier_pause_changed_height = 20;
+  // The Verifier was suspended for misses or a wrong vote.
+  bool verifier_auto_suspended = 21;
+  // Height the suspension ends at; the Verifier then reactivates itself.
+  uint64 verifier_suspended_until_height = 22;
+  // Third-party bond funders the stake owner authorized, at most four.
+  repeated string authorized_funder_addresses = 23;
+  // Declared in-flight verification cap; 0 inherits
+  // default_verifier_max_concurrent.
+  uint32 max_concurrent_verifications = 24;
+}
+
+// ServiceRoleLockV1 is the one role an operator may hold under the V1
+// protocol (C3).
+enum ServiceRoleLockV1 {
+  // Not chosen yet.
+  SERVICE_ROLE_LOCK_V1_UNSPECIFIED = 0;
+  // A Worker; never drawn as a Verifier.
+  SERVICE_ROLE_LOCK_V1_WORKER = 1;
+  // A Verifier; never dispatched as a Worker.
+  SERVICE_ROLE_LOCK_V1_VERIFIER = 2;
 }
 
 // WorkerQuotaState is the order value one Worker has reserved and settled in

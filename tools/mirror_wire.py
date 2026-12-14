@@ -35,7 +35,12 @@ PACKAGES = {
     "shared": "github.com/TrueOpen/nexus/gen/trueopen/shared/v1;sharedv1",
     "shield": "github.com/TrueOpen/nexus/gen/trueopen/shield/v1;shieldv1",
     "nexus": "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1;nexusv1",
+    # cortex.v1: only the AuditKeyService contract Nexus calls (C4); the Cortex/model-service
+    # protos are not Nexus's business.
+    "cortex": "github.com/TrueOpen/nexus/gen/trueopen/cortex/v1;cortexv1",
 }
+# Packages mirrored only in part: the listed files and nothing else.
+ONLY_FILES = {"cortex": {"audit_key.proto"}}
 SKIP_FILES = {"shared/v1/rest_encoding.proto"}
 DROP_IMPORTS = {
     "gogoproto/gogo.proto",
@@ -112,6 +117,8 @@ def main() -> None:
         for src in sorted((src_root / pkg / "v1").glob("*.proto")):
             rel = f"{pkg}/v1/{src.name}"
             if rel in SKIP_FILES:
+                continue
+            if pkg in ONLY_FILES and src.name not in ONLY_FILES[pkg]:
                 continue
             (dst_dir / src.name).write_text(mirror_file(src, rel, go_package))
             print(f"  {rel}")

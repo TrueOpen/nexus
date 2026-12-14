@@ -22,6 +22,60 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// ServiceRoleLockV1 is the one role an operator may hold under the V1
+// protocol (C3).
+type ServiceRoleLockV1 int32
+
+const (
+	// Not chosen yet.
+	ServiceRoleLockV1_SERVICE_ROLE_LOCK_V1_UNSPECIFIED ServiceRoleLockV1 = 0
+	// A Worker; never drawn as a Verifier.
+	ServiceRoleLockV1_SERVICE_ROLE_LOCK_V1_WORKER ServiceRoleLockV1 = 1
+	// A Verifier; never dispatched as a Worker.
+	ServiceRoleLockV1_SERVICE_ROLE_LOCK_V1_VERIFIER ServiceRoleLockV1 = 2
+)
+
+// Enum value maps for ServiceRoleLockV1.
+var (
+	ServiceRoleLockV1_name = map[int32]string{
+		0: "SERVICE_ROLE_LOCK_V1_UNSPECIFIED",
+		1: "SERVICE_ROLE_LOCK_V1_WORKER",
+		2: "SERVICE_ROLE_LOCK_V1_VERIFIER",
+	}
+	ServiceRoleLockV1_value = map[string]int32{
+		"SERVICE_ROLE_LOCK_V1_UNSPECIFIED": 0,
+		"SERVICE_ROLE_LOCK_V1_WORKER":      1,
+		"SERVICE_ROLE_LOCK_V1_VERIFIER":    2,
+	}
+)
+
+func (x ServiceRoleLockV1) Enum() *ServiceRoleLockV1 {
+	p := new(ServiceRoleLockV1)
+	*p = x
+	return p
+}
+
+func (x ServiceRoleLockV1) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ServiceRoleLockV1) Descriptor() protoreflect.EnumDescriptor {
+	return file_hub_v1_service_bond_proto_enumTypes[0].Descriptor()
+}
+
+func (ServiceRoleLockV1) Type() protoreflect.EnumType {
+	return &file_hub_v1_service_bond_proto_enumTypes[0]
+}
+
+func (x ServiceRoleLockV1) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ServiceRoleLockV1.Descriptor instead.
+func (ServiceRoleLockV1) EnumDescriptor() ([]byte, []int) {
+	return file_hub_v1_service_bond_proto_rawDescGZIP(), []int{0}
+}
+
 // ServiceBondState is the single operator-global service bond row, including the operator-global jail counters.
 type ServiceBondState struct {
 	state                      protoimpl.MessageState `protogen:"open.v1"`
@@ -46,9 +100,31 @@ type ServiceBondState struct {
 	DispatchPaused bool `protobuf:"varint,14,opt,name=dispatch_paused,json=dispatchPaused,proto3" json:"dispatch_paused,omitempty"`
 	// Why dispatch is paused, as a bit set: 1 = an anchor audit awaits a late
 	// submission, 2 = a service unbonding was requested, 4 = jailed.
-	PauseReasons  uint32 `protobuf:"varint,15,opt,name=pause_reasons,json=pauseReasons,proto3" json:"pause_reasons,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PauseReasons uint32 `protobuf:"varint,15,opt,name=pause_reasons,json=pauseReasons,proto3" json:"pause_reasons,omitempty"`
+	// V1 protocol, C3. Every field below is written only while the V1 protocol
+	// is on; a bond that never saw it keeps them all at zero.
+	// Owner of the stake; empty means operator_address.
+	StakeOwnerAddress string `protobuf:"bytes,16,opt,name=stake_owner_address,json=stakeOwnerAddress,proto3" json:"stake_owner_address,omitempty"`
+	// Recipient of the operator's verification fees; empty means
+	// operator_address.
+	RevenueRecipientAddress string `protobuf:"bytes,17,opt,name=revenue_recipient_address,json=revenueRecipientAddress,proto3" json:"revenue_recipient_address,omitempty"`
+	// One-way role of the operator.
+	RoleLock ServiceRoleLockV1 `protobuf:"varint,18,opt,name=role_lock,json=roleLock,proto3,enum=hub.v1.ServiceRoleLockV1" json:"role_lock,omitempty"`
+	// The Verifier asked not to be drawn (MsgSetVerifierServicePause).
+	VerifierPaused bool `protobuf:"varint,19,opt,name=verifier_paused,json=verifierPaused,proto3" json:"verifier_paused,omitempty"`
+	// Height of the last pause change, the start of the resume cooldown.
+	VerifierPauseChangedHeight uint64 `protobuf:"varint,20,opt,name=verifier_pause_changed_height,json=verifierPauseChangedHeight,proto3" json:"verifier_pause_changed_height,omitempty"`
+	// The Verifier was suspended for misses or a wrong vote.
+	VerifierAutoSuspended bool `protobuf:"varint,21,opt,name=verifier_auto_suspended,json=verifierAutoSuspended,proto3" json:"verifier_auto_suspended,omitempty"`
+	// Height the suspension ends at; the Verifier then reactivates itself.
+	VerifierSuspendedUntilHeight uint64 `protobuf:"varint,22,opt,name=verifier_suspended_until_height,json=verifierSuspendedUntilHeight,proto3" json:"verifier_suspended_until_height,omitempty"`
+	// Third-party bond funders the stake owner authorized, at most four.
+	AuthorizedFunderAddresses []string `protobuf:"bytes,23,rep,name=authorized_funder_addresses,json=authorizedFunderAddresses,proto3" json:"authorized_funder_addresses,omitempty"`
+	// Declared in-flight verification cap; 0 inherits
+	// default_verifier_max_concurrent.
+	MaxConcurrentVerifications uint32 `protobuf:"varint,24,opt,name=max_concurrent_verifications,json=maxConcurrentVerifications,proto3" json:"max_concurrent_verifications,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *ServiceBondState) Reset() {
@@ -182,6 +258,69 @@ func (x *ServiceBondState) GetDispatchPaused() bool {
 func (x *ServiceBondState) GetPauseReasons() uint32 {
 	if x != nil {
 		return x.PauseReasons
+	}
+	return 0
+}
+
+func (x *ServiceBondState) GetStakeOwnerAddress() string {
+	if x != nil {
+		return x.StakeOwnerAddress
+	}
+	return ""
+}
+
+func (x *ServiceBondState) GetRevenueRecipientAddress() string {
+	if x != nil {
+		return x.RevenueRecipientAddress
+	}
+	return ""
+}
+
+func (x *ServiceBondState) GetRoleLock() ServiceRoleLockV1 {
+	if x != nil {
+		return x.RoleLock
+	}
+	return ServiceRoleLockV1_SERVICE_ROLE_LOCK_V1_UNSPECIFIED
+}
+
+func (x *ServiceBondState) GetVerifierPaused() bool {
+	if x != nil {
+		return x.VerifierPaused
+	}
+	return false
+}
+
+func (x *ServiceBondState) GetVerifierPauseChangedHeight() uint64 {
+	if x != nil {
+		return x.VerifierPauseChangedHeight
+	}
+	return 0
+}
+
+func (x *ServiceBondState) GetVerifierAutoSuspended() bool {
+	if x != nil {
+		return x.VerifierAutoSuspended
+	}
+	return false
+}
+
+func (x *ServiceBondState) GetVerifierSuspendedUntilHeight() uint64 {
+	if x != nil {
+		return x.VerifierSuspendedUntilHeight
+	}
+	return 0
+}
+
+func (x *ServiceBondState) GetAuthorizedFunderAddresses() []string {
+	if x != nil {
+		return x.AuthorizedFunderAddresses
+	}
+	return nil
+}
+
+func (x *ServiceBondState) GetMaxConcurrentVerifications() uint32 {
+	if x != nil {
+		return x.MaxConcurrentVerifications
 	}
 	return 0
 }
@@ -602,7 +741,7 @@ var File_hub_v1_service_bond_proto protoreflect.FileDescriptor
 
 const file_hub_v1_service_bond_proto_rawDesc = "" +
 	"\n" +
-	"\x19hub/v1/service_bond.proto\x12\x06hub.v1\x1a\x13hub/v1/common.proto\x1a\x16shared/v1/common.proto\"\xc2\x05\n" +
+	"\x19hub/v1/service_bond.proto\x12\x06hub.v1\x1a\x13hub/v1/common.proto\x1a\x16shared/v1/common.proto\"\xd3\t\n" +
 	"\x10ServiceBondState\x12)\n" +
 	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\x12\x1f\n" +
 	"\vactive_bond\x18\x02 \x01(\x04R\n" +
@@ -621,7 +760,16 @@ const file_hub_v1_service_bond_proto_rawDesc = "" +
 	"\x13last_unstake_height\x18\f \x01(\x04R\x11lastUnstakeHeight\x122\n" +
 	"\x15bond_funder_addresses\x18\r \x03(\tR\x13bondFunderAddresses\x12'\n" +
 	"\x0fdispatch_paused\x18\x0e \x01(\bR\x0edispatchPaused\x12#\n" +
-	"\rpause_reasons\x18\x0f \x01(\rR\fpauseReasons\"\xc8\x01\n" +
+	"\rpause_reasons\x18\x0f \x01(\rR\fpauseReasons\x12.\n" +
+	"\x13stake_owner_address\x18\x10 \x01(\tR\x11stakeOwnerAddress\x12:\n" +
+	"\x19revenue_recipient_address\x18\x11 \x01(\tR\x17revenueRecipientAddress\x126\n" +
+	"\trole_lock\x18\x12 \x01(\x0e2\x19.hub.v1.ServiceRoleLockV1R\broleLock\x12'\n" +
+	"\x0fverifier_paused\x18\x13 \x01(\bR\x0everifierPaused\x12A\n" +
+	"\x1dverifier_pause_changed_height\x18\x14 \x01(\x04R\x1averifierPauseChangedHeight\x126\n" +
+	"\x17verifier_auto_suspended\x18\x15 \x01(\bR\x15verifierAutoSuspended\x12E\n" +
+	"\x1fverifier_suspended_until_height\x18\x16 \x01(\x04R\x1cverifierSuspendedUntilHeight\x12>\n" +
+	"\x1bauthorized_funder_addresses\x18\x17 \x03(\tR\x19authorizedFunderAddresses\x12@\n" +
+	"\x1cmax_concurrent_verifications\x18\x18 \x01(\rR\x1amaxConcurrentVerifications\"\xc8\x01\n" +
 	"\x10WorkerQuotaState\x12)\n" +
 	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\x12\x16\n" +
 	"\x06period\x18\x02 \x01(\x04R\x06period\x12%\n" +
@@ -659,7 +807,11 @@ const file_hub_v1_service_bond_proto_rawDesc = "" +
 	" \x01(\rR\x04slot\x12!\n" +
 	"\fslot_version\x18\v \x01(\x04R\vslotVersion\x12\x1f\n" +
 	"\vaudit_panel\x18\f \x01(\bR\n" +
-	"auditPanelB5Z3github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1b\x06proto3"
+	"auditPanel*}\n" +
+	"\x11ServiceRoleLockV1\x12$\n" +
+	" SERVICE_ROLE_LOCK_V1_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bSERVICE_ROLE_LOCK_V1_WORKER\x10\x01\x12!\n" +
+	"\x1dSERVICE_ROLE_LOCK_V1_VERIFIER\x10\x02B5Z3github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1b\x06proto3"
 
 var (
 	file_hub_v1_service_bond_proto_rawDescOnce sync.Once
@@ -673,30 +825,33 @@ func file_hub_v1_service_bond_proto_rawDescGZIP() []byte {
 	return file_hub_v1_service_bond_proto_rawDescData
 }
 
+var file_hub_v1_service_bond_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_hub_v1_service_bond_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_hub_v1_service_bond_proto_goTypes = []any{
-	(*ServiceBondState)(nil),              // 0: hub.v1.ServiceBondState
-	(*WorkerQuotaState)(nil),              // 1: hub.v1.WorkerQuotaState
-	(*UnbondingState)(nil),                // 2: hub.v1.UnbondingState
-	(*UnbondingReceiptState)(nil),         // 3: hub.v1.UnbondingReceiptState
-	(*TaskLiabilityReservationState)(nil), // 4: hub.v1.TaskLiabilityReservationState
-	(ServiceBondStatus)(0),                // 5: hub.v1.ServiceBondStatus
-	(UnbondingStatus)(0),                  // 6: hub.v1.UnbondingStatus
-	(UnbondingReceiptTerminalStatus)(0),   // 7: hub.v1.UnbondingReceiptTerminalStatus
-	(v1.Duty)(0),                          // 8: shared.v1.Duty
-	(LiabilityStatus)(0),                  // 9: hub.v1.LiabilityStatus
+	(ServiceRoleLockV1)(0),                // 0: hub.v1.ServiceRoleLockV1
+	(*ServiceBondState)(nil),              // 1: hub.v1.ServiceBondState
+	(*WorkerQuotaState)(nil),              // 2: hub.v1.WorkerQuotaState
+	(*UnbondingState)(nil),                // 3: hub.v1.UnbondingState
+	(*UnbondingReceiptState)(nil),         // 4: hub.v1.UnbondingReceiptState
+	(*TaskLiabilityReservationState)(nil), // 5: hub.v1.TaskLiabilityReservationState
+	(ServiceBondStatus)(0),                // 6: hub.v1.ServiceBondStatus
+	(UnbondingStatus)(0),                  // 7: hub.v1.UnbondingStatus
+	(UnbondingReceiptTerminalStatus)(0),   // 8: hub.v1.UnbondingReceiptTerminalStatus
+	(v1.Duty)(0),                          // 9: shared.v1.Duty
+	(LiabilityStatus)(0),                  // 10: hub.v1.LiabilityStatus
 }
 var file_hub_v1_service_bond_proto_depIdxs = []int32{
-	5, // 0: hub.v1.ServiceBondState.status:type_name -> hub.v1.ServiceBondStatus
-	6, // 1: hub.v1.UnbondingState.status:type_name -> hub.v1.UnbondingStatus
-	7, // 2: hub.v1.UnbondingReceiptState.terminal_status:type_name -> hub.v1.UnbondingReceiptTerminalStatus
-	8, // 3: hub.v1.TaskLiabilityReservationState.duty:type_name -> shared.v1.Duty
-	9, // 4: hub.v1.TaskLiabilityReservationState.status:type_name -> hub.v1.LiabilityStatus
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	6,  // 0: hub.v1.ServiceBondState.status:type_name -> hub.v1.ServiceBondStatus
+	0,  // 1: hub.v1.ServiceBondState.role_lock:type_name -> hub.v1.ServiceRoleLockV1
+	7,  // 2: hub.v1.UnbondingState.status:type_name -> hub.v1.UnbondingStatus
+	8,  // 3: hub.v1.UnbondingReceiptState.terminal_status:type_name -> hub.v1.UnbondingReceiptTerminalStatus
+	9,  // 4: hub.v1.TaskLiabilityReservationState.duty:type_name -> shared.v1.Duty
+	10, // 5: hub.v1.TaskLiabilityReservationState.status:type_name -> hub.v1.LiabilityStatus
+	6,  // [6:6] is the sub-list for method output_type
+	6,  // [6:6] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_hub_v1_service_bond_proto_init() }
@@ -710,13 +865,14 @@ func file_hub_v1_service_bond_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hub_v1_service_bond_proto_rawDesc), len(file_hub_v1_service_bond_proto_rawDesc)),
-			NumEnums:      0,
+			NumEnums:      1,
 			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_hub_v1_service_bond_proto_goTypes,
 		DependencyIndexes: file_hub_v1_service_bond_proto_depIdxs,
+		EnumInfos:         file_hub_v1_service_bond_proto_enumTypes,
 		MessageInfos:      file_hub_v1_service_bond_proto_msgTypes,
 	}.Build()
 	File_hub_v1_service_bond_proto = out.File
