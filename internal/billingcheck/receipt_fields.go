@@ -18,18 +18,36 @@ type CheckOutcome struct {
 	Reason                string
 }
 
-// ReceiptFieldsFromOutcome maps a D5 outcome onto the receipt fields under the node's field rules:
-// VERIFIED carries the verified units and neither class nor digest; PENDING + SUSPECTED_MISMATCH
-// carries the non-zero TRUEOPEN_BILLING_ATTEST_V2 digest; PENDING + RULE_UNCOVERED carries the class
-// and no digest. VERIFIED attests the receipt's own generated_token_count (receiptUnits): for
-// speech that is the Worker's milliseconds, and the duration the Builder scanned only decided
-// whether the receipt is within tolerance (round 2 ruling 4); the chain requires equality. ok is
-// false for an outcome that fits none of these, which the caller must leave unattested (slow
+// ReceiptFieldsFromOutcome maps a D5 outcome onto the receipt fields under the node's field rules.
+// receiptUnits is the receipt's own generated_token_count (milliseconds for a V1 speech receipt).
+//   - VERIFIED only when the receipt's number is the number the Builder checked: the verified
+//     completion tokens for text, the Worker-reported duration found within tolerance of the scan for
+//     speech (round 3 new 2). It attests receiptUnits, which the chain compares for equality. A
+//     receipt that differs from what was checked is RULE_UNCOVERED instead: nothing was checked
+//     about that number, so nothing is vouched for and nothing is accused.
+//   - PENDING + SUSPECTED_MISMATCH carries the non-zero TRUEOPEN_BILLING_ATTEST_V2 digest and the
+//     Builder's own count.
+//   - PENDING + RULE_UNCOVERED always carries receiptUnits (round 3 new 1): the record's own count
+//     can be 0 (no reported duration, queue overflow), and a reference-panel timeout settles
+//     min(receipt, attested), which must not pay an honest Worker 0.
+//
+// ok is false for an outcome that fits none of these, which the caller must leave unattested (slow
 // path) rather than invent.
 func ReceiptFieldsFromOutcome(o TaskBillingOutcome, receiptUnits uint64) (CheckOutcome, bool) {
 	out := CheckOutcome{AttestedBillingUnits: o.AttestedBillingUnits, Reason: o.Reason}
+	uncovered := func(reason string) (CheckOutcome, bool) {
+		return CheckOutcome{
+			Status:               taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_PENDING,
+			AnomalyClass:         taskv1.BillingAnomalyClassV1_BILLING_ANOMALY_CLASS_V1_RULE_UNCOVERED,
+			AttestedBillingUnits: receiptUnits,
+			Reason:               reason,
+		}, true
+	}
 	switch {
 	case o.BillingStatus == dispatch.BillingCheckStatusVerified:
+		if receiptUnits != o.AttestedBillingUnits {
+			return uncovered("receipt_units_differ_from_checked_units")
+		}
 		out.Status = taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_VERIFIED
 		out.AttestedBillingUnits = receiptUnits
 	case o.BillingStatus == dispatch.BillingCheckStatusPending && o.BillingAnomalyClass == dispatch.BillingAnomalySuspectedMismatch:
@@ -40,8 +58,7 @@ func ReceiptFieldsFromOutcome(o TaskBillingOutcome, receiptUnits uint64) (CheckO
 		out.AnomalyClass = taskv1.BillingAnomalyClassV1_BILLING_ANOMALY_CLASS_V1_SUSPECTED_MISMATCH
 		out.AttestedBillingDigest = append([]byte(nil), o.AttestedBillingDigest[:]...)
 	case o.BillingStatus == dispatch.BillingCheckStatusPending && o.BillingAnomalyClass == dispatch.BillingAnomalyRuleUncovered:
-		out.Status = taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_PENDING
-		out.AnomalyClass = taskv1.BillingAnomalyClassV1_BILLING_ANOMALY_CLASS_V1_RULE_UNCOVERED
+		return uncovered(o.Reason)
 	default:
 		return CheckOutcome{}, false
 	}

@@ -194,15 +194,41 @@ func TestReceiptFieldsFromD5Outcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	verified, ok := ReceiptFieldsFromOutcome(TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusVerified, UnitKind: dispatch.BillingUnitTextOutputTokens, AttestedBillingUnits: 42}, 42)
+	if over, _ := ReceiptFieldsFromOutcome(TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusVerified, UnitKind: dispatch.BillingUnitTextOutputTokens, AttestedBillingUnits: 42}, 50); over.AnomalyClass != taskv1.BillingAnomalyClassV1_BILLING_ANOMALY_CLASS_V1_RULE_UNCOVERED {
+		t.Fatalf("text receipt differing from the verified count: %+v", over)
+	}
 	if !ok || verified.Status != taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_VERIFIED || verified.AttestedBillingUnits != 42 ||
 		verified.AnomalyClass != taskv1.BillingAnomalyClassV1_BILLING_ANOMALY_CLASS_V1_UNSPECIFIED || len(verified.AttestedBillingDigest) != 0 {
 		t.Fatalf("verified: %+v", verified)
 	}
-	// Speech: the Builder scanned 18,040 ms, the receipt says 18,000 ms (within tolerance): the
-	// attestation carries the receipt's number, which the chain compares for equality.
-	audio, ok := ReceiptFieldsFromOutcome(TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusVerified, UnitKind: dispatch.BillingUnitAudioDurationUnits, MeasuredAudioDurationMS: 18_040}, 18_000)
-	if !ok || audio.AttestedBillingUnits != 18_000 {
+	// Speech: the Builder scanned 18,040 ms and found the Worker's 18,000 ms within tolerance
+	// (outcome units 18,000). A receipt of 18,000 ms is VERIFIED with the receipt's number.
+	speechOK := TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusVerified, UnitKind: dispatch.BillingUnitAudioDurationUnits, MeasuredAudioDurationMS: 18_040, AttestedBillingUnits: 18_000}
+	audio, ok := ReceiptFieldsFromOutcome(speechOK, 18_000)
+	if !ok || audio.Status != taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_VERIFIED || audio.AttestedBillingUnits != 18_000 {
 		t.Fatalf("verified speech must attest the receipt's milliseconds: %+v", audio)
+	}
+	// Round 3 (new 2): a receipt whose number is not the checked one (W=420 instead of ms) is
+	// never vouched for: RULE_UNCOVERED carrying the receipt's number.
+	if wrong, ok := ReceiptFieldsFromOutcome(speechOK, 420); !ok ||
+		wrong.Status != taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_PENDING ||
+		wrong.AnomalyClass != taskv1.BillingAnomalyClassV1_BILLING_ANOMALY_CLASS_V1_RULE_UNCOVERED || wrong.AttestedBillingUnits != 420 {
+		t.Fatalf("receipt differing from the checked ms: %+v", wrong)
+	}
+	// Round 3 (new 1): rule-uncovered records whose own count is 0 (no reported duration, queue
+	// overflow) carry the receipt's number, so a reference-panel timeout's min(receipt, attested)
+	// never pays an honest Worker 0.
+	for _, rec := range []TaskBillingOutcome{
+		{BillingStatus: dispatch.BillingCheckStatusPending, BillingAnomalyClass: dispatch.BillingAnomalyRuleUncovered, UnitKind: dispatch.BillingUnitAudioDurationUnits, Reason: "miner_audio_duration_not_reported"},
+		{BillingStatus: dispatch.BillingCheckStatusPending, BillingAnomalyClass: dispatch.BillingAnomalyRuleUncovered, UnitKind: dispatch.BillingUnitTextOutputTokens, Reason: "billing_check_queue_overflow"},
+	} {
+		got, ok := ReceiptFieldsFromOutcome(rec, 30_000)
+		if !ok || got.AttestedBillingUnits != 30_000 || len(got.AttestedBillingDigest) != 0 {
+			t.Fatalf("%s: %+v", rec.Reason, got)
+		}
+		if settle := min(uint64(30_000), got.AttestedBillingUnits); settle == 0 {
+			t.Fatalf("%s: reference-timeout settlement min(receipt, attested) = 0", rec.Reason)
+		}
 	}
 	suspected, ok := ReceiptFieldsFromOutcome(TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusPending, BillingAnomalyClass: dispatch.BillingAnomalySuspectedMismatch, AttestedBillingUnits: 42, AttestedBillingDigest: digest}, 50)
 	entry := suspected.ApplyToBatchEntry(&taskv1.InferReceiptV3{}, false)
@@ -274,5 +300,11 @@ func TestOutcomeFeederRetractsWhenVerified(t *testing.T) {
 	f.Observe(TaskBillingOutcome{TaskID: "0xaa", BillingStatus: dispatch.BillingCheckStatusVerified})
 	if st := tr.Status("m1", "w1", 100); st.AnomalyCount != 0 {
 		t.Fatalf("after re-derived VERIFIED: %+v", st)
+	}
+	// Round 3 (new 5): re-derived as RULE_UNCOVERED also takes the suspicion back.
+	f.Observe(TaskBillingOutcome{TaskID: "0xbb", BillingStatus: dispatch.BillingCheckStatusPending, BillingAnomalyClass: dispatch.BillingAnomalySuspectedMismatch})
+	f.Observe(TaskBillingOutcome{TaskID: "0xbb", BillingStatus: dispatch.BillingCheckStatusPending, BillingAnomalyClass: dispatch.BillingAnomalyRuleUncovered})
+	if st := tr.Status("m1", "w1", 100); st.AnomalyCount != 0 {
+		t.Fatalf("after re-derived RULE_UNCOVERED: %+v", st)
 	}
 }

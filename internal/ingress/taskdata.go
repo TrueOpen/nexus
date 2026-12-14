@@ -366,15 +366,10 @@ func (s *service) openTask(
 		return nil, mapTaskDataError(err)
 	}
 	if s.billingCheck != nil {
+		// Images, uncounted media and tool definitions / tool-call history of the order input.
 		media := mediaMarkers.Summary()
 		if len(billingInputBuf) > 0 {
-			if parsed, ok := billingcheck.SummarizeMultimodalInputJSON(billingInputBuf); ok {
-				media = parsed
-			} else {
-				var scan billingcheck.MultimodalMarkerScanner
-				scan.Feed(billingInputBuf)
-				media = scan.Summary()
-			}
+			media = billingcheck.SummarizeOrderInput(billingInputBuf)
 		}
 		s.billingCheck.ObserveOrderInputMedia(order.SessionID, order.TaskID, uploadHeader.SizeBytes, media)
 	}
