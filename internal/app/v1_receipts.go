@@ -114,8 +114,9 @@ func registerV1Receipts(w *v1Wiring) error {
 		Coord:   w.coord,
 		Pauses:  pauses,
 		Metrics: w.metrics,
-		// The CHAINFIX1 environment class and pause queries are not served yet.
-		Envs: v1receipt.UnsupportedEnvSource{},
+		// CHAINFIX1 (node 800312f): the (Worker, model) environment class and the pauses in force;
+		// a chain without them answers Unimplemented and the event-fed set stays as it was.
+		Envs: v1receipt.NewEnvSource(chaincli.NewTaskQueryClient(w.cfg.Chain)),
 	}
 	if bus := w.events; bus != nil {
 		deps.EventLag = bus.Lag

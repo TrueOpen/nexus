@@ -370,6 +370,7 @@ message VerificationParamsV1 {
 
   // Fields 108-125 are reserved for C4-C5 in the tag registry.
 
+  // V1 protocol, C6 (126, 127).
   // Allowed deviation, in basis points (with a 500 ms floor), between the audio
   // container/frame-header duration scanned by the Task Builder and the
   // duration reported on the Worker's receipt (C6, tag 126). 10..2000 when the

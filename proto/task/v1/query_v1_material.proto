@@ -1,9 +1,11 @@
 syntax = "proto3";
 package task.v1;
 
+import "shared/v1/model_profile.proto";
 import "task/v1/v1_audit.proto";
 import "task/v1/v1_consequence.proto";
 import "task/v1/v1_panel.proto";
+import "task/v1/v1_wiring.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
 
@@ -64,6 +66,147 @@ message QueryV1DrawHeightSeedResponse {
   DrawHeightSeedState seed = 1;
 }
 
+// QueryV1MaterialHolderStatsRequest names a Task Builder operator.
+message QueryV1MaterialHolderStatsRequest {
+  string holder_builder = 1;
+}
+
+// QueryV1MaterialHolderStatsResponse returns the holder's dispute counts;
+// zero counts for a Task Builder that never held a disputed material.
+message QueryV1MaterialHolderStatsResponse {
+  V1HolderDisputeStatsState stats = 1;
+}
+
+// QueryOperatorEnvClassRequest names an operator and, optionally, a model
+// (CHAINFIX1).
+message QueryOperatorEnvClassRequest {
+  string operator_address = 1;
+  // Optional. When set, the answer also says whether the model's audit
+  // configuration allows the declared class.
+  bytes model_id = 2;
+}
+
+// QueryOperatorEnvClassResponse returns the environment class the operator
+// declared through MsgDeclareOperatorEnvClass. The chain keeps one class per
+// operator: MsgDeclareOperatorEnvClass.model_id only names a model whose
+// audit configuration must allow the class at declaration time. A dispatcher
+// reads it to apply a (model, environment class) dispatch pause to the right
+// Workers.
+message QueryOperatorEnvClassResponse {
+  // False when the operator never declared a class; state is then empty.
+  bool declared = 1;
+  OperatorEnvClassState state = 2;
+  // Height of the state the answer was read at.
+  uint64 height = 3;
+  // model_id was given, the class is declared, and the model's audit
+  // configuration lists it in allowed_env_class_ids (the environment class
+  // half of the V1 dispatch admission).
+  bool allowed_for_model = 4;
+}
+
+// QueryV1DispatchPausesRequest optionally restricts the list to one model
+// (CHAINFIX1).
+message QueryV1DispatchPausesRequest {
+  bytes model_id = 1;
+}
+
+// V1DispatchPauseEntryV1 is one V1 dispatch pause in force on a (model,
+// environment class). A pair paused for both reasons has two entries; the
+// admission cut-off is the smaller since_height of the pair.
+message V1DispatchPauseEntryV1 {
+  bytes model_id = 1;
+  string env_class_id = 2;
+  // EventModelEnvDispatchPaused.reason: 1 = reference backlog, 2 = lost
+  // reference coverage.
+  uint32 reason = 3;
+  // Height the pause started (EventModelEnvDispatchPaused.height).
+  uint64 since_height = 4;
+  // ModelEnvVerifyBacklogState.pause_seq of the pair.
+  uint64 pause_seq = 5;
+}
+
+// QueryV1DispatchPausesResponse lists the V1 dispatch pauses in force, in
+// (model, SHA-256(environment class)) store order. A dispatcher reconciles
+// its pause set with it at start-up and then follows the pause and resume
+// events.
+message QueryV1DispatchPausesResponse {
+  repeated V1DispatchPauseEntryV1 pauses = 1;
+  // Height of the state the answer was read at.
+  uint64 height = 2;
+  // The scan stopped at its row bound before the end; query per model.
+  bool truncated = 3;
+}
+
+// QueryV1VerifierTasksRequest names a Verifier (CHAINFIX1, package C G2).
+message QueryV1VerifierTasksRequest {
+  string verifier = 1;
+  // Continues the reference-group scan after this task id (the previous
+  // answer's reference_scan_next); empty starts it.
+  bytes reference_scan_after = 2;
+}
+
+// V1VerifierTaskEntryV1 is one V1 task not concluded that the Verifier is
+// bound to.
+message V1VerifierTaskEntryV1 {
+  bytes task_id = 1;
+  // The Verifier serves as a reference Verifier: a reference seat or
+  // substitute, or the reference group.
+  bool is_reference = 2;
+  // It holds a seat of the panel now (otherwise it is a substitute not yet
+  // woken, or, with reference_stage, a covering reference Verifier).
+  bool seated = 3;
+  // The task is with the reference group and the Verifier is an active
+  // reference Verifier covering its model and environment class.
+  bool reference_stage = 4;
+}
+
+// QueryV1VerifierTasksResponse lists the Verifier's seats and standing
+// substitutions on panels not concluded, then, for an active reference
+// Verifier, the tasks with the reference group it covers, in task order.
+message QueryV1VerifierTasksResponse {
+  repeated V1VerifierTaskEntryV1 tasks = 1;
+  // Height of the state the answer was read at.
+  uint64 height = 2;
+  // The reference-group scan stopped at its row bound: ask again with
+  // reference_scan_after set to this task id.
+  bytes reference_scan_next = 3;
+}
+
+// QueryV1PanelVoteRequest selects one seat (CHAINFIX1, package C G3).
+message QueryV1PanelVoteRequest {
+  bytes task_id = 1;
+  string verifier = 2;
+}
+
+// QueryV1PanelVoteResponse returns the seat row (commit_hash, commit_height,
+// revealed, missed and the rest); found is false when the Verifier holds no
+// seat of the task, or the panel is concluded and released.
+message QueryV1PanelVoteResponse {
+  bool found = 1;
+  V1PanelVoteState vote = 2;
+}
+
+// QueryV1TaskBillingInputsRequest selects one task (CHAINFIX1, package C
+// G5/G6).
+message QueryV1TaskBillingInputsRequest {
+  bytes task_id = 1;
+}
+
+// QueryV1TaskBillingInputsResponse returns what a Verifier's billing check
+// needs of the order.
+message QueryV1TaskBillingInputsResponse {
+  // The order carried a valid OrderInputTokensAttestationV1 and the task's
+  // parameters apply the input-token rule (input_token_tolerance > 0); the
+  // count is kept until the task is final.
+  bool input_token_count_known = 1;
+  // OrderInputTokensAttestationV1.input_token_count, when known.
+  uint64 input_token_count = 2;
+  // The order's work units W: TaskBudgetState.max_output_tokens (a speech
+  // task's receipt states milliseconds; its price is in these units).
+  uint64 work_units = 3;
+  shared.v1.TaskType task_type = 4;
+}
+
 // QueryV1OutageClockRequest has no fields: the outage clock is global.
 message QueryV1OutageClockRequest {}
 
@@ -78,4 +221,7 @@ message QueryV1OutageClockResponse {
   uint64 height = 3;
   // manual_outage_active and height below manual_outage_expires_height.
   bool manual_outage_in_force = 4;
+  // Every declaration row, ordered by declarer address bytes. A Task Builder
+  // checks its own row to see whether its declaration is still in force.
+  repeated V1ManualOutageDeclarationState declarations = 5;
 }

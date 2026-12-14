@@ -152,6 +152,20 @@ const (
 	QueryV1DrawHeightSeedProcedure = "/task.v1.Query/V1DrawHeightSeed"
 	// QueryV1OutageClockProcedure is the fully-qualified name of the Query's V1OutageClock RPC.
 	QueryV1OutageClockProcedure = "/task.v1.Query/V1OutageClock"
+	// QueryV1MaterialHolderStatsProcedure is the fully-qualified name of the Query's
+	// V1MaterialHolderStats RPC.
+	QueryV1MaterialHolderStatsProcedure = "/task.v1.Query/V1MaterialHolderStats"
+	// QueryOperatorEnvClassProcedure is the fully-qualified name of the Query's OperatorEnvClass RPC.
+	QueryOperatorEnvClassProcedure = "/task.v1.Query/OperatorEnvClass"
+	// QueryV1DispatchPausesProcedure is the fully-qualified name of the Query's V1DispatchPauses RPC.
+	QueryV1DispatchPausesProcedure = "/task.v1.Query/V1DispatchPauses"
+	// QueryV1VerifierTasksProcedure is the fully-qualified name of the Query's V1VerifierTasks RPC.
+	QueryV1VerifierTasksProcedure = "/task.v1.Query/V1VerifierTasks"
+	// QueryV1PanelVoteProcedure is the fully-qualified name of the Query's V1PanelVote RPC.
+	QueryV1PanelVoteProcedure = "/task.v1.Query/V1PanelVote"
+	// QueryV1TaskBillingInputsProcedure is the fully-qualified name of the Query's V1TaskBillingInputs
+	// RPC.
+	QueryV1TaskBillingInputsProcedure = "/task.v1.Query/V1TaskBillingInputs"
 )
 
 // QueryClient is a client for the task.v1.Query service.
@@ -267,6 +281,23 @@ type QueryClient interface {
 	V1DrawHeightSeed(context.Context, *connect.Request[v1.QueryV1DrawHeightSeedRequest]) (*connect.Response[v1.QueryV1DrawHeightSeedResponse], error)
 	// V1OutageClock returns the global V1 outage clock (C4).
 	V1OutageClock(context.Context, *connect.Request[v1.QueryV1OutageClockRequest]) (*connect.Response[v1.QueryV1OutageClockResponse], error)
+	// V1MaterialHolderStats returns a holding Task Builder's false-report
+	// rulings and unruled material reports (wiring package B).
+	V1MaterialHolderStats(context.Context, *connect.Request[v1.QueryV1MaterialHolderStatsRequest]) (*connect.Response[v1.QueryV1MaterialHolderStatsResponse], error)
+	// OperatorEnvClass returns the environment class an operator declared and,
+	// for a given model, whether the model allows it (CHAINFIX1).
+	OperatorEnvClass(context.Context, *connect.Request[v1.QueryOperatorEnvClassRequest]) (*connect.Response[v1.QueryOperatorEnvClassResponse], error)
+	// V1DispatchPauses lists the V1 dispatch pauses in force (CHAINFIX1).
+	V1DispatchPauses(context.Context, *connect.Request[v1.QueryV1DispatchPausesRequest]) (*connect.Response[v1.QueryV1DispatchPausesResponse], error)
+	// V1VerifierTasks lists the V1 tasks not concluded that a Verifier is bound
+	// to: seats, standing substitutions and, for a reference Verifier, the
+	// covered tasks with the reference group (CHAINFIX1).
+	V1VerifierTasks(context.Context, *connect.Request[v1.QueryV1VerifierTasksRequest]) (*connect.Response[v1.QueryV1VerifierTasksResponse], error)
+	// V1PanelVote returns one V1 panel seat row (CHAINFIX1).
+	V1PanelVote(context.Context, *connect.Request[v1.QueryV1PanelVoteRequest]) (*connect.Response[v1.QueryV1PanelVoteResponse], error)
+	// V1TaskBillingInputs returns the order's attested input token count and
+	// work units (CHAINFIX1).
+	V1TaskBillingInputs(context.Context, *connect.Request[v1.QueryV1TaskBillingInputsRequest]) (*connect.Response[v1.QueryV1TaskBillingInputsResponse], error)
 }
 
 // NewQueryClient constructs a client for the task.v1.Query service. By default, it uses the Connect
@@ -586,6 +617,42 @@ func NewQueryClient(httpClient connect.HTTPClient, baseURL string, opts ...conne
 			connect.WithSchema(queryMethods.ByName("V1OutageClock")),
 			connect.WithClientOptions(opts...),
 		),
+		v1MaterialHolderStats: connect.NewClient[v1.QueryV1MaterialHolderStatsRequest, v1.QueryV1MaterialHolderStatsResponse](
+			httpClient,
+			baseURL+QueryV1MaterialHolderStatsProcedure,
+			connect.WithSchema(queryMethods.ByName("V1MaterialHolderStats")),
+			connect.WithClientOptions(opts...),
+		),
+		operatorEnvClass: connect.NewClient[v1.QueryOperatorEnvClassRequest, v1.QueryOperatorEnvClassResponse](
+			httpClient,
+			baseURL+QueryOperatorEnvClassProcedure,
+			connect.WithSchema(queryMethods.ByName("OperatorEnvClass")),
+			connect.WithClientOptions(opts...),
+		),
+		v1DispatchPauses: connect.NewClient[v1.QueryV1DispatchPausesRequest, v1.QueryV1DispatchPausesResponse](
+			httpClient,
+			baseURL+QueryV1DispatchPausesProcedure,
+			connect.WithSchema(queryMethods.ByName("V1DispatchPauses")),
+			connect.WithClientOptions(opts...),
+		),
+		v1VerifierTasks: connect.NewClient[v1.QueryV1VerifierTasksRequest, v1.QueryV1VerifierTasksResponse](
+			httpClient,
+			baseURL+QueryV1VerifierTasksProcedure,
+			connect.WithSchema(queryMethods.ByName("V1VerifierTasks")),
+			connect.WithClientOptions(opts...),
+		),
+		v1PanelVote: connect.NewClient[v1.QueryV1PanelVoteRequest, v1.QueryV1PanelVoteResponse](
+			httpClient,
+			baseURL+QueryV1PanelVoteProcedure,
+			connect.WithSchema(queryMethods.ByName("V1PanelVote")),
+			connect.WithClientOptions(opts...),
+		),
+		v1TaskBillingInputs: connect.NewClient[v1.QueryV1TaskBillingInputsRequest, v1.QueryV1TaskBillingInputsResponse](
+			httpClient,
+			baseURL+QueryV1TaskBillingInputsProcedure,
+			connect.WithSchema(queryMethods.ByName("V1TaskBillingInputs")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -642,6 +709,12 @@ type queryClient struct {
 	v1AuditMaterial                     *connect.Client[v1.QueryV1AuditMaterialRequest, v1.QueryV1AuditMaterialResponse]
 	v1DrawHeightSeed                    *connect.Client[v1.QueryV1DrawHeightSeedRequest, v1.QueryV1DrawHeightSeedResponse]
 	v1OutageClock                       *connect.Client[v1.QueryV1OutageClockRequest, v1.QueryV1OutageClockResponse]
+	v1MaterialHolderStats               *connect.Client[v1.QueryV1MaterialHolderStatsRequest, v1.QueryV1MaterialHolderStatsResponse]
+	operatorEnvClass                    *connect.Client[v1.QueryOperatorEnvClassRequest, v1.QueryOperatorEnvClassResponse]
+	v1DispatchPauses                    *connect.Client[v1.QueryV1DispatchPausesRequest, v1.QueryV1DispatchPausesResponse]
+	v1VerifierTasks                     *connect.Client[v1.QueryV1VerifierTasksRequest, v1.QueryV1VerifierTasksResponse]
+	v1PanelVote                         *connect.Client[v1.QueryV1PanelVoteRequest, v1.QueryV1PanelVoteResponse]
+	v1TaskBillingInputs                 *connect.Client[v1.QueryV1TaskBillingInputsRequest, v1.QueryV1TaskBillingInputsResponse]
 }
 
 // Params calls task.v1.Query.Params.
@@ -899,6 +972,36 @@ func (c *queryClient) V1OutageClock(ctx context.Context, req *connect.Request[v1
 	return c.v1OutageClock.CallUnary(ctx, req)
 }
 
+// V1MaterialHolderStats calls task.v1.Query.V1MaterialHolderStats.
+func (c *queryClient) V1MaterialHolderStats(ctx context.Context, req *connect.Request[v1.QueryV1MaterialHolderStatsRequest]) (*connect.Response[v1.QueryV1MaterialHolderStatsResponse], error) {
+	return c.v1MaterialHolderStats.CallUnary(ctx, req)
+}
+
+// OperatorEnvClass calls task.v1.Query.OperatorEnvClass.
+func (c *queryClient) OperatorEnvClass(ctx context.Context, req *connect.Request[v1.QueryOperatorEnvClassRequest]) (*connect.Response[v1.QueryOperatorEnvClassResponse], error) {
+	return c.operatorEnvClass.CallUnary(ctx, req)
+}
+
+// V1DispatchPauses calls task.v1.Query.V1DispatchPauses.
+func (c *queryClient) V1DispatchPauses(ctx context.Context, req *connect.Request[v1.QueryV1DispatchPausesRequest]) (*connect.Response[v1.QueryV1DispatchPausesResponse], error) {
+	return c.v1DispatchPauses.CallUnary(ctx, req)
+}
+
+// V1VerifierTasks calls task.v1.Query.V1VerifierTasks.
+func (c *queryClient) V1VerifierTasks(ctx context.Context, req *connect.Request[v1.QueryV1VerifierTasksRequest]) (*connect.Response[v1.QueryV1VerifierTasksResponse], error) {
+	return c.v1VerifierTasks.CallUnary(ctx, req)
+}
+
+// V1PanelVote calls task.v1.Query.V1PanelVote.
+func (c *queryClient) V1PanelVote(ctx context.Context, req *connect.Request[v1.QueryV1PanelVoteRequest]) (*connect.Response[v1.QueryV1PanelVoteResponse], error) {
+	return c.v1PanelVote.CallUnary(ctx, req)
+}
+
+// V1TaskBillingInputs calls task.v1.Query.V1TaskBillingInputs.
+func (c *queryClient) V1TaskBillingInputs(ctx context.Context, req *connect.Request[v1.QueryV1TaskBillingInputsRequest]) (*connect.Response[v1.QueryV1TaskBillingInputsResponse], error) {
+	return c.v1TaskBillingInputs.CallUnary(ctx, req)
+}
+
 // QueryHandler is an implementation of the task.v1.Query service.
 type QueryHandler interface {
 	// Params returns Task parameters.
@@ -1012,6 +1115,23 @@ type QueryHandler interface {
 	V1DrawHeightSeed(context.Context, *connect.Request[v1.QueryV1DrawHeightSeedRequest]) (*connect.Response[v1.QueryV1DrawHeightSeedResponse], error)
 	// V1OutageClock returns the global V1 outage clock (C4).
 	V1OutageClock(context.Context, *connect.Request[v1.QueryV1OutageClockRequest]) (*connect.Response[v1.QueryV1OutageClockResponse], error)
+	// V1MaterialHolderStats returns a holding Task Builder's false-report
+	// rulings and unruled material reports (wiring package B).
+	V1MaterialHolderStats(context.Context, *connect.Request[v1.QueryV1MaterialHolderStatsRequest]) (*connect.Response[v1.QueryV1MaterialHolderStatsResponse], error)
+	// OperatorEnvClass returns the environment class an operator declared and,
+	// for a given model, whether the model allows it (CHAINFIX1).
+	OperatorEnvClass(context.Context, *connect.Request[v1.QueryOperatorEnvClassRequest]) (*connect.Response[v1.QueryOperatorEnvClassResponse], error)
+	// V1DispatchPauses lists the V1 dispatch pauses in force (CHAINFIX1).
+	V1DispatchPauses(context.Context, *connect.Request[v1.QueryV1DispatchPausesRequest]) (*connect.Response[v1.QueryV1DispatchPausesResponse], error)
+	// V1VerifierTasks lists the V1 tasks not concluded that a Verifier is bound
+	// to: seats, standing substitutions and, for a reference Verifier, the
+	// covered tasks with the reference group (CHAINFIX1).
+	V1VerifierTasks(context.Context, *connect.Request[v1.QueryV1VerifierTasksRequest]) (*connect.Response[v1.QueryV1VerifierTasksResponse], error)
+	// V1PanelVote returns one V1 panel seat row (CHAINFIX1).
+	V1PanelVote(context.Context, *connect.Request[v1.QueryV1PanelVoteRequest]) (*connect.Response[v1.QueryV1PanelVoteResponse], error)
+	// V1TaskBillingInputs returns the order's attested input token count and
+	// work units (CHAINFIX1).
+	V1TaskBillingInputs(context.Context, *connect.Request[v1.QueryV1TaskBillingInputsRequest]) (*connect.Response[v1.QueryV1TaskBillingInputsResponse], error)
 }
 
 // NewQueryHandler builds an HTTP handler from the service implementation. It returns the path on
@@ -1327,6 +1447,42 @@ func NewQueryHandler(svc QueryHandler, opts ...connect.HandlerOption) (string, h
 		connect.WithSchema(queryMethods.ByName("V1OutageClock")),
 		connect.WithHandlerOptions(opts...),
 	)
+	queryV1MaterialHolderStatsHandler := connect.NewUnaryHandler(
+		QueryV1MaterialHolderStatsProcedure,
+		svc.V1MaterialHolderStats,
+		connect.WithSchema(queryMethods.ByName("V1MaterialHolderStats")),
+		connect.WithHandlerOptions(opts...),
+	)
+	queryOperatorEnvClassHandler := connect.NewUnaryHandler(
+		QueryOperatorEnvClassProcedure,
+		svc.OperatorEnvClass,
+		connect.WithSchema(queryMethods.ByName("OperatorEnvClass")),
+		connect.WithHandlerOptions(opts...),
+	)
+	queryV1DispatchPausesHandler := connect.NewUnaryHandler(
+		QueryV1DispatchPausesProcedure,
+		svc.V1DispatchPauses,
+		connect.WithSchema(queryMethods.ByName("V1DispatchPauses")),
+		connect.WithHandlerOptions(opts...),
+	)
+	queryV1VerifierTasksHandler := connect.NewUnaryHandler(
+		QueryV1VerifierTasksProcedure,
+		svc.V1VerifierTasks,
+		connect.WithSchema(queryMethods.ByName("V1VerifierTasks")),
+		connect.WithHandlerOptions(opts...),
+	)
+	queryV1PanelVoteHandler := connect.NewUnaryHandler(
+		QueryV1PanelVoteProcedure,
+		svc.V1PanelVote,
+		connect.WithSchema(queryMethods.ByName("V1PanelVote")),
+		connect.WithHandlerOptions(opts...),
+	)
+	queryV1TaskBillingInputsHandler := connect.NewUnaryHandler(
+		QueryV1TaskBillingInputsProcedure,
+		svc.V1TaskBillingInputs,
+		connect.WithSchema(queryMethods.ByName("V1TaskBillingInputs")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/task.v1.Query/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case QueryParamsProcedure:
@@ -1431,6 +1587,18 @@ func NewQueryHandler(svc QueryHandler, opts ...connect.HandlerOption) (string, h
 			queryV1DrawHeightSeedHandler.ServeHTTP(w, r)
 		case QueryV1OutageClockProcedure:
 			queryV1OutageClockHandler.ServeHTTP(w, r)
+		case QueryV1MaterialHolderStatsProcedure:
+			queryV1MaterialHolderStatsHandler.ServeHTTP(w, r)
+		case QueryOperatorEnvClassProcedure:
+			queryOperatorEnvClassHandler.ServeHTTP(w, r)
+		case QueryV1DispatchPausesProcedure:
+			queryV1DispatchPausesHandler.ServeHTTP(w, r)
+		case QueryV1VerifierTasksProcedure:
+			queryV1VerifierTasksHandler.ServeHTTP(w, r)
+		case QueryV1PanelVoteProcedure:
+			queryV1PanelVoteHandler.ServeHTTP(w, r)
+		case QueryV1TaskBillingInputsProcedure:
+			queryV1TaskBillingInputsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1642,4 +1810,28 @@ func (UnimplementedQueryHandler) V1DrawHeightSeed(context.Context, *connect.Requ
 
 func (UnimplementedQueryHandler) V1OutageClock(context.Context, *connect.Request[v1.QueryV1OutageClockRequest]) (*connect.Response[v1.QueryV1OutageClockResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Query.V1OutageClock is not implemented"))
+}
+
+func (UnimplementedQueryHandler) V1MaterialHolderStats(context.Context, *connect.Request[v1.QueryV1MaterialHolderStatsRequest]) (*connect.Response[v1.QueryV1MaterialHolderStatsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Query.V1MaterialHolderStats is not implemented"))
+}
+
+func (UnimplementedQueryHandler) OperatorEnvClass(context.Context, *connect.Request[v1.QueryOperatorEnvClassRequest]) (*connect.Response[v1.QueryOperatorEnvClassResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Query.OperatorEnvClass is not implemented"))
+}
+
+func (UnimplementedQueryHandler) V1DispatchPauses(context.Context, *connect.Request[v1.QueryV1DispatchPausesRequest]) (*connect.Response[v1.QueryV1DispatchPausesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Query.V1DispatchPauses is not implemented"))
+}
+
+func (UnimplementedQueryHandler) V1VerifierTasks(context.Context, *connect.Request[v1.QueryV1VerifierTasksRequest]) (*connect.Response[v1.QueryV1VerifierTasksResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Query.V1VerifierTasks is not implemented"))
+}
+
+func (UnimplementedQueryHandler) V1PanelVote(context.Context, *connect.Request[v1.QueryV1PanelVoteRequest]) (*connect.Response[v1.QueryV1PanelVoteResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Query.V1PanelVote is not implemented"))
+}
+
+func (UnimplementedQueryHandler) V1TaskBillingInputs(context.Context, *connect.Request[v1.QueryV1TaskBillingInputsRequest]) (*connect.Response[v1.QueryV1TaskBillingInputsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Query.V1TaskBillingInputs is not implemented"))
 }

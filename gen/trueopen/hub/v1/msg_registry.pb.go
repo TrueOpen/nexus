@@ -1105,6 +1105,128 @@ func (x *MsgDeclareModelSupportResponse) GetStatus() v1.MutationStatusV1 {
 	return v1.MutationStatusV1(0)
 }
 
+// MsgWithdrawModelSupport ends an operator's support declaration of one model
+// at once (CHAINFIX1, package C round 3 R1): the row loses declared and
+// active support in the block that carries it, so the operator is not drawn
+// for the model from the next block on. Duties already taken (panel seats,
+// active tasks) are unaffected. The operator or its current Cortex service
+// address signs it, so a node can withdraw a model it can no longer judge
+// without its operator key.
+type MsgWithdrawModelSupport struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The operator, or the operator's current Cortex service address.
+	SubmitterAddress string `protobuf:"bytes,1,opt,name=submitter_address,json=submitterAddress,proto3" json:"submitter_address,omitempty"`
+	OperatorAddress  string `protobuf:"bytes,2,opt,name=operator_address,json=operatorAddress,proto3" json:"operator_address,omitempty"`
+	ModelId          []byte `protobuf:"bytes,3,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *MsgWithdrawModelSupport) Reset() {
+	*x = MsgWithdrawModelSupport{}
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgWithdrawModelSupport) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgWithdrawModelSupport) ProtoMessage() {}
+
+func (x *MsgWithdrawModelSupport) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgWithdrawModelSupport.ProtoReflect.Descriptor instead.
+func (*MsgWithdrawModelSupport) Descriptor() ([]byte, []int) {
+	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *MsgWithdrawModelSupport) GetSubmitterAddress() string {
+	if x != nil {
+		return x.SubmitterAddress
+	}
+	return ""
+}
+
+func (x *MsgWithdrawModelSupport) GetOperatorAddress() string {
+	if x != nil {
+		return x.OperatorAddress
+	}
+	return ""
+}
+
+func (x *MsgWithdrawModelSupport) GetModelId() []byte {
+	if x != nil {
+		return x.ModelId
+	}
+	return nil
+}
+
+// MsgWithdrawModelSupportResponse reports the support row version; NOOP when
+// the declaration was already withdrawn.
+type MsgWithdrawModelSupportResponse struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	SupportVersion uint64                 `protobuf:"varint,1,opt,name=support_version,json=supportVersion,proto3" json:"support_version,omitempty"`
+	Status         v1.MutationStatusV1    `protobuf:"varint,2,opt,name=status,proto3,enum=shared.v1.MutationStatusV1" json:"status,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *MsgWithdrawModelSupportResponse) Reset() {
+	*x = MsgWithdrawModelSupportResponse{}
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MsgWithdrawModelSupportResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MsgWithdrawModelSupportResponse) ProtoMessage() {}
+
+func (x *MsgWithdrawModelSupportResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MsgWithdrawModelSupportResponse.ProtoReflect.Descriptor instead.
+func (*MsgWithdrawModelSupportResponse) Descriptor() ([]byte, []int) {
+	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *MsgWithdrawModelSupportResponse) GetSupportVersion() uint64 {
+	if x != nil {
+		return x.SupportVersion
+	}
+	return 0
+}
+
+func (x *MsgWithdrawModelSupportResponse) GetStatus() v1.MutationStatusV1 {
+	if x != nil {
+		return x.Status
+	}
+	return v1.MutationStatusV1(0)
+}
+
 // ModelSupportConfirmation is one node-signed, duty-independent support
 // refresh submitted by a relayer.
 // ModelSupportConfirmationV1 defines the ModelSupportConfirmationV1 wire type.
@@ -1124,7 +1246,7 @@ type ModelSupportConfirmationV1 struct {
 
 func (x *ModelSupportConfirmationV1) Reset() {
 	*x = ModelSupportConfirmationV1{}
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[16]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1136,7 +1258,7 @@ func (x *ModelSupportConfirmationV1) String() string {
 func (*ModelSupportConfirmationV1) ProtoMessage() {}
 
 func (x *ModelSupportConfirmationV1) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[16]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1149,7 +1271,7 @@ func (x *ModelSupportConfirmationV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ModelSupportConfirmationV1.ProtoReflect.Descriptor instead.
 func (*ModelSupportConfirmationV1) Descriptor() ([]byte, []int) {
-	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{16}
+	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ModelSupportConfirmationV1) GetOperatorAddress() string {
@@ -1201,7 +1323,7 @@ type MsgBatchConfirmModelSupport struct {
 
 func (x *MsgBatchConfirmModelSupport) Reset() {
 	*x = MsgBatchConfirmModelSupport{}
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[17]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1213,7 +1335,7 @@ func (x *MsgBatchConfirmModelSupport) String() string {
 func (*MsgBatchConfirmModelSupport) ProtoMessage() {}
 
 func (x *MsgBatchConfirmModelSupport) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[17]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1226,7 +1348,7 @@ func (x *MsgBatchConfirmModelSupport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgBatchConfirmModelSupport.ProtoReflect.Descriptor instead.
 func (*MsgBatchConfirmModelSupport) Descriptor() ([]byte, []int) {
-	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{17}
+	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *MsgBatchConfirmModelSupport) GetEpochIndex() uint64 {
@@ -1265,7 +1387,7 @@ type MsgBatchConfirmModelSupportResponse struct {
 
 func (x *MsgBatchConfirmModelSupportResponse) Reset() {
 	*x = MsgBatchConfirmModelSupportResponse{}
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[18]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1277,7 +1399,7 @@ func (x *MsgBatchConfirmModelSupportResponse) String() string {
 func (*MsgBatchConfirmModelSupportResponse) ProtoMessage() {}
 
 func (x *MsgBatchConfirmModelSupportResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[18]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1290,7 +1412,7 @@ func (x *MsgBatchConfirmModelSupportResponse) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use MsgBatchConfirmModelSupportResponse.ProtoReflect.Descriptor instead.
 func (*MsgBatchConfirmModelSupportResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{18}
+	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *MsgBatchConfirmModelSupportResponse) GetAcceptedConfirmations() uint32 {
@@ -1333,7 +1455,7 @@ type MsgSetVerifierCapacity struct {
 
 func (x *MsgSetVerifierCapacity) Reset() {
 	*x = MsgSetVerifierCapacity{}
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[19]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1345,7 +1467,7 @@ func (x *MsgSetVerifierCapacity) String() string {
 func (*MsgSetVerifierCapacity) ProtoMessage() {}
 
 func (x *MsgSetVerifierCapacity) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[19]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1358,7 +1480,7 @@ func (x *MsgSetVerifierCapacity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSetVerifierCapacity.ProtoReflect.Descriptor instead.
 func (*MsgSetVerifierCapacity) Descriptor() ([]byte, []int) {
-	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{19}
+	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *MsgSetVerifierCapacity) GetOperatorAddress() string {
@@ -1384,7 +1506,7 @@ type MsgSetVerifierCapacityResponse struct {
 
 func (x *MsgSetVerifierCapacityResponse) Reset() {
 	*x = MsgSetVerifierCapacityResponse{}
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[20]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1396,7 +1518,7 @@ func (x *MsgSetVerifierCapacityResponse) String() string {
 func (*MsgSetVerifierCapacityResponse) ProtoMessage() {}
 
 func (x *MsgSetVerifierCapacityResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[20]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1409,7 +1531,7 @@ func (x *MsgSetVerifierCapacityResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSetVerifierCapacityResponse.ProtoReflect.Descriptor instead.
 func (*MsgSetVerifierCapacityResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{20}
+	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{22}
 }
 
 // MsgSetVerifierServicePause pauses or resumes a Verifier's draws (V1
@@ -1425,7 +1547,7 @@ type MsgSetVerifierServicePause struct {
 
 func (x *MsgSetVerifierServicePause) Reset() {
 	*x = MsgSetVerifierServicePause{}
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[21]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1437,7 +1559,7 @@ func (x *MsgSetVerifierServicePause) String() string {
 func (*MsgSetVerifierServicePause) ProtoMessage() {}
 
 func (x *MsgSetVerifierServicePause) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[21]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1450,7 +1572,7 @@ func (x *MsgSetVerifierServicePause) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSetVerifierServicePause.ProtoReflect.Descriptor instead.
 func (*MsgSetVerifierServicePause) Descriptor() ([]byte, []int) {
-	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{21}
+	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *MsgSetVerifierServicePause) GetOperatorAddress() string {
@@ -1476,7 +1598,7 @@ type MsgSetVerifierServicePauseResponse struct {
 
 func (x *MsgSetVerifierServicePauseResponse) Reset() {
 	*x = MsgSetVerifierServicePauseResponse{}
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[22]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1488,7 +1610,7 @@ func (x *MsgSetVerifierServicePauseResponse) String() string {
 func (*MsgSetVerifierServicePauseResponse) ProtoMessage() {}
 
 func (x *MsgSetVerifierServicePauseResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[22]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1501,7 +1623,7 @@ func (x *MsgSetVerifierServicePauseResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use MsgSetVerifierServicePauseResponse.ProtoReflect.Descriptor instead.
 func (*MsgSetVerifierServicePauseResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{22}
+	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{24}
 }
 
 // MsgReactivateVerifier returns a Verifier to the pool once its automatic
@@ -1515,7 +1637,7 @@ type MsgReactivateVerifier struct {
 
 func (x *MsgReactivateVerifier) Reset() {
 	*x = MsgReactivateVerifier{}
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[23]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1527,7 +1649,7 @@ func (x *MsgReactivateVerifier) String() string {
 func (*MsgReactivateVerifier) ProtoMessage() {}
 
 func (x *MsgReactivateVerifier) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[23]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1540,7 +1662,7 @@ func (x *MsgReactivateVerifier) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgReactivateVerifier.ProtoReflect.Descriptor instead.
 func (*MsgReactivateVerifier) Descriptor() ([]byte, []int) {
-	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{23}
+	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *MsgReactivateVerifier) GetOperatorAddress() string {
@@ -1559,7 +1681,7 @@ type MsgReactivateVerifierResponse struct {
 
 func (x *MsgReactivateVerifierResponse) Reset() {
 	*x = MsgReactivateVerifierResponse{}
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[24]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1571,7 +1693,7 @@ func (x *MsgReactivateVerifierResponse) String() string {
 func (*MsgReactivateVerifierResponse) ProtoMessage() {}
 
 func (x *MsgReactivateVerifierResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[24]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1584,7 +1706,7 @@ func (x *MsgReactivateVerifierResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgReactivateVerifierResponse.ProtoReflect.Descriptor instead.
 func (*MsgReactivateVerifierResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{24}
+	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{26}
 }
 
 // MsgSwitchServiceRoleLock sets the operator's one-way role (V1 protocol,
@@ -1600,7 +1722,7 @@ type MsgSwitchServiceRoleLock struct {
 
 func (x *MsgSwitchServiceRoleLock) Reset() {
 	*x = MsgSwitchServiceRoleLock{}
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[25]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1612,7 +1734,7 @@ func (x *MsgSwitchServiceRoleLock) String() string {
 func (*MsgSwitchServiceRoleLock) ProtoMessage() {}
 
 func (x *MsgSwitchServiceRoleLock) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[25]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1625,7 +1747,7 @@ func (x *MsgSwitchServiceRoleLock) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSwitchServiceRoleLock.ProtoReflect.Descriptor instead.
 func (*MsgSwitchServiceRoleLock) Descriptor() ([]byte, []int) {
-	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{25}
+	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *MsgSwitchServiceRoleLock) GetOperatorAddress() string {
@@ -1651,7 +1773,7 @@ type MsgSwitchServiceRoleLockResponse struct {
 
 func (x *MsgSwitchServiceRoleLockResponse) Reset() {
 	*x = MsgSwitchServiceRoleLockResponse{}
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[26]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1663,7 +1785,7 @@ func (x *MsgSwitchServiceRoleLockResponse) String() string {
 func (*MsgSwitchServiceRoleLockResponse) ProtoMessage() {}
 
 func (x *MsgSwitchServiceRoleLockResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hub_v1_msg_registry_proto_msgTypes[26]
+	mi := &file_hub_v1_msg_registry_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1676,7 +1798,7 @@ func (x *MsgSwitchServiceRoleLockResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MsgSwitchServiceRoleLockResponse.ProtoReflect.Descriptor instead.
 func (*MsgSwitchServiceRoleLockResponse) Descriptor() ([]byte, []int) {
-	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{26}
+	return file_hub_v1_msg_registry_proto_rawDescGZIP(), []int{28}
 }
 
 var File_hub_v1_msg_registry_proto protoreflect.FileDescriptor
@@ -1762,7 +1884,14 @@ const file_hub_v1_msg_registry_proto_rawDesc = "" +
 	"\x0fsupport_version\x18\x01 \x01(\x04R\x0esupportVersion\x12%\n" +
 	"\x0esupport_active\x18\x02 \x01(\bR\rsupportActive\x12*\n" +
 	"\x11fresh_until_epoch\x18\x03 \x01(\x04R\x0ffreshUntilEpoch\x123\n" +
-	"\x06status\x18\x04 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06status\"\x84\x02\n" +
+	"\x06status\x18\x04 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06status\"\x8c\x01\n" +
+	"\x17MsgWithdrawModelSupport\x12+\n" +
+	"\x11submitter_address\x18\x01 \x01(\tR\x10submitterAddress\x12)\n" +
+	"\x10operator_address\x18\x02 \x01(\tR\x0foperatorAddress\x12\x19\n" +
+	"\bmodel_id\x18\x03 \x01(\fR\amodelId\"\x7f\n" +
+	"\x1fMsgWithdrawModelSupportResponse\x12'\n" +
+	"\x0fsupport_version\x18\x01 \x01(\x04R\x0esupportVersion\x123\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x1b.shared.v1.MutationStatusV1R\x06status\"\x84\x02\n" +
 	"\x1aModelSupportConfirmationV1\x12)\n" +
 	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\x12)\n" +
 	"\x10supported_models\x18\x02 \x03(\fR\x0fsupportedModels\x12>\n" +
@@ -1807,7 +1936,7 @@ func file_hub_v1_msg_registry_proto_rawDescGZIP() []byte {
 	return file_hub_v1_msg_registry_proto_rawDescData
 }
 
-var file_hub_v1_msg_registry_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
+var file_hub_v1_msg_registry_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
 var file_hub_v1_msg_registry_proto_goTypes = []any{
 	(*MsgSetModelStatus)(nil),                   // 0: hub.v1.MsgSetModelStatus
 	(*MsgSetModelStatusResponse)(nil),           // 1: hub.v1.MsgSetModelStatusResponse
@@ -1825,60 +1954,63 @@ var file_hub_v1_msg_registry_proto_goTypes = []any{
 	(*MsgWithdrawServiceUnbondedResponse)(nil),  // 13: hub.v1.MsgWithdrawServiceUnbondedResponse
 	(*MsgDeclareModelSupport)(nil),              // 14: hub.v1.MsgDeclareModelSupport
 	(*MsgDeclareModelSupportResponse)(nil),      // 15: hub.v1.MsgDeclareModelSupportResponse
-	(*ModelSupportConfirmationV1)(nil),          // 16: hub.v1.ModelSupportConfirmationV1
-	(*MsgBatchConfirmModelSupport)(nil),         // 17: hub.v1.MsgBatchConfirmModelSupport
-	(*MsgBatchConfirmModelSupportResponse)(nil), // 18: hub.v1.MsgBatchConfirmModelSupportResponse
-	(*MsgSetVerifierCapacity)(nil),              // 19: hub.v1.MsgSetVerifierCapacity
-	(*MsgSetVerifierCapacityResponse)(nil),      // 20: hub.v1.MsgSetVerifierCapacityResponse
-	(*MsgSetVerifierServicePause)(nil),          // 21: hub.v1.MsgSetVerifierServicePause
-	(*MsgSetVerifierServicePauseResponse)(nil),  // 22: hub.v1.MsgSetVerifierServicePauseResponse
-	(*MsgReactivateVerifier)(nil),               // 23: hub.v1.MsgReactivateVerifier
-	(*MsgReactivateVerifierResponse)(nil),       // 24: hub.v1.MsgReactivateVerifierResponse
-	(*MsgSwitchServiceRoleLock)(nil),            // 25: hub.v1.MsgSwitchServiceRoleLock
-	(*MsgSwitchServiceRoleLockResponse)(nil),    // 26: hub.v1.MsgSwitchServiceRoleLockResponse
-	(ModelProfileStatus)(0),                     // 27: hub.v1.ModelProfileStatus
-	(GovernanceReason)(0),                       // 28: hub.v1.GovernanceReason
-	(v1.MutationStatusV1)(0),                    // 29: shared.v1.MutationStatusV1
-	(*v1.Amount)(nil),                           // 30: shared.v1.Amount
-	(*v1.ByIDV1)(nil),                           // 31: shared.v1.ByIDV1
-	(*v1.BatchV1)(nil),                          // 32: shared.v1.BatchV1
-	(ServiceRoleLockV1)(0),                      // 33: hub.v1.ServiceRoleLockV1
+	(*MsgWithdrawModelSupport)(nil),             // 16: hub.v1.MsgWithdrawModelSupport
+	(*MsgWithdrawModelSupportResponse)(nil),     // 17: hub.v1.MsgWithdrawModelSupportResponse
+	(*ModelSupportConfirmationV1)(nil),          // 18: hub.v1.ModelSupportConfirmationV1
+	(*MsgBatchConfirmModelSupport)(nil),         // 19: hub.v1.MsgBatchConfirmModelSupport
+	(*MsgBatchConfirmModelSupportResponse)(nil), // 20: hub.v1.MsgBatchConfirmModelSupportResponse
+	(*MsgSetVerifierCapacity)(nil),              // 21: hub.v1.MsgSetVerifierCapacity
+	(*MsgSetVerifierCapacityResponse)(nil),      // 22: hub.v1.MsgSetVerifierCapacityResponse
+	(*MsgSetVerifierServicePause)(nil),          // 23: hub.v1.MsgSetVerifierServicePause
+	(*MsgSetVerifierServicePauseResponse)(nil),  // 24: hub.v1.MsgSetVerifierServicePauseResponse
+	(*MsgReactivateVerifier)(nil),               // 25: hub.v1.MsgReactivateVerifier
+	(*MsgReactivateVerifierResponse)(nil),       // 26: hub.v1.MsgReactivateVerifierResponse
+	(*MsgSwitchServiceRoleLock)(nil),            // 27: hub.v1.MsgSwitchServiceRoleLock
+	(*MsgSwitchServiceRoleLockResponse)(nil),    // 28: hub.v1.MsgSwitchServiceRoleLockResponse
+	(ModelProfileStatus)(0),                     // 29: hub.v1.ModelProfileStatus
+	(GovernanceReason)(0),                       // 30: hub.v1.GovernanceReason
+	(v1.MutationStatusV1)(0),                    // 31: shared.v1.MutationStatusV1
+	(*v1.Amount)(nil),                           // 32: shared.v1.Amount
+	(*v1.ByIDV1)(nil),                           // 33: shared.v1.ByIDV1
+	(*v1.BatchV1)(nil),                          // 34: shared.v1.BatchV1
+	(ServiceRoleLockV1)(0),                      // 35: hub.v1.ServiceRoleLockV1
 }
 var file_hub_v1_msg_registry_proto_depIdxs = []int32{
-	27, // 0: hub.v1.MsgSetModelStatus.new_status:type_name -> hub.v1.ModelProfileStatus
-	28, // 1: hub.v1.MsgSetModelStatus.reason_code:type_name -> hub.v1.GovernanceReason
-	27, // 2: hub.v1.MsgSetModelStatusResponse.old_status:type_name -> hub.v1.ModelProfileStatus
-	27, // 3: hub.v1.MsgSetModelStatusResponse.new_status:type_name -> hub.v1.ModelProfileStatus
-	29, // 4: hub.v1.MsgSetModelStatusResponse.status:type_name -> shared.v1.MutationStatusV1
-	27, // 5: hub.v1.MsgSetProfileStatus.new_status:type_name -> hub.v1.ModelProfileStatus
-	28, // 6: hub.v1.MsgSetProfileStatus.reason_code:type_name -> hub.v1.GovernanceReason
-	27, // 7: hub.v1.MsgSetProfileStatusResponse.old_status:type_name -> hub.v1.ModelProfileStatus
-	27, // 8: hub.v1.MsgSetProfileStatusResponse.new_status:type_name -> hub.v1.ModelProfileStatus
-	29, // 9: hub.v1.MsgSetProfileStatusResponse.status:type_name -> shared.v1.MutationStatusV1
-	30, // 10: hub.v1.RegisterServiceV1.amount:type_name -> shared.v1.Amount
-	30, // 11: hub.v1.TopUpServiceV1.amount:type_name -> shared.v1.Amount
+	29, // 0: hub.v1.MsgSetModelStatus.new_status:type_name -> hub.v1.ModelProfileStatus
+	30, // 1: hub.v1.MsgSetModelStatus.reason_code:type_name -> hub.v1.GovernanceReason
+	29, // 2: hub.v1.MsgSetModelStatusResponse.old_status:type_name -> hub.v1.ModelProfileStatus
+	29, // 3: hub.v1.MsgSetModelStatusResponse.new_status:type_name -> hub.v1.ModelProfileStatus
+	31, // 4: hub.v1.MsgSetModelStatusResponse.status:type_name -> shared.v1.MutationStatusV1
+	29, // 5: hub.v1.MsgSetProfileStatus.new_status:type_name -> hub.v1.ModelProfileStatus
+	30, // 6: hub.v1.MsgSetProfileStatus.reason_code:type_name -> hub.v1.GovernanceReason
+	29, // 7: hub.v1.MsgSetProfileStatusResponse.old_status:type_name -> hub.v1.ModelProfileStatus
+	29, // 8: hub.v1.MsgSetProfileStatusResponse.new_status:type_name -> hub.v1.ModelProfileStatus
+	31, // 9: hub.v1.MsgSetProfileStatusResponse.status:type_name -> shared.v1.MutationStatusV1
+	32, // 10: hub.v1.RegisterServiceV1.amount:type_name -> shared.v1.Amount
+	32, // 11: hub.v1.TopUpServiceV1.amount:type_name -> shared.v1.Amount
 	4,  // 12: hub.v1.ServiceStakeActionV1.register:type_name -> hub.v1.RegisterServiceV1
 	5,  // 13: hub.v1.ServiceStakeActionV1.top_up:type_name -> hub.v1.TopUpServiceV1
 	6,  // 14: hub.v1.MsgStakeService.action:type_name -> hub.v1.ServiceStakeActionV1
-	30, // 15: hub.v1.MsgStakeServiceResponse.active_bond:type_name -> shared.v1.Amount
-	29, // 16: hub.v1.MsgStakeServiceResponse.status:type_name -> shared.v1.MutationStatusV1
-	30, // 17: hub.v1.MsgBeginServiceUnstake.amount:type_name -> shared.v1.Amount
-	30, // 18: hub.v1.MsgBeginServiceUnstakeResponse.remaining_active_bond:type_name -> shared.v1.Amount
-	29, // 19: hub.v1.MsgBeginServiceUnstakeResponse.status:type_name -> shared.v1.MutationStatusV1
-	31, // 20: hub.v1.UnbondingLocatorV1.by_id:type_name -> shared.v1.ByIDV1
-	32, // 21: hub.v1.UnbondingLocatorV1.batch:type_name -> shared.v1.BatchV1
+	32, // 15: hub.v1.MsgStakeServiceResponse.active_bond:type_name -> shared.v1.Amount
+	31, // 16: hub.v1.MsgStakeServiceResponse.status:type_name -> shared.v1.MutationStatusV1
+	32, // 17: hub.v1.MsgBeginServiceUnstake.amount:type_name -> shared.v1.Amount
+	32, // 18: hub.v1.MsgBeginServiceUnstakeResponse.remaining_active_bond:type_name -> shared.v1.Amount
+	31, // 19: hub.v1.MsgBeginServiceUnstakeResponse.status:type_name -> shared.v1.MutationStatusV1
+	33, // 20: hub.v1.UnbondingLocatorV1.by_id:type_name -> shared.v1.ByIDV1
+	34, // 21: hub.v1.UnbondingLocatorV1.batch:type_name -> shared.v1.BatchV1
 	11, // 22: hub.v1.MsgWithdrawServiceUnbonded.locator:type_name -> hub.v1.UnbondingLocatorV1
-	30, // 23: hub.v1.MsgWithdrawServiceUnbondedResponse.withdrawn_amount:type_name -> shared.v1.Amount
-	29, // 24: hub.v1.MsgWithdrawServiceUnbondedResponse.status:type_name -> shared.v1.MutationStatusV1
-	29, // 25: hub.v1.MsgDeclareModelSupportResponse.status:type_name -> shared.v1.MutationStatusV1
-	16, // 26: hub.v1.MsgBatchConfirmModelSupport.confirmations:type_name -> hub.v1.ModelSupportConfirmationV1
-	29, // 27: hub.v1.MsgBatchConfirmModelSupportResponse.status:type_name -> shared.v1.MutationStatusV1
-	33, // 28: hub.v1.MsgSwitchServiceRoleLock.new_role:type_name -> hub.v1.ServiceRoleLockV1
-	29, // [29:29] is the sub-list for method output_type
-	29, // [29:29] is the sub-list for method input_type
-	29, // [29:29] is the sub-list for extension type_name
-	29, // [29:29] is the sub-list for extension extendee
-	0,  // [0:29] is the sub-list for field type_name
+	32, // 23: hub.v1.MsgWithdrawServiceUnbondedResponse.withdrawn_amount:type_name -> shared.v1.Amount
+	31, // 24: hub.v1.MsgWithdrawServiceUnbondedResponse.status:type_name -> shared.v1.MutationStatusV1
+	31, // 25: hub.v1.MsgDeclareModelSupportResponse.status:type_name -> shared.v1.MutationStatusV1
+	31, // 26: hub.v1.MsgWithdrawModelSupportResponse.status:type_name -> shared.v1.MutationStatusV1
+	18, // 27: hub.v1.MsgBatchConfirmModelSupport.confirmations:type_name -> hub.v1.ModelSupportConfirmationV1
+	31, // 28: hub.v1.MsgBatchConfirmModelSupportResponse.status:type_name -> shared.v1.MutationStatusV1
+	35, // 29: hub.v1.MsgSwitchServiceRoleLock.new_role:type_name -> hub.v1.ServiceRoleLockV1
+	30, // [30:30] is the sub-list for method output_type
+	30, // [30:30] is the sub-list for method input_type
+	30, // [30:30] is the sub-list for extension type_name
+	30, // [30:30] is the sub-list for extension extendee
+	0,  // [0:30] is the sub-list for field type_name
 }
 
 func init() { file_hub_v1_msg_registry_proto_init() }
@@ -1903,7 +2035,7 @@ func file_hub_v1_msg_registry_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hub_v1_msg_registry_proto_rawDesc), len(file_hub_v1_msg_registry_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   27,
+			NumMessages:   29,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

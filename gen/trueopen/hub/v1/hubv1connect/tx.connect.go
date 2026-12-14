@@ -92,6 +92,9 @@ const (
 	// MsgSwitchServiceRoleLockProcedure is the fully-qualified name of the Msg's SwitchServiceRoleLock
 	// RPC.
 	MsgSwitchServiceRoleLockProcedure = "/hub.v1.Msg/SwitchServiceRoleLock"
+	// MsgWithdrawModelSupportProcedure is the fully-qualified name of the Msg's WithdrawModelSupport
+	// RPC.
+	MsgWithdrawModelSupportProcedure = "/hub.v1.Msg/WithdrawModelSupport"
 )
 
 // MsgClient is a client for the hub.v1.Msg service.
@@ -161,6 +164,9 @@ type MsgClient interface {
 	ReactivateVerifier(context.Context, *connect.Request[v1.MsgReactivateVerifier]) (*connect.Response[v1.MsgReactivateVerifierResponse], error)
 	// SwitchServiceRoleLock sets an operator's one-way role (V1).
 	SwitchServiceRoleLock(context.Context, *connect.Request[v1.MsgSwitchServiceRoleLock]) (*connect.Response[v1.MsgSwitchServiceRoleLockResponse], error)
+	// WithdrawModelSupport ends one model support declaration at once; the
+	// operator or its current Cortex service address signs it (CHAINFIX1).
+	WithdrawModelSupport(context.Context, *connect.Request[v1.MsgWithdrawModelSupport]) (*connect.Response[v1.MsgWithdrawModelSupportResponse], error)
 }
 
 // NewMsgClient constructs a client for the hub.v1.Msg service. By default, it uses the Connect
@@ -330,6 +336,12 @@ func NewMsgClient(httpClient connect.HTTPClient, baseURL string, opts ...connect
 			connect.WithSchema(msgMethods.ByName("SwitchServiceRoleLock")),
 			connect.WithClientOptions(opts...),
 		),
+		withdrawModelSupport: connect.NewClient[v1.MsgWithdrawModelSupport, v1.MsgWithdrawModelSupportResponse](
+			httpClient,
+			baseURL+MsgWithdrawModelSupportProcedure,
+			connect.WithSchema(msgMethods.ByName("WithdrawModelSupport")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -361,6 +373,7 @@ type msgClient struct {
 	setVerifierServicePause  *connect.Client[v1.MsgSetVerifierServicePause, v1.MsgSetVerifierServicePauseResponse]
 	reactivateVerifier       *connect.Client[v1.MsgReactivateVerifier, v1.MsgReactivateVerifierResponse]
 	switchServiceRoleLock    *connect.Client[v1.MsgSwitchServiceRoleLock, v1.MsgSwitchServiceRoleLockResponse]
+	withdrawModelSupport     *connect.Client[v1.MsgWithdrawModelSupport, v1.MsgWithdrawModelSupportResponse]
 }
 
 // UpdateHubParams calls hub.v1.Msg.UpdateHubParams.
@@ -493,6 +506,11 @@ func (c *msgClient) SwitchServiceRoleLock(ctx context.Context, req *connect.Requ
 	return c.switchServiceRoleLock.CallUnary(ctx, req)
 }
 
+// WithdrawModelSupport calls hub.v1.Msg.WithdrawModelSupport.
+func (c *msgClient) WithdrawModelSupport(ctx context.Context, req *connect.Request[v1.MsgWithdrawModelSupport]) (*connect.Response[v1.MsgWithdrawModelSupportResponse], error) {
+	return c.withdrawModelSupport.CallUnary(ctx, req)
+}
+
 // MsgHandler is an implementation of the hub.v1.Msg service.
 type MsgHandler interface {
 	// UpdateHubParams applies one governance Hub params version.
@@ -560,6 +578,9 @@ type MsgHandler interface {
 	ReactivateVerifier(context.Context, *connect.Request[v1.MsgReactivateVerifier]) (*connect.Response[v1.MsgReactivateVerifierResponse], error)
 	// SwitchServiceRoleLock sets an operator's one-way role (V1).
 	SwitchServiceRoleLock(context.Context, *connect.Request[v1.MsgSwitchServiceRoleLock]) (*connect.Response[v1.MsgSwitchServiceRoleLockResponse], error)
+	// WithdrawModelSupport ends one model support declaration at once; the
+	// operator or its current Cortex service address signs it (CHAINFIX1).
+	WithdrawModelSupport(context.Context, *connect.Request[v1.MsgWithdrawModelSupport]) (*connect.Response[v1.MsgWithdrawModelSupportResponse], error)
 }
 
 // NewMsgHandler builds an HTTP handler from the service implementation. It returns the path on
@@ -725,6 +746,12 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 		connect.WithSchema(msgMethods.ByName("SwitchServiceRoleLock")),
 		connect.WithHandlerOptions(opts...),
 	)
+	msgWithdrawModelSupportHandler := connect.NewUnaryHandler(
+		MsgWithdrawModelSupportProcedure,
+		svc.WithdrawModelSupport,
+		connect.WithSchema(msgMethods.ByName("WithdrawModelSupport")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/hub.v1.Msg/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case MsgUpdateHubParamsProcedure:
@@ -779,6 +806,8 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 			msgReactivateVerifierHandler.ServeHTTP(w, r)
 		case MsgSwitchServiceRoleLockProcedure:
 			msgSwitchServiceRoleLockHandler.ServeHTTP(w, r)
+		case MsgWithdrawModelSupportProcedure:
+			msgWithdrawModelSupportHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -890,4 +919,8 @@ func (UnimplementedMsgHandler) ReactivateVerifier(context.Context, *connect.Requ
 
 func (UnimplementedMsgHandler) SwitchServiceRoleLock(context.Context, *connect.Request[v1.MsgSwitchServiceRoleLock]) (*connect.Response[v1.MsgSwitchServiceRoleLockResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Msg.SwitchServiceRoleLock is not implemented"))
+}
+
+func (UnimplementedMsgHandler) WithdrawModelSupport(context.Context, *connect.Request[v1.MsgWithdrawModelSupport]) (*connect.Response[v1.MsgWithdrawModelSupportResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Msg.WithdrawModelSupport is not implemented"))
 }

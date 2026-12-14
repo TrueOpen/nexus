@@ -138,6 +138,29 @@ service Query {
 
   // V1OutageClock returns the global V1 outage clock (C4).
   rpc V1OutageClock(QueryV1OutageClockRequest) returns (QueryV1OutageClockResponse);
+
+  // V1MaterialHolderStats returns a holding Task Builder's false-report
+  // rulings and unruled material reports (wiring package B).
+  rpc V1MaterialHolderStats(QueryV1MaterialHolderStatsRequest) returns (QueryV1MaterialHolderStatsResponse);
+
+  // OperatorEnvClass returns the environment class an operator declared and,
+  // for a given model, whether the model allows it (CHAINFIX1).
+  rpc OperatorEnvClass(QueryOperatorEnvClassRequest) returns (QueryOperatorEnvClassResponse);
+
+  // V1DispatchPauses lists the V1 dispatch pauses in force (CHAINFIX1).
+  rpc V1DispatchPauses(QueryV1DispatchPausesRequest) returns (QueryV1DispatchPausesResponse);
+
+  // V1VerifierTasks lists the V1 tasks not concluded that a Verifier is bound
+  // to: seats, standing substitutions and, for a reference Verifier, the
+  // covered tasks with the reference group (CHAINFIX1).
+  rpc V1VerifierTasks(QueryV1VerifierTasksRequest) returns (QueryV1VerifierTasksResponse);
+
+  // V1PanelVote returns one V1 panel seat row (CHAINFIX1).
+  rpc V1PanelVote(QueryV1PanelVoteRequest) returns (QueryV1PanelVoteResponse);
+
+  // V1TaskBillingInputs returns the order's attested input token count and
+  // work units (CHAINFIX1).
+  rpc V1TaskBillingInputs(QueryV1TaskBillingInputsRequest) returns (QueryV1TaskBillingInputsResponse);
 }
 
 // Fresh Phase 0 has no settlement preview, challenge-id, proof, opening, or

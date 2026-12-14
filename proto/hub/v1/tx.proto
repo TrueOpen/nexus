@@ -86,6 +86,9 @@ service Msg {
   rpc ReactivateVerifier(MsgReactivateVerifier) returns (MsgReactivateVerifierResponse);
   // SwitchServiceRoleLock sets an operator's one-way role (V1).
   rpc SwitchServiceRoleLock(MsgSwitchServiceRoleLock) returns (MsgSwitchServiceRoleLockResponse);
+  // WithdrawModelSupport ends one model support declaration at once; the
+  // operator or its current Cortex service address signs it (CHAINFIX1).
+  rpc WithdrawModelSupport(MsgWithdrawModelSupport) returns (MsgWithdrawModelSupportResponse);
 }
 
 // ExecuteTreasurySpendV1 deliberately has NO rpc here: the wire API

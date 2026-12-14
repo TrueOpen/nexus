@@ -3228,8 +3228,14 @@ type EventManualInfraOutageUpdated struct {
 	RetroactiveBlocksAdded uint64                 `protobuf:"varint,5,opt,name=retroactive_blocks_added,json=retroactiveBlocksAdded,proto3" json:"retroactive_blocks_added,omitempty"`
 	Submitter              string                 `protobuf:"bytes,6,opt,name=submitter,proto3" json:"submitter,omitempty"`
 	Reason                 string                 `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
-	unknownFields          protoimpl.UnknownFields
-	sizeCache              protoimpl.SizeCache
+	// Operator address of the declaring Task Builder, or the x/gov authority.
+	// expires_height and the retroactive fields are this declarer's row; a
+	// lift by x/gov lifts every row.
+	Declarer string `protobuf:"bytes,8,opt,name=declarer,proto3" json:"declarer,omitempty"`
+	// Declaration rows in force after the change.
+	InForceDeclarations uint32 `protobuf:"varint,9,opt,name=in_force_declarations,json=inForceDeclarations,proto3" json:"in_force_declarations,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *EventManualInfraOutageUpdated) Reset() {
@@ -3311,10 +3317,30 @@ func (x *EventManualInfraOutageUpdated) GetReason() string {
 	return ""
 }
 
+func (x *EventManualInfraOutageUpdated) GetDeclarer() string {
+	if x != nil {
+		return x.Declarer
+	}
+	return ""
+}
+
+func (x *EventManualInfraOutageUpdated) GetInForceDeclarations() uint32 {
+	if x != nil {
+		return x.InForceDeclarations
+	}
+	return 0
+}
+
 // EventManualInfraOutageExpired is emitted when a declared outage reaches its expiry.
 type EventManualInfraOutageExpired struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Height        uint64                 `protobuf:"varint,1,opt,name=height,proto3" json:"height,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Height uint64                 `protobuf:"varint,1,opt,name=height,proto3" json:"height,omitempty"`
+	// The declarer whose row expired.
+	Declarer string `protobuf:"bytes,2,opt,name=declarer,proto3" json:"declarer,omitempty"`
+	// The row was removed before its expiry to make room for a declaration of
+	// an active Task Builder: its declarer is no longer in the active
+	// BuilderSet.
+	Evicted       bool `protobuf:"varint,3,opt,name=evicted,proto3" json:"evicted,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3354,6 +3380,20 @@ func (x *EventManualInfraOutageExpired) GetHeight() uint64 {
 		return x.Height
 	}
 	return 0
+}
+
+func (x *EventManualInfraOutageExpired) GetDeclarer() string {
+	if x != nil {
+		return x.Declarer
+	}
+	return ""
+}
+
+func (x *EventManualInfraOutageExpired) GetEvicted() bool {
+	if x != nil {
+		return x.Evicted
+	}
+	return false
 }
 
 // EventAuditDrawBeaconDegraded is emitted when a draw height's seed could not
@@ -4523,7 +4563,7 @@ const file_task_v1_event_proto_rawDesc = "" +
 	"\rsilent_blocks\x18\x03 \x01(\x04R\fsilentBlocks\"Z\n" +
 	"\x1bEventAutoInfraOutageCleared\x12\x16\n" +
 	"\x06height\x18\x01 \x01(\x04R\x06height\x12#\n" +
-	"\rpaused_blocks\x18\x02 \x01(\x04R\fpausedBlocks\"\x9e\x02\n" +
+	"\rpaused_blocks\x18\x02 \x01(\x04R\fpausedBlocks\"\xee\x02\n" +
 	"\x1dEventManualInfraOutageUpdated\x12\x16\n" +
 	"\x06height\x18\x01 \x01(\x04R\x06height\x12\x16\n" +
 	"\x06active\x18\x02 \x01(\bR\x06active\x12%\n" +
@@ -4531,9 +4571,13 @@ const file_task_v1_event_proto_rawDesc = "" +
 	"\x17retroactive_from_height\x18\x04 \x01(\x04R\x15retroactiveFromHeight\x128\n" +
 	"\x18retroactive_blocks_added\x18\x05 \x01(\x04R\x16retroactiveBlocksAdded\x12\x1c\n" +
 	"\tsubmitter\x18\x06 \x01(\tR\tsubmitter\x12\x16\n" +
-	"\x06reason\x18\a \x01(\tR\x06reason\"7\n" +
+	"\x06reason\x18\a \x01(\tR\x06reason\x12\x1a\n" +
+	"\bdeclarer\x18\b \x01(\tR\bdeclarer\x122\n" +
+	"\x15in_force_declarations\x18\t \x01(\rR\x13inForceDeclarations\"m\n" +
 	"\x1dEventManualInfraOutageExpired\x12\x16\n" +
-	"\x06height\x18\x01 \x01(\x04R\x06height\"|\n" +
+	"\x06height\x18\x01 \x01(\x04R\x06height\x12\x1a\n" +
+	"\bdeclarer\x18\x02 \x01(\tR\bdeclarer\x12\x18\n" +
+	"\aevicted\x18\x03 \x01(\bR\aevicted\"|\n" +
 	"\x1cEventAuditDrawBeaconDegraded\x12#\n" +
 	"\ranchor_height\x18\x01 \x01(\x04R\fanchorHeight\x12\x12\n" +
 	"\x04mode\x18\x02 \x01(\tR\x04mode\x12#\n" +

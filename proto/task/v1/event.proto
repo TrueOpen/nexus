@@ -502,11 +502,23 @@ message EventManualInfraOutageUpdated {
   uint64 retroactive_blocks_added = 5;
   string submitter = 6;
   string reason = 7;
+  // Operator address of the declaring Task Builder, or the x/gov authority.
+  // expires_height and the retroactive fields are this declarer's row; a
+  // lift by x/gov lifts every row.
+  string declarer = 8;
+  // Declaration rows in force after the change.
+  uint32 in_force_declarations = 9;
 }
 
 // EventManualInfraOutageExpired is emitted when a declared outage reaches its expiry.
 message EventManualInfraOutageExpired {
   uint64 height = 1;
+  // The declarer whose row expired.
+  string declarer = 2;
+  // The row was removed before its expiry to make room for a declaration of
+  // an active Task Builder: its declarer is no longer in the active
+  // BuilderSet.
+  bool evicted = 3;
 }
 
 // EventAuditDrawBeaconDegraded is emitted when a draw height's seed could not

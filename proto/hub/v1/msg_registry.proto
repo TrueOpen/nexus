@@ -142,6 +142,27 @@ message MsgDeclareModelSupportResponse {
   shared.v1.MutationStatusV1 status = 4;
 }
 
+// MsgWithdrawModelSupport ends an operator's support declaration of one model
+// at once (CHAINFIX1, package C round 3 R1): the row loses declared and
+// active support in the block that carries it, so the operator is not drawn
+// for the model from the next block on. Duties already taken (panel seats,
+// active tasks) are unaffected. The operator or its current Cortex service
+// address signs it, so a node can withdraw a model it can no longer judge
+// without its operator key.
+message MsgWithdrawModelSupport {
+  // The operator, or the operator's current Cortex service address.
+  string submitter_address = 1;
+  string operator_address = 2;
+  bytes model_id = 3;
+}
+
+// MsgWithdrawModelSupportResponse reports the support row version; NOOP when
+// the declaration was already withdrawn.
+message MsgWithdrawModelSupportResponse {
+  uint64 support_version = 1;
+  shared.v1.MutationStatusV1 status = 2;
+}
+
 // ModelSupportConfirmation is one node-signed, duty-independent support
 // refresh submitted by a relayer.
 // ModelSupportConfirmationV1 defines the ModelSupportConfirmationV1 wire type.

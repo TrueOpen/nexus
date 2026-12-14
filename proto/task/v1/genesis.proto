@@ -19,6 +19,7 @@ import "task/v1/settlement.proto";
 import "task/v1/timeout_bucket.proto";
 import "task/v1/v1_audit.proto";
 import "task/v1/v1_consequence.proto";
+import "task/v1/v1_wiring.proto";
 import "task/v1/value_evidence.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
@@ -141,6 +142,9 @@ message GenesisState {
   repeated VerifierArrearsState quarantined_verifier_arrears = 118;
   // V1 protocol, C2 (field number requested in dev/C2/IMPL_REPORT.md).
   V1ConsequenceGenesisState v1_consequences = 119;
+  // V1 protocol, off-chain wiring package B: the material-unavailable
+  // reports of V1 tasks and the per-declarer manual outage rows.
+  V1WiringGenesisState v1_wiring = 120;
 }
 
 // TaskParamsHistoryState retains one superseded parameter body. Version zero

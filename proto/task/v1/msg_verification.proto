@@ -158,10 +158,14 @@ message MsgSetInfraOutage {
 }
 
 // MsgSetInfraOutageResponse reports the clock after the change.
+// manual_outage_expires_height is the aggregate: the latest expiry of every
+// declaration row in force. declarer_expires_height is the signer's own row
+// (zero after a lift): a Task Builder renews its declaration by that one.
 message MsgSetInfraOutageResponse {
   uint64 manual_outage_expires_height = 1;
   uint64 cumulative_paused_blocks = 2;
   uint64 retroactive_blocks_added = 3;
+  uint64 declarer_expires_height = 4;
 }
 
 // MsgRetryV1Quarantined sends one quarantined item of a V1 block queue back to
@@ -277,6 +281,22 @@ enum DataUnavailableReasonV1 {
 }
 
 // MsgReportDataUnavailable records one selected Verifier availability report.
+//
+// V1 task (its frozen parameters enable the V1 protocol): the report is about
+// the locked audit material (MaterialLockState). verify_round must be 1, the
+// bitmap empty, evidence_kind UNSPECIFIED and reason BUILDER_UNAVAILABLE or
+// WORKER_EVIDENCE_INVALID. In the panel stage the signer is the current
+// service address of a seat occupant that has not committed, before its
+// commit deadline; in the reference stage the signer is a reference Verifier
+// covering the task's model and environment class (its operator address or
+// its current service address), before the reference deadline. One report
+// per (task, reporter, stage, locked material): repeating an open report (or
+// a WORKER_EVIDENCE_INVALID one) is a NOOP, another reason while one is open
+// is refused, and once a report was ruled on a new one replaces it.
+// BUILDER_UNAVAILABLE waits for
+// MsgResolveMaterialDispute from MaterialLockState.holder_builder;
+// WORKER_EVIDENCE_INVALID in the panel stage hands the task to the reference
+// group at once. The V1 response carries no report_digest.
 message MsgReportDataUnavailable {
   bytes task_id = 1;
   uint32 verify_round = 2;
@@ -436,7 +456,10 @@ message MsgSubmitSignedMaterialReceiptResponse {
 
 // MsgResolveMaterialDispute is the Task Builder's ruling on a Verifier's
 // report that the locked material is unusable. The chain checks the ruling
-// against the facts it carries and refuses an inconsistent one.
+// against the facts it carries and refuses an inconsistent one. Only
+// MaterialLockState.holder_builder rules, and only on an open
+// BUILDER_UNAVAILABLE report of reporter_verifier made in the task's current
+// stage on the current locked material.
 message MsgResolveMaterialDispute {
   bytes task_id = 1;
   string reporter_verifier = 2;
@@ -566,6 +589,13 @@ message MsgSubmitReferenceVerdict {
   uint64 verified_billing_units = 7;
   // Digest of the reference group's evidence package, kept off chain.
   bytes evidence_digest = 8;
+  // The reference Verifier recomputed the canonical billing digest from the
+  // material and found that it does not match the Task Builder's attested
+  // digest (CHAINFIX1, C6 clue). When false, every non-reference seat that
+  // revealed a digest clue (BILLING_CHECK_VERDICT_V1_DIGEST_CLUE_REFER_ARB) is
+  // charged one miss and not paid, unless an infrastructure fault or a paused
+  // outage clock excuses it. May be true only on a SUSPECTED_MISMATCH task.
+  bool digest_mismatch_confirmed = 9;
 }
 
 // MsgSubmitReferenceVerdictResponse reports the conclusion.
