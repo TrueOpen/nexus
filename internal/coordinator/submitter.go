@@ -95,6 +95,9 @@ type defaultSubmitter struct {
 	signer        chaincli.TxSigner
 	serviceSigner signer.Signer
 	chainCfg      config.ChainConfig
+	// recordGasCap bounds the gas a record transaction is raised to by its simulation
+	// (dispatch.record_gas_max; 0: estimatedGasCap). Set with SetRecordGasCap.
+	recordGasCap uint64
 
 	// Local sequence cache: avoids querying the account per Tx and sequence races under concurrent submits.
 	// seqMu serializes signed submissions (the sequence of one account is inherently a serial resource).

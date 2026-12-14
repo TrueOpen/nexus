@@ -51,13 +51,30 @@ func (s *defaultSubmitter) SubmitRecordDispatch(ctx context.Context, msg *taskv1
 	}
 	s.seqMu.Lock()
 	defer s.seqMu.Unlock()
+	formula := gasLimit
 	gasLimit = s.formulaGasLocked(ctx, "MsgRecordDispatch", gasLimit, func(p chaincli.TxParams) ([]byte, error) {
 		return chaincli.BuildRecordDispatchTx(s.signer, p, msg)
 	})
+	if s.recordGasCap != 0 && gasLimit > s.recordGasCap {
+		// The simulation raises a record up to dispatch.record_gas_max, not past it; a caller's
+		// own formula is kept (D9 round-01 #10). The Recorder reads the gas each signed
+		// transaction carries from its bytes.
+		gasLimit = max(s.recordGasCap, formula)
+	}
 	build := func(p chaincli.TxParams) ([]byte, error) {
 		return chaincli.BuildRecordDispatchTx(s.signer, s.withGas(p, gasLimit), msg)
 	}
 	return s.submitBuiltLocked(ctx, "MsgRecordDispatch", chaincli.TypeURLMsgRecordDispatch, build, persist)
+}
+
+// SetRecordGasCap bounds the gas a record transaction of r is raised to by its simulation
+// (dispatch.record_gas_max). r built by NewRecordSubmitter; others are left as they are.
+func SetRecordGasCap(r RecordSubmitter, cap uint64) {
+	if s, ok := r.(*defaultSubmitter); ok {
+		s.seqMu.Lock()
+		s.recordGasCap = cap
+		s.seqMu.Unlock()
+	}
 }
 
 // SubmitRebutDispatchCompensation implements RecordSubmitter.

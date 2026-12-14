@@ -86,3 +86,40 @@ func TestTaskOwnerCoversTheDropWindow(t *testing.T) {
 		t.Fatal("dropTask left its window entry behind")
 	}
 }
+
+// racingDispatcher dispatches, then runs during before returning: the background walk of the
+// order failing and the drop writing a new record before OnOrder gets control back.
+type racingDispatcher struct {
+	*fakeDispatcher
+	during func()
+}
+
+func (r *racingDispatcher) Dispatch(ctx context.Context, o types.Order) error {
+	err := r.fakeDispatcher.Dispatch(ctx, o)
+	r.during()
+	return err
+}
+
+// D9 round-01 #8: the order runs in the background once Dispatch kicked it. If it fails and its
+// drop registers a new abandoned record before OnOrder clears the superseded one, that new record
+// must stay (its reader would otherwise get NotFound and hold the session).
+func TestDispatchedResendKeepsARecordWrittenMeanwhile(t *testing.T) {
+	c, _ := newTaskTrackingCoordinator(t, kv.NewMemStore())
+	o := startAbandonedTestTask(t, c)
+	key := taskKey(o.SessionID, o.TaskID)
+	if c.abandonedRecordGen(key) == 0 {
+		t.Fatal("the earlier attempt's record has no registration number")
+	}
+	c.SetDispatcher(&racingDispatcher{fakeDispatcher: &fakeDispatcher{}, during: func() {
+		c.amu.Lock()
+		c.abandonedNext++
+		c.abandonedGen[key] = c.abandonedNext
+		c.amu.Unlock()
+	}})
+	if err := c.OnOrder(context.Background(), o); err != nil {
+		t.Fatal(err)
+	}
+	if !c.hasAbandonedRecord(key) {
+		t.Fatal("the record written while the dispatch ran was cleared as the superseded one")
+	}
+}

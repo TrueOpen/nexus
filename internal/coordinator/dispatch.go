@@ -160,6 +160,8 @@ func (c *Coordinator) OnOrder(ctx context.Context, o types.Order) error {
 			return err
 		}
 	}
+	// The record this task supersedes, as it is before the dispatch starts (#8 below).
+	supersededGen := c.abandonedRecordGen(key)
 	if err := c.dispatcher.Dispatch(ctx, o); err != nil {
 		if !exists {
 			// Its ORDER_RECEIVED is already in the key's journal: close it with the refusal, so a
@@ -176,9 +178,11 @@ func (c *Coordinator) OnOrder(ctx context.Context, o types.Order) error {
 		}
 		return err
 	}
-	if !exists {
-		// The new task supersedes an abandoned record of its key; its journal continued it.
-		c.clearAbandonedRecord(key)
+	if !exists && supersededGen != 0 {
+		// The new task supersedes an abandoned record of its key; its journal continued it. Only
+		// that record: the order already runs in the background, and if it failed meanwhile its
+		// own record must stay (D9 round-01 #8).
+		c.clearAbandonedRecordIf(key, supersededGen, true)
 	}
 	return nil
 }

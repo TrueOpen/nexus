@@ -306,8 +306,13 @@ func (d *Dispatcher) step(ctx context.Context, o *order) done {
 			d.cfg.Metrics.Add(opsmetrics.CounterSkips, opsmetrics.SkipNotInRoster, members-min(uint64(st.Cursor), members))
 			return d.fail(o, d.walkExhausted(ctx, st, membersExhausted(uint64(st.Cursor), members, st.skipSummary())))
 		}
-		d.cfg.Metrics.Add(opsmetrics.CounterSkips, opsmetrics.SkipNotInRoster, uint64(cand.Rank-min(cand.Rank, st.Cursor)))
+		notInRoster := uint64(cand.Rank - min(cand.Rank, st.Cursor))
 		offered, err := d.issue(ctx, o, cand)
+		if err == nil {
+			// Counted once, when the walk moves past them; an order put back (the offer gate, a
+			// failed issue) tries the same candidate again (D9 round-01 #11).
+			d.cfg.Metrics.Add(opsmetrics.CounterSkips, opsmetrics.SkipNotInRoster, notInRoster)
+		}
 		if errors.Is(err, errOfferDeferred) {
 			// Kicked when the Worker answers an offer out (offerGate); parked, so a new block
 			// tries again too.
@@ -737,11 +742,29 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	skip := ""
 	var reservation offerKey
 	reserved := false
+	now := d.clock.Now()
 	switch {
 	case d.billingPaused(o, operator):
 		skip = opsmetrics.SkipWorkerPaused
 	case !d.cfg.Streams.Connected(operator):
 		skip = opsmetrics.SkipUnreachable
+	}
+	if skip == "" {
+		// The offer gate (dispatch.max_offers_out_per_worker): an order that has to wait for this
+		// candidate's offers out is put back, in arrival order, before the chain reads and the
+		// quota a candidate costs, so a kick that does not let it through is cheap (D9 round-01
+		// #11). One that waited dispatch.max_offer_gate_wait_ms passes the candidate over like an
+		// unsent ticket and the walk goes on, or fails NO_CAPACITY (#2).
+		if wait, w := d.offers.wait(operator, o.key(), now); wait {
+			if !d.offers.waitedOut(w, now) {
+				d.armGateWake(o, w, now)
+				return false, errOfferDeferred
+			}
+			skip = opsmetrics.SkipOfferGateWait
+		}
+	}
+	switch {
+	case skip != "":
 	case d.cortexPending(ctx, operator, o.signed.GetOrder().GetEarliestSubmitHeight()):
 		skip = opsmetrics.SkipRotationPending
 	default:
@@ -755,19 +778,24 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		// answer: the order waits (parked) until one of them is answered or times out, and its
 		// ticket is stamped then, so its accept window is not spent queued behind the others. The
 		// quota held for this offer goes back meanwhile.
-		r, ok := d.offers.reserve(operator, o.key(), d.clock.Now())
+		r, ok, w := d.offers.reserve(operator, o.key(), now)
 		if !ok {
 			d.quotaRelease(st)
+			d.armGateWake(o, w, now)
 			return false, errOfferDeferred
 		}
 		reservation, reserved = r, true
+	}
+	if skip != "" {
+		// Passed over for any reason: the order no longer waits for this candidate's gate.
+		d.kickAll(d.offers.leave(operator, o.key(), now))
 	}
 	reachable := skip == ""
 	sent := false
 	defer func() {
 		// A reservation whose offer did not go out is given back.
 		if reserved && !sent {
-			d.kickAll(d.offers.cancel(operator, reservation))
+			d.kickAll(d.offers.cancel(operator, reservation, d.clock.Now()))
 		}
 	}()
 	var newRound *roundState
@@ -793,7 +821,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		}
 		inlineInput = nil
 	}
-	now := d.clock.Now()
+	now = d.clock.Now()
 	deadlineMs := uint64(now.UnixMilli()) + timeoutMs
 	ticket := d.ticket(o, cand, deadlineMs)
 	raw, hash, err := signTicket(d.cfg.Signer.Key(), ticket)
@@ -894,6 +922,16 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	}
 	d.syncOrder(st)
 	return true, nil
+}
+
+// armGateWake kicks the order when its wait at an offer gate reaches the bound, so it is passed
+// over then even with no answer or block to kick it. Armed once per wait. Caller holds o.mu.
+func (d *Dispatcher) armGateWake(o *order, w gateWait, now time.Time) {
+	if !w.queued || d.offers.maxWait <= 0 {
+		return
+	}
+	key := o.key()
+	d.clock.AfterFunc(max(w.since.Add(d.offers.maxWait).Sub(now), 0), func() { d.kick(key) })
 }
 
 // inlineFrameOverhead is the room kept in a stream frame around an inline offer: the frame's

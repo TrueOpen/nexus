@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/coordinator"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
@@ -383,7 +384,13 @@ func (r *Recorder) submit(ctx context.Context, height uint64, msg *taskv1.MsgRec
 	var current string
 	persist := func(raw []byte) error {
 		sum := sha256.Sum256(raw)
-		tx := &txRecord{Hash: hex.EncodeToString(sum[:]), Raw: append([]byte(nil), raw...), Objects: objects, SentHeight: height, GasFactor: gasFactor, GasLimit: gasLimit}
+		// The gas the transaction was signed with, which the submitter may have raised to its
+		// simulation: an out-of-gas refusal is judged against it (D9 round-01 #10).
+		signedGas := gasLimit
+		if g, err := chaincli.TxGasLimit(raw); err == nil && g != 0 {
+			signedGas = g
+		}
+		tx := &txRecord{Hash: hex.EncodeToString(sum[:]), Raw: append([]byte(nil), raw...), Objects: objects, SentHeight: height, GasFactor: gasFactor, GasLimit: signedGas}
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		op, err := putOp(txKey(tx.Hash), tx)

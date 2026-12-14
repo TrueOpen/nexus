@@ -116,6 +116,34 @@ func TestFormulaSizedTransactionsAreRaisedToTheirSimulation(t *testing.T) {
 	}
 }
 
+// D9 round-01 #10: the simulation raises a record up to dispatch.record_gas_max and no further;
+// the gas the transaction carries is what the Recorder reads back from its bytes.
+func TestRecordGasRaisedNoFurtherThanTheRecordCap(t *testing.T) {
+	sg, err := signer.NewFromHex(testKeyHex, "trueopen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := &captureChain{acc: chaincli.AccountInfo{AccountNumber: 7, Sequence: 42}}
+	chain.judge = func([]string) chaincli.SimResult { return chaincli.SimResult{OK: true, GasEstimate: 5_000_000} }
+	sub := NewSignedSubmitter(slog.New(slog.NewTextHandler(io.Discard, nil)), chain, chain, sg, sg,
+		config.ChainConfig{ChainID: "trueopen-localnet", GasLimit: 200000}).(*defaultSubmitter)
+	SetRecordGasCap(sub, 3_000_000)
+	var persisted []byte
+	if _, err := sub.SubmitRecordDispatch(context.Background(), d9RecordMsg(sg.Address()), 1_000_000, func(raw []byte) error {
+		persisted = append([]byte(nil), raw...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, auth := decodeBuilderTx(t, chain.broadcast[len(chain.broadcast)-1])
+	if got := auth.GetFee().GetGasLimit(); got != 3_000_000 {
+		t.Fatalf("gas_limit = %d, want the record cap 3000000", got)
+	}
+	if got, err := chaincli.TxGasLimit(persisted); err != nil || got != 3_000_000 {
+		t.Fatalf("TxGasLimit(persisted) = %d, %v; want 3000000", got, err)
+	}
+}
+
 // d9RecordMsg is a record message with one takeover entry, enough for the transaction to build.
 func d9RecordMsg(submitter string) *taskv1.MsgRecordDispatch {
 	return &taskv1.MsgRecordDispatch{SubmitterAddress: submitter, Entries: []*taskv1.DispatchRecordEntryV1{{

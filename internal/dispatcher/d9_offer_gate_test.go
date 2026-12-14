@@ -3,6 +3,7 @@ package dispatcher
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -42,7 +43,7 @@ func newGatedEnv(t *testing.T, limit int) (*env, *queuedBackground) {
 	e := newEnv(t)
 	q := &queuedBackground{}
 	e.d.cfg.Background = q.run
-	e.d.offers = newOfferGate(limit)
+	e.d.offers = newOfferGate(limit, 3*time.Second)
 	return e, q
 }
 
@@ -173,5 +174,91 @@ func TestWaitingOrderHoldsNoTicketState(t *testing.T) {
 	o.mu.Unlock()
 	if pending != nil || !parked {
 		t.Fatalf("waiting order: pending=%v parked=%v, want no ticket and parked", pending, parked)
+	}
+}
+
+// D9 round-01 #2: an order waits at a busy Worker's gate no longer than
+// dispatch.max_offer_gate_wait_ms; then the walk passes that member over (its ticket times out
+// unsent, reason offer_gate_wait) and offers the order to the next member, instead of waiting up
+// to the record deadline.
+func TestOrderWaitsAtTheGateNoLongerThanTheBound(t *testing.T) {
+	e, q := newGatedEnv(t, 1)
+	e.d.offers = newOfferGate(1, 100*time.Millisecond)
+	sa, sb := e.session(0xc1, 0), e.session(0xc2, 0)
+	e.dispatch(e.order(sa, 0, 1))
+	q.drain()
+	first, _, _ := e.lastOffer()
+	e.dispatch(e.order(sb, 0, 1))
+	q.drain()
+	if n := len(e.streams.offers()); n != 1 {
+		t.Fatalf("offers = %d, want 1 (the second order waits)", n)
+	}
+	e.clock.advance(100 * time.Millisecond)
+	q.drain()
+	offers := e.streams.offers()
+	if len(offers) != 2 {
+		t.Fatalf("offers after the wait bound = %d, want 2", len(offers))
+	}
+	if op, _, _ := e.lastOffer(); op == first {
+		t.Fatalf("the order went to the busy member %s again", first)
+	}
+	o := e.d.get(stateKey(sb, 0))
+	o.mu.Lock()
+	var skipped bool
+	for _, r := range o.st.Rounds {
+		for _, a := range r.Attempts {
+			skipped = skipped || (a.Operator == first && a.Skip == "offer_gate_wait" && !a.Sent)
+		}
+	}
+	o.mu.Unlock()
+	if !skipped {
+		t.Fatal("the busy member was not passed over with reason offer_gate_wait")
+	}
+	if slices.Contains(e.d.offers.queued(first), stateKey(sb, 0)) {
+		t.Fatal("the order still waits at the member it passed over")
+	}
+}
+
+// D9 round-01 #2: orders waiting for one Worker are offered in the order they arrived, whatever
+// order their kicks run in.
+func TestWaitingOrdersAreOfferedInArrivalOrder(t *testing.T) {
+	e, q := newGatedEnv(t, 1)
+	head := e.session(0xd0, 0)
+	e.dispatch(e.order(head, 0, 1))
+	q.drain()
+	first, ticket, hash := e.lastOffer()
+	var waiting []string
+	for i := byte(1); i <= 4; i++ {
+		s := e.session(0xd0+i, 0)
+		e.dispatch(e.order(s, 0, 1))
+		waiting = append(waiting, stateKey(s, 0))
+	}
+	q.drain()
+	if got := e.d.offers.queued(first); !slices.Equal(got, waiting) {
+		t.Fatalf("queue = %v, want arrival order %v", got, waiting)
+	}
+	for i := range waiting {
+		m, from := e.acceptMsg(ticket, hash)
+		if err := e.d.HandleDispatchAccept(context.Background(), from, m); err != nil {
+			t.Fatalf("accept %d: %v", i, err)
+		}
+		// Every parked order is kicked too (a new block): only the first may go.
+		e.d.onBlock()
+		q.drain()
+		op, tk, h := e.lastOffer()
+		if op != first {
+			t.Fatalf("offer %d went to %s, want %s", i, op, first)
+		}
+		e.d.mu.Lock()
+		o := e.d.tickets[string(h[:])]
+		e.d.mu.Unlock()
+		if o == nil || o.key() != waiting[i] {
+			got := "?"
+			if o != nil {
+				got = o.key()
+			}
+			t.Fatalf("offer %d is for %s, want %s", i, got, waiting[i])
+		}
+		ticket, hash = tk, h
 	}
 }

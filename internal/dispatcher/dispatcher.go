@@ -478,7 +478,7 @@ func New(cfg Config, params Params) (*Dispatcher, error) {
 		d.clock = systemClock{}
 	}
 	d.slots.used = map[string]slotUse{}
-	d.offers = newOfferGate(cfg.Dispatch.OffersOutPerWorker())
+	d.offers = newOfferGate(cfg.Dispatch.OffersOutPerWorker(), cfg.Dispatch.OfferGateWait())
 	d.quotaTasks = map[string]*trackedQuotaTask{}
 	d.quotaTaskOrder = list.New()
 	if err := d.initAffinity(); err != nil {
@@ -529,7 +529,7 @@ func (d *Dispatcher) releaseOffer(operator string, ticket []byte) {
 	if len(ticket) != 32 {
 		return
 	}
-	d.kickAll(d.offers.release(operator, [32]byte(ticket)))
+	d.kickAll(d.offers.release(operator, [32]byte(ticket), d.clock.Now()))
 }
 
 // releasePendingOffer ends the gate's count of the order's ticket out, when it has one that was
@@ -604,7 +604,7 @@ func (d *Dispatcher) indexTicket(o *order, hash [32]byte) {
 }
 
 func (d *Dispatcher) forget(o *order) {
-	d.offers.forget(o.key())
+	d.kickAll(d.offers.forget(o.key(), d.clock.Now()))
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.orders[o.key()] == o {

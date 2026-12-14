@@ -163,6 +163,11 @@ type Coordinator struct {
 	// (abandoned.go). amu is taken last: no other lock is acquired while holding it.
 	amu                sync.Mutex
 	abandoned          map[string]int64
+	// abandonedGen numbers each registration of an abandoned record (under amu), so a task that
+	// supersedes the record of its key clears only the record it saw, never one a failure of its
+	// own dispatch wrote meanwhile (D9 round-01 #8).
+	abandonedGen  map[string]uint64
+	abandonedNext uint64
 	abandonedRetention time.Duration
 	// now is the wall clock of abandoned task records (time.Now outside tests).
 	now func() time.Time
@@ -479,6 +484,7 @@ func New(log *slog.Logger, chain chaincli.Client, rl relay.Custodian, store kv.S
 		journals:           make(map[string]*journal),
 		dropping:           make(map[string]string),
 		abandoned:          make(map[string]int64),
+		abandonedGen:       make(map[string]uint64),
 		abandonedRetention: DefaultAbandonedTaskRetention,
 		now:                time.Now,
 		panelQueryWarn:     lograte.Limiter{Every: panelQueryWarnEvery},
@@ -1600,6 +1606,8 @@ func (c *Coordinator) dropTask(key string, expected *taskFSM, keepRecord bool) {
 			if err == nil {
 				c.amu.Lock()
 				c.abandoned[key] = at
+				c.abandonedNext++
+				c.abandonedGen[key] = c.abandonedNext
 				c.amu.Unlock()
 				return
 			}

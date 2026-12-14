@@ -152,6 +152,12 @@ type DispatchConfig struct {
 	// later offers' windows queued at the Worker and they time out although the Worker has room.
 	// 0 takes DefaultMaxOffersOutPerWorker; a negative value turns the bound off.
 	MaxOffersOutPerWorker int `yaml:"max_offers_out_per_worker"`
+	// MaxOfferGateWaitMs bounds how long an order waits for its candidate's offers out to be
+	// answered (max_offers_out_per_worker). Past it the candidate is passed over like a member
+	// whose ticket timed out unsent, and the walk goes on to the next member or fails
+	// NO_CAPACITY, so an order never waits at the gate until its record deadline. Waiting orders
+	// are offered in the order they arrived. 0 takes DefaultMaxOfferGateWaitMs.
+	MaxOfferGateWaitMs uint64 `yaml:"max_offer_gate_wait_ms"`
 	// RecordBatchMaxEntries caps the entries packed into one MsgRecordDispatch transaction (0 uses
 	// the chain's max_dispatch_entries_per_record; when positive, min(this, chain limit) applies,
 	// and reaching the cap wakes the Recorder immediately before the timer tick).
@@ -219,6 +225,9 @@ const (
 	// DefaultMaxOffersOutPerWorker is the default dispatch.max_offers_out_per_worker: one offer
 	// out per Worker, so every offer reaches a Worker that has answered the one before it.
 	DefaultMaxOffersOutPerWorker = 1
+	// DefaultMaxOfferGateWaitMs is the default dispatch.max_offer_gate_wait_ms: a few accept
+	// windows, and well inside a gateway's admission wait.
+	DefaultMaxOfferGateWaitMs = 3000
 	// DefaultRecordBatchIntervalMs is the default 200 ms timer interval for Recorder batch packing.
 	DefaultRecordBatchIntervalMs = 200
 	// MinRecordBatchIntervalMs bounds non-zero RecordBatchIntervalMs so a misconfigured sub-20ms
@@ -377,6 +386,15 @@ func (c DispatchConfig) OffersOutPerWorker() int {
 	default:
 		return c.MaxOffersOutPerWorker
 	}
+}
+
+// OfferGateWait returns the longest an order waits at the offer gate: MaxOfferGateWaitMs, or
+// DefaultMaxOfferGateWaitMs when 0.
+func (c DispatchConfig) OfferGateWait() time.Duration {
+	if c.MaxOfferGateWaitMs == 0 {
+		return DefaultMaxOfferGateWaitMs * time.Millisecond
+	}
+	return time.Duration(c.MaxOfferGateWaitMs) * time.Millisecond
 }
 
 // RecordBatchInterval returns the Recorder batch timer interval: RecordBatchIntervalMs, or
