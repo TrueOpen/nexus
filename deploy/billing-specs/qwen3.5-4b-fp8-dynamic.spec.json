@@ -19,6 +19,9 @@
    "model_id": "0x7fbc9b67c8e9e22966296820257c1256dd03695be0fcf3c8623ba5d31590bc45",
    "profile_version": 1,
    "tokenizer_json_path": "qwen3.5-4b-fp8-dynamic.tokenizer.json",
+   "tokenizer_sha256": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+   "hf_repo": "RedHatAI/Qwen3.5-4B-FP8-dynamic",
+   "hf_revision": "397b7ba47a99b3221ebfc0cfc5a279118cb733ad",
    "stop_token_ids": [
     248044
    ],

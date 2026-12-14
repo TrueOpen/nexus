@@ -1,0 +1,4 @@
+# Fetched by fetch-tokenizers.sh at deploy time; never committed (see README.md).
+*.tokenizer.json
+*.tokenizer_config.json
+*.partial.*
