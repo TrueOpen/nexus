@@ -246,6 +246,14 @@ const (
 	verifyCommitRevealGasReserve = 100_000
 )
 
+// heartbeatClockGasReserve is the reserve of MsgBuilderHeartbeat (I5). A heartbeat's cost depends
+// on the V1 outage clock its block executes on: the one that clears an automatic infrastructure
+// outage (v1NoteBuilderTx: clock rewrite and EventAutoInfraOutageCleared) costs more than its
+// simulation on a state where the clock was already noted. I5 Run A: both Task Builders'
+// heartbeats of one block out of gas, simulated at about 43,100 gas, 76,167 / 78,560 used
+// (+33,073 beyond the simulation); about 1.3 times that.
+const heartbeatClockGasReserve = 45_000
+
 // unsimulatedGasReserve is the reserve of kind (see above); 0 for a message whose simulation
 // covers what it does.
 func unsimulatedGasReserve(kind string) uint64 {
@@ -254,6 +262,8 @@ func unsimulatedGasReserve(kind string) uint64 {
 		return verifyResultCloseGasReserve
 	case "MsgBatchSubmitVerifyCommit":
 		return verifyCommitRevealGasReserve
+	case "MsgBuilderHeartbeat":
+		return heartbeatClockGasReserve
 	default:
 		return 0
 	}
