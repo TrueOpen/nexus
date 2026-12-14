@@ -107,12 +107,12 @@ func TestLocalFreeSlotsDecrementImmediatelyOnDispatch(t *testing.T) {
 	e.handraises.setRoot(0xd1, 1, op1, op3, op7)
 	s := e.session(0xaa, 0)
 	e.dispatch(e.order(s, 0, 1))
-	if free := e.d.slots.free(op7, e.handraises.current[op7]); free != 0 {
+	if free := e.d.slots.free(op7, e.handraises.current[op7], e.clock.Now()); free != 0 {
 		t.Fatalf("free slots immediately after dispatch = %d, want 0", free)
 	}
 	// Rejecting releases op7's local slot so it is not permanently depleted until next heartbeat.
 	e.reject()
-	if free := e.d.slots.free(op7, e.handraises.current[op7]); free != 1 {
+	if free := e.d.slots.free(op7, e.handraises.current[op7], e.clock.Now()); free != 1 {
 		t.Fatalf("free slots after reject = %d, want 1", free)
 	}
 }

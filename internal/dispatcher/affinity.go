@@ -189,7 +189,7 @@ func (d *Dispatcher) affinityPreferences(
 		var freeSlots, usedSlots uint32
 		if connected {
 			if cur, hasHR := d.cfg.Handraises.Current(op); hasHR && cur != nil {
-				freeSlots = d.slots.free(op, cur)
+				freeSlots = d.slots.free(op, cur, d.clock.Now())
 				if adv := cur.GetFreeSlotCount(); adv > freeSlots {
 					usedSlots = adv - freeSlots
 				}

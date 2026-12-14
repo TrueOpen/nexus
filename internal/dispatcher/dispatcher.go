@@ -480,6 +480,11 @@ func New(cfg Config, params Params) (*Dispatcher, error) {
 		d.clock = systemClock{}
 	}
 	d.slots.used = map[string]slotUse{}
+	if obs, ok := cfg.Handraises.(interface {
+		Observe(func(string, *taskv1.StandingHandraiseV1))
+	}); ok {
+		obs.Observe(d.observeHandraise)
+	}
 	d.offers = newOfferGate(cfg.Dispatch.OffersOutPerWorker(), cfg.Dispatch.OfferGateWait())
 	d.quotaTasks = map[string]*trackedQuotaTask{}
 	d.quotaTaskOrder = list.New()
@@ -519,6 +524,12 @@ func (d *Dispatcher) Stop(context.Context) error {
 	}
 	d.wg.Wait()
 	return nil
+}
+
+// observeHandraise switches operator's slot book to h as it arrives (D9 round-02): the tickets
+// unanswered at this point in the operator's stream are the ones h may not count.
+func (d *Dispatcher) observeHandraise(operator string, h *taskv1.StandingHandraiseV1) {
+	d.slots.observe(operator, h, d.clock.Now())
 }
 
 // errOfferDeferred is issue's answer for an order whose candidate already has
