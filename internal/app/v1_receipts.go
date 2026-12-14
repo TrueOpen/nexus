@@ -30,7 +30,7 @@ import (
 //     (silence would stop the outage clock wrongly and honest Workers would be charged late).
 func registerV1Receipts(w *v1Wiring) error {
 	rc := w.cfg.V1.Receipts
-	v1On, readErr := chainRunsV1(w.cfg.Chain)
+	v1On, readErr := v1ChainCheck(w.cfg.Chain)
 	if readErr != nil {
 		w.log.Warn("could not read whether the chain runs the V1 protocol at startup", "err", readErr)
 	}
@@ -50,6 +50,10 @@ func registerV1Receipts(w *v1Wiring) error {
 	if !ok || sub.SignerAddress() == "" {
 		return errors.New("v1.receipts needs the signed Builder submitter (service key)")
 	}
+	txq, ok := w.taskChain.(chaincli.TxQuerier)
+	if !ok {
+		return errors.New("v1.receipts needs the chain client's transaction reads")
+	}
 	eff := rc.Effective()
 	envClasses := make(map[string]string, len(eff.WorkerEnvClasses))
 	for addr, class := range eff.WorkerEnvClasses {
@@ -62,7 +66,7 @@ func registerV1Receipts(w *v1Wiring) error {
 	deps := v1receipt.Deps{
 		Log:     w.log,
 		Store:   w.store,
-		Chain:   v1receipt.NewChain(chaincli.NewTaskQueryClient(w.cfg.Chain), w.taskChain),
+		Chain:   v1receipt.NewChain(chaincli.NewTaskQueryClient(w.cfg.Chain), w.taskChain, txq),
 		Submit:  sub,
 		Force:   w.coord.ForceAudit().ShouldForce,
 		Ops:     v1receipt.NewOpsForce(w.cfg.V1.OpsForce, w.cfg.DataDir, w.log),
@@ -115,6 +119,9 @@ func v1ReceiptsServiceConfig(c config.V1ReceiptsConfig) v1receipt.Config {
 		AlertFractionBps: c.AttestAlertFractionBps,
 	}
 }
+
+// v1ChainCheck is chainRunsV1; tests replace it.
+var v1ChainCheck = chainRunsV1
 
 // chainRunsV1 reads whether the chain's current task parameters switch the V1 protocol on.
 func chainRunsV1(chain config.ChainConfig) (bool, error) {

@@ -35,18 +35,20 @@ type TaskFacts struct {
 	Terminal bool
 }
 
-// height and tx reads come from the shared chain client.
-type heightTxReader interface {
+// heightReader is the shared chain client's height read.
+type heightReader interface {
 	LatestHeight(ctx context.Context) (uint64, error)
-	QueryTx(ctx context.Context, txHash []byte) (chaincli.TxResult, error)
 }
 
-// NewChain reads with the task query client q and the shared client c.
-func NewChain(q taskv1connect.QueryClient, c heightTxReader) Chain { return &chainReader{q: q, c: c} }
+// NewChain reads with the task query client q, the shared client's height and its tx reads.
+func NewChain(q taskv1connect.QueryClient, c heightReader, tx chaincli.TxQuerier) Chain {
+	return &chainReader{q: q, c: c, tx: tx}
+}
 
 type chainReader struct {
-	q taskv1connect.QueryClient
-	c heightTxReader
+	q  taskv1connect.QueryClient
+	c  heightReader
+	tx chaincli.TxQuerier
 }
 
 func taskIDBytes(taskID string) ([]byte, error) {
@@ -67,7 +69,7 @@ func queryErr(kind string, err error) error {
 func (r *chainReader) LatestHeight(ctx context.Context) (uint64, error) { return r.c.LatestHeight(ctx) }
 
 func (r *chainReader) QueryTx(ctx context.Context, txHash []byte) (chaincli.TxResult, error) {
-	return r.c.QueryTx(ctx, txHash)
+	return r.tx.QueryTx(ctx, txHash)
 }
 
 func (r *chainReader) Params(ctx context.Context) (*taskv1.TaskParamsV1, error) {
