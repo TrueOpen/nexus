@@ -108,7 +108,7 @@ func newC4Modules(d c4Deps) (c4Wiring, error) {
 		}
 		fetcher := &c4KeyFetcher{ring: d.ring, chainID: d.cfg.Chain.ChainID, operator: d.operator}
 		svc = auditmat.New(auditmat.Config{ChainID: d.cfg.Chain.ChainID, BuilderOperator: d.operator, AddressPrefix: d.cfg.Identity.Bech32Prefix,
-			MaxBundleBytes: ac.MaxBundleBytes, KeyMirror: mirror}, chain,
+			MaxBundleBytes: ac.MaxBundleBytes, ConfirmMemoryBytes: ac.ConfirmMemoryBytes, KeyMirror: mirror}, chain,
 			c4Keys{resolver: d.keys, prefix: d.cfg.Identity.Bech32Prefix}, d.ring, fetcher, auditmat.ChainPanel{Chain: chain}, store, dcs, nil, d.log)
 		path, handler := nexusv1connect.NewAuditMaterialServiceHandler(svc, connect.WithReadMaxBytes(c4MaterialReadMaxBytes))
 		w.ingressOpts = append(w.ingressOpts, ingress.WithRoute(path, http.MaxBytesHandler(handler, 2*c4MaterialReadMaxBytes)))

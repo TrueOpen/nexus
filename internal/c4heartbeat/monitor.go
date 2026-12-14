@@ -67,6 +67,20 @@ type sample struct {
 type pendingConfirm struct {
 	start time.Time
 	bytes uint64
+	// waited is the time spent waiting for memory behind other
+	// confirmations (C4 code audit round 3 R3), and waitFrom the start of a
+	// wait still under way; neither is counted.
+	waited   time.Duration
+	waitFrom time.Time
+}
+
+// age is the counted time of a confirmation at now.
+func (p pendingConfirm) age(now time.Time) time.Duration {
+	d := now.Sub(p.start) - ConfirmAllowance(p.bytes) - p.waited
+	if !p.waitFrom.IsZero() {
+		d -= now.Sub(p.waitFrom)
+	}
+	return d
 }
 
 // Monitor records material RPC outcomes by block height. It is safe for
@@ -92,6 +106,29 @@ func (m *Monitor) Begin(now time.Time) uint64 {
 	return m.nextID
 }
 
+// Waiting marks the confirmation begun with id as waiting, from now, for the
+// memory other confirmations hold; Waited ends the wait. The wait is not
+// counted against the Builder.
+func (m *Monitor) Waiting(id uint64, now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p, ok := m.pending[id]; ok {
+		p.waitFrom = now
+		m.pending[id] = p
+	}
+}
+
+// Waited ends the wait begun with Waiting; d is its length.
+func (m *Monitor) Waited(id uint64, d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p, ok := m.pending[id]; ok {
+		p.waited += d
+		p.waitFrom = time.Time{}
+		m.pending[id] = p
+	}
+}
+
 // Sized records the envelope size of the confirmation begun with id, once
 // its ticket is known; its latency is then judged with ConfirmAllowance.
 func (m *Monitor) Sized(id, bytes uint64) {
@@ -111,7 +148,7 @@ func (m *Monitor) End(id uint64, now time.Time, height uint64, outcome Outcome) 
 	delete(m.pending, id)
 	latency := time.Duration(0)
 	if ok {
-		latency = max(now.Sub(p.start)-ConfirmAllowance(p.bytes), 0)
+		latency = max(p.age(now), 0)
 	}
 	m.add(sample{height: height, outcome: outcome, latency: latency, confirm: true})
 }
@@ -184,7 +221,7 @@ func (m *Monitor) Stats(head uint64, now time.Time) WindowStats {
 		st.ConfirmP99 = latencies[min(max(idx, 0), len(latencies)-1)]
 	}
 	for _, p := range m.pending {
-		if age := now.Sub(p.start) - ConfirmAllowance(p.bytes); age > st.OldestPending {
+		if age := p.age(now); age > st.OldestPending {
 			st.OldestPending = age
 		}
 	}

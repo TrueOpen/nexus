@@ -113,11 +113,18 @@ type Config struct {
 	// nil keeps them in memory only (tests).
 	KeyMirror *KeyStore
 	Now       func() time.Time
+
+	// ConfirmMemoryBytes bounds the memory of the confirmations in progress
+	// (C4 code audit round 3 R3): each holds about three times its envelope.
+	ConfirmMemoryBytes uint64
 }
 
 func (c *Config) defaults() {
 	if c.MaxBundleBytes == 0 {
 		c.MaxBundleBytes = 256 << 20
+	}
+	if c.ConfirmMemoryBytes == 0 {
+		c.ConfirmMemoryBytes = 1 << 30
 	}
 	if c.TicketTTL == 0 {
 		c.TicketTTL = 90 * time.Second
@@ -194,6 +201,8 @@ type Service struct {
 	// confirming holds the nonces of confirmations in progress; the sweep
 	// leaves their ticket records alone (N6).
 	confirming map[string]bool
+	// budget bounds the memory of the confirmations in progress (R3).
+	budget *memoryBudget
 }
 
 // New builds the service. panel may be nil (DenyPanel). Keys found in the
@@ -211,7 +220,7 @@ func New(cfg Config, chain Chain, keys Keys, signer servicekey.Signer, fetcher K
 	}
 	s := &Service{cfg: cfg, chain: chain, keys: keys, signer: signer, fetcher: fetcher, panel: panel, store: store, dcs: dcs,
 		monitor: monitor, log: log, started: cfg.Now(), tickets: map[string]*ticket{}, auditKeys: map[string]*auditmaterial.Key{},
-		dcState: map[string]*dcState{}, confirming: map[string]bool{}}
+		dcState: map[string]*dcState{}, confirming: map[string]bool{}, budget: newMemoryBudget(int64(min(cfg.ConfirmMemoryBytes, 1<<62)))}
 	if cfg.KeyMirror != nil {
 		loaded, err := cfg.KeyMirror.Load()
 		if err != nil {
@@ -585,6 +594,18 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 	if err != nil {
 		return nil, s.fault(ctx, "task facts", err)
 	}
+	// R3: the confirmation reads the whole envelope, opens and unpacks it;
+	// large ones wait for memory. The wait is not counted against this
+	// Builder's confirmation latency (it only waits for other confirmations,
+	// whose own latency is counted).
+	waitFrom := s.cfg.Now()
+	s.monitor.Waiting(monitorID, waitFrom)
+	weight, err := s.budget.acquire(ctx, int64(min(t.size, 1<<60))*3)
+	s.monitor.Waited(monitorID, s.cfg.Now().Sub(waitFrom))
+	if err != nil {
+		return nil, business(connect.CodeCanceled, "the caller went away while the confirmation waited for memory")
+	}
+	defer s.budget.release(weight)
 	stagingVersion, stagingSize, err := t.dc.S3.Head(ctx, t.stagingKey, "")
 	if err != nil {
 		if s3lock.IsStatus(err, 404) {

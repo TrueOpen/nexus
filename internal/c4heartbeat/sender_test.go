@@ -583,3 +583,27 @@ func TestLatencyGateAllowsForTheEnvelopeSize(t *testing.T) {
 		}
 	}
 }
+
+// R3: the time a confirmation waits for memory behind other confirmations is
+// not counted, neither while it waits nor once it ends.
+func TestLatencyGateDoesNotCountTheMemoryWait(t *testing.T) {
+	now := time.Unix(1000, 0)
+	m := NewMonitor()
+	id := m.Begin(now)
+	m.Sized(id, 1<<20)
+	m.Waiting(id, now.Add(time.Second))
+	if bad, _ := m.Stats(100, now.Add(time.Minute)).Degraded(); bad {
+		t.Fatal("a confirmation waiting for memory tripped the pending gate")
+	}
+	m.Waited(id, time.Minute-time.Second)
+	m.End(id, now.Add(time.Minute+2*time.Second), 100, OutcomeOK)
+	if st := m.Stats(100, now.Add(time.Minute+2*time.Second)); st.ConfirmP99 > 3*time.Second {
+		t.Fatalf("counted latency %v includes the wait", st.ConfirmP99)
+	}
+	// Without the wait the same confirmation trips.
+	id = m.Begin(now)
+	m.Sized(id, 1<<20)
+	if bad, _ := m.Stats(100, now.Add(time.Minute)).Degraded(); !bad {
+		t.Fatal("a slow confirmation that did not wait was not counted")
+	}
+}
