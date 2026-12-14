@@ -60,6 +60,14 @@ const (
 	maxWorkerMetaBytes        = 64 + 4*dispatch.MaxTokenIDCountV1 + maxAccumulatedStreamBytes
 )
 
+// RULE_UNCOVERED reasons for output streams this Builder could not hold in full.
+const (
+	// ReasonOutputStreamFramesDropped: a frame was dropped because the task's frame stripe was full.
+	ReasonOutputStreamFramesDropped = "output_stream_frames_dropped"
+	// ReasonStreamAccumulatorCapExceeded: the stream exceeded maxAccumulatedStreamBytes (4 MiB).
+	ReasonStreamAccumulatorCapExceeded = "stream_accumulator_cap_exceeded"
+)
+
 // AttemptLookup resolves the current dispatch attempt of a task on this Builder.
 type AttemptLookup interface {
 	Current(taskID string) (attempt.Attempt, bool)
@@ -200,9 +208,13 @@ type taskBillingState struct {
 	sawChunk          bool
 	nextSeq           uint64
 	streamIncomplete  bool // a seq gap, or the stream was joined mid-way (e.g. after a restart)
-	streamOverflowed  bool
+	streamOverflowed  bool // the accumulated stream exceeded maxAccumulatedStreamBytes
 	streamSegmentSpec *dispatch.SegmentParserSpecV1
 	finObserved       bool
+	// framesDropped is set when a frame of this task was dropped because its stripe channel was
+	// full. Unlike the per-attempt marks it is never cleared: a seq-0 frame still queued behind the
+	// drop (or a later replay) cannot prove the dropped bytes were re-delivered.
+	framesDropped bool
 
 	hasObservedInputBytes bool
 	inputBytes            uint64
@@ -401,15 +413,26 @@ func (s *Service) AudioDurationToleranceBps() uint64 {
 	return dispatch.ClampAudioDurationToleranceBps(s.audioTolBps.Load())
 }
 
-// LoadTemplateSpecsFromDir loads all *.json BillingTemplateSpecV1 (and referenced HuggingFace
-// tokenizer.json vocabularies) from dir and registers them on Service.
+// LoadTemplateSpecsFromDir loads the *.spec.json BillingTemplateSpecV1 files (and the HuggingFace
+// tokenizer.json vocabularies they reference) directly in dir and registers them on Service. A spec
+// file that fails to load is skipped with a warning (its profiles have no spec: RULE_UNCOVERED);
+// only an unreadable dir is an error.
 func (s *Service) LoadTemplateSpecsFromDir(dir string) (int, error) {
+	n, _, err := s.LoadTemplateSpecsFromDirReport(dir)
+	return n, err
+}
+
+// LoadTemplateSpecsFromDirReport is LoadTemplateSpecsFromDir that also returns what was skipped.
+func (s *Service) LoadTemplateSpecsFromDirReport(dir string) (int, []dispatch.SkippedBillingTemplateSpec, error) {
 	if s == nil || strings.TrimSpace(dir) == "" {
-		return 0, nil
+		return 0, nil, nil
 	}
 	loaded, err := dispatch.LoadBillingTemplateSpecsFromDir(dir)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
+	}
+	for _, sk := range loaded.Skipped {
+		s.log.Warn("billingcheck: skipped billing template spec", "path", sk.Path, "model_id", sk.ModelID, "reason", sk.Reason)
 	}
 	count := 0
 	if loaded.Default != nil {
@@ -421,7 +444,7 @@ func (s *Service) LoadTemplateSpecsFromDir(dir string) (int, error) {
 		s.RegisterTemplateSpec(item.ModelID, item.ProfileVersion, item.Spec)
 		count++
 	}
-	return count, nil
+	return count, loaded.Skipped, nil
 }
 
 // Start launches the async frame-accumulator stripes and verification worker goroutines.
@@ -547,14 +570,16 @@ func (s *Service) ObserveOrderInput(sessionID, taskID string, inputSizeBytes uin
 	s.ObserveOrderInputMedia(sessionID, taskID, inputSizeBytes, MultimodalInputSummary{})
 }
 
-// MultimodalInputSummary is what the input upper bound needs to know about an order's media
-// parts: one entry per image with the patch_tokens the request states for it (0 when it states
-// none), each allowed dispatch.ImageTokenAllowance under the model's spec, and whether video or
-// audio parts are present (their token count cannot be bounded, so the input check is rule
+// MultimodalInputSummary is what the input upper bound needs to know about an order's input:
+// one entry per image with the patch_tokens the request states for it (0 when it states none),
+// each allowed dispatch.ImageTokenAllowance under the model's spec, whether video or audio parts
+// are present (their token count cannot be bounded, so the input check is rule uncovered), and
+// whether the request carries tool definitions or tool-call history (over the bound: rule
 // uncovered). More than maxSummarizedImages images make the input uncounted.
 type MultimodalInputSummary struct {
 	Images         []uint64
 	UncountedMedia bool
+	ToolsPresent   bool
 }
 
 // maxSummarizedImages bounds the per-image list kept for one order.
@@ -588,6 +613,17 @@ var (
 	imagePartTypes = map[string]bool{"image_url": true, "input_image": true, "image": true}
 	mediaPartTypes = map[string]bool{"video_url": true, "input_video": true, "video": true, "input_audio": true, "audio_url": true, "audio": true}
 )
+
+// SummarizeOrderInput summarizes an order input the ingress held in full: parsed as JSON, or, when
+// it does not parse, by MultimodalMarkerScanner over its bytes.
+func SummarizeOrderInput(raw []byte) MultimodalInputSummary {
+	if parsed, ok := SummarizeMultimodalInputJSON(raw); ok {
+		return parsed
+	}
+	var scan MultimodalMarkerScanner
+	scan.Feed(raw)
+	return scan.Summary()
+}
 
 // SummarizeMultimodalInputJSON reads an OpenAI-compatible chat/responses request JSON. ok is
 // false when it does not parse (the caller then falls back to MultimodalMarkerScanner).
@@ -625,9 +661,38 @@ func summarizeImage(part map[string]any, out *MultimodalInputSummary) {
 	out.addImage(0)
 }
 
+// toolRoles are message roles that carry tool results; toolItemTypes are Responses API input
+// items that carry tool calls or their outputs.
+var (
+	toolRoles     = map[string]bool{"tool": true, "function": true, "ipython": true}
+	toolItemTypes = map[string]bool{"function_call": true, "function_call_output": true, "custom_tool_call": true, "custom_tool_call_output": true}
+	// toolKeys hold tool definitions (tools, functions) or tool-call history (tool_calls,
+	// function_call) when their value is non-empty.
+	toolKeys = map[string]bool{"tools": true, "functions": true, "tool_calls": true, "function_call": true}
+)
+
+func nonEmptyJSONValue(v any) bool {
+	switch val := v.(type) {
+	case nil:
+		return false
+	case []any:
+		return len(val) > 0
+	case map[string]any:
+		return len(val) > 0
+	case string:
+		return val != "" && val != "none"
+	case bool:
+		return val
+	}
+	return true
+}
+
 func summarizeMedia(v any, out *MultimodalInputSummary) {
 	switch val := v.(type) {
 	case map[string]any:
+		if role, ok := val["role"].(string); ok && toolRoles[strings.ToLower(strings.TrimSpace(role))] {
+			out.ToolsPresent = true
+		}
 		if typ, ok := val["type"].(string); ok {
 			t := strings.ToLower(strings.TrimSpace(typ))
 			switch {
@@ -637,9 +702,14 @@ func summarizeMedia(v any, out *MultimodalInputSummary) {
 			case mediaPartTypes[t]:
 				out.UncountedMedia = true
 				return
+			case toolItemTypes[t]:
+				out.ToolsPresent = true
 			}
 		}
 		for k, child := range val {
+			if toolKeys[k] && nonEmptyJSONValue(child) {
+				out.ToolsPresent = true
+			}
 			switch {
 			case k == "images":
 				if arr, ok := child.([]any); ok {
@@ -662,8 +732,11 @@ func summarizeMedia(v any, out *MultimodalInputSummary) {
 }
 
 // MultimodalMarkerScanner summarizes an input too large to hold, from its bytes as they stream:
-// every image part counts at the per-image ceiling (its patch_tokens are not parsed), and any
-// video or audio marker makes the media uncounted. Markers split across chunks are counted once.
+// every image part counts at the per-image ceiling (its patch_tokens are not parsed), any video or
+// audio marker makes the media uncounted, and any tool marker (a tools/functions/tool_calls/
+// function_call key or a "tool" value such as a tool role) marks tools present. Tool markers may
+// over-detect (an empty "tools" list); that only ever turns an over-bound accusation into rule
+// uncovered. Markers split across chunks are counted once.
 type MultimodalMarkerScanner struct {
 	tail  []byte
 	media MultimodalInputSummary
@@ -672,9 +745,10 @@ type MultimodalMarkerScanner struct {
 var (
 	imageMarkers = [][]byte{[]byte(`"image_url"`), []byte(`"input_image"`)}
 	mediaMarkers = [][]byte{[]byte(`"video_url"`), []byte(`"input_video"`), []byte(`"input_audio"`), []byte(`"audio_url"`)}
+	toolMarkers  = [][]byte{[]byte(`"tools"`), []byte(`"functions"`), []byte(`"tool_calls"`), []byte(`"function_call"`), []byte(`"tool"`), []byte(`"function_call_output"`)}
 )
 
-const markerTailBytes = 15 // longest marker minus one
+const markerTailBytes = 21 // longest marker (`"function_call_output"`) minus one
 
 // Feed scans the next chunk.
 func (m *MultimodalMarkerScanner) Feed(chunk []byte) {
@@ -689,6 +763,11 @@ func (m *MultimodalMarkerScanner) Feed(chunk []byte) {
 	for _, mk := range mediaMarkers {
 		if bytes.Contains(combined, mk) {
 			m.media.UncountedMedia = true
+		}
+	}
+	for _, mk := range toolMarkers {
+		if bytes.Contains(combined, mk) {
+			m.media.ToolsPresent = true
 		}
 	}
 	if len(combined) > markerTailBytes {
@@ -744,7 +823,7 @@ func (s *Service) ObserveOutputChunk(sessionID, taskID string, seq uint64, rawCh
 		sh := s.shardFor(tNorm)
 		sh.mu.Lock()
 		st := sh.getOrCreateLocked(sNorm, tNorm)
-		st.streamOverflowed = true
+		st.framesDropped = true
 		sh.mu.Unlock()
 	}
 }
@@ -765,10 +844,19 @@ func (s *Service) ObserveOutputFin(sessionID, taskID string) {
 		s.handleFrameEvent(ev)
 		return
 	}
+	ch := s.frameStripeFor(tNorm)
 	select {
-	case s.frameStripeFor(tNorm) <- ev:
+	case ch <- ev:
 	default:
-		s.handleFrameEvent(ev)
+		// The stripe is full. Handling the Fin here would put it ahead of this task's frames still
+		// queued, and a queued seq-0 frame would then clear it: the task would never be verified.
+		// Deliver it behind them instead, off the forwarding path.
+		go func() {
+			select {
+			case ch <- ev:
+			case <-s.stopCh:
+			}
+		}()
 	}
 }
 
@@ -989,6 +1077,7 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 	sawChunk := st.sawChunk
 	rawStream := append([]byte(nil), st.rawStream...)
 	streamOverflowed := st.streamOverflowed
+	framesDropped := st.framesDropped
 	streamIncomplete := st.streamIncomplete
 	var streamSpec *dispatch.SegmentParserSpecV1
 	if st.streamSegmentSpec != nil {
@@ -1062,11 +1151,15 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 	}
 
 	// The Builder can only vouch for content it saw in full. A stream it joined mid-way (restart,
-	// reconnect after a gap), one too large to hold, or one it never saw before the commitment
-	// arrived is a Nexus-side limitation: rule uncovered, never an accusation.
+	// reconnect after a gap), one whose frames it dropped under load, one too large to hold, or one
+	// it never saw before the commitment arrived is a Nexus-side limitation: rule uncovered, never
+	// an accusation.
 	switch {
+	case framesDropped:
+		ruleUncovered(ReasonOutputStreamFramesDropped, dispatch.CanonicalTextContentSHA256(nil, nil, nil))
+		return
 	case streamOverflowed:
-		ruleUncovered("stream_accumulator_cap_exceeded", dispatch.CanonicalTextContentSHA256(nil, nil, nil))
+		ruleUncovered(ReasonStreamAccumulatorCapExceeded, dispatch.CanonicalTextContentSHA256(nil, nil, nil))
 		return
 	case !finObserved || !sawChunk:
 		ruleUncovered("output_stream_not_observed_on_this_builder", dispatch.CanonicalTextContentSHA256(rawStream, nil, nil))
@@ -1182,6 +1275,10 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 			Images:          media.Images,
 			Spec:            profile,
 			UncountedMedia:  media.UncountedMedia,
+			// Round 4 (TOKSPEC 1): the profile spec's prompt_template_overhead_tokens raises the
+			// allowance (inside the check), and over the bound a request with tool definitions or
+			// tool-call history is rule uncovered.
+			ToolsPresent: media.ToolsPresent,
 		})
 	}
 

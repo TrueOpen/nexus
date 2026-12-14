@@ -999,7 +999,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			Log:          log,
 		})
 		if strings.TrimSpace(cfg.BillingCheck.SpecDir) != "" {
-			loadedSpecs, specErr := billingSvc.LoadTemplateSpecsFromDir(cfg.BillingCheck.SpecDir)
+			loadedSpecs, skippedSpecs, specErr := billingSvc.LoadTemplateSpecsFromDirReport(cfg.BillingCheck.SpecDir)
 			if specErr != nil {
 				if fastTrackHandler != nil {
 					fastTrackHandler.Close()
@@ -1010,7 +1010,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 				_ = store.Close()
 				return nil, fmt.Errorf("load billing template specs from %q: %w", cfg.BillingCheck.SpecDir, specErr)
 			}
-			log.Info("loaded billing template specs", "spec_dir", cfg.BillingCheck.SpecDir, "count", loadedSpecs)
+			// A spec file that fails to load is skipped (each logged as a warning by the service); the
+			// Builder still starts and those profiles are rule uncovered.
+			log.Info("loaded billing template specs", "spec_dir", cfg.BillingCheck.SpecDir, "count", loadedSpecs, "skipped", len(skippedSpecs))
 		}
 		if cfg.BillingCheck.AudioDurationToleranceBps == 0 {
 			if tolReader, ok := taskChain.(chaincli.AudioToleranceParamsReader); ok {
