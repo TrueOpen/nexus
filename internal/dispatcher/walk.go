@@ -846,7 +846,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	var hadFree bool
 	var slotIssued, slotNonce uint64
 	if reachable {
-		hadFree, slotIssued, slotNonce = d.slots.tryDispatch(operator, currentHandraise)
+		hadFree, slotIssued, slotNonce = d.slots.tryDispatch(operator, currentHandraise, hash, time.UnixMilli(int64(deadlineMs)), now)
 	}
 	a := attemptState{
 		Ticket: raw, Hash: append([]byte(nil), hash[:]...), Rank: cand.Rank, Operator: operator,
@@ -872,7 +872,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	}
 	if err := save(d.cfg.Store, st); err != nil {
 		if reachable {
-			d.slots.release(operator, slotIssued, slotNonce)
+			d.slots.settle(operator, hash[:], false)
 		}
 		releaseInline()
 		*st = *prev
@@ -902,7 +902,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		a := &round.Attempts[len(round.Attempts)-1]
 		a.Sent = false
 		releaseInline()
-		d.slots.release(operator, a.SlotIssued, a.SlotNonce)
+		d.slots.settle(operator, a.Hash, false)
 		d.timeoutLocked(o, a, false)
 		return false, nil
 	}
@@ -1139,7 +1139,7 @@ func (d *Dispatcher) timeoutLocked(o *order, a *attemptState, received bool) {
 		d.log.Error("ticket timeout not written", "session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "err", err)
 	}
 	if received {
-		d.slots.release(a.Operator, a.SlotIssued, a.SlotNonce)
+		d.slots.settle(a.Operator, a.Hash, false)
 		d.releaseOffer(a.Operator, a.Hash)
 		d.cfg.Metrics.Inc(opsmetrics.CounterSkips, opsmetrics.SkipTimeout)
 		d.recordOutcome(o, a, opsmetrics.OutcomeTimeout)

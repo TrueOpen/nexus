@@ -88,7 +88,7 @@ func (d *Dispatcher) isWorkerReadyForPreference(operator string) bool {
 		return false
 	}
 	cur, ok := d.cfg.Handraises.Current(operator)
-	return ok && d.slots.free(operator, cur) > 0
+	return ok && d.slots.free(operator, cur, d.clock.Now()) > 0
 }
 
 // resolveSticky computes the session stickiness decision without blocking. Caller holds o.mu;
