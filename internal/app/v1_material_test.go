@@ -63,7 +63,7 @@ func TestV1MaterialRegistration(t *testing.T) {
 		{"the proxy refuses to start without its certificate", true, plane, true, "tls-missing", "TLS certificate", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			withV1Chain(t, tc.chainV1)
+			withV1Chain(t, tc.chainV1, nil, true)
 			cfg := &config.Config{}
 			switch tc.proxy {
 			case "http":
