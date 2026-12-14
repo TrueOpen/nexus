@@ -447,10 +447,14 @@ func (s *Service) step(ctx context.Context) {
 	if now.Sub(s.statsAt) >= time.Minute {
 		s.statsAt = now
 		st := s.Stats()
-		if st.Queued+st.AttestDebtsOpened > 0 {
+		if st.Queued+st.AttestDebtsOpened+st.Retractions+st.Pauses > 0 {
 			s.log.Info("V1 outbox", "outbox", st.Outbox, "attest_debts", st.Debts, "queued", st.Queued, "applied", st.Applied,
 				"noop", st.Noop, "rejected", st.Rejected, "dropped", st.Dropped, "batches", st.Batches, "max_batch", st.MaxBatch,
-				"attest_applied", st.AttestApplied, "fallbacks", st.Fallbacks, "margin_p1_blocks", st.MarginP1Blocks,
+				"tx_failed", st.TxFailed, "splits", st.Splits, "attest_debts_opened", st.AttestDebtsOpened,
+				"attest_applied", st.AttestApplied, "attest_noop", st.AttestNoop, "debts_settled", st.DebtsSettled,
+				"holds_expired", st.HoldsExpired, "fallbacks", st.Fallbacks, "d5_fields", st.D5Fields,
+				"fixed_unit_fields", st.FixedUnitFields, "ops_forced", st.OpsForced, "retractions", st.Retractions,
+				"pauses", st.Pauses, "resumes", st.Resumes, "margin_p1_blocks", st.MarginP1Blocks,
 				"margin_min_blocks", st.MarginMinBlocks)
 		}
 	}
