@@ -81,6 +81,8 @@ func (d *Dispatcher) answered(from dispatchstream.Origin, hash []byte, chainID s
 		o.mu.Unlock()
 		return nil, nil, nil, fmt.Errorf("%w: ticket %x", ErrAnswerInvalid, hash)
 	}
+	// The Worker answered the offer: it no longer counts against the Worker's offers out.
+	d.releaseOffer(a.Operator, a.Hash)
 	return o, a, &ticket, nil
 }
 

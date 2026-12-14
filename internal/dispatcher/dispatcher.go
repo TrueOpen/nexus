@@ -393,6 +393,8 @@ type Dispatcher struct {
 	clock  Clock
 	params atomic.Pointer[Params]
 	slots  slotBook
+	// offers bounds the offers out to one Worker at a time (dispatch.max_offers_out_per_worker).
+	offers *offerGate
 
 	affinityMu      sync.Mutex
 	affinitySalt    [32]byte
@@ -476,6 +478,7 @@ func New(cfg Config, params Params) (*Dispatcher, error) {
 		d.clock = systemClock{}
 	}
 	d.slots.used = map[string]slotUse{}
+	d.offers = newOfferGate(cfg.Dispatch.OffersOutPerWorker())
 	d.quotaTasks = map[string]*trackedQuotaTask{}
 	d.quotaTaskOrder = list.New()
 	if err := d.initAffinity(); err != nil {
@@ -514,6 +517,34 @@ func (d *Dispatcher) Stop(context.Context) error {
 	}
 	d.wg.Wait()
 	return nil
+}
+
+// errOfferDeferred is issue's answer for an order whose candidate already has
+// dispatch.max_offers_out_per_worker offers out: no ticket was stamped, and the order waits.
+var errOfferDeferred = errors.New("the Worker has the most offers out it is given; the order waits for one of them to be answered")
+
+// releaseOffer ends the count of the offer ticket to operator in the offer gate and kicks the
+// orders that waited for it.
+func (d *Dispatcher) releaseOffer(operator string, ticket []byte) {
+	if len(ticket) != 32 {
+		return
+	}
+	d.kickAll(d.offers.release(operator, [32]byte(ticket)))
+}
+
+// releasePendingOffer ends the gate's count of the order's ticket out, when it has one that was
+// sent: the ticket ends without an answer (voided, or the order failed). Caller holds o.mu.
+func (d *Dispatcher) releasePendingOffer(o *order) {
+	if a := o.st.pending(); a != nil && a.Sent {
+		d.releaseOffer(a.Operator, a.Hash)
+	}
+}
+
+// kickAll kicks each order of keys.
+func (d *Dispatcher) kickAll(keys []string) {
+	for _, key := range keys {
+		d.kick(key)
+	}
 }
 
 // kick runs one step of the order in the background.
@@ -573,6 +604,7 @@ func (d *Dispatcher) indexTicket(o *order, hash [32]byte) {
 }
 
 func (d *Dispatcher) forget(o *order) {
+	d.offers.forget(o.key())
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.orders[o.key()] == o {
@@ -961,6 +993,7 @@ func (d *Dispatcher) Suspend(ctx context.Context, sessionID string, from uint64,
 			}
 		default:
 			if a := st.pending(); a != nil {
+				d.releasePendingOffer(o)
 				a.Outcome = outcomeVoided
 			}
 			out = d.fail(o, reason)
