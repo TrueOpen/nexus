@@ -363,8 +363,12 @@ func (r *Recorder) recordGas(msg *taskv1.MsgRecordDispatch) uint64 {
 	return gas + gas*recordGasMarginPercent/100
 }
 
-// recordGasMarginPercent is the room recordGas adds to the fitted formula.
-const recordGasMarginPercent = 10
+// recordGasMarginPercent is the room recordGas adds to the fitted formula. The submitter also
+// raises a record transaction to its simulation (formulaGasLocked), but a batch whose entries
+// follow entries still in the mempool simulates against a state without them and comes out low:
+// with 10% one 6-entry batch of 111 still ran short (3,211,945 wanted, 3,214,703 used; the plain
+// formula was 10.1% under it). 25% covers what the D9 and GPU1 runs saw.
+const recordGasMarginPercent = 25
 
 // submit signs and broadcasts one record transaction, with gasLimit (gasFactor times the formula's
 // gas, at most GasMax). Each signed transaction is stored, and its

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"
@@ -115,7 +116,17 @@ func (s *defaultSubmitter) formulaGasLocked(ctx context.Context, kind string, fo
 	simCtx, cancel := context.WithTimeout(ctx, simulateGasTimeout)
 	defer cancel()
 	sim, err := s.chain.Simulate(simCtx, raw)
+	if err == nil && !sim.OK && strings.Contains(sim.Error, "account sequence mismatch") && s.refreshSequence(simCtx) == nil {
+		// Our cached sequence was behind the node's: once more at the refreshed one.
+		if raw, err = build(s.withGas(s.txParams(), formula)); err != nil {
+			return formula
+		}
+		sim, err = s.chain.Simulate(simCtx, raw)
+	}
 	if err != nil || !sim.OK || sim.GasEstimate == 0 {
+		if s.log != nil {
+			s.log.Debug("gas simulation unavailable; signing with the formula", "kind", kind, "formula", formula, "err", err, "sim_error", sim.Error)
+		}
 		return formula
 	}
 	estimate := min(uint64(float64(sim.GasEstimate+unsimulatedGasReserve(kind))*estimatedGasMargin)+estimatedGasHeadroom, uint64(estimatedGasCap))
