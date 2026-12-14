@@ -96,6 +96,11 @@ func (c *Coordinator) relayExternalDiffusionInferReceipt(ctx context.Context, re
 	if err := c.requireSelectedTaskBuilder(ctx, receipt.TaskID); err != nil {
 		return err
 	}
+	// V1 protocol (package A): the receipt of a V1 task goes to the batch outbox, before any read
+	// of the task itself (audit round 1 #13); the chain checks the receipt against the task.
+	if handled, err := c.v1ExternalDiffusionReceipt(ctx, receipt); handled {
+		return err
+	}
 	queryCtx, cancel := context.WithTimeout(ctx, reconcileQueryTimeout)
 	task, err := c.taskByID.QueryTaskByID(queryCtx, receipt.TaskID)
 	cancel()
@@ -117,10 +122,7 @@ func (c *Coordinator) relayExternalDiffusionInferReceipt(ctx context.Context, re
 		}
 		return nil
 	}
-	// V1 protocol (package A): the receipt of a V1 task goes to the batch outbox.
-	if handled, err := c.v1ExternalDiffusionReceipt(ctx, receipt, task); handled {
-		return err
-	}
+
 	protoReceipt, err := nodecontract.InferReceiptV3FromSubmission(receipt)
 	if err != nil {
 		return fmt.Errorf("%w: %v", types.ErrInvalidArgument, err)

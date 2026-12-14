@@ -25,10 +25,32 @@ import (
 const (
 	// maxDebtsPerBlock bounds the chain reads of one block's debt pass.
 	maxDebtsPerBlock = 64
-	// debtMissLimit: a debt whose task the chain shows no audit record for this many reads in a
-	// row is closed (the record is gone, or the receipt never landed).
-	debtMissLimit = 600
+	// debtMissLimit: a debt whose task shows no audit record and no receipt this many reads in a
+	// row is closed (the receipt never landed); reads back off up to maxBackoffBlocks apart.
+	debtMissLimit = 60
+	// maxDebtRejections: an attestation the chain refuses this many times (with the chain's own
+	// receipt quantity re-read each time) is closed with an alert (audit round 1 #11).
+	maxDebtRejections = 10
+	// modeEscalationMisses: after this many failed reads of a debt's V1 mode, a chain that runs V1
+	// now is taken to mean the task does (an attestation of a pre-V1 task is only REJECTED).
+	modeEscalationMisses = 3
 )
+
+// debtUrgency orders the debts: the earliest due height first (a slow receipt's window end), then
+// the unread ones (no due height yet, first seen first).
+func debtUrgency(a, b *debtRecord) bool {
+	da, db := a.DueHeight, b.DueHeight
+	if da == 0 {
+		da = a.FirstSeen + 20
+	}
+	if db == 0 {
+		db = b.FirstSeen + 20
+	}
+	if da != db {
+		return da < db
+	}
+	return a.TaskID < b.TaskID
+}
 
 // openDebt records that the chain holds (or is about to hold) a V1 task's receipt that may lack
 // this Builder's billing check. Idempotent; a task whose receipt is in the outbox or done is left
@@ -55,6 +77,7 @@ func (s *Service) openDebt(taskID, sessionID, worker, modelID string, taskType s
 		return nil
 	}
 	s.debts[taskID] = d
+	s.models.put(taskID, modelID)
 	s.bump(func(st *Stats) { st.AttestDebtsOpened++ })
 	if source != "event" {
 		// The event path commits the op with the bus cursor; the others write it here.
@@ -105,7 +128,7 @@ func (s *Service) processDebts(ctx context.Context, h uint64, now time.Time) {
 	if len(due) == 0 {
 		return
 	}
-	sort.Slice(due, func(i, j int) bool { return due[i].FirstSeen < due[j].FirstSeen })
+	sort.Slice(due, func(i, j int) bool { return debtUrgency(due[i], due[j]) })
 	if len(due) > maxDebtsPerBlock {
 		due = due[:maxDebtsPerBlock]
 	}
@@ -158,8 +181,17 @@ func (s *Service) examineDebt(ctx context.Context, d *debtRecord, h uint64, now 
 		v1, err := s.d.Coord.V1Mode(qctx, d.TaskID)
 		cancel()
 		if err != nil {
-			d.NotBefore = h + 1
-			return false
+			// The mode is unreadable (audit round 1 #3): after a few tries, a chain that runs V1 now
+			// stands for the task's mode; an attestation of a pre-V1 task is merely REJECTED.
+			d.ModeMisses++
+			if on, known := s.ChainV1Now(); !known || !on || d.ModeMisses < modeEscalationMisses {
+				d.NotBefore = h + backoff(d.ModeMisses)
+				return false
+			}
+			s.bump(func(st *Stats) { st.ModeEscalations++ })
+			s.log.Warn("V1 mode of a debt unreadable; attesting as V1 (the chain runs V1)", "alert", "v1_mode_unreadable",
+				"task_id", d.TaskID, "misses", d.ModeMisses, "err", err)
+			v1 = true
 		}
 		if !v1 {
 			s.closeDebt(d, h, "not_a_v1_task", false)
@@ -172,10 +204,22 @@ func (s *Service) examineDebt(ctx context.Context, d *debtRecord, h uint64, now 
 	att, err := s.d.Chain.BillingAttestation(qctx, d.TaskID)
 	cancel()
 	if errors.Is(err, chaincli.ErrNotFound) {
+		// No audit record (audit round 1 #5): a receipt on chain without one means the record is
+		// gone (settled and pruned); no receipt is waited for with a backoff, and closed after
+		// debtMissLimit reads.
+		qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		_, rerr := s.d.Chain.InferReceipt(qctx, d.TaskID)
+		cancel()
+		if rerr == nil {
+			s.closeDebt(d, h, "audit_record_gone", false)
+			return false
+		}
 		d.Misses++
 		if d.Misses >= debtMissLimit {
-			s.closeDebt(d, h, "no_audit_record", false)
+			s.closeDebt(d, h, "no_receipt_on_chain", false)
+			return false
 		}
+		d.NotBefore = h + backoff(d.Misses)
 		return false
 	}
 	if err != nil {
@@ -186,8 +230,17 @@ func (s *Service) examineDebt(ctx context.Context, d *debtRecord, h uint64, now 
 		s.closeDebt(d, h, "attested", true)
 		return false
 	}
+	d.Status = int32(att.GetBillingCheckStatus())
 	switch att.GetBillingCheckStatus() {
-	case taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_UNCHECKED_SLOW, taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_PENDING:
+	case taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_UNCHECKED_SLOW:
+		if d.DueHeight == 0 {
+			d.DueHeight = d.FirstSeen + s.params.Load().GetVerification().GetSlowReceiptCheckWindowBlocks()
+		}
+	case taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_PENDING:
+		// Past the slow window (or a hold): the hold's expiry is far; keep it behind slow ones.
+		if d.DueHeight == 0 || d.DueHeight < h {
+			d.DueHeight = h + s.params.Load().GetVerification().GetBillingAttestMaxHoldBlocks()/10
+		}
 	default:
 		// VERIFIED without a Task Builder check cannot happen; leave it to the next read.
 		return false
@@ -213,8 +266,12 @@ func (s *Service) examineDebt(ctx context.Context, d *debtRecord, h uint64, now 
 			if err := ValidateFields(f, d.Units); err != nil {
 				f = Uncovered(d.Units, "fields_failed_local_check")
 			}
-			forced, ops := s.forced(d.TaskID, d.Worker, h)
-			d.Fields, d.OpsForce = &f, forced
+			var ops []kv.WriteOp
+			if !d.ForceDecided {
+				d.OpsForce, ops = s.forced(d.TaskID, d.Worker, h)
+				d.ForceDecided = true
+			}
+			d.Fields = &f
 			op, err := putJSON(NSAttestDebt, d.TaskID, d)
 			if err == nil {
 				err = s.d.Store.WriteBatch(append(ops, op)...)
@@ -229,6 +286,9 @@ func (s *Service) examineDebt(ctx context.Context, d *debtRecord, h uint64, now 
 	if d.Fields.Status == taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_VERIFIED && d.Fields.Units != d.Units {
 		f := Uncovered(d.Units, "receipt_units_changed")
 		d.Fields = &f
+	}
+	if d.Fields.Source == SourceFallback && d.Fields.Units != d.Units {
+		d.Fields.Units = d.Units // the fallback always attests the chain's own receipt quantity
 	}
 	return true
 }
@@ -393,10 +453,49 @@ func (s *Service) applyAttestResult(hx string, debts []*debtRecord, res chaincli
 			s.inc("attest_rejected")
 			d.TxHash = ""
 			d.Rejections++
+			d.Units = 0 // re-read the chain's receipt quantity before the next try (audit round 1 #11)
+			if d.Rejections >= maxDebtRejections {
+				s.bump(func(st *Stats) { st.DebtsAbandoned++ })
+				s.log.Error("slow-receipt attestation refused too often; given up", "alert", "v1_attest_given_up",
+					"task_id", d.TaskID, "rejections", d.Rejections)
+				s.closeDebt(d, h, "attest_refused", false)
+				continue
+			}
 			d.NotBefore = h + backoff(d.Rejections)
 			s.log.Warn("slow-receipt attestation refused; re-read from the chain", "task_id", d.TaskID,
 				"rejections", d.Rejections, "tx_hash", hx)
 			s.persistDebt(d)
 		}
+	}
+}
+
+// followDebtResults reads the block results of the attestation batches on their way. A batch with
+// no result after ResultWaitBlocks is dropped from its debts: the next pass re-reads the chain's
+// attestation before anything is sent again.
+func (s *Service) followDebtResults(ctx context.Context, h uint64) {
+	s.mu.Lock()
+	byHash := make(map[string][]*debtRecord)
+	for _, d := range s.debts {
+		if d.TxHash != "" {
+			byHash[d.TxHash] = append(byHash[d.TxHash], d)
+		}
+	}
+	s.mu.Unlock()
+	for hx, debts := range byHash {
+		res, found, ok := s.readTx(ctx, hx)
+		if !ok {
+			continue
+		}
+		if !found {
+			if h > debts[0].SentHeight+s.cfg.ResultWaitBlocks {
+				s.bump(func(st *Stats) { st.ResultMisses++ })
+				for _, d := range debts {
+					d.TxHash = ""
+					s.persistDebt(d)
+				}
+			}
+			continue
+		}
+		s.applyAttestResult(hx, debts, res, h)
 	}
 }

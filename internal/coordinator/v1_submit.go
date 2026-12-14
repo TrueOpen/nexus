@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -93,6 +94,7 @@ func (s *defaultSubmitter) submitV1(ctx context.Context, kind, typeURL string, m
 			return persist(sum[:])
 		}
 	}
+	s.yieldToRecords()
 	s.seqMu.Lock()
 	defer s.seqMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -123,20 +125,20 @@ type SingleReceiptGuardSetter interface {
 var _ SingleReceiptGuardSetter = (*defaultSubmitter)(nil)
 
 // SetSingleReceiptGuard installs the guard SubmitOpenVerify consults before it builds anything.
-// Call before Start.
 func (s *defaultSubmitter) SetSingleReceiptGuard(g SingleReceiptGuard) {
-	s.seqMu.Lock()
-	s.singleReceiptGuard = g
-	s.seqMu.Unlock()
+	if g == nil {
+		s.singleReceiptGuard.Store(nil)
+		return
+	}
+	s.singleReceiptGuard.Store(&g)
 }
 
 func (s *defaultSubmitter) checkSingleReceipt(ctx context.Context, taskID string) error {
-	s.seqMu.Lock()
-	g := s.singleReceiptGuard
-	s.seqMu.Unlock()
-	if g == nil {
+	gp := s.singleReceiptGuard.Load()
+	if gp == nil {
 		return nil
 	}
+	g := *gp
 	if err := g(ctx, taskID); err != nil {
 		return fmt.Errorf("%w: task %s: %v", ErrV1SingleReceipt, taskID, err)
 	}
@@ -165,4 +167,52 @@ func (c *Coordinator) V1SingleReceiptGuard(onBlocked func(taskID string, v1 bool
 		}
 		return nil
 	}
+}
+
+// ---- Dispatch records first (audit round 1 #7) ----
+
+// recordYieldMax bounds how long a V1 receipt send waits for queued dispatch records: receipts
+// have blocks of slack, a dispatch record has the user's first token behind it.
+const recordYieldMax = 250 * time.Millisecond
+
+// yieldToRecords waits, outside seqMu, while dispatch records are queued for it.
+func (s *defaultSubmitter) yieldToRecords() {
+	if s.recordWaiting.Load() == 0 {
+		return
+	}
+	start := time.Now()
+	for s.recordWaiting.Load() > 0 && time.Since(start) < recordYieldMax {
+		time.Sleep(time.Millisecond)
+	}
+	s.lockStats.noteV1Yield(time.Since(start))
+}
+
+// SeqLockStats is the sequence lock accounting of the shared submitter.
+type SeqLockStats struct {
+	// RecordWaits / RecordWaitMs: dispatch records that waited for the lock more than 1 ms.
+	RecordWaits, RecordWaitMs uint64
+	// V1Yields / V1YieldMs: V1 receipt sends that waited for queued dispatch records.
+	V1Yields, V1YieldMs uint64
+}
+
+type seqLockCounters struct {
+	recordWaits, recordWaitUs, v1Yields, v1YieldUs atomic.Uint64
+}
+
+func (c *seqLockCounters) noteRecordWait(d time.Duration) {
+	if d > time.Millisecond {
+		c.recordWaits.Add(1)
+		c.recordWaitUs.Add(uint64(d / time.Microsecond))
+	}
+}
+
+func (c *seqLockCounters) noteV1Yield(d time.Duration) {
+	c.v1Yields.Add(1)
+	c.v1YieldUs.Add(uint64(d / time.Microsecond))
+}
+
+// SeqLockStats reports the sequence lock accounting.
+func (s *defaultSubmitter) SeqLockStats() SeqLockStats {
+	return SeqLockStats{RecordWaits: s.lockStats.recordWaits.Load(), RecordWaitMs: s.lockStats.recordWaitUs.Load() / 1000,
+		V1Yields: s.lockStats.v1Yields.Load(), V1YieldMs: s.lockStats.v1YieldUs.Load() / 1000}
 }

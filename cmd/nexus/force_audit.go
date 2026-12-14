@@ -33,8 +33,8 @@ func newForceAuditCmd() *cobra.Command {
 				return errors.New("v1.ops_force.enabled is off in this configuration")
 			}
 			req := v1receipt.OpsForceRequest{Worker: worker, Count: count, TaskID: task}
-			if (worker == "") == (task == "") || (worker != "" && count == 0) {
-				return errors.New("give --worker with --count, or --task")
+			if err := v1receipt.ValidateOpsForceRequest(req); err != nil {
+				return fmt.Errorf("give --worker <bech32> with --count in [1, %d], or --task <64 hex>: %w", v1receipt.MaxOpsForceCount, err)
 			}
 			path, err := v1receipt.WriteOpsForceRequest(cfg.DataDir, req, strconv.FormatInt(time.Now().UnixNano(), 10))
 			if err != nil {

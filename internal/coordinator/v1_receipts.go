@@ -10,7 +10,6 @@ import (
 
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
-	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/types"
 )
@@ -66,6 +65,9 @@ type V1ReceiptSink interface {
 	EnqueueReceipt(item V1ReceiptItem) error
 	// NoteReceiptOnChain must not block.
 	NoteReceiptOnChain(note V1ReceiptOnChain)
+	// EscalateUnknownMode reports whether a receipt whose task's V1 mode cannot be read must go to
+	// the outbox now: close to its deadline while the chain runs V1. From memory, no I/O.
+	EscalateUnknownMode(inferDeadline, expiry, height uint64) bool
 }
 
 // SetV1Receipts wires the package A outbox. Call before Start. With none wired the receipt path is
@@ -186,8 +188,28 @@ func (f *taskFSM) resolveV1ModeLocked() {
 // hold the lock.
 func (f *taskFSM) v1ReceiptPendingLocked() bool {
 	return f.v1route != nil && f.v1Mode != v1ModeOff && len(f.outputHash) > 0 && !f.openVerifySubmitted &&
-		!f.receiptOnChain && !f.terminal && f.state == types.Assigned
+		!f.receiptOnChain && !f.terminal && (f.state == types.Assigned || f.state == types.Verifying)
 }
+
+// v1ModeUnknownLocked handles a receipt whose task's V1 mode is not known yet (audit round 1 #3):
+// it records how long the receipt waits, alerts once after v1ModeAlertBlocks, and reports true
+// when the outbox says the receipt must go now anyway (close to its deadline, the chain running
+// V1). Caller must hold the lock.
+func (f *taskFSM) v1ModeUnknownLocked() bool {
+	if f.v1ModeWaitSince == 0 {
+		f.v1ModeWaitSince = max(f.observedHeight, 1)
+	}
+	if !f.v1ModeAlerted && f.observedHeight >= f.v1ModeWaitSince+v1ModeAlertBlocks {
+		f.v1ModeAlerted = true
+		f.log.Error("V1 mode of the task still unreadable; its receipt waits", "alert", "v1_mode_unreadable",
+			"task_id", f.taskID, "waiting_blocks", f.observedHeight-f.v1ModeWaitSince,
+			"infer_deadline_height", f.inferDeadlineHeight, "expiry_height", f.inferReceipt.ExpiryHeight)
+	}
+	return f.v1route.sink.EscalateUnknownMode(f.inferDeadlineHeight, f.inferReceipt.ExpiryHeight, f.observedHeight)
+}
+
+// v1ModeAlertBlocks is how long a receipt waits for its task's V1 mode before the alert.
+const v1ModeAlertBlocks = 10
 
 // submitV1ReceiptLocked hands the receipt to the outbox. Caller must hold the lock.
 func (f *taskFSM) submitV1ReceiptLocked(receipt *taskv1.InferReceiptV3) {
@@ -318,7 +340,7 @@ func (c *Coordinator) V1SelectedTaskBuilder(ctx context.Context, taskID string) 
 // v1ExternalDiffusionReceipt routes a version-3 diffusion receipt this Builder received without
 // holding the order (a selected Task Builder that did not dispatch it) to the outbox when the
 // task runs under the V1 protocol. handled is false for a pre-V1 task, which goes on as before.
-func (c *Coordinator) v1ExternalDiffusionReceipt(ctx context.Context, receipt types.InferReceiptSubmission, task chaincli.OnChainTask) (handled bool, err error) {
+func (c *Coordinator) v1ExternalDiffusionReceipt(ctx context.Context, receipt types.InferReceiptSubmission) (handled bool, err error) {
 	sink := c.v1ReceiptSink()
 	if sink == nil {
 		return false, nil
@@ -338,7 +360,9 @@ func (c *Coordinator) v1ExternalDiffusionReceipt(ctx context.Context, receipt ty
 	height, _ := c.currentChainHeight()
 	item := V1ReceiptItem{
 		SessionID: receipt.SessionID, TaskID: receipt.TaskID, Receipt: protoReceipt, Worker: receipt.WorkerAddress,
-		InferDeadlineHeight: task.Assignment.InferDeadlineHeight, Primary: c.dispatchedHere(receipt.TaskID),
+		// The infer deadline is not read here (the task read is the one that can fail): the
+		// receipt's own expiry bounds it.
+		Primary: c.dispatchedHere(receipt.TaskID),
 		ObservedHeight: height,
 	}
 	if err := sink.EnqueueReceipt(item); err != nil {

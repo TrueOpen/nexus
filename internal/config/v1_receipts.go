@@ -135,9 +135,10 @@ type V1OpsForceConfig struct {
 	// Enabled reads the operator's requests (data_dir/ops/v1_force_audit/*.json, written by
 	// `nexus force-audit`).
 	Enabled bool `yaml:"enabled"`
-	// BudgetPerPeriod is the most a settlement period's operator forced audits may cost, in
-	// atomic units of the fee denomination (C5 design: 200 USDC a period). 0 refuses every
-	// operator forced audit while Enabled.
+	// BudgetPerPeriod is the most a settlement period's operator forced audits on this node may
+	// cost, in atomic units of the fee denomination. It is per node: the C5 design's global 200
+	// USDC a period across Builders is not enforced here (set each node's share). 0 refuses every
+	// operator forced audit.
 	BudgetPerPeriod uint64 `yaml:"budget_per_period"`
 	// CostPerAudit is what one forced audit is charged against the budget, in the same units.
 	// 0 counts audits only against MaxPerPeriod.

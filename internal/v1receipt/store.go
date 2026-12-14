@@ -63,6 +63,8 @@ type receiptRecord struct {
 	SentHeight uint64 `json:"sent_height,omitempty"`
 	TxFailures int    `json:"tx_failures,omitempty"`
 	Rejections int    `json:"rejections,omitempty"`
+	// ResultMisses counts batches it was in whose block result could not be found.
+	ResultMisses int `json:"result_misses,omitempty"`
 	// Isolate sends it alone, after a batch it was in failed as a whole.
 	Isolate bool `json:"isolate,omitempty"`
 	// Recovered marks a record loaded at startup: the chain is asked before it is sent again, so a
@@ -102,6 +104,19 @@ func (r *receiptRecord) due(selfRescue uint64) uint64 {
 	return due
 }
 
+// hardDeadline is the first height at which the chain must refuse the receipt: past its infer
+// deadline or past its own expiry (a message executes at the next height).
+func (r *receiptRecord) hardDeadline() uint64 {
+	d := r.Expiry
+	if r.InferDeadline != 0 && (d == 0 || r.InferDeadline < d) {
+		d = r.InferDeadline
+	}
+	if d == 0 {
+		return ^uint64(0)
+	}
+	return d
+}
+
 // debtRecord is a V1 task whose receipt is on chain and may lack this Builder's billing check.
 type debtRecord struct {
 	TaskID    string            `json:"task_id"`
@@ -120,8 +135,11 @@ type debtRecord struct {
 	Verified   bool    `json:"verified,omitempty"`
 	Units      uint64  `json:"units,omitempty"`
 	OpsForce   bool    `json:"ops_force,omitempty"`
-	Fields     *Fields `json:"fields,omitempty"`
-	TxHash     string  `json:"tx_hash,omitempty"`
+	// ForceDecided: OpsForce was decided already (a debt taken over from the outbox), so the
+	// operator budget is not spent twice.
+	ForceDecided bool    `json:"force_decided,omitempty"`
+	Fields       *Fields `json:"fields,omitempty"`
+	TxHash       string  `json:"tx_hash,omitempty"`
 	TxIndex    int     `json:"tx_index,omitempty"`
 	SentHeight uint64  `json:"sent_height,omitempty"`
 	TxFailures int     `json:"tx_failures,omitempty"`
@@ -132,6 +150,12 @@ type debtRecord struct {
 	AlertedHold   bool `json:"alerted_hold,omitempty"`
 	// Misses counts consecutive reads that found no audit record for the task.
 	Misses int `json:"misses,omitempty"`
+	// ModeMisses counts failed reads of the task's V1 mode.
+	ModeMisses int `json:"mode_misses,omitempty"`
+	// Status is the chain's billing status at the last read; DueHeight the estimated height by
+	// which the check must land (the slow window's end), for ordering the debts by urgency.
+	Status    int32  `json:"status,omitempty"`
+	DueHeight uint64 `json:"due_height,omitempty"`
 }
 
 func putJSON(ns kv.Namespace, key string, v any) (kv.WriteOp, error) {

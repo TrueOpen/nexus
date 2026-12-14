@@ -42,6 +42,8 @@ type fakeV1Sink struct {
 	items []V1ReceiptItem
 	notes []V1ReceiptOnChain
 	err   error
+	// escalateFrom: EscalateUnknownMode answers true from this height (0: never).
+	escalateFrom uint64
 }
 
 func (s *fakeV1Sink) EnqueueReceipt(item V1ReceiptItem) error {
@@ -58,6 +60,12 @@ func (s *fakeV1Sink) NoteReceiptOnChain(n V1ReceiptOnChain) {
 	s.mu.Lock()
 	s.notes = append(s.notes, n)
 	s.mu.Unlock()
+}
+
+func (s *fakeV1Sink) EscalateUnknownMode(inferDeadline, expiry, height uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.escalateFrom != 0 && height >= s.escalateFrom
 }
 
 func (s *fakeV1Sink) counts() (int, int) {

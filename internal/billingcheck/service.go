@@ -127,7 +127,12 @@ type AttestationRecord struct {
 	AttestedBillingDigestHex string    `json:"attested_billing_digest,omitempty"`
 	RuleVersion              uint32    `json:"billing_rule_version"`
 	Reason                   string    `json:"reason,omitempty"`
-	UpdatedAt                time.Time `json:"updated_at"`
+	// Final (package A, audit round 1 #9): the outcome can no longer be re-derived. A text outcome
+	// is final once it was derived against the finalized token commitment; before that it rests on
+	// the Worker's own metadata and a later commitment can overturn it. Audio and overflow
+	// outcomes are final when made.
+	Final     bool      `json:"final,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // TaskBillingOutcome is the exported task-level verification outcome consumed by C6's
@@ -148,7 +153,9 @@ type TaskBillingOutcome struct {
 	AttestedBillingDigest    [32]byte
 	RuleVersion              uint32
 	Reason                   string
-	UpdatedAt                time.Time
+	// Final: see AttestationRecord.Final.
+	Final     bool
+	UpdatedAt time.Time
 }
 
 func outcomeFromRecord(rec *AttestationRecord) TaskBillingOutcome {
@@ -177,6 +184,7 @@ func outcomeFromRecord(rec *AttestationRecord) TaskBillingOutcome {
 		AttestedBillingDigest:    rec.AttestedBillingDigest,
 		RuleVersion:              rec.RuleVersion,
 		Reason:                   rec.Reason,
+		Final:                    rec.Final,
 		UpdatedAt:                rec.UpdatedAt,
 	}
 }
@@ -1126,6 +1134,7 @@ func (s *Service) recordUncoveredOnOverflow(sessionID, taskID string) {
 	}
 	contentDigest := dispatch.CanonicalTextContentSHA256(st.rawStream, nil, nil)
 	rec := &AttestationRecord{
+		Final: true,
 		SessionID:              st.sessionID,
 		TaskID:                 st.taskID,
 		UnitKind:               dispatch.BillingUnitTextOutputTokens,
@@ -1206,6 +1215,7 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 	if len(ids) == 0 && len(st.committedTokenIDs) > 0 {
 		ids = append([]uint32(nil), st.committedTokenIDs...)
 	}
+	committed := st.hasTokenCommitment
 	var expectedHash *[32]byte
 	if st.hasTokenCommitment {
 		cp := st.committedTokensHash
@@ -1233,6 +1243,7 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 	}
 
 	var rec AttestationRecord
+	rec.Final = committed
 	rec.SessionID = sNorm
 	rec.TaskID = tNorm
 	rec.UnitKind = dispatch.BillingUnitTextOutputTokens

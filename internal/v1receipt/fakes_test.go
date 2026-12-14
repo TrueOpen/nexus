@@ -46,6 +46,10 @@ type fakeChain struct {
 	dropTx int
 	// queries counts BillingAttestation reads.
 	queries int
+	// hideTx executes the transactions but never shows their results (a node without tx index).
+	hideTx bool
+	// receiptReads counts InferReceipt reads.
+	receiptReads int
 }
 
 type chainTask struct {
@@ -105,6 +109,7 @@ func (c *fakeChain) BillingAttestation(_ context.Context, taskID string) (*taskv
 func (c *fakeChain) InferReceipt(_ context.Context, taskID string) (*taskv1.InferReceiptState, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.receiptReads++
 	t, ok := c.receipts[taskID]
 	if !ok {
 		return nil, fmt.Errorf("x: %w", chaincli.ErrNotFound)
@@ -169,7 +174,9 @@ func (c *fakeChain) mine() {
 		respAny.TypeUrl = "/" + strings.TrimPrefix(respAny.TypeUrl, "type.googleapis.com/")
 		data, _ := proto.Marshal(&abciv1beta1.TxMsgData{MsgResponses: []*anypb.Any{respAny}})
 		raw, _ := hex.DecodeString(p.hash)
-		c.txs[p.hash] = chaincli.TxResult{TxHash: raw, Height: int64(c.height), Data: data}
+		if !c.hideTx {
+			c.txs[p.hash] = chaincli.TxResult{TxHash: raw, Height: int64(c.height), Data: data}
+		}
 	}
 	c.pending = nil
 }
@@ -231,6 +238,9 @@ type fakeSubmitter struct {
 	// without naming it; gasPerEntry is the simulated gas of one entry.
 	sims             int
 	simRefuseUnnamed map[string]bool
+	// simRefuseVerified names these tasks' entries as refused while they carry VERIFIED (a rule
+	// change on chain the local check does not know).
+	simRefuseVerified map[string]bool
 	gasPerEntry      uint64
 	// crashAfterPersist panics the caller's goroutine right after persist (a crash between the
 	// write of the hash and the broadcast).
@@ -239,7 +249,7 @@ type fakeSubmitter struct {
 }
 
 func newFakeSubmitter(c *fakeChain) *fakeSubmitter {
-	return &fakeSubmitter{chain: c, simRefuseUnnamed: map[string]bool{}, gasPerEntry: 100_000}
+	return &fakeSubmitter{chain: c, simRefuseUnnamed: map[string]bool{}, simRefuseVerified: map[string]bool{}, gasPerEntry: 100_000}
 }
 
 func (s *fakeSubmitter) SignerAddress() string { return testSigner }
@@ -266,6 +276,9 @@ func (s *fakeSubmitter) SimulateBatchReceipts(_ context.Context, msg *taskv1.Msg
 	}
 	return s.simulate(len(msg.GetEntries()), func() (int, error) {
 		for i, e := range msg.GetEntries() {
+			if s.simRefuseVerified[hex.EncodeToString(e.GetReceipt().GetTaskId())] && e.GetBillingStatus() == taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_VERIFIED {
+				return i, fmt.Errorf("a verified billing check is refused for this task")
+			}
 			f := fieldsOfEntry(e.GetBillingStatus(), e.GetAttestedBillingUnits(), e.GetBillingAnomalyClass(), e.GetAttestedBillingDigest())
 			if err := ValidateFields(f, e.GetReceipt().GetGeneratedTokenCount()); err != nil {
 				return i, err
@@ -485,3 +498,27 @@ func mustHex(s string) []byte {
 func v1eventOf(name string, msg proto.Message, height uint64) v1events.Event {
 	return v1events.Event{Name: name, Position: v1events.Position{Height: height}, Msg: msg}
 }
+
+// fakeEnvs is the CHAINFIX1 environment class source.
+type fakeEnvs struct {
+	mu      sync.Mutex
+	classes map[string]string // operator|model hex -> class
+	pauses  []PauseRow
+	reads   int
+}
+
+func (e *fakeEnvs) OperatorEnvClass(_ context.Context, operator string, modelID []byte) (string, bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.reads++
+	c, ok := e.classes[operator+"|"+hex.EncodeToString(modelID)]
+	return c, ok, nil
+}
+
+func (e *fakeEnvs) ModelEnvPauses(context.Context) ([]PauseRow, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]PauseRow(nil), e.pauses...), nil
+}
+
+func protoMarshal(m proto.Message) ([]byte, error) { return proto.Marshal(m) }

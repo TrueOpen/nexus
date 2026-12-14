@@ -176,7 +176,7 @@ func TestD5OutcomeFillsTheFieldsAndTheWaitIsBounded(t *testing.T) {
 	h.cfg.OutcomeWait = 400 * time.Millisecond
 	h.start()
 	ver := taskIDOf("verified")
-	h.out.set(ver, billingcheck.TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusVerified, AttestedBillingUnits: 12})
+	h.out.set(ver, billingcheck.TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusVerified, AttestedBillingUnits: 12, Final: true})
 	h.enqueue("verified", 12, true)
 	start := time.Now()
 	slow := h.enqueue("no-outcome", 33, true)
@@ -236,7 +236,7 @@ func TestSpeechMillisecondsVerifiedWhenTheAudioCheckMatches(t *testing.T) {
 	h.start()
 	tts := taskIDOf("tts-ok")
 	h.chain.tasks[tts] = TaskFacts{TaskType: sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION}
-	h.out.set(tts, billingcheck.TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusVerified, AttestedBillingUnits: 3_250})
+	h.out.set(tts, billingcheck.TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusVerified, AttestedBillingUnits: 3_250, Final: true})
 	r := testReceipt(tts, 3_250, 10_000)
 	r.RequiredEvidenceCommitments = []*taskv1.EvidenceCommitmentV1{{EvidenceKind: sharedv1.EvidenceKind_EVIDENCE_KIND_WORKER_ANCHOR_OPENING}}
 	if err := h.svc.EnqueueReceipt(coordinator.V1ReceiptItem{SessionID: "s", TaskID: tts, Receipt: r, Worker: "w", Primary: true,
@@ -275,28 +275,16 @@ func TestAnEntryTheChainRefusesIsCorrectedAndTheRestGoOn(t *testing.T) {
 	h := newHarness(t, nil)
 	h.out.enabled = true
 	h.cfg.OutcomeWait = time.Millisecond
+	h.sub.simRefuseVerified[taskIDOf("bad")] = true // the chain refuses this entry's VERIFIED by name
 	h.start()
 	// Hold the outbox busy so the next ones batch together.
 	h.enqueue("lead", 1, true)
 	h.eventually("lead", false, func() bool { return len(h.sub.batchSizes()) == 1 })
 	bad := taskIDOf("bad")
-	// A D5 outcome that maps to VERIFIED with another number than the receipt's would be refused
-	// by the chain's rule; FieldsFromOutcome already refuses to vouch for it, so make the record
-	// look valid and break the stored fields instead.
-	h.out.set(bad, billingcheck.TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusVerified, AttestedBillingUnits: 9})
+	// The chain refuses this entry's VERIFIED by name (simRefuseVerified): it is corrected to the
+	// fallback and the rest of the batch goes on.
+	h.out.set(bad, billingcheck.TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusVerified, AttestedBillingUnits: 9, Final: true})
 	ids := []string{h.enqueue("good1", 3, true), h.enqueue("bad", 9, true), h.enqueue("good2", 4, true)}
-	// Corrupt the bad entry's fields once they are decided (a bug elsewhere, or a rule change).
-	h.eventually("fields decided", false, func() bool {
-		h.svc.mu.Lock()
-		defer h.svc.mu.Unlock()
-		r := h.svc.receipts[bad]
-		if r != nil && r.Fields != nil && r.TxHash == "" {
-			r.Fields.Units = 8
-			return true
-		}
-		_, done := h.chainTask(bad)
-		return done
-	})
 	h.eventually("all three on chain", true, func() bool {
 		for _, id := range ids {
 			if _, ok := h.chainTask(id); !ok {
@@ -306,8 +294,8 @@ func TestAnEntryTheChainRefusesIsCorrectedAndTheRestGoOn(t *testing.T) {
 		return true
 	})
 	ct, _ := h.chainTask(bad)
-	if ct.fields.Units == 8 {
-		t.Fatalf("a refused field set reached the chain: %+v", ct)
+	if ct.status != pending || ct.fields.Class != uncovered || ct.fields.Units != 9 {
+		t.Fatalf("the refused entry must go with the fallback: %+v", ct)
 	}
 }
 
@@ -394,17 +382,31 @@ func TestRejectedEntryWithTheWorkersReceiptOnChainBecomesAnAttestationDebt(t *te
 	}
 }
 
-func TestRejectedEntryWithoutAReceiptIsRetriedThenGivenUp(t *testing.T) {
+func TestRejectedEntryIsKeptUntilTheChainMustRefuseIt(t *testing.T) {
+	// Audit round 1 #1: an entry the chain refuses is not given up after a few tries; it goes
+	// again (backoff capped at 8 blocks) until its infer deadline, and only then, with no receipt
+	// on chain, is it given up.
 	h := newHarness(t, nil)
 	h.start()
 	id := taskIDOf("refused")
 	h.chain.mu.Lock()
 	h.chain.rejectTask[id] = true
+	start := h.chain.height
 	h.chain.mu.Unlock()
-	h.enqueue("refused", 2, true)
-	h.eventually("dropped after retries", true, func() bool { return h.svc.Stats().Dropped == 1 })
-	if n := len(h.sub.batchSizes()); n != maxRejections {
-		t.Fatalf("sent %d times, want %d", n, maxRejections)
+	deadline := start + 30
+	if err := h.svc.EnqueueReceipt(coordinator.V1ReceiptItem{SessionID: "s", TaskID: id, Receipt: testReceipt(id, 2, 10_000),
+		Worker: "w1", InferDeadlineHeight: deadline, Primary: true}); err != nil {
+		t.Fatal(err)
+	}
+	h.eventually("dropped at the deadline", true, func() bool { return h.svc.Stats().Dropped == 1 })
+	h.chain.mu.Lock()
+	at := h.chain.height
+	h.chain.mu.Unlock()
+	if at < deadline {
+		t.Fatalf("given up at height %d before the infer deadline %d", at, deadline)
+	}
+	if n := len(h.sub.batchSizes()); n <= 3 {
+		t.Fatalf("sent only %d times before the deadline", n)
 	}
 }
 
@@ -611,11 +613,11 @@ func TestAuditConclusionWritesBackTheAnomalyCount(t *testing.T) {
 	if before.AnomalyCount == 0 || after.AnomalyCount != 0 {
 		t.Fatalf("PASS must take the anomaly back: before %+v after %+v", before, after)
 	}
-	h.coord.mu.Lock()
-	defer h.coord.mu.Unlock()
-	if len(h.coord.reconciles) == 0 || h.coord.reconciles[0] != task {
-		t.Fatalf("conclusion must reconcile the task: %v", h.coord.reconciles)
-	}
+	h.eventually("reconcile requested", false, func() bool {
+		h.coord.mu.Lock()
+		defer h.coord.mu.Unlock()
+		return len(h.coord.reconciles) > 0 && h.coord.reconciles[0] == task
+	})
 }
 
 func TestHoldExpiryClosesTheDebtWithAnAlert(t *testing.T) {
@@ -659,12 +661,12 @@ func TestEventReceiptAcceptedOpensADebtOnlyForOwnTasks(t *testing.T) {
 
 func TestOperatorForcedAuditStaysWithinThePeriodBudget(t *testing.T) {
 	o := NewOpsForce(config.V1OpsForceConfig{Enabled: true, BudgetPerPeriod: 250, CostPerAudit: 100}, t.TempDir(), nil)
-	if _, err := o.Add(OpsForceRequest{Worker: "w", Count: 5}); err != nil {
+	if _, err := o.Add(OpsForceRequest{Worker: testWorkerAddr, Count: 5}, 1); err != nil {
 		t.Fatal(err)
 	}
 	var forced int
 	for i := 0; i < 5; i++ {
-		if ok, _, _ := o.Take(taskIDOf("t"+string(rune('0'+i))), "w", 7); ok {
+		if ok, _, _ := o.Take(taskIDOf("t"+string(rune('0'+i))), testWorkerAddr, 7); ok {
 			forced++
 		}
 	}
@@ -672,10 +674,12 @@ func TestOperatorForcedAuditStaysWithinThePeriodBudget(t *testing.T) {
 		t.Fatalf("budget 250 at 100 each forces 2, got %d", forced)
 	}
 	// A new period renews the budget; the remaining requests go on.
-	if ok, _, _ := o.Take(taskIDOf("next"), "w", 8); !ok {
+	if ok, _, _ := o.Take(taskIDOf("next"), testWorkerAddr, 8); !ok {
 		t.Fatal("new period")
 	}
 	if ok, _, _ := o.Take(taskIDOf("x"), "other", 8); ok {
 		t.Fatal("no request for this Worker")
 	}
 }
+
+const testWorkerAddr = "trueopen1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3rsxm9a"

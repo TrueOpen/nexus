@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
-	"time"
+	"sync"
 
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/hash32text"
@@ -44,8 +44,11 @@ func (s *Service) Register(bus *v1events.Bus) error {
 }
 
 // onAuditConcluded is the C6 write-back (plan package A item 6): a PASS conclusion takes back the
-// billing anomaly the task counted in the Worker x model window. The tracker is in memory, so a
-// write-back lost to a crash loses nothing it held. The task's FSM follows the chain at once.
+// billing anomaly the task counted in the Worker x model window. It runs inline (audit round 1
+// #15): the tracker is in memory, the model of a task this Builder handled is known from memory
+// (taskModels, filled when its receipt or debt was taken, or the coordinator), and a task this
+// Builder did not handle has nothing in the tracker, so it is skipped without a chain read (#6).
+// The task's FSM follows the chain at once.
 func (s *Service) onAuditConcluded(_ context.Context, ev v1events.Event) ([]kv.WriteOp, error) {
 	m, ok := ev.Msg.(*taskv1.EventTaskAuditConcluded)
 	if !ok {
@@ -53,29 +56,61 @@ func (s *Service) onAuditConcluded(_ context.Context, ev v1events.Event) ([]kv.W
 		return nil, nil
 	}
 	taskID := hex.EncodeToString(m.GetTaskId())
-	worker, conclusion, height := m.GetWorker(), m.GetConclusion(), ev.Position.Height
-	s.do(func(ctx context.Context) {
-		s.d.Coord.V1RequestTaskReconcile(taskID, "V1 audit concluded")
-		if s.d.Tracker == nil {
-			return
-		}
-		model, ok := s.d.Coord.V1TaskModel(taskID)
-		if !ok {
-			qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			facts, err := s.d.Chain.Task(qctx, taskID)
-			cancel()
-			if err != nil {
-				s.log.Debug("audit conclusion: task model unreadable; no write-back", "task_id", taskID, "err", err)
-				return
-			}
-			model = facts.ModelID
-		}
-		// The tracker keys tasks in the IngressAPI spelling the D5 outcomes carry (0x + hex).
-		// billingMismatchConfirmed stays false: the event does not say why a task was rejected.
-		s.d.Tracker.OnAuditConcluded(model, worker, hash32text.FromInternal(taskID), conclusion, false, height)
-		s.bump(func(st *Stats) { st.Retractions++ })
-	})
+	s.do(func(context.Context) { s.d.Coord.V1RequestTaskReconcile(taskID, "V1 audit concluded") })
+	if s.d.Tracker == nil {
+		return nil, nil
+	}
+	model, ok := s.taskModel(taskID)
+	if !ok {
+		return nil, nil
+	}
+	// The tracker keys tasks in the IngressAPI spelling the D5 outcomes carry (0x + hex).
+	// billingMismatchConfirmed stays false: the event does not say why a task was rejected.
+	s.d.Tracker.OnAuditConcluded(model, m.GetWorker(), hash32text.FromInternal(taskID), m.GetConclusion(), false, ev.Position.Height)
+	s.bump(func(st *Stats) { st.Retractions++ })
 	return nil, nil
+}
+
+// taskModels remembers the model of the tasks this outbox handled (bounded, oldest out).
+type taskModels struct {
+	mu    sync.Mutex
+	m     map[string]string
+	order []string
+}
+
+const taskModelsMax = 1 << 16
+
+func (t *taskModels) put(taskID, model string) {
+	if model == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.m == nil {
+		t.m = make(map[string]string)
+	}
+	if _, ok := t.m[taskID]; !ok {
+		if len(t.order) >= taskModelsMax {
+			delete(t.m, t.order[0])
+			t.order = t.order[1:]
+		}
+		t.order = append(t.order, taskID)
+	}
+	t.m[taskID] = model
+}
+
+func (t *taskModels) get(taskID string) (string, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	m, ok := t.m[taskID]
+	return m, ok
+}
+
+func (s *Service) taskModel(taskID string) (string, bool) {
+	if m, ok := s.models.get(taskID); ok {
+		return m, true
+	}
+	return s.d.Coord.V1TaskModel(taskID)
 }
 
 // onSettlementStep: a V1 task was drawn for audit or settled unselected; the FSM follows the chain

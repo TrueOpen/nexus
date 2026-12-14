@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -112,8 +113,12 @@ type defaultSubmitter struct {
 	simulate simulateCounters
 
 	// singleReceiptGuard, when set (package A, v1_submit.go), refuses MsgSubmitInferReceipt for a
-	// V1 task (guarded by seqMu).
-	singleReceiptGuard SingleReceiptGuard
+	// V1 task. Read atomically: the check never takes the sequence lock.
+	singleReceiptGuard atomic.Pointer[SingleReceiptGuard]
+	// recordWaiting counts dispatch records queued for seqMu: V1 receipt sends yield to them
+	// (v1_submit.go). lockStats accounts both.
+	recordWaiting atomic.Int32
+	lockStats     seqLockCounters
 }
 
 // newDefaultSubmitter is the unsigned skeleton submitter (default of coordinator.New).

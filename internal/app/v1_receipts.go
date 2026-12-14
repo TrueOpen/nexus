@@ -2,8 +2,11 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -31,13 +34,44 @@ import (
 func registerV1Receipts(w *v1Wiring) error {
 	rc := w.cfg.V1.Receipts
 	v1On, readErr := v1ChainCheck(w.cfg.Chain)
+	for attempt := 1; readErr != nil && attempt < v1ChainCheckAttempts; attempt++ {
+		time.Sleep(v1ChainCheckPause)
+		v1On, readErr = v1ChainCheck(w.cfg.Chain)
+	}
 	if readErr != nil {
-		w.log.Warn("could not read whether the chain runs the V1 protocol at startup", "err", readErr)
+		// Fail closed (audit round 1 #4): the chain is taken to run V1. With receipts on that means
+		// the material plane must be on; with them off the single-receipt guard below refuses every
+		// receipt whose task's mode cannot be read as pre-V1.
+		w.log.Error("could not read whether the chain runs the V1 protocol at startup; taking it to run V1",
+			"alert", "v1_switch_unreadable", "err", readErr)
+		v1On = true
+	}
+	// The single-receipt guard is installed whatever v1.receipts says (audit round 1 #4): a V1 task
+	// never leaves as MsgSubmitInferReceipt, on a chain switched to V1 at runtime too.
+	// It needs the task's frozen parameters (chaincli.TaskFrozenParamsReader), which every
+	// production chain client serves; a stub chain without them has no V1 to guard.
+	g, ok := w.submitter.(coordinator.SingleReceiptGuardSetter)
+	if _, frozen := w.taskChain.(chaincli.TaskFrozenParamsReader); !frozen {
+		ok = false
+		if rc.Enabled {
+			return errors.New("v1.receipts needs the chain client's task frozen parameter reads")
+		}
+	}
+	if ok {
+		g.SetSingleReceiptGuard(w.coord.V1SingleReceiptGuard(func(taskID string, v1 bool, err error) {
+		if w.metrics != nil {
+			w.metrics.Inc(v1receipt.CounterV1Receipts, "single_receipt_blocked")
+		}
+		w.log.Error("a single MsgSubmitInferReceipt was refused for a V1 task (or one whose mode is unreadable)",
+			"alert", "v1_single_receipt_blocked", "task_id", taskID, "v1", v1, "err", err)
+		}))
 	}
 	if !rc.Enabled {
-		if v1On {
+		if v1On && readErr == nil {
 			return errors.New("the chain runs the V1 protocol: v1.receipts.enabled must be on (a V1 receipt must never go out as MsgSubmitInferReceipt)")
 		}
+		// Re-read the switch while running: governance can switch V1 on later.
+		w.modules = append(w.modules, v1SwitchWatch(w))
 		return nil
 	}
 	if w.events == nil {
@@ -45,6 +79,12 @@ func registerV1Receipts(w *v1Wiring) error {
 	}
 	if v1On && (!w.cfg.AuditMaterial.Enabled || !w.cfg.AuditMaterial.HeartbeatEnabled) {
 		return errors.New("the chain runs the V1 protocol: audit_material.enabled and audit_material.heartbeat_enabled must be on")
+	}
+	// The outbox reads its batches' results by hash (audit round 1 #2): the node must index them.
+	if on, err := v1TxIndexCheck(w.cfg.Chain.CometRPC); err != nil {
+		w.log.Warn("could not read whether the node indexes transactions", "err", err)
+	} else if !on {
+		return errors.New("v1.receipts needs a node with transaction indexing on (tx_index); chain.comet_rpc reports it off")
 	}
 	sub, ok := w.submitter.(coordinator.V1ReceiptSubmitter)
 	if !ok || sub.SignerAddress() == "" {
@@ -54,6 +94,7 @@ func registerV1Receipts(w *v1Wiring) error {
 	if !ok {
 		return errors.New("v1.receipts needs the chain client's transaction reads")
 	}
+
 	eff := rc.Effective()
 	envClasses := make(map[string]string, len(eff.WorkerEnvClasses))
 	for addr, class := range eff.WorkerEnvClasses {
@@ -73,6 +114,11 @@ func registerV1Receipts(w *v1Wiring) error {
 		Coord:   w.coord,
 		Pauses:  pauses,
 		Metrics: w.metrics,
+		// The CHAINFIX1 environment class and pause queries are not served yet.
+		Envs: v1receipt.UnsupportedEnvSource{},
+	}
+	if bus := w.events; bus != nil {
+		deps.EventLag = bus.Lag
 	}
 	if w.billing != nil {
 		deps.Outcomes = w.billing
@@ -85,17 +131,6 @@ func registerV1Receipts(w *v1Wiring) error {
 		return err
 	}
 	w.coord.SetV1Receipts(svc)
-	if g, ok := w.submitter.(coordinator.SingleReceiptGuardSetter); ok {
-		g.SetSingleReceiptGuard(w.coord.V1SingleReceiptGuard(func(taskID string, v1 bool, err error) {
-			if w.metrics != nil {
-				w.metrics.Inc(v1receipt.CounterV1Receipts, "single_receipt_blocked")
-			}
-			w.log.Error("a single MsgSubmitInferReceipt was refused for a V1 task (or one whose mode is unreadable)",
-				"alert", "v1_single_receipt_blocked", "task_id", taskID, "v1", v1, "err", err)
-		}))
-	} else {
-		return errors.New("v1.receipts: the submitter cannot guard single receipts")
-	}
 	if w.orderPath != nil && w.orderPath.Dispatcher != nil {
 		w.orderPath.Dispatcher.SetV1PauseGate(pauses)
 	}
@@ -120,8 +155,85 @@ func v1ReceiptsServiceConfig(c config.V1ReceiptsConfig) v1receipt.Config {
 	}
 }
 
-// v1ChainCheck is chainRunsV1; tests replace it.
-var v1ChainCheck = chainRunsV1
+// v1ChainCheck is chainRunsV1 and v1TxIndexCheck txIndexOn; tests replace them.
+var (
+	v1ChainCheck   = chainRunsV1
+	v1TxIndexCheck = txIndexOn
+)
+
+// The startup read of the V1 switch is tried this many times, this far apart.
+var (
+	v1ChainCheckAttempts = 3
+	v1ChainCheckPause    = 300 * time.Millisecond
+)
+
+// v1SwitchWatchEvery is how often a node with v1.receipts off re-reads the chain's V1 switch.
+const v1SwitchWatchEvery = 5 * time.Minute
+
+// v1SwitchWatch re-reads the V1 switch while v1.receipts is off, and alerts while it is on.
+func v1SwitchWatch(w *v1Wiring) module {
+	var cancel context.CancelFunc
+	done := make(chan struct{})
+	start := func(context.Context) error {
+		ctx, c := context.WithCancel(context.Background())
+		cancel = c
+		go func() {
+			defer close(done)
+			tick := time.NewTicker(v1SwitchWatchEvery)
+			defer tick.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-tick.C:
+				}
+				if on, err := v1ChainCheck(w.cfg.Chain); err == nil && on {
+					w.log.Error("the chain runs the V1 protocol and v1.receipts is off: V1 receipts are refused until it is on",
+						"alert", "v1_on_without_receipts")
+				}
+			}
+		}()
+		return nil
+	}
+	stop := func(ctx context.Context) error {
+		if cancel == nil {
+			return nil
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+		return nil
+	}
+	return module{"v1-switch-watch", start, stop}
+}
+
+// txIndexOn reads CometBFT /status: node_info.other.tx_index.
+func txIndexOn(rpc string) (bool, error) {
+	if strings.TrimSpace(rpc) == "" {
+		return false, errors.New("chain.comet_rpc is not set")
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(strings.TrimRight(rpc, "/") + "/status")
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	var st struct {
+		Result struct {
+			NodeInfo struct {
+				Other struct {
+					TxIndex string `json:"tx_index"`
+				} `json:"other"`
+			} `json:"node_info"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&st); err != nil {
+		return false, err
+	}
+	return st.Result.NodeInfo.Other.TxIndex == "on", nil
+}
 
 // chainRunsV1 reads whether the chain's current task parameters switch the V1 protocol on.
 func chainRunsV1(chain config.ChainConfig) (bool, error) {

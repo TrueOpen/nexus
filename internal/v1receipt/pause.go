@@ -1,12 +1,15 @@
 package v1receipt
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/TrueOpen/nexus/internal/kv"
 )
@@ -20,6 +23,11 @@ import (
 // up to there is still admitted. A pair can be paused for two causes at once (reference backlog,
 // lost coverage), each lifted by its own event, so the entries are kept per cause.
 type PauseSet struct {
+	// envCache holds the chain's environment class per (Worker, model) read through EnvSource
+	// ("operator|model hex" -> envEntry); envReq queues the misses for the debt loop to read.
+	envCache sync.Map
+	envReq   chan string
+
 	mu    sync.Mutex
 	rows  map[string]pauseRow // key: model|class|reason
 	snap  atomic.Pointer[pauseSnapshot]
@@ -45,7 +53,8 @@ func NewPauseSet(envOf func(string) (string, bool), unknownPausesModel bool) *Pa
 	if envOf == nil {
 		envOf = func(string) (string, bool) { return "", false }
 	}
-	return &PauseSet{rows: make(map[string]pauseRow), envOf: envOf, unknownPausesModel: unknownPausesModel}
+	return &PauseSet{rows: make(map[string]pauseRow), envOf: envOf, unknownPausesModel: unknownPausesModel,
+		envReq: make(chan string, 1024)}
 }
 
 // SetGrace sets pause_propagation_grace_blocks.
@@ -63,7 +72,11 @@ func (p *PauseSet) Paused(modelHex, operator string, earliestSubmitHeight uint64
 	}
 	grace := p.grace.Load()
 	refused := func(cut uint64) bool { return earliestSubmitHeight > cut+grace }
-	if class, known := p.envOf(operator); known {
+	class, known := p.envOf(operator)
+	if !known {
+		class, known = p.cachedEnv(operator, strings.ToLower(modelHex))
+	}
+	if known {
 		cut, paused := classes[class]
 		return paused && refused(cut)
 	}
@@ -150,4 +163,139 @@ func (p *PauseSet) publishLocked() {
 		}
 	}
 	p.snap.Store(snap)
+}
+
+// ---- The chain's environment classes and pauses (CHAINFIX1 queries; audit round 1 #8) ----
+
+// EnvSource reads what the chain holds about environment classes: the class a Worker declared for
+// a model (MsgDeclareOperatorEnvClass carries the model) and the (model, class) pairs paused now.
+type EnvSource interface {
+	OperatorEnvClass(ctx context.Context, operator string, modelID []byte) (class string, found bool, err error)
+	ModelEnvPauses(ctx context.Context) ([]PauseRow, error)
+}
+
+// PauseRow is one paused (model, class) pair with its cause and cut height.
+type PauseRow struct {
+	ModelID []byte
+	Class   string
+	Reason  uint32
+	Height  uint64
+}
+
+// ErrEnvQueryUnsupported: the chain does not serve the environment class queries yet.
+var ErrEnvQueryUnsupported = errors.New("the chain does not serve the environment class queries (CHAINFIX1)")
+
+// envRefresh is how long a cached class is trusted before it is read again.
+const envRefresh = 10 * time.Minute
+
+type envEntry struct {
+	class string
+	found bool
+	at    time.Time
+}
+
+// cachedEnv answers from the cache; a miss or a stale entry is queued for a read (never blocks).
+func (p *PauseSet) cachedEnv(operator, model string) (string, bool) {
+	key := operator + "|" + model
+	if v, ok := p.envCache.Load(key); ok {
+		e := v.(envEntry)
+		if time.Since(e.at) > envRefresh {
+			p.requestEnv(key)
+		}
+		return e.class, e.found
+	}
+	p.requestEnv(key)
+	return "", false
+}
+
+func (p *PauseSet) requestEnv(key string) {
+	select {
+	case p.envReq <- key:
+	default:
+	}
+}
+
+// replaceFromChain makes the set the chain's current pauses and returns the ops that persist it.
+func (p *PauseSet) replaceFromChain(rows []PauseRow) []kv.WriteOp {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var ops []kv.WriteOp
+	for k := range p.rows {
+		ops = append(ops, del(NSPause, k))
+	}
+	p.rows = make(map[string]pauseRow, len(rows))
+	for _, r := range rows {
+		row := pauseRow{ModelID: hex.EncodeToString(r.ModelID), Class: r.Class, Reason: r.Reason, Height: r.Height}
+		key := pauseKey(row.ModelID, row.Class, row.Reason)
+		p.rows[key] = row
+		raw, _ := json.Marshal(row)
+		ops = append(ops, kv.WriteOp{NS: NSPause, Key: key, Val: raw})
+	}
+	p.publishLocked()
+	return ops
+}
+
+// resolveEnvClasses reads up to 32 queued (Worker, model) classes from the chain (debt loop).
+func (s *Service) resolveEnvClasses(ctx context.Context) {
+	p := s.d.Pauses
+	if p == nil || s.d.Envs == nil {
+		return
+	}
+	for i := 0; i < 32; i++ {
+		var key string
+		select {
+		case key = <-p.envReq:
+		default:
+			return
+		}
+		operator, model, ok := strings.Cut(key, "|")
+		modelID, err := hex.DecodeString(model)
+		if !ok || err != nil {
+			continue
+		}
+		qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		class, found, err := s.d.Envs.OperatorEnvClass(qctx, operator, modelID)
+		cancel()
+		if err != nil {
+			continue // unknown stays unknown: the conservative answer
+		}
+		p.envCache.Store(key, envEntry{class: class, found: found, at: time.Now()})
+	}
+}
+
+// syncPausesFromChain replaces the event-fed pauses with the chain's current list (at start, and
+// every pauseResync): a fresh data directory, or a bus that started after a pause, still knows it.
+func (s *Service) syncPausesFromChain(ctx context.Context) {
+	if s.d.Pauses == nil || s.d.Envs == nil {
+		return
+	}
+	qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	rows, err := s.d.Envs.ModelEnvPauses(qctx)
+	cancel()
+	if err != nil {
+		if !errors.Is(err, ErrEnvQueryUnsupported) {
+			s.log.Warn("current dispatch pauses unreadable; keeping the event-fed set", "err", err)
+		}
+		return
+	}
+	if err := s.d.Store.WriteBatch(s.d.Pauses.replaceFromChain(rows)...); err != nil {
+		s.log.Warn("dispatch pauses from the chain not stored", "err", err)
+	}
+	s.log.Info("dispatch pauses synced from the chain", "paused_pairs", len(rows))
+}
+
+// pauseResync is how often the pauses are re-read from the chain.
+const pauseResync = 10 * time.Minute
+
+// UnsupportedEnvSource is the EnvSource until the chain serves the CHAINFIX1 queries.
+type UnsupportedEnvSource struct{}
+
+// OperatorEnvClass implements EnvSource.
+func (UnsupportedEnvSource) OperatorEnvClass(context.Context, string, []byte) (string, bool, error) {
+	return "", false, ErrEnvQueryUnsupported
+}
+
+// ModelEnvPauses implements EnvSource.
+func (UnsupportedEnvSource) ModelEnvPauses(context.Context) ([]PauseRow, error) {
+	return nil, ErrEnvQueryUnsupported
 }

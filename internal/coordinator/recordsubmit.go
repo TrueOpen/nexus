@@ -1,6 +1,7 @@
 package coordinator
 
 import (
+	"time"
 	"context"
 	"fmt"
 	"log/slog"
@@ -51,7 +52,12 @@ func (s *defaultSubmitter) SubmitRecordDispatch(ctx context.Context, msg *taskv1
 	build := func(p chaincli.TxParams) ([]byte, error) {
 		return chaincli.BuildRecordDispatchTx(s.signer, s.withGas(p, gasLimit), msg)
 	}
+	// Dispatch records go first (package A, audit round 1 #7): V1 receipt sends yield while one waits.
+	s.recordWaiting.Add(1)
+	waitStart := time.Now()
 	s.seqMu.Lock()
+	s.recordWaiting.Add(-1)
+	s.lockStats.noteRecordWait(time.Since(waitStart))
 	defer s.seqMu.Unlock()
 	return s.submitBuiltLocked(ctx, "MsgRecordDispatch", chaincli.TypeURLMsgRecordDispatch, build, persist)
 }

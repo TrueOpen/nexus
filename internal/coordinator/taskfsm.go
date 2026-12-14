@@ -266,6 +266,12 @@ type taskFSM struct {
 	v1ModeResolving bool
 	v1ModeWarnAt    time.Time
 	v1OnChainNoted  bool
+	// v1ModeWaitSince is the height a receipt began waiting for the mode, v1ModeAlerted its alert.
+	v1ModeWaitSince uint64
+	v1ModeAlerted   bool
+	// singleRetryAt: a single receipt the submitter's V1 guard refused (mode unreadable) is tried
+	// again from this height (0: none).
+	singleRetryAt uint64
 }
 
 // emit records one task event (state/phase taken from current values). Caller must hold the lock.
@@ -1064,6 +1070,12 @@ func (f *taskFSM) submitOpenVerifyLocked() {
 	// MsgSubmitInferReceipt; while the mode is being read nothing is sent (onHeight retries).
 	switch f.v1KnownLocked() {
 	case v1ModeUnknown:
+		if f.v1ModeUnknownLocked() {
+			f.log.Warn("V1 mode unreadable near the receipt's deadline; queued as a V1 receipt (the chain runs V1)",
+				"alert", "v1_mode_escalated", "task_id", f.taskID)
+			f.submitV1ReceiptLocked(receipt)
+			return
+		}
 		f.log.Debug("receipt waits for the task's V1 mode", "task_id", f.taskID)
 		return
 	case v1ModeOn:
@@ -1080,6 +1092,10 @@ func (f *taskFSM) submitOpenVerifyLocked() {
 	if err != nil {
 		f.log.Warn("submit OpenVerifyTx failed", "task_id", f.taskID, "err", err)
 		f.openVerifySubmitted = false
+		if errors.Is(err, ErrV1SingleReceipt) {
+			// The V1 guard refused it (a V1 task, or a mode it could not read): ask again next block.
+			f.singleRetryAt = f.observedHeight + 1
+		}
 		return
 	}
 	// CheckTx passing is not acceptance: reconciliation reads the block result by this hash.
@@ -2105,6 +2121,12 @@ func (f *taskFSM) onHeight(height uint64) {
 	if f.v1ReceiptPendingLocked() {
 		// A V1 receipt whose mode read or outbox write failed is tried again on every height.
 		f.submitOpenVerifyLocked()
+	}
+	if f.singleRetryAt != 0 && height >= f.singleRetryAt {
+		f.singleRetryAt = 0
+		if !f.openVerifySubmitted && !f.receiptOnChain && !f.terminal {
+			f.submitOpenVerifyLocked()
+		}
 	}
 	if f.anchorReceiptUnsentLocked() {
 		// The receipt waits for data-ready (receiptWaitsForDataReadyLocked): a check that failed,

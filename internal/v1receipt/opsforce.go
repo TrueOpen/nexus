@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/cosmos/cosmos-sdk/types/bech32"
+
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/kv"
 )
@@ -39,8 +41,9 @@ type OpsForce struct {
 type opsForceState struct {
 	// Workers: operator -> receipts still to force.
 	Workers map[string]uint64 `json:"workers,omitempty"`
-	// Tasks: task ids to force.
-	Tasks map[string]bool `json:"tasks,omitempty"`
+	// Tasks: task ids to force, with the height the request was applied at (it lapses after
+	// opsTaskTTLBlocks).
+	Tasks map[string]uint64 `json:"tasks,omitempty"`
 	// Period is the settlement period the spending counts belong to.
 	Period uint64 `json:"period"`
 	Spent  uint64 `json:"spent"`
@@ -67,7 +70,7 @@ func NewOpsForce(cfg config.V1OpsForceConfig, dataDir string, log *slog.Logger) 
 		return nil
 	}
 	return &OpsForce{cfg: cfg, dir: OpsForceRequestDir(dataDir), log: log,
-		state: opsForceState{Workers: map[string]uint64{}, Tasks: map[string]bool{}}}
+		state: opsForceState{Workers: map[string]uint64{}, Tasks: map[string]uint64{}}}
 }
 
 func (o *OpsForce) load(store kv.Store) error {
@@ -87,7 +90,7 @@ func (o *OpsForce) load(store kv.Store) error {
 		o.state.Workers = map[string]uint64{}
 	}
 	if o.state.Tasks == nil {
-		o.state.Tasks = map[string]bool{}
+		o.state.Tasks = map[string]uint64{}
 	}
 	return nil
 }
@@ -103,7 +106,7 @@ func (o *OpsForce) Take(taskID, worker string, period uint64) (forced bool, op k
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	byTask := o.state.Tasks[taskID]
+	_, byTask := o.state.Tasks[taskID]
 	remaining := o.state.Workers[worker]
 	if !byTask && remaining == 0 {
 		return false, kv.WriteOp{}, false
@@ -111,10 +114,12 @@ func (o *OpsForce) Take(taskID, worker string, period uint64) (forced bool, op k
 	if period != o.state.Period {
 		o.state.Period, o.state.Spent, o.state.Count, o.state.Refused = period, 0, 0, 0
 	}
+	// The budget is this node's, per settlement period (the C5 design's global 200 USDC a period
+	// is not enforced across Builders). A budget of 0 refuses every operator forced audit.
 	cost := o.cfg.CostPerAudit
-	overBudget := (cost > 0 && (o.cfg.BudgetPerPeriod < cost || o.state.Spent > o.cfg.BudgetPerPeriod-cost)) ||
-		(o.cfg.MaxPerPeriod > 0 && o.state.Count >= o.cfg.MaxPerPeriod) ||
-		(cost > 0 && o.cfg.BudgetPerPeriod == 0)
+	overBudget := o.cfg.BudgetPerPeriod == 0 ||
+		(cost > 0 && (o.cfg.BudgetPerPeriod < cost || o.state.Spent > o.cfg.BudgetPerPeriod-cost)) ||
+		(o.cfg.MaxPerPeriod > 0 && o.state.Count >= o.cfg.MaxPerPeriod)
 	if overBudget {
 		o.state.Refused++
 		if o.log != nil {
@@ -139,34 +144,76 @@ func (o *OpsForce) Take(taskID, worker string, period uint64) (forced bool, op k
 	return true, op, err == nil
 }
 
-// Add applies one request and returns the op that persists it.
-func (o *OpsForce) Add(req OpsForceRequest) (kv.WriteOp, error) {
+// Request bounds (audit round 1 #12).
+const (
+	// MaxOpsForceCount caps one request's count, and a Worker's outstanding total.
+	MaxOpsForceCount = 1000
+	// opsTaskTTLBlocks: a forced task whose receipt never came lapses after this many blocks.
+	opsTaskTTLBlocks = 20_000
+)
+
+// ValidateOpsForceRequest checks a request: a bech32 Worker address with a count in
+// [1, MaxOpsForceCount], or a 32-byte task id.
+func ValidateOpsForceRequest(req OpsForceRequest) error {
+	switch {
+	case req.TaskID != "" && req.Worker == "":
+		_, err := taskIDBytes(strings.ToLower(strings.TrimPrefix(req.TaskID, "0x")))
+		return err
+	case req.Worker != "" && req.TaskID == "":
+		if _, _, err := bech32.DecodeAndConvert(req.Worker); err != nil {
+			return fmt.Errorf("worker %q is not a bech32 address: %w", req.Worker, err)
+		}
+		if req.Count == 0 || req.Count > MaxOpsForceCount {
+			return fmt.Errorf("count must be in [1, %d]", MaxOpsForceCount)
+		}
+		return nil
+	default:
+		return errors.New("a request names a worker with a count, or a task_id")
+	}
+}
+
+// Add applies one request at height h and returns the op that persists it.
+func (o *OpsForce) Add(req OpsForceRequest, h uint64) (kv.WriteOp, error) {
 	if o == nil {
 		return kv.WriteOp{}, errors.New("v1.ops_force is not enabled")
 	}
+	if err := ValidateOpsForceRequest(req); err != nil {
+		return kv.WriteOp{}, err
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	switch {
-	case req.TaskID != "":
-		id := strings.ToLower(strings.TrimPrefix(req.TaskID, "0x"))
-		if _, err := taskIDBytes(id); err != nil {
-			return kv.WriteOp{}, err
-		}
-		o.state.Tasks[id] = true
-	case req.Worker != "" && req.Count > 0:
-		o.state.Workers[req.Worker] += req.Count
-	default:
-		return kv.WriteOp{}, errors.New("a request names a worker with a count, or a task_id")
+	if req.TaskID != "" {
+		o.state.Tasks[strings.ToLower(strings.TrimPrefix(req.TaskID, "0x"))] = h
+	} else {
+		o.state.Workers[req.Worker] = min(o.state.Workers[req.Worker]+req.Count, MaxOpsForceCount)
 	}
 	return o.opLocked()
 }
 
+// expireLocked drops the task requests older than opsTaskTTLBlocks. Caller holds o.mu.
+func (o *OpsForce) expireLocked(h uint64) {
+	for id, at := range o.state.Tasks {
+		if at+opsTaskTTLBlocks < h {
+			delete(o.state.Tasks, id)
+		}
+	}
+}
+
 // readRequests applies the request files in the directory, oldest name first, and removes each
 // once its state is stored.
-func (o *OpsForce) readRequests(store kv.Store) {
+func (o *OpsForce) readRequests(store kv.Store, h uint64) {
 	if o == nil {
 		return
 	}
+	o.mu.Lock()
+	before := len(o.state.Tasks)
+	o.expireLocked(h)
+	if len(o.state.Tasks) != before {
+		if op, err := o.opLocked(); err == nil {
+			_ = store.WriteBatch(op)
+		}
+	}
+	o.mu.Unlock()
 	entries, err := os.ReadDir(o.dir)
 	if err != nil {
 		return
@@ -190,7 +237,7 @@ func (o *OpsForce) readRequests(store kv.Store) {
 			_ = os.Rename(path, path+".bad")
 			continue
 		}
-		op, err := o.Add(req)
+		op, err := o.Add(req, h)
 		if err != nil {
 			o.log.Warn("operator forced audit request ignored", "file", path, "err", err)
 			_ = os.Rename(path, path+".bad")

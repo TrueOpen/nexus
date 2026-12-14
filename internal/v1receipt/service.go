@@ -22,6 +22,7 @@ package v1receipt
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/hex"
 	"errors"
 	"log/slog"
@@ -129,6 +130,11 @@ type Deps struct {
 	Tracker Retractor
 	Pauses  *PauseSet
 	Metrics *opsmetrics.Registry
+	// EventLag is the V1 event bus lag (v1events.Bus.Lag); nil skips the lag alert.
+	EventLag func() (uint64, bool)
+	// Envs reads the chain's environment class of a (Worker, model) and its current dispatch
+	// pauses (CHAINFIX1 queries); nil keeps the configured classes and the event-fed pauses only.
+	Envs EnvSource
 }
 
 // Metric names (opsmetrics counter "v1_receipts", one label each).
@@ -144,6 +150,7 @@ type Service struct {
 	log *slog.Logger
 
 	mu       sync.Mutex
+	models   taskModels
 	receipts map[string]*receiptRecord
 	debts    map[string]*debtRecord
 
@@ -152,6 +159,8 @@ type Service struct {
 	heightAt  time.Time
 	paramsAt  time.Time
 	followAt  time.Time
+	// receiptFollowAt paces the receipt loop's block result reads (followAt the debt loop's).
+	receiptFollowAt time.Time
 	debtsAt   uint64
 	opsAt     time.Time
 	pruneAt   time.Time
@@ -159,9 +168,13 @@ type Service struct {
 	lastSend  time.Time
 	lastAttst time.Time
 
-	wake  chan struct{}
-	notes chan coordinator.V1ReceiptOnChain
-	jobs  chan func(ctx context.Context)
+	wake     chan struct{}
+	debtWake chan struct{}
+	notes    chan coordinator.V1ReceiptOnChain
+	jobs     chan func(ctx context.Context)
+	lagAt    time.Time
+	// pauseSyncAt is when the pauses were last read from the chain (debt loop).
+	pauseSyncAt time.Time
 
 	statsMu sync.Mutex
 	stats   Stats
@@ -169,6 +182,7 @@ type Service struct {
 
 	cancel context.CancelFunc
 	done   chan struct{}
+	wg     sync.WaitGroup
 }
 
 // Stats summarises the outbox (diagnostics and the integration report).
@@ -182,8 +196,18 @@ type Stats struct {
 	Retractions, Pauses, Resumes                       uint64
 	Fallbacks, D5Fields, FixedUnitFields               uint64
 	OpsForced                                          uint64
+	ResultMisses, ModeEscalations, EventLagAlerts      uint64
+	JobsDropped, TxFailAlerts, DebtsAbandoned          uint64
 	Outbox, Debts                                      int
 	MarginP1Blocks, MarginMinBlocks                    int64
+	// Account sequence lock (audit round 1 #7), from the submitter: dispatch records that had to
+	// wait for it, and the V1 receipt sends that yielded to queued records.
+	RecordLockWaits, RecordLockWaitMs, V1LockYields, V1LockYieldMs uint64
+}
+
+// LockStatser is the shared submitter's sequence lock accounting (coordinator.SeqLockStats).
+type LockStatser interface {
+	SeqLockStats() coordinator.SeqLockStats
 }
 
 // New returns the outbox; Start loads its state and starts it.
@@ -194,7 +218,7 @@ func New(cfg Config, d Deps) *Service {
 	}
 	return &Service{cfg: cfg.withDefaults(), d: d, log: log.With("component", "v1receipt"),
 		receipts: make(map[string]*receiptRecord), debts: make(map[string]*debtRecord),
-		wake: make(chan struct{}, 1), notes: make(chan coordinator.V1ReceiptOnChain, 8192),
+		wake: make(chan struct{}, 1), debtWake: make(chan struct{}, 1), notes: make(chan coordinator.V1ReceiptOnChain, 8192),
 		jobs: make(chan func(context.Context), 8192)}
 }
 
@@ -221,11 +245,16 @@ func (s *Service) Start(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	for k, r := range receipts {
+		if _, ok := s.receipts[k]; ok {
+			continue // already taken from the store by an early EnqueueReceipt
+		}
 		r.Recovered = true
 		s.receipts[k] = r
 	}
 	for k, d := range debts {
-		s.debts[k] = d
+		if _, ok := s.debts[k]; !ok {
+			s.debts[k] = d
+		}
 	}
 	s.mu.Unlock()
 	if len(receipts)+len(debts) > 0 {
@@ -233,7 +262,13 @@ func (s *Service) Start(ctx context.Context) error {
 	}
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.cancel, s.done = cancel, make(chan struct{})
-	go s.run(runCtx)
+	// Three loops (audit round 1 #6): receipts (their deadlines must never wait for anything else),
+	// attestation debts, and the event jobs; each does its own chain reads.
+	s.wg.Add(3)
+	go func() { defer s.wg.Done(); s.runReceipts(runCtx) }()
+	go func() { defer s.wg.Done(); s.runDebts(runCtx) }()
+	go func() { defer s.wg.Done(); s.runJobs(runCtx) }()
+	go func() { s.wg.Wait(); close(s.done) }()
 	return nil
 }
 
@@ -279,6 +314,10 @@ func (s *Service) Stats() Stats {
 	defer s.statsMu.Unlock()
 	st := s.stats
 	st.Outbox, st.Debts = outbox, debts
+	if ls, ok := s.d.Submit.(LockStatser); ok {
+		l := ls.SeqLockStats()
+		st.RecordLockWaits, st.RecordLockWaitMs, st.V1LockYields, st.V1LockYieldMs = l.RecordWaits, l.RecordWaitMs, l.V1Yields, l.V1YieldMs
+	}
 	if n := len(s.margins); n > 0 {
 		sorted := append([]int64(nil), s.margins...)
 		sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
@@ -303,6 +342,18 @@ func (s *Service) EnqueueReceipt(item coordinator.V1ReceiptItem) error {
 	defer s.mu.Unlock()
 	if _, ok := s.receipts[item.TaskID]; ok {
 		return nil
+	}
+	// The coordinator can recover its tasks before this module started (audit round 1 #10): a
+	// stored record is taken as it is (its hash, fields and forced-audit flag), never overwritten.
+	if raw, found, err := s.d.Store.GetWithError(NSOutbox, item.TaskID); err != nil {
+		return err
+	} else if found {
+		var stored receiptRecord
+		if err := json.Unmarshal(raw, &stored); err == nil {
+			stored.Recovered = true
+			s.receipts[item.TaskID] = &stored
+			return nil
+		}
 	}
 	if _, done, err := s.d.Store.GetWithError(NSDone, item.TaskID); err != nil {
 		return err
@@ -331,6 +382,7 @@ func (s *Service) EnqueueReceipt(item coordinator.V1ReceiptItem) error {
 		return err
 	}
 	s.receipts[item.TaskID] = rec
+	s.models.put(item.TaskID, item.ModelID)
 	s.bump(func(st *Stats) { st.Queued++ })
 	s.inc("queued")
 	s.poke()
@@ -348,21 +400,17 @@ func (s *Service) NoteReceiptOnChain(note coordinator.V1ReceiptOnChain) {
 	}
 }
 
-// do runs f on the loop goroutine (event handlers hand their chain reads and coordinator calls
-// here, so the event bus never blocks on them).
-func (s *Service) do(f func(ctx context.Context)) {
+// ---- Loops ----
+
+func (s *Service) pokeDebts() {
 	select {
-	case s.jobs <- f:
-		s.poke()
+	case s.debtWake <- struct{}{}:
 	default:
-		s.log.Warn("V1 outbox job queue full; job dropped")
 	}
 }
 
-// ---- Loop ----
-
-func (s *Service) run(ctx context.Context) {
-	defer close(s.done)
+// runReceipts reads the height and the parameters, follows the receipt batches and sends receipts.
+func (s *Service) runReceipts(ctx context.Context) {
 	tick := time.NewTicker(s.cfg.Tick)
 	defer tick.Stop()
 	for {
@@ -372,9 +420,67 @@ func (s *Service) run(ctx context.Context) {
 		case <-s.wake:
 		case <-tick.C:
 		}
+		s.stepReceipts(ctx)
+	}
+}
+
+// runDebts takes the FSM notes and works the attestation debts once per block.
+func (s *Service) runDebts(ctx context.Context) {
+	tick := time.NewTicker(s.cfg.Tick)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.debtWake:
+		case <-tick.C:
+		}
 		s.drainNotes()
-		s.drainJobs(ctx)
-		s.step(ctx)
+		s.watchEventLag()
+		if now := time.Now(); now.Sub(s.pauseSyncAt) >= pauseResync {
+			s.pauseSyncAt = now
+			s.syncPausesFromChain(ctx)
+		}
+		h := s.height.Load()
+		if h == 0 || s.params.Load() == nil {
+			continue
+		}
+		now := time.Now()
+		if now.Sub(s.followAt) >= s.cfg.HeightPoll/2 {
+			s.followAt = now
+			s.followDebtResults(ctx, h)
+		}
+		if h != s.debtsAt {
+			s.debtsAt = h
+			s.processDebts(ctx, h, now)
+		}
+		s.resolveEnvClasses(ctx)
+	}
+}
+
+// runJobs runs what the event handlers hand over (reconcile requests).
+func (s *Service) runJobs(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case f := <-s.jobs:
+			jctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			f(jctx)
+			cancel()
+		}
+	}
+}
+
+// do hands f to the jobs loop. A full queue drops it with an alert (audit round 1 #15); nothing
+// that keeps money right goes through here: the C6 write-back runs inline in its handler.
+func (s *Service) do(f func(ctx context.Context)) {
+	select {
+	case s.jobs <- f:
+	default:
+		s.bump(func(st *Stats) { st.JobsDropped++ })
+		s.inc("job_dropped")
+		s.log.Warn("V1 outbox job queue full; job dropped", "alert", "v1_job_dropped")
 	}
 }
 
@@ -389,24 +495,34 @@ func (s *Service) drainNotes() {
 	}
 }
 
-func (s *Service) drainJobs(ctx context.Context) {
-	for i := 0; i < 256; i++ {
-		select {
-		case f := <-s.jobs:
-			f(ctx)
-		default:
-			return
-		}
+// watchEventLag alerts while the V1 event bus is further behind than pause_propagation_grace_blocks
+// (audit round 1 #8): a dispatch pause the bus has not delivered yet lets orders through that the
+// chain refuses after H_cut + grace.
+func (s *Service) watchEventLag() {
+	if s.d.EventLag == nil {
+		return
+	}
+	lag, known := s.d.EventLag()
+	grace := s.params.Load().GetVerification().GetPausePropagationGraceBlocks()
+	if !known || lag <= grace {
+		return
+	}
+	s.bump(func(st *Stats) { st.EventLagAlerts++ })
+	if now := time.Now(); now.Sub(s.lagAt) >= time.Minute {
+		s.lagAt = now
+		s.log.Error("V1 event bus is further behind than the dispatch pause grace: a pause may not be applied in time",
+			"alert", "v1_events_lag_over_pause_grace", "lag_blocks", lag, "grace_blocks", grace)
 	}
 }
 
-func (s *Service) step(ctx context.Context) {
+func (s *Service) stepReceipts(ctx context.Context) {
 	now := time.Now()
 	if now.Sub(s.heightAt) >= s.cfg.HeightPoll {
 		s.heightAt = now
 		qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		if h, err := s.d.Chain.LatestHeight(qctx); err == nil && h > s.height.Load() {
 			s.height.Store(h)
+			s.pokeDebts()
 		}
 		cancel()
 	}
@@ -427,18 +543,14 @@ func (s *Service) step(ctx context.Context) {
 	if h == 0 || s.params.Load() == nil {
 		return
 	}
-	if now.Sub(s.followAt) >= s.cfg.HeightPoll/2 {
-		s.followAt = now
-		s.followResults(ctx, h)
+	if now.Sub(s.receiptFollowAt) >= s.cfg.HeightPoll/2 {
+		s.receiptFollowAt = now
+		s.followReceiptResults(ctx, h)
 	}
 	s.sendReceipts(ctx, h, now)
-	if h != s.debtsAt {
-		s.debtsAt = h
-		s.processDebts(ctx, h, now)
-	}
 	if s.d.Ops != nil && now.Sub(s.opsAt) >= time.Duration(s.d.Ops.cfg.RequestPoll())*time.Second {
 		s.opsAt = now
-		s.d.Ops.readRequests(s.d.Store)
+		s.d.Ops.readRequests(s.d.Store, h)
 	}
 	if now.Sub(s.pruneAt) >= 5*time.Minute {
 		s.pruneAt = now
@@ -446,18 +558,26 @@ func (s *Service) step(ctx context.Context) {
 	}
 	if now.Sub(s.statsAt) >= time.Minute {
 		s.statsAt = now
-		st := s.Stats()
-		if st.Queued+st.AttestDebtsOpened+st.Retractions+st.Pauses > 0 {
-			s.log.Info("V1 outbox", "outbox", st.Outbox, "attest_debts", st.Debts, "queued", st.Queued, "applied", st.Applied,
-				"noop", st.Noop, "rejected", st.Rejected, "dropped", st.Dropped, "batches", st.Batches, "max_batch", st.MaxBatch,
-				"tx_failed", st.TxFailed, "splits", st.Splits, "attest_debts_opened", st.AttestDebtsOpened,
-				"attest_applied", st.AttestApplied, "attest_noop", st.AttestNoop, "debts_settled", st.DebtsSettled,
-				"holds_expired", st.HoldsExpired, "fallbacks", st.Fallbacks, "d5_fields", st.D5Fields,
-				"fixed_unit_fields", st.FixedUnitFields, "ops_forced", st.OpsForced, "retractions", st.Retractions,
-				"pauses", st.Pauses, "resumes", st.Resumes, "margin_p1_blocks", st.MarginP1Blocks,
-				"margin_min_blocks", st.MarginMinBlocks)
-		}
+		s.logStats()
 	}
+}
+
+func (s *Service) logStats() {
+	st := s.Stats()
+	if st.Queued+st.AttestDebtsOpened+st.Retractions+st.Pauses+st.ModeEscalations == 0 {
+		return
+	}
+	s.log.Info("V1 outbox", "outbox", st.Outbox, "attest_debts", st.Debts, "queued", st.Queued, "applied", st.Applied,
+		"noop", st.Noop, "rejected", st.Rejected, "dropped", st.Dropped, "batches", st.Batches, "max_batch", st.MaxBatch,
+		"tx_failed", st.TxFailed, "splits", st.Splits, "result_misses", st.ResultMisses, "attest_debts_opened", st.AttestDebtsOpened,
+		"attest_applied", st.AttestApplied, "attest_noop", st.AttestNoop, "debts_settled", st.DebtsSettled,
+		"holds_expired", st.HoldsExpired, "fallbacks", st.Fallbacks, "d5_fields", st.D5Fields,
+		"fixed_unit_fields", st.FixedUnitFields, "ops_forced", st.OpsForced, "retractions", st.Retractions,
+		"pauses", st.Pauses, "resumes", st.Resumes, "mode_escalations", st.ModeEscalations,
+		"event_lag_alerts", st.EventLagAlerts, "jobs_dropped", st.JobsDropped,
+		"margin_p1_blocks", st.MarginP1Blocks, "margin_min_blocks", st.MarginMinBlocks,
+		"record_lock_waits", st.RecordLockWaits, "record_lock_wait_ms", st.RecordLockWaitMs,
+		"v1_lock_yields", st.V1LockYields, "v1_lock_yield_ms", st.V1LockYieldMs)
 }
 
 func (s *Service) pruneDone(h uint64) {
@@ -509,3 +629,32 @@ func (s *Service) forced(taskID, worker string, h uint64) (bool, []kv.WriteOp) {
 }
 
 func hexID(raw []byte) string { return hex.EncodeToString(raw) }
+
+// ChainV1Now reports whether the chain's current task parameters run the V1 protocol (known false
+// until the parameters were read once).
+func (s *Service) ChainV1Now() (on, known bool) {
+	p := s.params.Load()
+	if p == nil {
+		return false, false
+	}
+	return coordinator.V1ModeOfParams(p), true
+}
+
+// EscalateUnknownMode implements coordinator.V1ReceiptSink (audit round 1 #3): a receipt whose
+// task's V1 mode still cannot be read goes to the outbox once it is within the deadline margin
+// (plus a few blocks to land) of min(infer deadline - self-rescue margin, expiry), when the chain
+// runs V1 now. For a pre-V1 task the batch entry is only REJECTED: it takes no quota.
+func (s *Service) EscalateUnknownMode(inferDeadline, expiry, height uint64) bool {
+	on, known := s.ChainV1Now()
+	if !known || !on || height == 0 {
+		return false
+	}
+	r := receiptRecord{InferDeadline: inferDeadline, Expiry: expiry}
+	due := r.due(s.params.Load().GetDeadlines().GetSelfRescueMarginBlocks())
+	if height+s.cfg.DeadlineMargin+5 < due {
+		return false
+	}
+	s.bump(func(st *Stats) { st.ModeEscalations++ })
+	s.inc("mode_escalated")
+	return true
+}

@@ -82,12 +82,30 @@ func FixedUnits(receiptUnits uint64) Fields {
 		Reason: "diffusion_order_work_units", Source: SourceFixedUnits}
 }
 
-// OutcomeDefinitive reports whether an outcome settles the fields: VERIFIED or SUSPECTED_MISMATCH.
-// A RULE_UNCOVERED outcome can still be re-derived once the finalized token commitment arrives,
-// so it is taken only when the wait is over.
+// OutcomeDefinitive reports whether an outcome settles the fields: a final (audit round 1 #9:
+// derived against the finalized token commitment, or an audio scan) VERIFIED or
+// SUSPECTED_MISMATCH. Anything else can still be re-derived, so it is taken only when the wait is
+// over, and then only as the fallback (FieldsAtTimeout).
 func OutcomeDefinitive(o billingcheck.TaskBillingOutcome) bool {
-	return o.BillingStatus == dispatch.BillingCheckStatusVerified ||
-		(o.BillingStatus == dispatch.BillingCheckStatusPending && o.BillingAnomalyClass == dispatch.BillingAnomalySuspectedMismatch)
+	return o.Final && (o.BillingStatus == dispatch.BillingCheckStatusVerified ||
+		(o.BillingStatus == dispatch.BillingCheckStatusPending && o.BillingAnomalyClass == dispatch.BillingAnomalySuspectedMismatch))
+}
+
+// FieldsAtTimeout is the fields once the outcome wait is over: a definitive outcome as it is,
+// anything else (none, RULE_UNCOVERED, a VERIFIED or SUSPECTED not final yet) the fallback. A
+// VERIFIED the Worker's own metadata produced is never put on chain: a later token commitment can
+// overturn it, and on chain it would spare the task the 100% audit of a billing-pending one.
+func FieldsAtTimeout(o billingcheck.TaskBillingOutcome, found bool, receiptUnits uint64) Fields {
+	if found && OutcomeDefinitive(o) {
+		return FieldsFromOutcome(o, true, receiptUnits)
+	}
+	if found && !o.Final && o.BillingStatus == dispatch.BillingCheckStatusVerified {
+		return Uncovered(receiptUnits, "billing_check_not_final")
+	}
+	if found && !o.Final && o.BillingAnomalyClass == dispatch.BillingAnomalySuspectedMismatch {
+		return Uncovered(receiptUnits, "billing_check_not_final")
+	}
+	return FieldsFromOutcome(o, found, receiptUnits)
 }
 
 // IsSpeech reports a speech task (TTS, ASR): its receipt counts milliseconds and only the D5 audio

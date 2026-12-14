@@ -18,14 +18,14 @@ import (
 	"github.com/TrueOpen/nexus/internal/kv"
 )
 
-// Retry bounds.
+// Retry policy (audit round 1 #1). A receipt is never given up for how often it failed: a whole
+// transaction refused (the Builder account short of fees, its authority briefly lost, a chain
+// upgrade) or an entry refused goes again with a backoff capped at maxBackoffBlocks, with an alert
+// at every alertEvery-th failure, until the chain must refuse it (past its infer deadline or its
+// expiry), when it is checked on chain once more and only then given up.
 const (
-	// maxTxFailures: a receipt whose batch failed as a whole this many times (alone, after the
-	// first) is dropped with an alert; the Worker's own self-rescue still covers it.
-	maxTxFailures = 6
-	// maxRejections: a receipt the chain refused this many times while it holds none for the task
-	// is dropped with an alert.
-	maxRejections = 3
+	maxBackoffBlocks = 8
+	alertEvery       = 4
 	// gas sizing from a simulation (as the coordinator's estimateGasLocked).
 	gasMargin   = 1.3
 	gasHeadroom = 20_000
@@ -93,6 +93,10 @@ func (s *Service) sendReceipts(ctx context.Context, h uint64, now time.Time) {
 	ready := make([]*receiptRecord, 0, len(cands))
 	urgent := false
 	for _, r := range cands {
+		if h >= r.hardDeadline() {
+			s.pastDeadline(ctx, r, h)
+			continue
+		}
 		due := r.due(selfRescue)
 		isUrgent := h+s.cfg.DeadlineMargin >= due
 		if (r.Recovered || !r.Primary) && !r.Checked {
@@ -253,7 +257,7 @@ func (s *Service) resolveFields(ctx context.Context, sessionID, taskID string, r
 	if now.Sub(since) < s.cfg.OutcomeWait {
 		return Fields{}, false
 	}
-	return FieldsFromOutcome(o, found, units), true
+	return FieldsAtTimeout(o, found, units), true
 }
 
 func (s *Service) entryOf(r *receiptRecord) (*taskv1.BatchReceiptEntryV1, error) {
@@ -360,7 +364,40 @@ func (s *Service) refusedEntry(r *receiptRecord, h uint64, why string) {
 		s.persistReceipt(r)
 		return
 	}
-	s.dropReceipt(r, h, "the chain refuses even the fallback fields: "+chaincli.TruncateRawLog(why))
+	// The fallback itself refused (a rule change, a bug): keep it, back off, alert; it is given up
+	// only once the chain must refuse it anyway.
+	r.TxFailures++
+	r.NotBefore = h + backoff(r.TxFailures)
+	s.alertFailing(r.TaskID, r.TxFailures, "the chain refuses even the fallback fields: "+chaincli.TruncateRawLog(why))
+	s.persistReceipt(r)
+}
+
+// alertFailing raises the repeated-failure alert at every alertEvery-th failure of one receipt.
+func (s *Service) alertFailing(taskID string, n int, why string) {
+	if n%alertEvery != 0 {
+		return
+	}
+	s.bump(func(st *Stats) { st.TxFailAlerts++ })
+	s.inc("tx_failing")
+	s.log.Error("V1 receipt keeps failing; retried until its deadline", "alert", "v1_receipt_failing",
+		"task_id", taskID, "failures", n, "why", why)
+}
+
+// pastDeadline: the chain must now refuse the receipt (past its infer deadline or expiry). Checked
+// on chain once more: a receipt there (the Worker's own) becomes an attestation debt; otherwise the
+// receipt is given up with an alert.
+func (s *Service) pastDeadline(ctx context.Context, r *receiptRecord, h uint64) {
+	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	_, err := s.d.Chain.InferReceipt(qctx, r.TaskID)
+	cancel()
+	switch {
+	case err == nil:
+		s.receiptToDebt(r, h)
+	case errors.Is(err, chaincli.ErrNotFound):
+		s.dropReceipt(r, h, "past its infer deadline or expiry, and the chain holds no receipt of the task")
+	default:
+		r.NotBefore = h + 1 // the chain could not be read: ask again next block
+	}
 }
 
 func (s *Service) broadcastReceipts(ctx context.Context, p receiptPlan, h uint64) {
@@ -431,20 +468,18 @@ func (s *Service) receiptTxFailed(recs []*receiptRecord, h uint64, why string) {
 		} else {
 			r.NotBefore = h + backoff(r.TxFailures)
 		}
-		if r.TxFailures >= maxTxFailures {
-			s.dropReceipt(r, h, "batch refused "+strconv.Itoa(r.TxFailures)+" times: "+why)
-			continue
-		}
+		s.alertFailing(r.TaskID, r.TxFailures, "batch refused: "+why)
 		s.persistReceipt(r)
 	}
 }
 
+// backoff is 1, 2, 4, 8, 8, ... blocks.
 func backoff(n int) uint64 {
 	if n <= 0 {
 		return 1
 	}
-	if n > 6 {
-		n = 6
+	if n > 4 {
+		return maxBackoffBlocks
 	}
 	return 1 << uint(n-1)
 }
@@ -524,19 +559,16 @@ func (s *Service) dropReceipt(r *receiptRecord, h uint64, why string) {
 
 // ---- Block results ----
 
-// followResults reads the block results of the batches on their way.
-func (s *Service) followResults(ctx context.Context, h uint64) {
+// followReceiptResults reads the block results of the receipt batches on their way. A batch with
+// no result after ResultWaitBlocks is not simply sent again (audit round 1 #2): its entries are
+// first compared with the chain (TaskBillingAttestation), as after a restart, so a node whose
+// transaction index lags or is off does not pay for the same receipt every few blocks.
+func (s *Service) followReceiptResults(ctx context.Context, h uint64) {
 	s.mu.Lock()
 	byHash := make(map[string][]*receiptRecord)
 	for _, r := range s.receipts {
 		if r.TxHash != "" {
 			byHash[r.TxHash] = append(byHash[r.TxHash], r)
-		}
-	}
-	debtsByHash := make(map[string][]*debtRecord)
-	for _, d := range s.debts {
-		if d.TxHash != "" {
-			debtsByHash[d.TxHash] = append(debtsByHash[d.TxHash], d)
 		}
 	}
 	s.mu.Unlock()
@@ -547,31 +579,21 @@ func (s *Service) followResults(ctx context.Context, h uint64) {
 		}
 		if !found {
 			if h > recs[0].SentHeight+s.cfg.ResultWaitBlocks {
-				s.log.Info("receipt batch has no block result; its entries go again", "tx_hash", hx, "entries", len(recs))
+				s.bump(func(st *Stats) { st.ResultMisses++ })
+				s.inc("result_missing")
 				for _, r := range recs {
-					r.TxHash = ""
+					r.TxHash, r.Recovered, r.Checked = "", true, false
+					r.ResultMisses++
+					if r.ResultMisses >= 2 {
+						s.log.Warn("receipt batch result still not found; the chain is checked before any resend",
+							"alert", "v1_receipt_result_missing", "task_id", r.TaskID, "tx_hash", hx, "misses", r.ResultMisses)
+					}
 				}
 				s.persistReceipts(recs)
 			}
 			continue
 		}
 		s.applyReceiptResult(ctx, hx, recs, res, h)
-	}
-	for hx, debts := range debtsByHash {
-		res, found, ok := s.readTx(ctx, hx)
-		if !ok {
-			continue
-		}
-		if !found {
-			if h > debts[0].SentHeight+s.cfg.ResultWaitBlocks {
-				for _, d := range debts {
-					d.TxHash = ""
-					s.persistDebt(d)
-				}
-			}
-			continue
-		}
-		s.applyAttestResult(hx, debts, res, h)
 	}
 }
 
@@ -631,7 +653,7 @@ func (s *Service) applyReceiptResult(ctx context.Context, hx string, recs []*rec
 
 // receiptRejected: the chain refused the entry inside a batch that went through. When the chain
 // holds a receipt for the task (the Worker's own, say), the follow-up is its attestation; otherwise
-// the receipt is retried a few times and then given up with an alert.
+// the receipt goes again with a capped backoff until the chain must refuse it (audit round 1 #1).
 func (s *Service) receiptRejected(ctx context.Context, r *receiptRecord, h uint64) {
 	s.bump(func(st *Stats) { st.Rejected++ })
 	s.inc("rejected")
@@ -641,33 +663,40 @@ func (s *Service) receiptRejected(ctx context.Context, r *receiptRecord, h uint6
 	_, err := s.d.Chain.InferReceipt(qctx, r.TaskID)
 	cancel()
 	if err == nil {
-		// Its billing check now goes through MsgAttestSlowReceipts.
 		s.log.Info("receipt entry refused while the chain holds a receipt; following it as an attestation debt",
 			"task_id", r.TaskID)
-		d := &debtRecord{TaskID: r.TaskID, SessionID: r.SessionID, Worker: r.Worker, ModelID: r.ModelID, TaskType: r.TaskType,
-			Primary: r.Primary, Source: "outbox", FirstSeen: h, FirstSeenMS: r.EnqueuedMS, Verified: true, Units: r.Units,
-			Fields: r.Fields, OpsForce: r.OpsForce}
-		dop, perr := putJSON(NSAttestDebt, d.TaskID, d)
-		if perr == nil {
-			perr = s.d.Store.WriteBatch(dop, del(NSOutbox, r.TaskID))
-		}
-		if perr != nil {
-			s.persistReceipt(r)
-			return
-		}
-		s.mu.Lock()
-		delete(s.receipts, r.TaskID)
-		if _, ok := s.debts[d.TaskID]; !ok {
-			s.debts[d.TaskID] = d
-		}
-		s.mu.Unlock()
-		s.bump(func(st *Stats) { st.AttestDebtsOpened++ })
+		s.receiptToDebt(r, h)
 		return
 	}
-	if r.Rejections >= maxRejections || h > r.due(s.params.Load().GetDeadlines().GetSelfRescueMarginBlocks()) {
-		s.dropReceipt(r, h, "refused by the chain "+strconv.Itoa(r.Rejections)+" times")
+	if h >= r.hardDeadline() {
+		s.pastDeadline(ctx, r, h)
 		return
 	}
 	r.NotBefore = h + backoff(r.Rejections)
+	s.alertFailing(r.TaskID, r.Rejections, "entry refused by the chain")
 	s.persistReceipt(r)
+}
+
+// receiptToDebt moves a receipt the chain holds (not necessarily as sent here) to the attestation
+// debts. The debt reads the chain's own receipt quantity before it attests (audit round 1 #11).
+func (s *Service) receiptToDebt(r *receiptRecord, h uint64) {
+	d := &debtRecord{TaskID: r.TaskID, SessionID: r.SessionID, Worker: r.Worker, ModelID: r.ModelID, TaskType: r.TaskType,
+		Primary: r.Primary, Source: "outbox", FirstSeen: h, FirstSeenMS: r.EnqueuedMS, Verified: true, OpsForce: r.OpsForce,
+		ForceDecided: r.Fields != nil}
+	dop, perr := putJSON(NSAttestDebt, d.TaskID, d)
+	if perr == nil {
+		perr = s.d.Store.WriteBatch(dop, del(NSOutbox, r.TaskID))
+	}
+	if perr != nil {
+		s.persistReceipt(r)
+		return
+	}
+	s.mu.Lock()
+	delete(s.receipts, r.TaskID)
+	if _, ok := s.debts[d.TaskID]; !ok {
+		s.debts[d.TaskID] = d
+	}
+	s.mu.Unlock()
+	s.bump(func(st *Stats) { st.AttestDebtsOpened++ })
+	s.pokeDebts()
 }
