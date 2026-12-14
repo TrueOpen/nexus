@@ -41,6 +41,7 @@ type Config struct {
 	Canary         CanaryConfig         `yaml:"canary"`
 	BillingCheck   BillingCheckConfig   `yaml:"billing_check"`
 	InlineMedia    InlineMediaConfig    `yaml:"inline_media"`
+	Probe          ProbeConfig          `yaml:"probe"`
 	// AuditMaterial is the V1 audit material plane and heartbeat (C4); both
 	// switches default to off.
 	AuditMaterial AuditMaterialConfig `yaml:"audit_material"`

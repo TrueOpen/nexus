@@ -307,6 +307,16 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if err := cfg.InlineMedia.Validate(); err != nil {
 		return nil, err
 	}
+	if err := cfg.Probe.Validate(); err != nil {
+		return nil, err
+	}
+	if cfg.Probe.Enabled {
+		// C5: the probe library (internal/probe) is not yet connected to the
+		// order signer, the dispatch path and the chain event and transaction
+		// clients; starting with probes on would commit nothing and probe
+		// nobody, so it is refused rather than silently ignored.
+		return nil, fmt.Errorf("probe: probe orders are not wired into this build; leave probe.enabled off")
+	}
 	// The ingress terminates TLS itself: the certificate is created by `nexus tls init` and the operator puts the
 	// fingerprint on chain via `nexus builder register`; start only loads it and checks it against the on-chain fingerprint in the registration module.
 	// When TLS is not enabled it stays plaintext h2c.
