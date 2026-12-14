@@ -75,6 +75,8 @@ type v1Hooks struct {
 	cache  map[string]bool
 	order  []string
 	force  ForceAuditSet
+	// receipts is the package A outbox (v1_receipts.go); nil keeps the pre-V1 receipt path.
+	receipts V1ReceiptSink
 }
 
 // SetV1ModeSource wires the frozen parameter reader V1Mode uses. Call before Start.

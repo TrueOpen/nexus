@@ -945,7 +945,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 				return meta.SizeBytes, nil
 			},
 			OpenRange: func(ctx context.Context, taskHash, sessionID, taskID, contentHash string, offset, length uint64) (io.ReadCloser, error) {
-				return taskStore.OpenRange(ctx, taskdata.ObjectKey{
+				// The scan runs right after the upload commits, before the object is READY.
+				return taskStore.OpenStoredRange(ctx, taskdata.ObjectKey{
 					TaskHash: taskHash, SessionID: sessionID, TaskID: taskID,
 					Kind: taskdata.ObjectKindOutput, ContentHash: contentHash,
 				}, offset, length)
@@ -1012,7 +1013,10 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			}
 			// A spec file that fails to load is skipped (each logged as a warning by the service); the
 			// Builder still starts and those profiles are rule uncovered.
-			log.Info("loaded billing template specs", "spec_dir", cfg.BillingCheck.SpecDir, "count", loadedSpecs, "skipped", len(skippedSpecs))
+			// A profile whose pinned tokenizer (tokenizer_sha256) is missing or hashes differently is
+			// skipped the same way.
+			log.Info("loaded billing template specs", "spec_dir", cfg.BillingCheck.SpecDir, "hf_hub_cache", cfg.BillingCheck.HFHubCache,
+				"count", loadedSpecs, "skipped", len(skippedSpecs))
 		}
 		if cfg.BillingCheck.AudioDurationToleranceBps == 0 {
 			if tolReader, ok := taskChain.(chaincli.AudioToleranceParamsReader); ok {
@@ -1099,7 +1103,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	// (app/v1.go). With v1.events off and no package enabled it starts nothing.
 	v1w := &v1Wiring{log: log, cfg: &cfg, store: store, selfAddr: selfAddr, taskChain: taskChain,
 		submitter: taskSubmitter, coord: coord, orderPath: orderPath, attempts: attempts,
-		ring: serviceRing, keys: keyCache, metrics: metrics}
+		ring: serviceRing, keys: keyCache, metrics: metrics, billing: billingSvc}
 	if err := newV1Wiring(v1w); err != nil {
 		if fastTrackHandler != nil {
 			fastTrackHandler.Close()

@@ -285,6 +285,21 @@ func (e *diffusionTestEnv) signedDiffusionUpload(
 	path [][]byte,
 ) (RequestAuth, UploadHeader) {
 	t.Helper()
+	return e.signedDiffusionUploadCount(t, payload, mediaType, ticketHash, leafCount, root, path, 20)
+}
+
+// signedDiffusionUploadCount is signedDiffusionUpload with the receipt's generated_token_count given.
+func (e *diffusionTestEnv) signedDiffusionUploadCount(
+	t *testing.T,
+	payload []byte,
+	mediaType string,
+	ticketHash string,
+	leafCount uint64,
+	root [32]byte,
+	path [][]byte,
+	count uint64,
+) (RequestAuth, UploadHeader) {
+	t.Helper()
 	e.nonce++
 	fileHash := sha256.Sum256(payload)
 	key := ObjectKey{
@@ -306,7 +321,7 @@ func (e *diffusionTestEnv) signedDiffusionUpload(
 		OutputHash:                hex.EncodeToString(fileHash[:]),
 		OutputSizeBytes:           uint64(len(payload)),
 		OutputLeafCount:           1,
-		GeneratedTokenCount:       20,
+		GeneratedTokenCount:       count,
 		DispatchTicketHash:        ticketHash,
 		OutputKeyCommitment:       diffusionZeroHash32Hex,
 		WorkerTokenKeyCommitment:  diffusionZeroHash32Hex,

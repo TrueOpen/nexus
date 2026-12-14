@@ -32,6 +32,10 @@ enum ReferenceArbReasonV1 {
   // No pool snapshot of the task's (model, environment class) predates its
   // draw seed: only the reference group verifies it.
   REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT = 6;
+  // A panel seat reported the Worker's evidence in the locked material
+  // inconsistent (MsgReportDataUnavailable WORKER_EVIDENCE_INVALID): the
+  // reference group checks it in depth.
+  REFERENCE_ARB_REASON_V1_WORKER_EVIDENCE_INVALID = 7;
 }
 
 // V1PanelStageV1 is where a panel stands.
@@ -128,6 +132,19 @@ message V1PanelAssignmentState {
   uint64 reveal_open_height = 29;
   // The judge configuration frozen when the task was sampled.
   V1JudgeSnapshotV1 judge = 30;
+  // Seed of the step-sampled positions every Verifier and reference
+  // Verifier of the task checks (CHAINFIX1). It is drawn once, when the
+  // material is first locked (or the panel first opens on a locked
+  // material), from the proposer beacon of that block, so the Worker cannot
+  // know it when it hands over the material; a re-lock after a re-upload
+  // keeps it. Empty before the first lock.
+  bytes step_seed = 31;
+  // Height of the block whose beacon seeded step_seed.
+  uint64 step_seed_height = 32;
+  // That block carried no verified proposer beacon (not reachable while the
+  // V1 protocol requires proposer VRF beacons): step_seed is drawn from the
+  // block hash instead.
+  bool step_seed_degraded = 33;
 }
 
 // V1JudgeSnapshotV1 is a model's judge configuration frozen on a panel when
@@ -169,6 +186,10 @@ message V1PanelVoteState {
   bool holds_inflight = 17;
   // The commit deadline of this seat.
   uint64 commit_deadline_height = 18;
+  // The seat revealed a digest clue while the outage clock was paused: a
+  // reference verdict that finds the digests matching does not charge it
+  // (CHAINFIX1).
+  bool outage_paused_at_reveal = 19;
 }
 
 // ModelEnvVerifyBacklogState is the reference backlog and the dispatch pause

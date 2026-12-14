@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"testing"
 
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
@@ -146,6 +147,21 @@ func TestSpeechUploadStoresCanonicalWAV(t *testing.T) {
 		t.Fatalf("unexpected stored speech output: %+v", meta)
 	}
 
+	// The D5 audio scan reads the WAV's head right after the commit, before the object is READY:
+	// the serving range read refuses it, the Builder's own stored-range read serves it.
+	if _, err := env.store.OpenRange(ctx, meta.Key, 0, 44); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("OpenRange(STORED) = %v, want ErrNotFound", err)
+	}
+	rc, err := env.store.OpenStoredRange(ctx, meta.Key, 0, 44)
+	if err != nil {
+		t.Fatalf("OpenStoredRange(STORED) = %v", err)
+	}
+	head, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(head) != string(file[:44]) {
+		t.Fatalf("OpenStoredRange returned %x, want the WAV header", head)
+	}
+
 	// An exact retry returns the same confirmation.
 	reqRetry, headerRetry := env.signedDiffusionUpload(t, file, diffusion.MediaTypeAudioWAV, ticketHash, 1, root, path)
 	retry, err := env.service.BeginUpload(ctx, reqRetry, headerRetry)
@@ -252,6 +268,45 @@ func TestSpeechUploadRefusals(t *testing.T) {
 				t.Fatal("a file with a non-canonical WAV header must not be committed")
 			}
 		})
+	}
+}
+
+// TestV1SpeechReceiptCountsTheWAVMilliseconds: under V1 the Worker signs the WAV's duration in ms
+// (cortex diffusionReceiptUnits), not the order's W; the upload takes exactly that duration (package
+// A round 1, real-chain case 7), and still takes W (V1 off).
+func TestV1SpeechReceiptCountsTheWAVMilliseconds(t *testing.T) {
+	ctx := context.Background()
+	ticketHash := hex.EncodeToString(make([]byte, 32))
+	// 2400 frames at 24 kHz = 100 ms; 24 chunks of 100 frames.
+	for _, c := range []struct {
+		name  string
+		count uint64
+		ok    bool
+	}{{"the WAV's milliseconds", 100, true}, {"the order's W", 20, true}, {"one ms more", 101, false}, {"one ms less", 99, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			env := newSpeechTestEnv(t)
+			payload := speechTestWAV(t, 2400)
+			root, path := buildSpeechTree(t, payload, 24)
+			req, header := env.signedDiffusionUploadCount(t, payload, diffusion.MediaTypeAudioWAV, ticketHash, 1, root, path, c.count)
+			_, err := env.service.BeginUpload(ctx, req, header)
+			if c.ok && err != nil {
+				t.Fatalf("BeginUpload(count %d) = %v", c.count, err)
+			}
+			if !c.ok && !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("BeginUpload(count %d) = %v, want ErrUnauthorized", c.count, err)
+			}
+		})
+	}
+}
+
+// TestImageReceiptStillCountsW: the millisecond rule is for speech task types only.
+func TestImageReceiptStillCountsW(t *testing.T) {
+	env := newDiffusionTestEnv(t)
+	payload := []byte("fake-png-bytes-for-diffusion-test")
+	root, path, _ := buildDiffusionTree(t, payload, 20)
+	req, header := env.signedDiffusionUploadCount(t, payload, diffusion.MediaTypeImagePNG, hex.EncodeToString(make([]byte, 32)), 1, root, path, 21)
+	if _, err := env.service.BeginUpload(context.Background(), req, header); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("BeginUpload(image, count != W) = %v, want ErrUnauthorized", err)
 	}
 }
 

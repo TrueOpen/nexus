@@ -992,6 +992,7 @@ type VerificationParamsV1 struct {
 	// Largest input (bytes) pushed inline with the dispatch instead of through
 	// presigned storage. Read by Nexus and Cortex; the chain only checks its range.
 	InlineInputMaxBytes uint64 `protobuf:"varint,107,opt,name=inline_input_max_bytes,json=inlineInputMaxBytes,proto3" json:"inline_input_max_bytes,omitempty"`
+	// V1 protocol, C6 (126, 127).
 	// Allowed deviation, in basis points (with a 500 ms floor), between the audio
 	// container/frame-header duration scanned by the Task Builder and the
 	// duration reported on the Worker's receipt (C6, tag 126). 10..2000 when the

@@ -18,6 +18,9 @@
    "model_id": "0xa641d6e4adabb09b61cdff4ff7f15e86780be9a159be302638a5f612ca4e5c63",
    "profile_version": 1,
    "tokenizer_json_path": "qwen3-8b.tokenizer.json",
+   "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+   "hf_repo": "Qwen/Qwen3-8B",
+   "hf_revision": "b968826d9c46dd6066d109eabc6255188de91218",
    "stop_token_ids": [
     151643,
     151645

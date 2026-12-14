@@ -88,6 +88,59 @@ func (DataUnavailableReasonV1) EnumDescriptor() ([]byte, []int) {
 	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{0}
 }
 
+// DigestMismatchFindingV1 is a reference verdict's finding on a C6 digest clue.
+type DigestMismatchFindingV1 int32
+
+const (
+	// No finding: nobody is charged for a clue.
+	DigestMismatchFindingV1_DIGEST_MISMATCH_FINDING_V1_UNSPECIFIED DigestMismatchFindingV1 = 0
+	// The recomputed digest does not match the attested one: the clue was right.
+	DigestMismatchFindingV1_DIGEST_MISMATCH_FINDING_V1_CONFIRMED DigestMismatchFindingV1 = 1
+	// The recomputed digest matches the attested one: a clue was a false report.
+	DigestMismatchFindingV1_DIGEST_MISMATCH_FINDING_V1_NOT_CONFIRMED DigestMismatchFindingV1 = 2
+)
+
+// Enum value maps for DigestMismatchFindingV1.
+var (
+	DigestMismatchFindingV1_name = map[int32]string{
+		0: "DIGEST_MISMATCH_FINDING_V1_UNSPECIFIED",
+		1: "DIGEST_MISMATCH_FINDING_V1_CONFIRMED",
+		2: "DIGEST_MISMATCH_FINDING_V1_NOT_CONFIRMED",
+	}
+	DigestMismatchFindingV1_value = map[string]int32{
+		"DIGEST_MISMATCH_FINDING_V1_UNSPECIFIED":   0,
+		"DIGEST_MISMATCH_FINDING_V1_CONFIRMED":     1,
+		"DIGEST_MISMATCH_FINDING_V1_NOT_CONFIRMED": 2,
+	}
+)
+
+func (x DigestMismatchFindingV1) Enum() *DigestMismatchFindingV1 {
+	p := new(DigestMismatchFindingV1)
+	*p = x
+	return p
+}
+
+func (x DigestMismatchFindingV1) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DigestMismatchFindingV1) Descriptor() protoreflect.EnumDescriptor {
+	return file_task_v1_msg_verification_proto_enumTypes[1].Descriptor()
+}
+
+func (DigestMismatchFindingV1) Type() protoreflect.EnumType {
+	return &file_task_v1_msg_verification_proto_enumTypes[1]
+}
+
+func (x DigestMismatchFindingV1) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DigestMismatchFindingV1.Descriptor instead.
+func (DigestMismatchFindingV1) EnumDescriptor() ([]byte, []int) {
+	return file_task_v1_msg_verification_proto_rawDescGZIP(), []int{1}
+}
+
 // BatchItemResultV1 is the per-item result of a batch submission.
 // object_id only echoes the item's existing
 // authoritative business primary key, which is commit_key for both the commit and
@@ -872,11 +925,15 @@ func (x *MsgSetInfraOutage) GetSubmitterAddress() string {
 }
 
 // MsgSetInfraOutageResponse reports the clock after the change.
+// manual_outage_expires_height is the aggregate: the latest expiry of every
+// declaration row in force. declarer_expires_height is the signer's own row
+// (zero after a lift): a Task Builder renews its declaration by that one.
 type MsgSetInfraOutageResponse struct {
 	state                     protoimpl.MessageState `protogen:"open.v1"`
 	ManualOutageExpiresHeight uint64                 `protobuf:"varint,1,opt,name=manual_outage_expires_height,json=manualOutageExpiresHeight,proto3" json:"manual_outage_expires_height,omitempty"`
 	CumulativePausedBlocks    uint64                 `protobuf:"varint,2,opt,name=cumulative_paused_blocks,json=cumulativePausedBlocks,proto3" json:"cumulative_paused_blocks,omitempty"`
 	RetroactiveBlocksAdded    uint64                 `protobuf:"varint,3,opt,name=retroactive_blocks_added,json=retroactiveBlocksAdded,proto3" json:"retroactive_blocks_added,omitempty"`
+	DeclarerExpiresHeight     uint64                 `protobuf:"varint,4,opt,name=declarer_expires_height,json=declarerExpiresHeight,proto3" json:"declarer_expires_height,omitempty"`
 	unknownFields             protoimpl.UnknownFields
 	sizeCache                 protoimpl.SizeCache
 }
@@ -928,6 +985,13 @@ func (x *MsgSetInfraOutageResponse) GetCumulativePausedBlocks() uint64 {
 func (x *MsgSetInfraOutageResponse) GetRetroactiveBlocksAdded() uint64 {
 	if x != nil {
 		return x.RetroactiveBlocksAdded
+	}
+	return 0
+}
+
+func (x *MsgSetInfraOutageResponse) GetDeclarerExpiresHeight() uint64 {
+	if x != nil {
+		return x.DeclarerExpiresHeight
 	}
 	return 0
 }
@@ -1484,6 +1548,22 @@ func (x *MsgSubmitVerifierHandraisesResponse) GetUnionCount() uint32 {
 }
 
 // MsgReportDataUnavailable records one selected Verifier availability report.
+//
+// V1 task (its frozen parameters enable the V1 protocol): the report is about
+// the locked audit material (MaterialLockState). verify_round must be 1, the
+// bitmap empty, evidence_kind UNSPECIFIED and reason BUILDER_UNAVAILABLE or
+// WORKER_EVIDENCE_INVALID. In the panel stage the signer is the current
+// service address of a seat occupant that has not committed, before its
+// commit deadline; in the reference stage the signer is a reference Verifier
+// covering the task's model and environment class (its operator address or
+// its current service address), before the reference deadline. One report
+// per (task, reporter, stage, locked material): repeating an open report (or
+// a WORKER_EVIDENCE_INVALID one) is a NOOP, another reason while one is open
+// is refused, and once a report was ruled on a new one replaces it.
+// BUILDER_UNAVAILABLE waits for
+// MsgResolveMaterialDispute from MaterialLockState.holder_builder;
+// WORKER_EVIDENCE_INVALID in the panel stage hands the task to the reference
+// group at once. The V1 response carries no report_digest.
 type MsgReportDataUnavailable struct {
 	state                        protoimpl.MessageState `protogen:"open.v1"`
 	TaskId                       []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
@@ -2533,7 +2613,10 @@ func (x *MsgSubmitSignedMaterialReceiptResponse) GetStatus() v1.MutationStatusV1
 
 // MsgResolveMaterialDispute is the Task Builder's ruling on a Verifier's
 // report that the locked material is unusable. The chain checks the ruling
-// against the facts it carries and refuses an inconsistent one.
+// against the facts it carries and refuses an inconsistent one. Only
+// MaterialLockState.holder_builder rules, and only on an open
+// BUILDER_UNAVAILABLE report of reporter_verifier made in the task's current
+// stage on the current locked material.
 type MsgResolveMaterialDispute struct {
 	state            protoimpl.MessageState   `protogen:"open.v1"`
 	TaskId           []byte                   `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
@@ -3350,8 +3433,16 @@ type MsgSubmitReferenceVerdict struct {
 	VerifiedBillingUnits     uint64                 `protobuf:"varint,7,opt,name=verified_billing_units,json=verifiedBillingUnits,proto3" json:"verified_billing_units,omitempty"`
 	// Digest of the reference group's evidence package, kept off chain.
 	EvidenceDigest []byte `protobuf:"bytes,8,opt,name=evidence_digest,json=evidenceDigest,proto3" json:"evidence_digest,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// The reference Verifier's finding on the Task Builder's attested billing
+	// digest, recomputed from the material (CHAINFIX1, C6 clue). Only
+	// DIGEST_MISMATCH_FINDING_V1_NOT_CONFIRMED charges a miss (and withholds the
+	// pay) to every non-reference seat that revealed a digest clue, unless an
+	// infrastructure fault or a paused outage clock excuses it; UNSPECIFIED
+	// charges nobody. CONFIRMED and NOT_CONFIRMED are accepted only on a
+	// SUSPECTED_MISMATCH task with an attested digest.
+	DigestMismatchFinding DigestMismatchFindingV1 `protobuf:"varint,9,opt,name=digest_mismatch_finding,json=digestMismatchFinding,proto3,enum=task.v1.DigestMismatchFindingV1" json:"digest_mismatch_finding,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *MsgSubmitReferenceVerdict) Reset() {
@@ -3438,6 +3529,13 @@ func (x *MsgSubmitReferenceVerdict) GetEvidenceDigest() []byte {
 		return x.EvidenceDigest
 	}
 	return nil
+}
+
+func (x *MsgSubmitReferenceVerdict) GetDigestMismatchFinding() DigestMismatchFindingV1 {
+	if x != nil {
+		return x.DigestMismatchFinding
+	}
+	return DigestMismatchFindingV1_DIGEST_MISMATCH_FINDING_V1_UNSPECIFIED
 }
 
 // MsgSubmitReferenceVerdictResponse reports the conclusion.
@@ -4238,11 +4336,12 @@ const file_task_v1_msg_verification_proto_rawDesc = "" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x126\n" +
 	"\x17retroactive_from_height\x18\x03 \x01(\x04R\x15retroactiveFromHeight\x12.\n" +
 	"\x13max_duration_blocks\x18\x04 \x01(\x04R\x11maxDurationBlocks\x12+\n" +
-	"\x11submitter_address\x18\x05 \x01(\tR\x10submitterAddress\"\xd0\x01\n" +
+	"\x11submitter_address\x18\x05 \x01(\tR\x10submitterAddress\"\x88\x02\n" +
 	"\x19MsgSetInfraOutageResponse\x12?\n" +
 	"\x1cmanual_outage_expires_height\x18\x01 \x01(\x04R\x19manualOutageExpiresHeight\x128\n" +
 	"\x18cumulative_paused_blocks\x18\x02 \x01(\x04R\x16cumulativePausedBlocks\x128\n" +
-	"\x18retroactive_blocks_added\x18\x03 \x01(\x04R\x16retroactiveBlocksAdded\"\x9d\x01\n" +
+	"\x18retroactive_blocks_added\x18\x03 \x01(\x04R\x16retroactiveBlocksAdded\x126\n" +
+	"\x17declarer_expires_height\x18\x04 \x01(\x04R\x15declarerExpiresHeight\"\x9d\x01\n" +
 	"\x15MsgRetryV1Quarantined\x12\x1c\n" +
 	"\tauthority\x18\x01 \x01(\tR\tauthority\x12,\n" +
 	"\x05queue\x18\x02 \x01(\x0e2\x16.task.v1.V1QueueKindV1R\x05queue\x12\x17\n" +
@@ -4414,7 +4513,7 @@ const file_task_v1_msg_verification_proto_rawDesc = "" +
 	"\x06reason\x18\x03 \x01(\tR\x06reason\x12\x1c\n" +
 	"\tauthority\x18\x04 \x01(\tR\tauthority\"B\n" +
 	"$MsgResolvePendingCheatEffectResponse\x12\x1a\n" +
-	"\bresolved\x18\x01 \x01(\rR\bresolved\"\xcf\x03\n" +
+	"\bresolved\x18\x01 \x01(\rR\bresolved\"\xa9\x04\n" +
 	"\x19MsgSubmitReferenceVerdict\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12-\n" +
 	"\x12reference_operator\x18\x02 \x01(\tR\x11referenceOperator\x12?\n" +
@@ -4423,7 +4522,8 @@ const file_task_v1_msg_verification_proto_rawDesc = "" +
 	"\x18isolated_position_breach\x18\x05 \x01(\bR\x16isolatedPositionBreach\x12R\n" +
 	"\x15billing_check_verdict\x18\x06 \x01(\x0e2\x1e.task.v1.BillingCheckVerdictV1R\x13billingCheckVerdict\x124\n" +
 	"\x16verified_billing_units\x18\a \x01(\x04R\x14verifiedBillingUnits\x12'\n" +
-	"\x0fevidence_digest\x18\b \x01(\fR\x0eevidenceDigest\"\x94\x01\n" +
+	"\x0fevidence_digest\x18\b \x01(\fR\x0eevidenceDigest\x12X\n" +
+	"\x17digest_mismatch_finding\x18\t \x01(\x0e2 .task.v1.DigestMismatchFindingV1R\x15digestMismatchFinding\"\x94\x01\n" +
 	"!MsgSubmitReferenceVerdictResponse\x12:\n" +
 	"\n" +
 	"conclusion\x18\x01 \x01(\x0e2\x1a.task.v1.AuditConclusionV1R\n" +
@@ -4472,7 +4572,11 @@ const file_task_v1_msg_verification_proto_rawDesc = "" +
 	"\x17DataUnavailableReasonV1\x12*\n" +
 	"&DATA_UNAVAILABLE_REASON_V1_UNSPECIFIED\x10\x00\x122\n" +
 	".DATA_UNAVAILABLE_REASON_V1_BUILDER_UNAVAILABLE\x10\x01\x126\n" +
-	"2DATA_UNAVAILABLE_REASON_V1_WORKER_EVIDENCE_INVALID\x10\x02B7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
+	"2DATA_UNAVAILABLE_REASON_V1_WORKER_EVIDENCE_INVALID\x10\x02*\x9d\x01\n" +
+	"\x17DigestMismatchFindingV1\x12*\n" +
+	"&DIGEST_MISMATCH_FINDING_V1_UNSPECIFIED\x10\x00\x12(\n" +
+	"$DIGEST_MISMATCH_FINDING_V1_CONFIRMED\x10\x01\x12,\n" +
+	"(DIGEST_MISMATCH_FINDING_V1_NOT_CONFIRMED\x10\x02B7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
 
 var (
 	file_task_v1_msg_verification_proto_rawDescOnce sync.Once
@@ -4486,152 +4590,154 @@ func file_task_v1_msg_verification_proto_rawDescGZIP() []byte {
 	return file_task_v1_msg_verification_proto_rawDescData
 }
 
-var file_task_v1_msg_verification_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_task_v1_msg_verification_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_task_v1_msg_verification_proto_msgTypes = make([]protoimpl.MessageInfo, 64)
 var file_task_v1_msg_verification_proto_goTypes = []any{
 	(DataUnavailableReasonV1)(0),                   // 0: task.v1.DataUnavailableReasonV1
-	(*BatchItemResultV1)(nil),                      // 1: task.v1.BatchItemResultV1
-	(*MsgSubmitInferReceipt)(nil),                  // 2: task.v1.MsgSubmitInferReceipt
-	(*MsgSubmitInferReceiptResponse)(nil),          // 3: task.v1.MsgSubmitInferReceiptResponse
-	(*BatchReceiptEntryV1)(nil),                    // 4: task.v1.BatchReceiptEntryV1
-	(*MsgBatchSubmitInferReceipts)(nil),            // 5: task.v1.MsgBatchSubmitInferReceipts
-	(*MsgBatchSubmitInferReceiptsResponse)(nil),    // 6: task.v1.MsgBatchSubmitInferReceiptsResponse
-	(*SlowReceiptAttestationV1)(nil),               // 7: task.v1.SlowReceiptAttestationV1
-	(*MsgAttestSlowReceipts)(nil),                  // 8: task.v1.MsgAttestSlowReceipts
-	(*MsgAttestSlowReceiptsResponse)(nil),          // 9: task.v1.MsgAttestSlowReceiptsResponse
-	(*MsgBuilderHeartbeat)(nil),                    // 10: task.v1.MsgBuilderHeartbeat
-	(*MsgBuilderHeartbeatResponse)(nil),            // 11: task.v1.MsgBuilderHeartbeatResponse
-	(*MsgSetInfraOutage)(nil),                      // 12: task.v1.MsgSetInfraOutage
-	(*MsgSetInfraOutageResponse)(nil),              // 13: task.v1.MsgSetInfraOutageResponse
-	(*MsgRetryV1Quarantined)(nil),                  // 14: task.v1.MsgRetryV1Quarantined
-	(*MsgRetryV1QuarantinedResponse)(nil),          // 15: task.v1.MsgRetryV1QuarantinedResponse
-	(*MsgSubmitWorkerEvidence)(nil),                // 16: task.v1.MsgSubmitWorkerEvidence
-	(*MsgSubmitWorkerEvidenceResponse)(nil),        // 17: task.v1.MsgSubmitWorkerEvidenceResponse
-	(*MsgSubmitVerifierValueEvidence)(nil),         // 18: task.v1.MsgSubmitVerifierValueEvidence
-	(*MsgSubmitVerifierValueEvidenceResponse)(nil), // 19: task.v1.MsgSubmitVerifierValueEvidenceResponse
-	(*MsgSubmitVerifierHandraises)(nil),            // 20: task.v1.MsgSubmitVerifierHandraises
-	(*MsgSubmitVerifierHandraisesResponse)(nil),    // 21: task.v1.MsgSubmitVerifierHandraisesResponse
-	(*MsgReportDataUnavailable)(nil),               // 22: task.v1.MsgReportDataUnavailable
-	(*MsgReportDataUnavailableResponse)(nil),       // 23: task.v1.MsgReportDataUnavailableResponse
-	(*MsgSubmitVerifyCommit)(nil),                  // 24: task.v1.MsgSubmitVerifyCommit
-	(*MsgSubmitVerifyCommitResponse)(nil),          // 25: task.v1.MsgSubmitVerifyCommitResponse
-	(*MsgBatchSubmitVerifyCommit)(nil),             // 26: task.v1.MsgBatchSubmitVerifyCommit
-	(*MsgBatchSubmitVerifyCommitResponse)(nil),     // 27: task.v1.MsgBatchSubmitVerifyCommitResponse
-	(*MsgSubmitVerifyResult)(nil),                  // 28: task.v1.MsgSubmitVerifyResult
-	(*MsgSubmitVerifyResultResponse)(nil),          // 29: task.v1.MsgSubmitVerifyResultResponse
-	(*MsgBatchSubmitVerifyResult)(nil),             // 30: task.v1.MsgBatchSubmitVerifyResult
-	(*MsgBatchSubmitVerifyResultResponse)(nil),     // 31: task.v1.MsgBatchSubmitVerifyResultResponse
-	(*MaterialReceiptAttestationV1)(nil),           // 32: task.v1.MaterialReceiptAttestationV1
-	(*MsgBatchAttestMaterialReceipts)(nil),         // 33: task.v1.MsgBatchAttestMaterialReceipts
-	(*MsgBatchAttestMaterialReceiptsResponse)(nil), // 34: task.v1.MsgBatchAttestMaterialReceiptsResponse
-	(*SignedMaterialReceiptV1)(nil),                // 35: task.v1.SignedMaterialReceiptV1
-	(*MsgSubmitSignedMaterialReceipt)(nil),         // 36: task.v1.MsgSubmitSignedMaterialReceipt
-	(*MsgSubmitSignedMaterialReceiptResponse)(nil), // 37: task.v1.MsgSubmitSignedMaterialReceiptResponse
-	(*MsgResolveMaterialDispute)(nil),              // 38: task.v1.MsgResolveMaterialDispute
-	(*MsgResolveMaterialDisputeResponse)(nil),      // 39: task.v1.MsgResolveMaterialDisputeResponse
-	(*MsgCommitProbeBatchRoot)(nil),                // 40: task.v1.MsgCommitProbeBatchRoot
-	(*MsgCommitProbeBatchRootResponse)(nil),        // 41: task.v1.MsgCommitProbeBatchRootResponse
-	(*MsgRevealProbeTask)(nil),                     // 42: task.v1.MsgRevealProbeTask
-	(*MsgRevealProbeTaskResponse)(nil),             // 43: task.v1.MsgRevealProbeTaskResponse
-	(*MsgDeclareProbeBatch)(nil),                   // 44: task.v1.MsgDeclareProbeBatch
-	(*MsgDeclareProbeBatchResponse)(nil),           // 45: task.v1.MsgDeclareProbeBatchResponse
-	(*MsgReportProbeRefusal)(nil),                  // 46: task.v1.MsgReportProbeRefusal
-	(*MsgReportProbeRefusalResponse)(nil),          // 47: task.v1.MsgReportProbeRefusalResponse
-	(*MsgResolvePendingCheatEffect)(nil),           // 48: task.v1.MsgResolvePendingCheatEffect
-	(*MsgResolvePendingCheatEffectResponse)(nil),   // 49: task.v1.MsgResolvePendingCheatEffectResponse
-	(*MsgSubmitReferenceVerdict)(nil),              // 50: task.v1.MsgSubmitReferenceVerdict
-	(*MsgSubmitReferenceVerdictResponse)(nil),      // 51: task.v1.MsgSubmitReferenceVerdictResponse
-	(*ReferenceVerifierEntry)(nil),                 // 52: task.v1.ReferenceVerifierEntry
-	(*MsgSetReferenceVerifiers)(nil),               // 53: task.v1.MsgSetReferenceVerifiers
-	(*MsgSetReferenceVerifiersResponse)(nil),       // 54: task.v1.MsgSetReferenceVerifiersResponse
-	(*MsgSetOperatorExemptValidators)(nil),         // 55: task.v1.MsgSetOperatorExemptValidators
-	(*MsgSetOperatorExemptValidatorsResponse)(nil), // 56: task.v1.MsgSetOperatorExemptValidatorsResponse
-	(*MsgDeclareOperatorEnvClass)(nil),             // 57: task.v1.MsgDeclareOperatorEnvClass
-	(*MsgDeclareOperatorEnvClassResponse)(nil),     // 58: task.v1.MsgDeclareOperatorEnvClassResponse
-	(*MsgResolveVerifierPenalty)(nil),              // 59: task.v1.MsgResolveVerifierPenalty
-	(*MsgResolveVerifierPenaltyResponse)(nil),      // 60: task.v1.MsgResolveVerifierPenaltyResponse
-	(*MsgResumeModelEnvDispatch)(nil),              // 61: task.v1.MsgResumeModelEnvDispatch
-	(*MsgResumeModelEnvDispatchResponse)(nil),      // 62: task.v1.MsgResumeModelEnvDispatchResponse
-	(*MsgPruneEnvPoolMember)(nil),                  // 63: task.v1.MsgPruneEnvPoolMember
-	(*MsgPruneEnvPoolMemberResponse)(nil),          // 64: task.v1.MsgPruneEnvPoolMemberResponse
-	(v1.MutationStatusV1)(0),                       // 65: shared.v1.MutationStatusV1
-	(DispatchRejectCodeV1)(0),                      // 66: task.v1.DispatchRejectCodeV1
-	(*InferReceiptV3)(nil),                         // 67: task.v1.InferReceiptV3
-	(BillingCheckStatusV1)(0),                      // 68: task.v1.BillingCheckStatusV1
-	(BillingAnomalyClassV1)(0),                     // 69: task.v1.BillingAnomalyClassV1
-	(V1QueueKindV1)(0),                             // 70: task.v1.V1QueueKindV1
-	(v1.Duty)(0),                                   // 71: shared.v1.Duty
-	(*VerifierHandraiseV1)(nil),                    // 72: task.v1.VerifierHandraiseV1
-	(v1.EvidenceKind)(0),                           // 73: shared.v1.EvidenceKind
-	(*VerifyCommitV1)(nil),                         // 74: task.v1.VerifyCommitV1
-	(*ResultReceiptV3)(nil),                        // 75: task.v1.ResultReceiptV3
-	(MaterialDisputeOutcomeV1)(0),                  // 76: task.v1.MaterialDisputeOutcomeV1
-	(ProbeKindV1)(0),                               // 77: task.v1.ProbeKindV1
-	(*StandingHandraiseV1)(nil),                    // 78: task.v1.StandingHandraiseV1
-	(*DispatchTicketV1)(nil),                       // 79: task.v1.DispatchTicketV1
-	(*DispatchRejectV1)(nil),                       // 80: task.v1.DispatchRejectV1
-	(*SignedOrderV2)(nil),                          // 81: task.v1.SignedOrderV2
-	(*SignedHandraiseRootV1)(nil),                  // 82: task.v1.SignedHandraiseRootV1
-	(PendingCheatResolutionActionV1)(0),            // 83: task.v1.PendingCheatResolutionActionV1
-	(*MetricSummaryV1)(nil),                        // 84: task.v1.MetricSummaryV1
-	(BillingCheckVerdictV1)(0),                     // 85: task.v1.BillingCheckVerdictV1
-	(AuditConclusionV1)(0),                         // 86: task.v1.AuditConclusionV1
+	(DigestMismatchFindingV1)(0),                   // 1: task.v1.DigestMismatchFindingV1
+	(*BatchItemResultV1)(nil),                      // 2: task.v1.BatchItemResultV1
+	(*MsgSubmitInferReceipt)(nil),                  // 3: task.v1.MsgSubmitInferReceipt
+	(*MsgSubmitInferReceiptResponse)(nil),          // 4: task.v1.MsgSubmitInferReceiptResponse
+	(*BatchReceiptEntryV1)(nil),                    // 5: task.v1.BatchReceiptEntryV1
+	(*MsgBatchSubmitInferReceipts)(nil),            // 6: task.v1.MsgBatchSubmitInferReceipts
+	(*MsgBatchSubmitInferReceiptsResponse)(nil),    // 7: task.v1.MsgBatchSubmitInferReceiptsResponse
+	(*SlowReceiptAttestationV1)(nil),               // 8: task.v1.SlowReceiptAttestationV1
+	(*MsgAttestSlowReceipts)(nil),                  // 9: task.v1.MsgAttestSlowReceipts
+	(*MsgAttestSlowReceiptsResponse)(nil),          // 10: task.v1.MsgAttestSlowReceiptsResponse
+	(*MsgBuilderHeartbeat)(nil),                    // 11: task.v1.MsgBuilderHeartbeat
+	(*MsgBuilderHeartbeatResponse)(nil),            // 12: task.v1.MsgBuilderHeartbeatResponse
+	(*MsgSetInfraOutage)(nil),                      // 13: task.v1.MsgSetInfraOutage
+	(*MsgSetInfraOutageResponse)(nil),              // 14: task.v1.MsgSetInfraOutageResponse
+	(*MsgRetryV1Quarantined)(nil),                  // 15: task.v1.MsgRetryV1Quarantined
+	(*MsgRetryV1QuarantinedResponse)(nil),          // 16: task.v1.MsgRetryV1QuarantinedResponse
+	(*MsgSubmitWorkerEvidence)(nil),                // 17: task.v1.MsgSubmitWorkerEvidence
+	(*MsgSubmitWorkerEvidenceResponse)(nil),        // 18: task.v1.MsgSubmitWorkerEvidenceResponse
+	(*MsgSubmitVerifierValueEvidence)(nil),         // 19: task.v1.MsgSubmitVerifierValueEvidence
+	(*MsgSubmitVerifierValueEvidenceResponse)(nil), // 20: task.v1.MsgSubmitVerifierValueEvidenceResponse
+	(*MsgSubmitVerifierHandraises)(nil),            // 21: task.v1.MsgSubmitVerifierHandraises
+	(*MsgSubmitVerifierHandraisesResponse)(nil),    // 22: task.v1.MsgSubmitVerifierHandraisesResponse
+	(*MsgReportDataUnavailable)(nil),               // 23: task.v1.MsgReportDataUnavailable
+	(*MsgReportDataUnavailableResponse)(nil),       // 24: task.v1.MsgReportDataUnavailableResponse
+	(*MsgSubmitVerifyCommit)(nil),                  // 25: task.v1.MsgSubmitVerifyCommit
+	(*MsgSubmitVerifyCommitResponse)(nil),          // 26: task.v1.MsgSubmitVerifyCommitResponse
+	(*MsgBatchSubmitVerifyCommit)(nil),             // 27: task.v1.MsgBatchSubmitVerifyCommit
+	(*MsgBatchSubmitVerifyCommitResponse)(nil),     // 28: task.v1.MsgBatchSubmitVerifyCommitResponse
+	(*MsgSubmitVerifyResult)(nil),                  // 29: task.v1.MsgSubmitVerifyResult
+	(*MsgSubmitVerifyResultResponse)(nil),          // 30: task.v1.MsgSubmitVerifyResultResponse
+	(*MsgBatchSubmitVerifyResult)(nil),             // 31: task.v1.MsgBatchSubmitVerifyResult
+	(*MsgBatchSubmitVerifyResultResponse)(nil),     // 32: task.v1.MsgBatchSubmitVerifyResultResponse
+	(*MaterialReceiptAttestationV1)(nil),           // 33: task.v1.MaterialReceiptAttestationV1
+	(*MsgBatchAttestMaterialReceipts)(nil),         // 34: task.v1.MsgBatchAttestMaterialReceipts
+	(*MsgBatchAttestMaterialReceiptsResponse)(nil), // 35: task.v1.MsgBatchAttestMaterialReceiptsResponse
+	(*SignedMaterialReceiptV1)(nil),                // 36: task.v1.SignedMaterialReceiptV1
+	(*MsgSubmitSignedMaterialReceipt)(nil),         // 37: task.v1.MsgSubmitSignedMaterialReceipt
+	(*MsgSubmitSignedMaterialReceiptResponse)(nil), // 38: task.v1.MsgSubmitSignedMaterialReceiptResponse
+	(*MsgResolveMaterialDispute)(nil),              // 39: task.v1.MsgResolveMaterialDispute
+	(*MsgResolveMaterialDisputeResponse)(nil),      // 40: task.v1.MsgResolveMaterialDisputeResponse
+	(*MsgCommitProbeBatchRoot)(nil),                // 41: task.v1.MsgCommitProbeBatchRoot
+	(*MsgCommitProbeBatchRootResponse)(nil),        // 42: task.v1.MsgCommitProbeBatchRootResponse
+	(*MsgRevealProbeTask)(nil),                     // 43: task.v1.MsgRevealProbeTask
+	(*MsgRevealProbeTaskResponse)(nil),             // 44: task.v1.MsgRevealProbeTaskResponse
+	(*MsgDeclareProbeBatch)(nil),                   // 45: task.v1.MsgDeclareProbeBatch
+	(*MsgDeclareProbeBatchResponse)(nil),           // 46: task.v1.MsgDeclareProbeBatchResponse
+	(*MsgReportProbeRefusal)(nil),                  // 47: task.v1.MsgReportProbeRefusal
+	(*MsgReportProbeRefusalResponse)(nil),          // 48: task.v1.MsgReportProbeRefusalResponse
+	(*MsgResolvePendingCheatEffect)(nil),           // 49: task.v1.MsgResolvePendingCheatEffect
+	(*MsgResolvePendingCheatEffectResponse)(nil),   // 50: task.v1.MsgResolvePendingCheatEffectResponse
+	(*MsgSubmitReferenceVerdict)(nil),              // 51: task.v1.MsgSubmitReferenceVerdict
+	(*MsgSubmitReferenceVerdictResponse)(nil),      // 52: task.v1.MsgSubmitReferenceVerdictResponse
+	(*ReferenceVerifierEntry)(nil),                 // 53: task.v1.ReferenceVerifierEntry
+	(*MsgSetReferenceVerifiers)(nil),               // 54: task.v1.MsgSetReferenceVerifiers
+	(*MsgSetReferenceVerifiersResponse)(nil),       // 55: task.v1.MsgSetReferenceVerifiersResponse
+	(*MsgSetOperatorExemptValidators)(nil),         // 56: task.v1.MsgSetOperatorExemptValidators
+	(*MsgSetOperatorExemptValidatorsResponse)(nil), // 57: task.v1.MsgSetOperatorExemptValidatorsResponse
+	(*MsgDeclareOperatorEnvClass)(nil),             // 58: task.v1.MsgDeclareOperatorEnvClass
+	(*MsgDeclareOperatorEnvClassResponse)(nil),     // 59: task.v1.MsgDeclareOperatorEnvClassResponse
+	(*MsgResolveVerifierPenalty)(nil),              // 60: task.v1.MsgResolveVerifierPenalty
+	(*MsgResolveVerifierPenaltyResponse)(nil),      // 61: task.v1.MsgResolveVerifierPenaltyResponse
+	(*MsgResumeModelEnvDispatch)(nil),              // 62: task.v1.MsgResumeModelEnvDispatch
+	(*MsgResumeModelEnvDispatchResponse)(nil),      // 63: task.v1.MsgResumeModelEnvDispatchResponse
+	(*MsgPruneEnvPoolMember)(nil),                  // 64: task.v1.MsgPruneEnvPoolMember
+	(*MsgPruneEnvPoolMemberResponse)(nil),          // 65: task.v1.MsgPruneEnvPoolMemberResponse
+	(v1.MutationStatusV1)(0),                       // 66: shared.v1.MutationStatusV1
+	(DispatchRejectCodeV1)(0),                      // 67: task.v1.DispatchRejectCodeV1
+	(*InferReceiptV3)(nil),                         // 68: task.v1.InferReceiptV3
+	(BillingCheckStatusV1)(0),                      // 69: task.v1.BillingCheckStatusV1
+	(BillingAnomalyClassV1)(0),                     // 70: task.v1.BillingAnomalyClassV1
+	(V1QueueKindV1)(0),                             // 71: task.v1.V1QueueKindV1
+	(v1.Duty)(0),                                   // 72: shared.v1.Duty
+	(*VerifierHandraiseV1)(nil),                    // 73: task.v1.VerifierHandraiseV1
+	(v1.EvidenceKind)(0),                           // 74: shared.v1.EvidenceKind
+	(*VerifyCommitV1)(nil),                         // 75: task.v1.VerifyCommitV1
+	(*ResultReceiptV3)(nil),                        // 76: task.v1.ResultReceiptV3
+	(MaterialDisputeOutcomeV1)(0),                  // 77: task.v1.MaterialDisputeOutcomeV1
+	(ProbeKindV1)(0),                               // 78: task.v1.ProbeKindV1
+	(*StandingHandraiseV1)(nil),                    // 79: task.v1.StandingHandraiseV1
+	(*DispatchTicketV1)(nil),                       // 80: task.v1.DispatchTicketV1
+	(*DispatchRejectV1)(nil),                       // 81: task.v1.DispatchRejectV1
+	(*SignedOrderV2)(nil),                          // 82: task.v1.SignedOrderV2
+	(*SignedHandraiseRootV1)(nil),                  // 83: task.v1.SignedHandraiseRootV1
+	(PendingCheatResolutionActionV1)(0),            // 84: task.v1.PendingCheatResolutionActionV1
+	(*MetricSummaryV1)(nil),                        // 85: task.v1.MetricSummaryV1
+	(BillingCheckVerdictV1)(0),                     // 86: task.v1.BillingCheckVerdictV1
+	(AuditConclusionV1)(0),                         // 87: task.v1.AuditConclusionV1
 }
 var file_task_v1_msg_verification_proto_depIdxs = []int32{
-	65, // 0: task.v1.BatchItemResultV1.status:type_name -> shared.v1.MutationStatusV1
-	66, // 1: task.v1.BatchItemResultV1.reject_code:type_name -> task.v1.DispatchRejectCodeV1
-	67, // 2: task.v1.MsgSubmitInferReceipt.receipt:type_name -> task.v1.InferReceiptV3
-	65, // 3: task.v1.MsgSubmitInferReceiptResponse.status:type_name -> shared.v1.MutationStatusV1
-	67, // 4: task.v1.BatchReceiptEntryV1.receipt:type_name -> task.v1.InferReceiptV3
-	68, // 5: task.v1.BatchReceiptEntryV1.billing_status:type_name -> task.v1.BillingCheckStatusV1
-	69, // 6: task.v1.BatchReceiptEntryV1.billing_anomaly_class:type_name -> task.v1.BillingAnomalyClassV1
-	4,  // 7: task.v1.MsgBatchSubmitInferReceipts.entries:type_name -> task.v1.BatchReceiptEntryV1
-	1,  // 8: task.v1.MsgBatchSubmitInferReceiptsResponse.results:type_name -> task.v1.BatchItemResultV1
-	68, // 9: task.v1.SlowReceiptAttestationV1.billing_status:type_name -> task.v1.BillingCheckStatusV1
-	69, // 10: task.v1.SlowReceiptAttestationV1.billing_anomaly_class:type_name -> task.v1.BillingAnomalyClassV1
-	7,  // 11: task.v1.MsgAttestSlowReceipts.items:type_name -> task.v1.SlowReceiptAttestationV1
-	1,  // 12: task.v1.MsgAttestSlowReceiptsResponse.results:type_name -> task.v1.BatchItemResultV1
-	70, // 13: task.v1.MsgRetryV1Quarantined.queue:type_name -> task.v1.V1QueueKindV1
-	65, // 14: task.v1.MsgSubmitWorkerEvidenceResponse.status:type_name -> shared.v1.MutationStatusV1
-	65, // 15: task.v1.MsgSubmitVerifierValueEvidenceResponse.status:type_name -> shared.v1.MutationStatusV1
-	71, // 16: task.v1.MsgSubmitVerifierValueEvidenceResponse.faulted_duty:type_name -> shared.v1.Duty
-	72, // 17: task.v1.MsgSubmitVerifierHandraises.handraises:type_name -> task.v1.VerifierHandraiseV1
-	73, // 18: task.v1.MsgReportDataUnavailable.evidence_kind:type_name -> shared.v1.EvidenceKind
+	66, // 0: task.v1.BatchItemResultV1.status:type_name -> shared.v1.MutationStatusV1
+	67, // 1: task.v1.BatchItemResultV1.reject_code:type_name -> task.v1.DispatchRejectCodeV1
+	68, // 2: task.v1.MsgSubmitInferReceipt.receipt:type_name -> task.v1.InferReceiptV3
+	66, // 3: task.v1.MsgSubmitInferReceiptResponse.status:type_name -> shared.v1.MutationStatusV1
+	68, // 4: task.v1.BatchReceiptEntryV1.receipt:type_name -> task.v1.InferReceiptV3
+	69, // 5: task.v1.BatchReceiptEntryV1.billing_status:type_name -> task.v1.BillingCheckStatusV1
+	70, // 6: task.v1.BatchReceiptEntryV1.billing_anomaly_class:type_name -> task.v1.BillingAnomalyClassV1
+	5,  // 7: task.v1.MsgBatchSubmitInferReceipts.entries:type_name -> task.v1.BatchReceiptEntryV1
+	2,  // 8: task.v1.MsgBatchSubmitInferReceiptsResponse.results:type_name -> task.v1.BatchItemResultV1
+	69, // 9: task.v1.SlowReceiptAttestationV1.billing_status:type_name -> task.v1.BillingCheckStatusV1
+	70, // 10: task.v1.SlowReceiptAttestationV1.billing_anomaly_class:type_name -> task.v1.BillingAnomalyClassV1
+	8,  // 11: task.v1.MsgAttestSlowReceipts.items:type_name -> task.v1.SlowReceiptAttestationV1
+	2,  // 12: task.v1.MsgAttestSlowReceiptsResponse.results:type_name -> task.v1.BatchItemResultV1
+	71, // 13: task.v1.MsgRetryV1Quarantined.queue:type_name -> task.v1.V1QueueKindV1
+	66, // 14: task.v1.MsgSubmitWorkerEvidenceResponse.status:type_name -> shared.v1.MutationStatusV1
+	66, // 15: task.v1.MsgSubmitVerifierValueEvidenceResponse.status:type_name -> shared.v1.MutationStatusV1
+	72, // 16: task.v1.MsgSubmitVerifierValueEvidenceResponse.faulted_duty:type_name -> shared.v1.Duty
+	73, // 17: task.v1.MsgSubmitVerifierHandraises.handraises:type_name -> task.v1.VerifierHandraiseV1
+	74, // 18: task.v1.MsgReportDataUnavailable.evidence_kind:type_name -> shared.v1.EvidenceKind
 	0,  // 19: task.v1.MsgReportDataUnavailable.reason:type_name -> task.v1.DataUnavailableReasonV1
-	65, // 20: task.v1.MsgReportDataUnavailableResponse.status:type_name -> shared.v1.MutationStatusV1
-	74, // 21: task.v1.MsgSubmitVerifyCommit.commit:type_name -> task.v1.VerifyCommitV1
-	65, // 22: task.v1.MsgSubmitVerifyCommitResponse.status:type_name -> shared.v1.MutationStatusV1
-	74, // 23: task.v1.MsgBatchSubmitVerifyCommit.commits:type_name -> task.v1.VerifyCommitV1
-	1,  // 24: task.v1.MsgBatchSubmitVerifyCommitResponse.results:type_name -> task.v1.BatchItemResultV1
-	75, // 25: task.v1.MsgSubmitVerifyResult.receipt:type_name -> task.v1.ResultReceiptV3
-	65, // 26: task.v1.MsgSubmitVerifyResultResponse.status:type_name -> shared.v1.MutationStatusV1
-	75, // 27: task.v1.MsgBatchSubmitVerifyResult.receipts:type_name -> task.v1.ResultReceiptV3
-	1,  // 28: task.v1.MsgBatchSubmitVerifyResultResponse.results:type_name -> task.v1.BatchItemResultV1
-	32, // 29: task.v1.MsgBatchAttestMaterialReceipts.items:type_name -> task.v1.MaterialReceiptAttestationV1
-	1,  // 30: task.v1.MsgBatchAttestMaterialReceiptsResponse.results:type_name -> task.v1.BatchItemResultV1
-	35, // 31: task.v1.MsgSubmitSignedMaterialReceipt.receipt:type_name -> task.v1.SignedMaterialReceiptV1
-	65, // 32: task.v1.MsgSubmitSignedMaterialReceiptResponse.status:type_name -> shared.v1.MutationStatusV1
-	76, // 33: task.v1.MsgResolveMaterialDispute.outcome:type_name -> task.v1.MaterialDisputeOutcomeV1
-	77, // 34: task.v1.MsgRevealProbeTask.probe_kind:type_name -> task.v1.ProbeKindV1
-	77, // 35: task.v1.MsgDeclareProbeBatch.probe_kind:type_name -> task.v1.ProbeKindV1
-	78, // 36: task.v1.MsgReportProbeRefusal.standing_handraise:type_name -> task.v1.StandingHandraiseV1
-	79, // 37: task.v1.MsgReportProbeRefusal.probe_ticket:type_name -> task.v1.DispatchTicketV1
-	77, // 38: task.v1.MsgReportProbeRefusal.probe_kind:type_name -> task.v1.ProbeKindV1
-	80, // 39: task.v1.MsgReportProbeRefusal.worker_reject:type_name -> task.v1.DispatchRejectV1
-	81, // 40: task.v1.MsgReportProbeRefusal.signed_probe_order:type_name -> task.v1.SignedOrderV2
-	82, // 41: task.v1.MsgReportProbeRefusal.bound_handraise_root:type_name -> task.v1.SignedHandraiseRootV1
-	83, // 42: task.v1.MsgResolvePendingCheatEffect.action:type_name -> task.v1.PendingCheatResolutionActionV1
-	84, // 43: task.v1.MsgSubmitReferenceVerdict.metric_summary:type_name -> task.v1.MetricSummaryV1
-	85, // 44: task.v1.MsgSubmitReferenceVerdict.billing_check_verdict:type_name -> task.v1.BillingCheckVerdictV1
-	86, // 45: task.v1.MsgSubmitReferenceVerdictResponse.conclusion:type_name -> task.v1.AuditConclusionV1
-	65, // 46: task.v1.MsgSubmitReferenceVerdictResponse.status:type_name -> shared.v1.MutationStatusV1
-	52, // 47: task.v1.MsgSetReferenceVerifiers.entries:type_name -> task.v1.ReferenceVerifierEntry
-	83, // 48: task.v1.MsgResolveVerifierPenalty.action:type_name -> task.v1.PendingCheatResolutionActionV1
-	49, // [49:49] is the sub-list for method output_type
-	49, // [49:49] is the sub-list for method input_type
-	49, // [49:49] is the sub-list for extension type_name
-	49, // [49:49] is the sub-list for extension extendee
-	0,  // [0:49] is the sub-list for field type_name
+	66, // 20: task.v1.MsgReportDataUnavailableResponse.status:type_name -> shared.v1.MutationStatusV1
+	75, // 21: task.v1.MsgSubmitVerifyCommit.commit:type_name -> task.v1.VerifyCommitV1
+	66, // 22: task.v1.MsgSubmitVerifyCommitResponse.status:type_name -> shared.v1.MutationStatusV1
+	75, // 23: task.v1.MsgBatchSubmitVerifyCommit.commits:type_name -> task.v1.VerifyCommitV1
+	2,  // 24: task.v1.MsgBatchSubmitVerifyCommitResponse.results:type_name -> task.v1.BatchItemResultV1
+	76, // 25: task.v1.MsgSubmitVerifyResult.receipt:type_name -> task.v1.ResultReceiptV3
+	66, // 26: task.v1.MsgSubmitVerifyResultResponse.status:type_name -> shared.v1.MutationStatusV1
+	76, // 27: task.v1.MsgBatchSubmitVerifyResult.receipts:type_name -> task.v1.ResultReceiptV3
+	2,  // 28: task.v1.MsgBatchSubmitVerifyResultResponse.results:type_name -> task.v1.BatchItemResultV1
+	33, // 29: task.v1.MsgBatchAttestMaterialReceipts.items:type_name -> task.v1.MaterialReceiptAttestationV1
+	2,  // 30: task.v1.MsgBatchAttestMaterialReceiptsResponse.results:type_name -> task.v1.BatchItemResultV1
+	36, // 31: task.v1.MsgSubmitSignedMaterialReceipt.receipt:type_name -> task.v1.SignedMaterialReceiptV1
+	66, // 32: task.v1.MsgSubmitSignedMaterialReceiptResponse.status:type_name -> shared.v1.MutationStatusV1
+	77, // 33: task.v1.MsgResolveMaterialDispute.outcome:type_name -> task.v1.MaterialDisputeOutcomeV1
+	78, // 34: task.v1.MsgRevealProbeTask.probe_kind:type_name -> task.v1.ProbeKindV1
+	78, // 35: task.v1.MsgDeclareProbeBatch.probe_kind:type_name -> task.v1.ProbeKindV1
+	79, // 36: task.v1.MsgReportProbeRefusal.standing_handraise:type_name -> task.v1.StandingHandraiseV1
+	80, // 37: task.v1.MsgReportProbeRefusal.probe_ticket:type_name -> task.v1.DispatchTicketV1
+	78, // 38: task.v1.MsgReportProbeRefusal.probe_kind:type_name -> task.v1.ProbeKindV1
+	81, // 39: task.v1.MsgReportProbeRefusal.worker_reject:type_name -> task.v1.DispatchRejectV1
+	82, // 40: task.v1.MsgReportProbeRefusal.signed_probe_order:type_name -> task.v1.SignedOrderV2
+	83, // 41: task.v1.MsgReportProbeRefusal.bound_handraise_root:type_name -> task.v1.SignedHandraiseRootV1
+	84, // 42: task.v1.MsgResolvePendingCheatEffect.action:type_name -> task.v1.PendingCheatResolutionActionV1
+	85, // 43: task.v1.MsgSubmitReferenceVerdict.metric_summary:type_name -> task.v1.MetricSummaryV1
+	86, // 44: task.v1.MsgSubmitReferenceVerdict.billing_check_verdict:type_name -> task.v1.BillingCheckVerdictV1
+	1,  // 45: task.v1.MsgSubmitReferenceVerdict.digest_mismatch_finding:type_name -> task.v1.DigestMismatchFindingV1
+	87, // 46: task.v1.MsgSubmitReferenceVerdictResponse.conclusion:type_name -> task.v1.AuditConclusionV1
+	66, // 47: task.v1.MsgSubmitReferenceVerdictResponse.status:type_name -> shared.v1.MutationStatusV1
+	53, // 48: task.v1.MsgSetReferenceVerifiers.entries:type_name -> task.v1.ReferenceVerifierEntry
+	84, // 49: task.v1.MsgResolveVerifierPenalty.action:type_name -> task.v1.PendingCheatResolutionActionV1
+	50, // [50:50] is the sub-list for method output_type
+	50, // [50:50] is the sub-list for method input_type
+	50, // [50:50] is the sub-list for extension type_name
+	50, // [50:50] is the sub-list for extension extendee
+	0,  // [0:50] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_msg_verification_proto_init() }
@@ -4654,7 +4760,7 @@ func file_task_v1_msg_verification_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_msg_verification_proto_rawDesc), len(file_task_v1_msg_verification_proto_rawDesc)),
-			NumEnums:      1,
+			NumEnums:      2,
 			NumMessages:   64,
 			NumExtensions: 0,
 			NumServices:   0,

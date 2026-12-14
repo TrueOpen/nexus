@@ -1,0 +1,125 @@
+syntax = "proto3";
+package task.v1;
+
+import "task/v1/msg_verification.proto";
+import "task/v1/v1_consequence.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
+
+// V1 protocol, off-chain wiring package B (chain part): the "material
+// unavailable" report of a V1 task and the per-declarer manual outage rows.
+// Every store below stays empty on a chain that never enabled the V1 protocol.
+
+// V1DataUnavailableStageV1 is the stage of a V1 audit a report was made in.
+enum V1DataUnavailableStageV1 {
+  // Never written.
+  V1_DATA_UNAVAILABLE_STAGE_V1_UNSPECIFIED = 0;
+  // The panel verifies the locked material; the reporter holds a panel seat.
+  V1_DATA_UNAVAILABLE_STAGE_V1_PANEL = 1;
+  // The task is with the reference group; the reporter is a reference
+  // Verifier covering the task's model and environment class.
+  V1_DATA_UNAVAILABLE_STAGE_V1_REFERENCE = 2;
+}
+
+// V1DataUnavailableReportState is one MsgReportDataUnavailable on a V1 task,
+// keyed by (task_id, reporter, stage). A new report of the same reporter and
+// stage replaces a row made on an earlier locked material, or one already
+// ruled on; an open one is kept (NOOP for the same reason, refused for
+// another). The rows of a task go when its audit concludes.
+//
+// BUILDER_UNAVAILABLE is open until the holding Task Builder rules on it with
+// MsgResolveMaterialDispute (resolved_height, resolved_outcome);
+// WORKER_EVIDENCE_INVALID is resolved when it is recorded: in the panel stage
+// it hands the task to the reference group.
+message V1DataUnavailableReportState {
+  bytes task_id = 1;
+  // Operator address of the reporting Verifier.
+  string reporter = 2;
+  V1DataUnavailableStageV1 stage = 3;
+  DataUnavailableReasonV1 reason = 4;
+  // MaterialLockState.locked_height of the material the report is about.
+  uint64 material_locked_height = 5;
+  uint64 report_height = 6;
+  // Zero while a BUILDER_UNAVAILABLE report waits for the ruling.
+  uint64 resolved_height = 7;
+  // The ruling on a BUILDER_UNAVAILABLE report; UNSPECIFIED otherwise.
+  MaterialDisputeOutcomeV1 resolved_outcome = 8;
+  // The reporter held a reference seat of the panel (panel stage only): a
+  // reference seat is never charged a miss.
+  bool reporter_is_reference_seat = 9;
+  // The reporter's seat reached its commit deadline while this
+  // BUILDER_UNAVAILABLE report was open: the miss was not charged then, and
+  // is charged only if the ruling finds the report false.
+  bool miss_deferred = 10;
+  // MaterialLockState.holder_builder when the report was made.
+  string holder_builder = 11;
+  // The panel was already excused (backlog pause, lost coverage,
+  // infrastructure ruling) when the report was made. Recorded for review; it
+  // spares no false WORKER_EVIDENCE_INVALID report (a backlog pause is no
+  // excuse for one).
+  bool panel_excused_at_report = 12;
+  // The outage clock was paused when the report was made: a false
+  // WORKER_EVIDENCE_INVALID report made then is not charged.
+  bool outage_paused_at_report = 13;
+}
+
+// V1HolderDisputeStatsState counts, per holding Task Builder, its
+// OBJECT_VALID_FALSE_REPORT rulings and the BUILDER_UNAVAILABLE reports it
+// left unruled until the audit concluded, for governance review.
+message V1HolderDisputeStatsState {
+  string holder_builder = 1;
+  uint64 false_report_rulings = 2;
+  uint64 unruled_reports = 3;
+}
+
+// V1ManualOutageDeclarationState is one declarer's manual outage
+// (MsgSetInfraOutage). The manual outage is in force while any row has not
+// expired (block height below expires_height); OutagePauseClockState
+// manual_outage_active and manual_outage_expires_height are kept as the
+// aggregate (any row, and the latest expiry). A Task Builder lifts only its
+// own row; x/gov lifts every row.
+message V1ManualOutageDeclarationState {
+  // Operator address of the declaring Task Builder, or the x/gov authority.
+  string declarer = 1;
+  uint64 declared_height = 2;
+  uint64 expires_height = 3;
+  // First height the declaration back-dated the pause to, after the 300-block
+  // and clock-start limits; zero when it did not back-date.
+  uint64 retroactive_from_height = 4;
+}
+
+// V1WiringGenesisState is the package B part of the Task genesis.
+message V1WiringGenesisState {
+  repeated V1DataUnavailableReportState data_unavailable_reports = 1;
+  repeated V1ManualOutageDeclarationState manual_outage_declarations = 2;
+  repeated V1HolderDisputeStatsState holder_dispute_stats = 3;
+}
+
+// EventV1DataUnavailableReported is emitted for every accepted
+// MsgReportDataUnavailable on a V1 task (not for a NOOP repeat). The holding
+// Task Builder re-checks the material on a BUILDER_UNAVAILABLE report and
+// rules with MsgResolveMaterialDispute.
+message EventV1DataUnavailableReported {
+  bytes task_id = 1;
+  // Operator address of the reporting Verifier.
+  string reporter = 2;
+  DataUnavailableReasonV1 reason = 3;
+  uint64 height = 4;
+  V1DataUnavailableStageV1 stage = 5;
+  // MaterialLockState.holder_builder: the only Task Builder that may rule.
+  string holder_builder = 6;
+  uint64 material_locked_height = 7;
+}
+
+// EventV1HolderDisputeCounted is emitted when a holding Task Builder's
+// counts change: an OBJECT_VALID_FALSE_REPORT ruling (unruled false), or a
+// BUILDER_UNAVAILABLE report still unruled when the audit concluded
+// (unruled true). The totals are after the change.
+message EventV1HolderDisputeCounted {
+  string holder_builder = 1;
+  bytes task_id = 2;
+  string reporter = 3;
+  bool unruled = 4;
+  uint64 false_report_rulings = 5;
+  uint64 unruled_reports = 6;
+}

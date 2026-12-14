@@ -274,6 +274,7 @@ func (s *Service) ObserveAudioBilling(job AudioVerifyJob) {
 		// looking unchecked and never accused; Worker metadata carrying the duration re-runs the
 		// check and replaces this record.
 		rec := &AttestationRecord{
+			Final: true,
 			SessionID:             sNorm,
 			TaskID:                tNorm,
 			UnitKind:              dispatch.BillingUnitAudioDurationUnits,
@@ -318,6 +319,7 @@ func (s *Service) processAudioJob(job AudioVerifyJob) {
 	if err != nil {
 		// Remote store unreachable -> degrade safely to PENDING + RULE_UNCOVERED without accusing miner.
 		rec := &AttestationRecord{
+			Final: true,
 			SessionID:              sNorm,
 			TaskID:                 tNorm,
 			UnitKind:               dispatch.BillingUnitAudioDurationUnits,
@@ -349,6 +351,7 @@ func (s *Service) processAudioJob(job AudioVerifyJob) {
 	}
 
 	rec := &AttestationRecord{
+			Final: true,
 		SessionID:               sNorm,
 		TaskID:                  tNorm,
 		UnitKind:                dispatch.BillingUnitAudioDurationUnits,

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/TrueOpen/nexus/internal/attempt"
+	"github.com/TrueOpen/nexus/internal/billingcheck"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/coordinator"
@@ -41,6 +42,8 @@ type v1Wiring struct {
 	ring      *servicekey.Ring
 	keys      servicekey.Resolver
 	metrics   *opsmetrics.Registry
+	// billing is the D5 billing check; nil unless billing_check.enabled.
+	billing *billingcheck.Service
 	// events is the V1 event bus; nil unless v1.events.enabled.
 	events *v1events.Bus
 

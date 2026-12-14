@@ -42,6 +42,10 @@ const (
 	// No pool snapshot of the task's (model, environment class) predates its
 	// draw seed: only the reference group verifies it.
 	ReferenceArbReasonV1_REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT ReferenceArbReasonV1 = 6
+	// A panel seat reported the Worker's evidence in the locked material
+	// inconsistent (MsgReportDataUnavailable WORKER_EVIDENCE_INVALID): the
+	// reference group checks it in depth.
+	ReferenceArbReasonV1_REFERENCE_ARB_REASON_V1_WORKER_EVIDENCE_INVALID ReferenceArbReasonV1 = 7
 )
 
 // Enum value maps for ReferenceArbReasonV1.
@@ -54,6 +58,7 @@ var (
 		4: "REFERENCE_ARB_REASON_V1_OUTLIER_DETECTED",
 		5: "REFERENCE_ARB_REASON_V1_BEACON_DEGRADED_REF_ONLY",
 		6: "REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT",
+		7: "REFERENCE_ARB_REASON_V1_WORKER_EVIDENCE_INVALID",
 	}
 	ReferenceArbReasonV1_value = map[string]int32{
 		"REFERENCE_ARB_REASON_V1_UNSPECIFIED":              0,
@@ -63,6 +68,7 @@ var (
 		"REFERENCE_ARB_REASON_V1_OUTLIER_DETECTED":         4,
 		"REFERENCE_ARB_REASON_V1_BEACON_DEGRADED_REF_ONLY": 5,
 		"REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT":         6,
+		"REFERENCE_ARB_REASON_V1_WORKER_EVIDENCE_INVALID":  7,
 	}
 )
 
@@ -328,9 +334,22 @@ type V1PanelAssignmentState struct {
 	// Height the reveals opened; 0 before.
 	RevealOpenHeight uint64 `protobuf:"varint,29,opt,name=reveal_open_height,json=revealOpenHeight,proto3" json:"reveal_open_height,omitempty"`
 	// The judge configuration frozen when the task was sampled.
-	Judge         *V1JudgeSnapshotV1 `protobuf:"bytes,30,opt,name=judge,proto3" json:"judge,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Judge *V1JudgeSnapshotV1 `protobuf:"bytes,30,opt,name=judge,proto3" json:"judge,omitempty"`
+	// Seed of the step-sampled positions every Verifier and reference
+	// Verifier of the task checks (CHAINFIX1). It is drawn once, when the
+	// material is first locked (or the panel first opens on a locked
+	// material), from the proposer beacon of that block, so the Worker cannot
+	// know it when it hands over the material; a re-lock after a re-upload
+	// keeps it. Empty before the first lock.
+	StepSeed []byte `protobuf:"bytes,31,opt,name=step_seed,json=stepSeed,proto3" json:"step_seed,omitempty"`
+	// Height of the block whose beacon seeded step_seed.
+	StepSeedHeight uint64 `protobuf:"varint,32,opt,name=step_seed_height,json=stepSeedHeight,proto3" json:"step_seed_height,omitempty"`
+	// That block carried no verified proposer beacon (not reachable while the
+	// V1 protocol requires proposer VRF beacons): step_seed is drawn from the
+	// block hash instead.
+	StepSeedDegraded bool `protobuf:"varint,33,opt,name=step_seed_degraded,json=stepSeedDegraded,proto3" json:"step_seed_degraded,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *V1PanelAssignmentState) Reset() {
@@ -573,6 +592,27 @@ func (x *V1PanelAssignmentState) GetJudge() *V1JudgeSnapshotV1 {
 	return nil
 }
 
+func (x *V1PanelAssignmentState) GetStepSeed() []byte {
+	if x != nil {
+		return x.StepSeed
+	}
+	return nil
+}
+
+func (x *V1PanelAssignmentState) GetStepSeedHeight() uint64 {
+	if x != nil {
+		return x.StepSeedHeight
+	}
+	return 0
+}
+
+func (x *V1PanelAssignmentState) GetStepSeedDegraded() bool {
+	if x != nil {
+		return x.StepSeedDegraded
+	}
+	return false
+}
+
 // V1JudgeSnapshotV1 is a model's judge configuration frozen on a panel when
 // the task is sampled (ModelAuditConfigState 10-11).
 type V1JudgeSnapshotV1 struct {
@@ -702,6 +742,10 @@ type V1PanelVoteState struct {
 	HoldsInflight bool `protobuf:"varint,17,opt,name=holds_inflight,json=holdsInflight,proto3" json:"holds_inflight,omitempty"`
 	// The commit deadline of this seat.
 	CommitDeadlineHeight uint64 `protobuf:"varint,18,opt,name=commit_deadline_height,json=commitDeadlineHeight,proto3" json:"commit_deadline_height,omitempty"`
+	// The seat revealed a digest clue while the outage clock was paused: a
+	// reference verdict that finds the digests matching does not charge it
+	// (CHAINFIX1).
+	OutagePausedAtReveal bool `protobuf:"varint,19,opt,name=outage_paused_at_reveal,json=outagePausedAtReveal,proto3" json:"outage_paused_at_reveal,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -860,6 +904,13 @@ func (x *V1PanelVoteState) GetCommitDeadlineHeight() uint64 {
 		return x.CommitDeadlineHeight
 	}
 	return 0
+}
+
+func (x *V1PanelVoteState) GetOutagePausedAtReveal() bool {
+	if x != nil {
+		return x.OutagePausedAtReveal
+	}
+	return false
 }
 
 // ModelEnvVerifyBacklogState is the reference backlog and the dispatch pause
@@ -2768,7 +2819,7 @@ var File_task_v1_v1_panel_proto protoreflect.FileDescriptor
 
 const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"\n" +
-	"\x16task/v1/v1_panel.proto\x12\atask.v1\x1a\x14task/v1/result.proto\x1a\x16task/v1/v1_audit.proto\"\x8b\f\n" +
+	"\x16task/v1/v1_panel.proto\x12\atask.v1\x1a\x14task/v1/result.proto\x1a\x16task/v1/v1_audit.proto\"\x80\r\n" +
 	"\x16V1PanelAssignmentState\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x121\n" +
 	"\x15required_env_class_id\x18\x02 \x01(\tR\x12requiredEnvClassId\x12+\n" +
@@ -2800,7 +2851,10 @@ const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"\x0esampled_height\x18\x1b \x01(\x04R\rsampledHeight\x120\n" +
 	"\x14infra_outage_excused\x18\x1c \x01(\bR\x12infraOutageExcused\x12,\n" +
 	"\x12reveal_open_height\x18\x1d \x01(\x04R\x10revealOpenHeight\x120\n" +
-	"\x05judge\x18\x1e \x01(\v2\x1a.task.v1.V1JudgeSnapshotV1R\x05judge\"\xda\x03\n" +
+	"\x05judge\x18\x1e \x01(\v2\x1a.task.v1.V1JudgeSnapshotV1R\x05judge\x12\x1b\n" +
+	"\tstep_seed\x18\x1f \x01(\fR\bstepSeed\x12(\n" +
+	"\x10step_seed_height\x18  \x01(\x04R\x0estepSeedHeight\x12,\n" +
+	"\x12step_seed_degraded\x18! \x01(\bR\x10stepSeedDegraded\"\xda\x03\n" +
 	"\x11V1JudgeSnapshotV1\x12\x1e\n" +
 	"\n" +
 	"configured\x18\x01 \x01(\bR\n" +
@@ -2811,7 +2865,7 @@ const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"\x1estep_primary_tolerances_fp_1e6\x18\x05 \x03(\rR\x1astepPrimaryTolerancesFp1e6\x12.\n" +
 	"\x14step_pass_max_fp_1e6\x18\x06 \x03(\rR\x10stepPassMaxFp1e6\x12;\n" +
 	"\x1bstep_hard_reject_min_fp_1e6\x18\a \x03(\rR\x16stepHardRejectMinFp1e6\x12;\n" +
-	"\x1atol_verified_billing_units\x18\b \x01(\x04R\x17tolVerifiedBillingUnits\"\x9f\x06\n" +
+	"\x1atol_verified_billing_units\x18\b \x01(\x04R\x17tolVerifiedBillingUnits\"\xd6\x06\n" +
 	"\x10V1PanelVoteState\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x1a\n" +
 	"\bverifier\x18\x02 \x01(\tR\bverifier\x12\x1d\n" +
@@ -2833,7 +2887,8 @@ const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"\x0esample_verdict\x18\x0f \x01(\x0e2\x1a.task.v1.V1SampleVerdictV1R\rsampleVerdict\x12\x16\n" +
 	"\x06missed\x18\x10 \x01(\bR\x06missed\x12%\n" +
 	"\x0eholds_inflight\x18\x11 \x01(\bR\rholdsInflight\x124\n" +
-	"\x16commit_deadline_height\x18\x12 \x01(\x04R\x14commitDeadlineHeight\"\xce\x03\n" +
+	"\x16commit_deadline_height\x18\x12 \x01(\x04R\x14commitDeadlineHeight\x125\n" +
+	"\x17outage_paused_at_reveal\x18\x13 \x01(\bR\x14outagePausedAtReveal\"\xce\x03\n" +
 	"\x1aModelEnvVerifyBacklogState\x12\x19\n" +
 	"\bmodel_id\x18\x01 \x01(\fR\amodelId\x12 \n" +
 	"\fenv_class_id\x18\x02 \x01(\tR\n" +
@@ -2997,7 +3052,7 @@ const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"\x1aEventV1VerifierPenaltyHeld\x12\x1d\n" +
 	"\n" +
 	"penalty_id\x18\x01 \x01(\x04R\tpenaltyId\x12\x1a\n" +
-	"\bverifier\x18\x02 \x01(\tR\bverifier*\xdd\x02\n" +
+	"\bverifier\x18\x02 \x01(\tR\bverifier*\x92\x03\n" +
 	"\x14ReferenceArbReasonV1\x12'\n" +
 	"#REFERENCE_ARB_REASON_V1_UNSPECIFIED\x10\x00\x12,\n" +
 	"(REFERENCE_ARB_REASON_V1_NO_INITIAL_PANEL\x10\x01\x120\n" +
@@ -3005,7 +3060,8 @@ const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"&REFERENCE_ARB_REASON_V1_SPLIT_VERDICTS\x10\x03\x12,\n" +
 	"(REFERENCE_ARB_REASON_V1_OUTLIER_DETECTED\x10\x04\x124\n" +
 	"0REFERENCE_ARB_REASON_V1_BEACON_DEGRADED_REF_ONLY\x10\x05\x12,\n" +
-	"(REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT\x10\x06*\xe7\x01\n" +
+	"(REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT\x10\x06\x123\n" +
+	"/REFERENCE_ARB_REASON_V1_WORKER_EVIDENCE_INVALID\x10\a*\xe7\x01\n" +
 	"\x0eV1PanelStageV1\x12!\n" +
 	"\x1dV1_PANEL_STAGE_V1_UNSPECIFIED\x10\x00\x12)\n" +
 	"%V1_PANEL_STAGE_V1_AWAITING_ASSIGNMENT\x10\x01\x12'\n" +

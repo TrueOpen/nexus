@@ -7,6 +7,7 @@
 package taskv1
 
 import (
+	v1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
@@ -342,6 +343,864 @@ func (x *QueryV1DrawHeightSeedResponse) GetSeed() *DrawHeightSeedState {
 	return nil
 }
 
+// QueryV1MaterialHolderStatsRequest names a Task Builder operator.
+type QueryV1MaterialHolderStatsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	HolderBuilder string                 `protobuf:"bytes,1,opt,name=holder_builder,json=holderBuilder,proto3" json:"holder_builder,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryV1MaterialHolderStatsRequest) Reset() {
+	*x = QueryV1MaterialHolderStatsRequest{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryV1MaterialHolderStatsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryV1MaterialHolderStatsRequest) ProtoMessage() {}
+
+func (x *QueryV1MaterialHolderStatsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryV1MaterialHolderStatsRequest.ProtoReflect.Descriptor instead.
+func (*QueryV1MaterialHolderStatsRequest) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *QueryV1MaterialHolderStatsRequest) GetHolderBuilder() string {
+	if x != nil {
+		return x.HolderBuilder
+	}
+	return ""
+}
+
+// QueryV1MaterialHolderStatsResponse returns the holder's dispute counts;
+// zero counts for a Task Builder that never held a disputed material.
+type QueryV1MaterialHolderStatsResponse struct {
+	state         protoimpl.MessageState     `protogen:"open.v1"`
+	Stats         *V1HolderDisputeStatsState `protobuf:"bytes,1,opt,name=stats,proto3" json:"stats,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryV1MaterialHolderStatsResponse) Reset() {
+	*x = QueryV1MaterialHolderStatsResponse{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryV1MaterialHolderStatsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryV1MaterialHolderStatsResponse) ProtoMessage() {}
+
+func (x *QueryV1MaterialHolderStatsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryV1MaterialHolderStatsResponse.ProtoReflect.Descriptor instead.
+func (*QueryV1MaterialHolderStatsResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *QueryV1MaterialHolderStatsResponse) GetStats() *V1HolderDisputeStatsState {
+	if x != nil {
+		return x.Stats
+	}
+	return nil
+}
+
+// QueryOperatorEnvClassRequest names an operator and, optionally, a model
+// (CHAINFIX1).
+type QueryOperatorEnvClassRequest struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	OperatorAddress string                 `protobuf:"bytes,1,opt,name=operator_address,json=operatorAddress,proto3" json:"operator_address,omitempty"`
+	// Optional. When set, the answer also says whether the model's audit
+	// configuration allows the declared class.
+	ModelId       []byte `protobuf:"bytes,2,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryOperatorEnvClassRequest) Reset() {
+	*x = QueryOperatorEnvClassRequest{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryOperatorEnvClassRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryOperatorEnvClassRequest) ProtoMessage() {}
+
+func (x *QueryOperatorEnvClassRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryOperatorEnvClassRequest.ProtoReflect.Descriptor instead.
+func (*QueryOperatorEnvClassRequest) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *QueryOperatorEnvClassRequest) GetOperatorAddress() string {
+	if x != nil {
+		return x.OperatorAddress
+	}
+	return ""
+}
+
+func (x *QueryOperatorEnvClassRequest) GetModelId() []byte {
+	if x != nil {
+		return x.ModelId
+	}
+	return nil
+}
+
+// QueryOperatorEnvClassResponse returns the environment class the operator
+// declared through MsgDeclareOperatorEnvClass. The chain keeps one class per
+// operator: MsgDeclareOperatorEnvClass.model_id only names a model whose
+// audit configuration must allow the class at declaration time. A dispatcher
+// reads it to apply a (model, environment class) dispatch pause to the right
+// Workers.
+type QueryOperatorEnvClassResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// False when the operator never declared a class; state is then empty.
+	Declared bool                   `protobuf:"varint,1,opt,name=declared,proto3" json:"declared,omitempty"`
+	State    *OperatorEnvClassState `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
+	// Height of the state the answer was read at.
+	Height uint64 `protobuf:"varint,3,opt,name=height,proto3" json:"height,omitempty"`
+	// model_id was given, the class is declared, and the model's audit
+	// configuration lists it in allowed_env_class_ids (the environment class
+	// half of the V1 dispatch admission).
+	AllowedForModel bool `protobuf:"varint,4,opt,name=allowed_for_model,json=allowedForModel,proto3" json:"allowed_for_model,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *QueryOperatorEnvClassResponse) Reset() {
+	*x = QueryOperatorEnvClassResponse{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryOperatorEnvClassResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryOperatorEnvClassResponse) ProtoMessage() {}
+
+func (x *QueryOperatorEnvClassResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryOperatorEnvClassResponse.ProtoReflect.Descriptor instead.
+func (*QueryOperatorEnvClassResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *QueryOperatorEnvClassResponse) GetDeclared() bool {
+	if x != nil {
+		return x.Declared
+	}
+	return false
+}
+
+func (x *QueryOperatorEnvClassResponse) GetState() *OperatorEnvClassState {
+	if x != nil {
+		return x.State
+	}
+	return nil
+}
+
+func (x *QueryOperatorEnvClassResponse) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *QueryOperatorEnvClassResponse) GetAllowedForModel() bool {
+	if x != nil {
+		return x.AllowedForModel
+	}
+	return false
+}
+
+// QueryV1DispatchPausesRequest optionally restricts the list to one model
+// (CHAINFIX1).
+type QueryV1DispatchPausesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ModelId       []byte                 `protobuf:"bytes,1,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryV1DispatchPausesRequest) Reset() {
+	*x = QueryV1DispatchPausesRequest{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryV1DispatchPausesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryV1DispatchPausesRequest) ProtoMessage() {}
+
+func (x *QueryV1DispatchPausesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryV1DispatchPausesRequest.ProtoReflect.Descriptor instead.
+func (*QueryV1DispatchPausesRequest) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *QueryV1DispatchPausesRequest) GetModelId() []byte {
+	if x != nil {
+		return x.ModelId
+	}
+	return nil
+}
+
+// V1DispatchPauseEntryV1 is one V1 dispatch pause in force on a (model,
+// environment class). A pair paused for both reasons has two entries; the
+// admission cut-off is the smaller since_height of the pair.
+type V1DispatchPauseEntryV1 struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	ModelId    []byte                 `protobuf:"bytes,1,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
+	EnvClassId string                 `protobuf:"bytes,2,opt,name=env_class_id,json=envClassId,proto3" json:"env_class_id,omitempty"`
+	// EventModelEnvDispatchPaused.reason: 1 = reference backlog, 2 = lost
+	// reference coverage.
+	Reason uint32 `protobuf:"varint,3,opt,name=reason,proto3" json:"reason,omitempty"`
+	// Height the pause started (EventModelEnvDispatchPaused.height).
+	SinceHeight uint64 `protobuf:"varint,4,opt,name=since_height,json=sinceHeight,proto3" json:"since_height,omitempty"`
+	// ModelEnvVerifyBacklogState.pause_seq of the pair.
+	PauseSeq      uint64 `protobuf:"varint,5,opt,name=pause_seq,json=pauseSeq,proto3" json:"pause_seq,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *V1DispatchPauseEntryV1) Reset() {
+	*x = V1DispatchPauseEntryV1{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *V1DispatchPauseEntryV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*V1DispatchPauseEntryV1) ProtoMessage() {}
+
+func (x *V1DispatchPauseEntryV1) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use V1DispatchPauseEntryV1.ProtoReflect.Descriptor instead.
+func (*V1DispatchPauseEntryV1) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *V1DispatchPauseEntryV1) GetModelId() []byte {
+	if x != nil {
+		return x.ModelId
+	}
+	return nil
+}
+
+func (x *V1DispatchPauseEntryV1) GetEnvClassId() string {
+	if x != nil {
+		return x.EnvClassId
+	}
+	return ""
+}
+
+func (x *V1DispatchPauseEntryV1) GetReason() uint32 {
+	if x != nil {
+		return x.Reason
+	}
+	return 0
+}
+
+func (x *V1DispatchPauseEntryV1) GetSinceHeight() uint64 {
+	if x != nil {
+		return x.SinceHeight
+	}
+	return 0
+}
+
+func (x *V1DispatchPauseEntryV1) GetPauseSeq() uint64 {
+	if x != nil {
+		return x.PauseSeq
+	}
+	return 0
+}
+
+// QueryV1DispatchPausesResponse lists the V1 dispatch pauses in force, in
+// (model, SHA-256(environment class)) store order. A dispatcher reconciles
+// its pause set with it at start-up and then follows the pause and resume
+// events.
+type QueryV1DispatchPausesResponse struct {
+	state  protoimpl.MessageState    `protogen:"open.v1"`
+	Pauses []*V1DispatchPauseEntryV1 `protobuf:"bytes,1,rep,name=pauses,proto3" json:"pauses,omitempty"`
+	// Height of the state the answer was read at.
+	Height uint64 `protobuf:"varint,2,opt,name=height,proto3" json:"height,omitempty"`
+	// The scan stopped at its row bound before the end; query per model.
+	Truncated     bool `protobuf:"varint,3,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryV1DispatchPausesResponse) Reset() {
+	*x = QueryV1DispatchPausesResponse{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryV1DispatchPausesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryV1DispatchPausesResponse) ProtoMessage() {}
+
+func (x *QueryV1DispatchPausesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryV1DispatchPausesResponse.ProtoReflect.Descriptor instead.
+func (*QueryV1DispatchPausesResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *QueryV1DispatchPausesResponse) GetPauses() []*V1DispatchPauseEntryV1 {
+	if x != nil {
+		return x.Pauses
+	}
+	return nil
+}
+
+func (x *QueryV1DispatchPausesResponse) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *QueryV1DispatchPausesResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
+// QueryV1VerifierTasksRequest names a Verifier (CHAINFIX1, package C G2).
+type QueryV1VerifierTasksRequest struct {
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Verifier string                 `protobuf:"bytes,1,opt,name=verifier,proto3" json:"verifier,omitempty"`
+	// Continues the reference-group scan after this task id (the previous
+	// answer's reference_scan_next); empty starts it.
+	ReferenceScanAfter []byte `protobuf:"bytes,2,opt,name=reference_scan_after,json=referenceScanAfter,proto3" json:"reference_scan_after,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *QueryV1VerifierTasksRequest) Reset() {
+	*x = QueryV1VerifierTasksRequest{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryV1VerifierTasksRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryV1VerifierTasksRequest) ProtoMessage() {}
+
+func (x *QueryV1VerifierTasksRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryV1VerifierTasksRequest.ProtoReflect.Descriptor instead.
+func (*QueryV1VerifierTasksRequest) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *QueryV1VerifierTasksRequest) GetVerifier() string {
+	if x != nil {
+		return x.Verifier
+	}
+	return ""
+}
+
+func (x *QueryV1VerifierTasksRequest) GetReferenceScanAfter() []byte {
+	if x != nil {
+		return x.ReferenceScanAfter
+	}
+	return nil
+}
+
+// V1VerifierTaskEntryV1 is one V1 task not concluded that the Verifier is
+// bound to.
+type V1VerifierTaskEntryV1 struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	TaskId []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	// The Verifier serves as a reference Verifier: a reference seat or
+	// substitute, or the reference group.
+	IsReference bool `protobuf:"varint,2,opt,name=is_reference,json=isReference,proto3" json:"is_reference,omitempty"`
+	// It holds a seat of the panel now (otherwise it is a substitute not yet
+	// woken, or, with reference_stage, a covering reference Verifier).
+	Seated bool `protobuf:"varint,3,opt,name=seated,proto3" json:"seated,omitempty"`
+	// The task is with the reference group and the Verifier is an active
+	// reference Verifier covering its model and environment class.
+	ReferenceStage bool `protobuf:"varint,4,opt,name=reference_stage,json=referenceStage,proto3" json:"reference_stage,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *V1VerifierTaskEntryV1) Reset() {
+	*x = V1VerifierTaskEntryV1{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *V1VerifierTaskEntryV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*V1VerifierTaskEntryV1) ProtoMessage() {}
+
+func (x *V1VerifierTaskEntryV1) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use V1VerifierTaskEntryV1.ProtoReflect.Descriptor instead.
+func (*V1VerifierTaskEntryV1) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *V1VerifierTaskEntryV1) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *V1VerifierTaskEntryV1) GetIsReference() bool {
+	if x != nil {
+		return x.IsReference
+	}
+	return false
+}
+
+func (x *V1VerifierTaskEntryV1) GetSeated() bool {
+	if x != nil {
+		return x.Seated
+	}
+	return false
+}
+
+func (x *V1VerifierTaskEntryV1) GetReferenceStage() bool {
+	if x != nil {
+		return x.ReferenceStage
+	}
+	return false
+}
+
+// QueryV1VerifierTasksResponse lists the Verifier's seats and standing
+// substitutions on panels not concluded, then, for an active reference
+// Verifier, the tasks with the reference group it covers, in task order.
+type QueryV1VerifierTasksResponse struct {
+	state protoimpl.MessageState   `protogen:"open.v1"`
+	Tasks []*V1VerifierTaskEntryV1 `protobuf:"bytes,1,rep,name=tasks,proto3" json:"tasks,omitempty"`
+	// Height of the state the answer was read at.
+	Height uint64 `protobuf:"varint,2,opt,name=height,proto3" json:"height,omitempty"`
+	// The reference-group scan stopped at its row bound: ask again with
+	// reference_scan_after set to this task id.
+	ReferenceScanNext []byte `protobuf:"bytes,3,opt,name=reference_scan_next,json=referenceScanNext,proto3" json:"reference_scan_next,omitempty"`
+	// The seat and substitute scan stopped at its row bound: the list of the
+	// Verifier's own seats is incomplete; follow the panel events instead.
+	SeatsTruncated bool `protobuf:"varint,4,opt,name=seats_truncated,json=seatsTruncated,proto3" json:"seats_truncated,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *QueryV1VerifierTasksResponse) Reset() {
+	*x = QueryV1VerifierTasksResponse{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryV1VerifierTasksResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryV1VerifierTasksResponse) ProtoMessage() {}
+
+func (x *QueryV1VerifierTasksResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryV1VerifierTasksResponse.ProtoReflect.Descriptor instead.
+func (*QueryV1VerifierTasksResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *QueryV1VerifierTasksResponse) GetTasks() []*V1VerifierTaskEntryV1 {
+	if x != nil {
+		return x.Tasks
+	}
+	return nil
+}
+
+func (x *QueryV1VerifierTasksResponse) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *QueryV1VerifierTasksResponse) GetReferenceScanNext() []byte {
+	if x != nil {
+		return x.ReferenceScanNext
+	}
+	return nil
+}
+
+func (x *QueryV1VerifierTasksResponse) GetSeatsTruncated() bool {
+	if x != nil {
+		return x.SeatsTruncated
+	}
+	return false
+}
+
+// QueryV1PanelVoteRequest selects one seat (CHAINFIX1, package C G3).
+type QueryV1PanelVoteRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TaskId        []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Verifier      string                 `protobuf:"bytes,2,opt,name=verifier,proto3" json:"verifier,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryV1PanelVoteRequest) Reset() {
+	*x = QueryV1PanelVoteRequest{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryV1PanelVoteRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryV1PanelVoteRequest) ProtoMessage() {}
+
+func (x *QueryV1PanelVoteRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryV1PanelVoteRequest.ProtoReflect.Descriptor instead.
+func (*QueryV1PanelVoteRequest) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *QueryV1PanelVoteRequest) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *QueryV1PanelVoteRequest) GetVerifier() string {
+	if x != nil {
+		return x.Verifier
+	}
+	return ""
+}
+
+// QueryV1PanelVoteResponse returns the seat row (commit_hash, commit_height,
+// revealed, missed and the rest); found is false when the Verifier holds no
+// seat of the task, or the panel is concluded and released.
+type QueryV1PanelVoteResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Found         bool                   `protobuf:"varint,1,opt,name=found,proto3" json:"found,omitempty"`
+	Vote          *V1PanelVoteState      `protobuf:"bytes,2,opt,name=vote,proto3" json:"vote,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryV1PanelVoteResponse) Reset() {
+	*x = QueryV1PanelVoteResponse{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryV1PanelVoteResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryV1PanelVoteResponse) ProtoMessage() {}
+
+func (x *QueryV1PanelVoteResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryV1PanelVoteResponse.ProtoReflect.Descriptor instead.
+func (*QueryV1PanelVoteResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *QueryV1PanelVoteResponse) GetFound() bool {
+	if x != nil {
+		return x.Found
+	}
+	return false
+}
+
+func (x *QueryV1PanelVoteResponse) GetVote() *V1PanelVoteState {
+	if x != nil {
+		return x.Vote
+	}
+	return nil
+}
+
+// QueryV1TaskBillingInputsRequest selects one task (CHAINFIX1, package C
+// G5/G6).
+type QueryV1TaskBillingInputsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TaskId        []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryV1TaskBillingInputsRequest) Reset() {
+	*x = QueryV1TaskBillingInputsRequest{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryV1TaskBillingInputsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryV1TaskBillingInputsRequest) ProtoMessage() {}
+
+func (x *QueryV1TaskBillingInputsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryV1TaskBillingInputsRequest.ProtoReflect.Descriptor instead.
+func (*QueryV1TaskBillingInputsRequest) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *QueryV1TaskBillingInputsRequest) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+// QueryV1TaskBillingInputsResponse returns what a Verifier's billing check
+// needs of the order.
+type QueryV1TaskBillingInputsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The order carried a valid OrderInputTokensAttestationV1 and the task's
+	// parameters apply the input-token rule (input_token_tolerance > 0); the
+	// count is kept until the task is final.
+	InputTokenCountKnown bool `protobuf:"varint,1,opt,name=input_token_count_known,json=inputTokenCountKnown,proto3" json:"input_token_count_known,omitempty"`
+	// OrderInputTokensAttestationV1.input_token_count, when known.
+	InputTokenCount uint64 `protobuf:"varint,2,opt,name=input_token_count,json=inputTokenCount,proto3" json:"input_token_count,omitempty"`
+	// The order's work units W: TaskBudgetState.max_output_tokens (a speech
+	// task's receipt states milliseconds; its price is in these units).
+	WorkUnits     uint64      `protobuf:"varint,3,opt,name=work_units,json=workUnits,proto3" json:"work_units,omitempty"`
+	TaskType      v1.TaskType `protobuf:"varint,4,opt,name=task_type,json=taskType,proto3,enum=shared.v1.TaskType" json:"task_type,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryV1TaskBillingInputsResponse) Reset() {
+	*x = QueryV1TaskBillingInputsResponse{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryV1TaskBillingInputsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryV1TaskBillingInputsResponse) ProtoMessage() {}
+
+func (x *QueryV1TaskBillingInputsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryV1TaskBillingInputsResponse.ProtoReflect.Descriptor instead.
+func (*QueryV1TaskBillingInputsResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *QueryV1TaskBillingInputsResponse) GetInputTokenCountKnown() bool {
+	if x != nil {
+		return x.InputTokenCountKnown
+	}
+	return false
+}
+
+func (x *QueryV1TaskBillingInputsResponse) GetInputTokenCount() uint64 {
+	if x != nil {
+		return x.InputTokenCount
+	}
+	return 0
+}
+
+func (x *QueryV1TaskBillingInputsResponse) GetWorkUnits() uint64 {
+	if x != nil {
+		return x.WorkUnits
+	}
+	return 0
+}
+
+func (x *QueryV1TaskBillingInputsResponse) GetTaskType() v1.TaskType {
+	if x != nil {
+		return x.TaskType
+	}
+	return v1.TaskType(0)
+}
+
 // QueryV1OutageClockRequest has no fields: the outage clock is global.
 type QueryV1OutageClockRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -351,7 +1210,7 @@ type QueryV1OutageClockRequest struct {
 
 func (x *QueryV1OutageClockRequest) Reset() {
 	*x = QueryV1OutageClockRequest{}
-	mi := &file_task_v1_query_v1_material_proto_msgTypes[5]
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -363,7 +1222,7 @@ func (x *QueryV1OutageClockRequest) String() string {
 func (*QueryV1OutageClockRequest) ProtoMessage() {}
 
 func (x *QueryV1OutageClockRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_query_v1_material_proto_msgTypes[5]
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -376,7 +1235,7 @@ func (x *QueryV1OutageClockRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryV1OutageClockRequest.ProtoReflect.Descriptor instead.
 func (*QueryV1OutageClockRequest) Descriptor() ([]byte, []int) {
-	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{5}
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{19}
 }
 
 // QueryV1OutageClockResponse returns the global outage clock, so that a Task
@@ -391,13 +1250,16 @@ type QueryV1OutageClockResponse struct {
 	Height uint64 `protobuf:"varint,3,opt,name=height,proto3" json:"height,omitempty"`
 	// manual_outage_active and height below manual_outage_expires_height.
 	ManualOutageInForce bool `protobuf:"varint,4,opt,name=manual_outage_in_force,json=manualOutageInForce,proto3" json:"manual_outage_in_force,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Every declaration row, ordered by declarer address bytes. A Task Builder
+	// checks its own row to see whether its declaration is still in force.
+	Declarations  []*V1ManualOutageDeclarationState `protobuf:"bytes,5,rep,name=declarations,proto3" json:"declarations,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *QueryV1OutageClockResponse) Reset() {
 	*x = QueryV1OutageClockResponse{}
-	mi := &file_task_v1_query_v1_material_proto_msgTypes[6]
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -409,7 +1271,7 @@ func (x *QueryV1OutageClockResponse) String() string {
 func (*QueryV1OutageClockResponse) ProtoMessage() {}
 
 func (x *QueryV1OutageClockResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_task_v1_query_v1_material_proto_msgTypes[6]
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -422,7 +1284,7 @@ func (x *QueryV1OutageClockResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use QueryV1OutageClockResponse.ProtoReflect.Descriptor instead.
 func (*QueryV1OutageClockResponse) Descriptor() ([]byte, []int) {
-	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{6}
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *QueryV1OutageClockResponse) GetKnown() bool {
@@ -453,11 +1315,18 @@ func (x *QueryV1OutageClockResponse) GetManualOutageInForce() bool {
 	return false
 }
 
+func (x *QueryV1OutageClockResponse) GetDeclarations() []*V1ManualOutageDeclarationState {
+	if x != nil {
+		return x.Declarations
+	}
+	return nil
+}
+
 var File_task_v1_query_v1_material_proto protoreflect.FileDescriptor
 
 const file_task_v1_query_v1_material_proto_rawDesc = "" +
 	"\n" +
-	"\x1ftask/v1/query_v1_material.proto\x12\atask.v1\x1a\x16task/v1/v1_audit.proto\x1a\x1ctask/v1/v1_consequence.proto\x1a\x16task/v1/v1_panel.proto\"6\n" +
+	"\x1ftask/v1/query_v1_material.proto\x12\atask.v1\x1a\x1dshared/v1/model_profile.proto\x1a\x16task/v1/v1_audit.proto\x1a\x1ctask/v1/v1_consequence.proto\x1a\x16task/v1/v1_panel.proto\x1a\x17task/v1/v1_wiring.proto\"6\n" +
 	"\x1bQueryV1AuditMaterialRequest\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\"\xcc\x03\n" +
 	"\x15V1AuditMaterialViewV1\x12\x17\n" +
@@ -482,13 +1351,66 @@ const file_task_v1_query_v1_material_proto_rawDesc = "" +
 	"\x1cQueryV1DrawHeightSeedRequest\x12#\n" +
 	"\ranchor_height\x18\x01 \x01(\x04R\fanchorHeight\"Q\n" +
 	"\x1dQueryV1DrawHeightSeedResponse\x120\n" +
-	"\x04seed\x18\x01 \x01(\v2\x1c.task.v1.DrawHeightSeedStateR\x04seed\"\x1b\n" +
-	"\x19QueryV1OutageClockRequest\"\xb5\x01\n" +
+	"\x04seed\x18\x01 \x01(\v2\x1c.task.v1.DrawHeightSeedStateR\x04seed\"J\n" +
+	"!QueryV1MaterialHolderStatsRequest\x12%\n" +
+	"\x0eholder_builder\x18\x01 \x01(\tR\rholderBuilder\"^\n" +
+	"\"QueryV1MaterialHolderStatsResponse\x128\n" +
+	"\x05stats\x18\x01 \x01(\v2\".task.v1.V1HolderDisputeStatsStateR\x05stats\"d\n" +
+	"\x1cQueryOperatorEnvClassRequest\x12)\n" +
+	"\x10operator_address\x18\x01 \x01(\tR\x0foperatorAddress\x12\x19\n" +
+	"\bmodel_id\x18\x02 \x01(\fR\amodelId\"\xb5\x01\n" +
+	"\x1dQueryOperatorEnvClassResponse\x12\x1a\n" +
+	"\bdeclared\x18\x01 \x01(\bR\bdeclared\x124\n" +
+	"\x05state\x18\x02 \x01(\v2\x1e.task.v1.OperatorEnvClassStateR\x05state\x12\x16\n" +
+	"\x06height\x18\x03 \x01(\x04R\x06height\x12*\n" +
+	"\x11allowed_for_model\x18\x04 \x01(\bR\x0fallowedForModel\"9\n" +
+	"\x1cQueryV1DispatchPausesRequest\x12\x19\n" +
+	"\bmodel_id\x18\x01 \x01(\fR\amodelId\"\xad\x01\n" +
+	"\x16V1DispatchPauseEntryV1\x12\x19\n" +
+	"\bmodel_id\x18\x01 \x01(\fR\amodelId\x12 \n" +
+	"\fenv_class_id\x18\x02 \x01(\tR\n" +
+	"envClassId\x12\x16\n" +
+	"\x06reason\x18\x03 \x01(\rR\x06reason\x12!\n" +
+	"\fsince_height\x18\x04 \x01(\x04R\vsinceHeight\x12\x1b\n" +
+	"\tpause_seq\x18\x05 \x01(\x04R\bpauseSeq\"\x8e\x01\n" +
+	"\x1dQueryV1DispatchPausesResponse\x127\n" +
+	"\x06pauses\x18\x01 \x03(\v2\x1f.task.v1.V1DispatchPauseEntryV1R\x06pauses\x12\x16\n" +
+	"\x06height\x18\x02 \x01(\x04R\x06height\x12\x1c\n" +
+	"\ttruncated\x18\x03 \x01(\bR\ttruncated\"k\n" +
+	"\x1bQueryV1VerifierTasksRequest\x12\x1a\n" +
+	"\bverifier\x18\x01 \x01(\tR\bverifier\x120\n" +
+	"\x14reference_scan_after\x18\x02 \x01(\fR\x12referenceScanAfter\"\x94\x01\n" +
+	"\x15V1VerifierTaskEntryV1\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12!\n" +
+	"\fis_reference\x18\x02 \x01(\bR\visReference\x12\x16\n" +
+	"\x06seated\x18\x03 \x01(\bR\x06seated\x12'\n" +
+	"\x0freference_stage\x18\x04 \x01(\bR\x0ereferenceStage\"\xc5\x01\n" +
+	"\x1cQueryV1VerifierTasksResponse\x124\n" +
+	"\x05tasks\x18\x01 \x03(\v2\x1e.task.v1.V1VerifierTaskEntryV1R\x05tasks\x12\x16\n" +
+	"\x06height\x18\x02 \x01(\x04R\x06height\x12.\n" +
+	"\x13reference_scan_next\x18\x03 \x01(\fR\x11referenceScanNext\x12'\n" +
+	"\x0fseats_truncated\x18\x04 \x01(\bR\x0eseatsTruncated\"N\n" +
+	"\x17QueryV1PanelVoteRequest\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x1a\n" +
+	"\bverifier\x18\x02 \x01(\tR\bverifier\"_\n" +
+	"\x18QueryV1PanelVoteResponse\x12\x14\n" +
+	"\x05found\x18\x01 \x01(\bR\x05found\x12-\n" +
+	"\x04vote\x18\x02 \x01(\v2\x19.task.v1.V1PanelVoteStateR\x04vote\":\n" +
+	"\x1fQueryV1TaskBillingInputsRequest\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\"\xd6\x01\n" +
+	" QueryV1TaskBillingInputsResponse\x125\n" +
+	"\x17input_token_count_known\x18\x01 \x01(\bR\x14inputTokenCountKnown\x12*\n" +
+	"\x11input_token_count\x18\x02 \x01(\x04R\x0finputTokenCount\x12\x1d\n" +
+	"\n" +
+	"work_units\x18\x03 \x01(\x04R\tworkUnits\x120\n" +
+	"\ttask_type\x18\x04 \x01(\x0e2\x13.shared.v1.TaskTypeR\btaskType\"\x1b\n" +
+	"\x19QueryV1OutageClockRequest\"\x82\x02\n" +
 	"\x1aQueryV1OutageClockResponse\x12\x14\n" +
 	"\x05known\x18\x01 \x01(\bR\x05known\x124\n" +
 	"\x05clock\x18\x02 \x01(\v2\x1e.task.v1.OutagePauseClockStateR\x05clock\x12\x16\n" +
 	"\x06height\x18\x03 \x01(\x04R\x06height\x123\n" +
-	"\x16manual_outage_in_force\x18\x04 \x01(\bR\x13manualOutageInForceB7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
+	"\x16manual_outage_in_force\x18\x04 \x01(\bR\x13manualOutageInForce\x12K\n" +
+	"\fdeclarations\x18\x05 \x03(\v2'.task.v1.V1ManualOutageDeclarationStateR\fdeclarationsB7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
 
 var (
 	file_task_v1_query_v1_material_proto_rawDescOnce sync.Once
@@ -502,33 +1424,59 @@ func file_task_v1_query_v1_material_proto_rawDescGZIP() []byte {
 	return file_task_v1_query_v1_material_proto_rawDescData
 }
 
-var file_task_v1_query_v1_material_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_task_v1_query_v1_material_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_task_v1_query_v1_material_proto_goTypes = []any{
-	(*QueryV1AuditMaterialRequest)(nil),   // 0: task.v1.QueryV1AuditMaterialRequest
-	(*V1AuditMaterialViewV1)(nil),         // 1: task.v1.V1AuditMaterialViewV1
-	(*QueryV1AuditMaterialResponse)(nil),  // 2: task.v1.QueryV1AuditMaterialResponse
-	(*QueryV1DrawHeightSeedRequest)(nil),  // 3: task.v1.QueryV1DrawHeightSeedRequest
-	(*QueryV1DrawHeightSeedResponse)(nil), // 4: task.v1.QueryV1DrawHeightSeedResponse
-	(*QueryV1OutageClockRequest)(nil),     // 5: task.v1.QueryV1OutageClockRequest
-	(*QueryV1OutageClockResponse)(nil),    // 6: task.v1.QueryV1OutageClockResponse
-	(AuditConclusionV1)(0),                // 7: task.v1.AuditConclusionV1
-	(*MaterialLockState)(nil),             // 8: task.v1.MaterialLockState
-	(*V1PanelAssignmentState)(nil),        // 9: task.v1.V1PanelAssignmentState
-	(*DrawHeightSeedState)(nil),           // 10: task.v1.DrawHeightSeedState
-	(*OutagePauseClockState)(nil),         // 11: task.v1.OutagePauseClockState
+	(*QueryV1AuditMaterialRequest)(nil),        // 0: task.v1.QueryV1AuditMaterialRequest
+	(*V1AuditMaterialViewV1)(nil),              // 1: task.v1.V1AuditMaterialViewV1
+	(*QueryV1AuditMaterialResponse)(nil),       // 2: task.v1.QueryV1AuditMaterialResponse
+	(*QueryV1DrawHeightSeedRequest)(nil),       // 3: task.v1.QueryV1DrawHeightSeedRequest
+	(*QueryV1DrawHeightSeedResponse)(nil),      // 4: task.v1.QueryV1DrawHeightSeedResponse
+	(*QueryV1MaterialHolderStatsRequest)(nil),  // 5: task.v1.QueryV1MaterialHolderStatsRequest
+	(*QueryV1MaterialHolderStatsResponse)(nil), // 6: task.v1.QueryV1MaterialHolderStatsResponse
+	(*QueryOperatorEnvClassRequest)(nil),       // 7: task.v1.QueryOperatorEnvClassRequest
+	(*QueryOperatorEnvClassResponse)(nil),      // 8: task.v1.QueryOperatorEnvClassResponse
+	(*QueryV1DispatchPausesRequest)(nil),       // 9: task.v1.QueryV1DispatchPausesRequest
+	(*V1DispatchPauseEntryV1)(nil),             // 10: task.v1.V1DispatchPauseEntryV1
+	(*QueryV1DispatchPausesResponse)(nil),      // 11: task.v1.QueryV1DispatchPausesResponse
+	(*QueryV1VerifierTasksRequest)(nil),        // 12: task.v1.QueryV1VerifierTasksRequest
+	(*V1VerifierTaskEntryV1)(nil),              // 13: task.v1.V1VerifierTaskEntryV1
+	(*QueryV1VerifierTasksResponse)(nil),       // 14: task.v1.QueryV1VerifierTasksResponse
+	(*QueryV1PanelVoteRequest)(nil),            // 15: task.v1.QueryV1PanelVoteRequest
+	(*QueryV1PanelVoteResponse)(nil),           // 16: task.v1.QueryV1PanelVoteResponse
+	(*QueryV1TaskBillingInputsRequest)(nil),    // 17: task.v1.QueryV1TaskBillingInputsRequest
+	(*QueryV1TaskBillingInputsResponse)(nil),   // 18: task.v1.QueryV1TaskBillingInputsResponse
+	(*QueryV1OutageClockRequest)(nil),          // 19: task.v1.QueryV1OutageClockRequest
+	(*QueryV1OutageClockResponse)(nil),         // 20: task.v1.QueryV1OutageClockResponse
+	(AuditConclusionV1)(0),                     // 21: task.v1.AuditConclusionV1
+	(*MaterialLockState)(nil),                  // 22: task.v1.MaterialLockState
+	(*V1PanelAssignmentState)(nil),             // 23: task.v1.V1PanelAssignmentState
+	(*DrawHeightSeedState)(nil),                // 24: task.v1.DrawHeightSeedState
+	(*V1HolderDisputeStatsState)(nil),          // 25: task.v1.V1HolderDisputeStatsState
+	(*OperatorEnvClassState)(nil),              // 26: task.v1.OperatorEnvClassState
+	(*V1PanelVoteState)(nil),                   // 27: task.v1.V1PanelVoteState
+	(v1.TaskType)(0),                           // 28: shared.v1.TaskType
+	(*OutagePauseClockState)(nil),              // 29: task.v1.OutagePauseClockState
+	(*V1ManualOutageDeclarationState)(nil),     // 30: task.v1.V1ManualOutageDeclarationState
 }
 var file_task_v1_query_v1_material_proto_depIdxs = []int32{
-	7,  // 0: task.v1.V1AuditMaterialViewV1.conclusion:type_name -> task.v1.AuditConclusionV1
-	8,  // 1: task.v1.V1AuditMaterialViewV1.material:type_name -> task.v1.MaterialLockState
-	9,  // 2: task.v1.V1AuditMaterialViewV1.panel:type_name -> task.v1.V1PanelAssignmentState
+	21, // 0: task.v1.V1AuditMaterialViewV1.conclusion:type_name -> task.v1.AuditConclusionV1
+	22, // 1: task.v1.V1AuditMaterialViewV1.material:type_name -> task.v1.MaterialLockState
+	23, // 2: task.v1.V1AuditMaterialViewV1.panel:type_name -> task.v1.V1PanelAssignmentState
 	1,  // 3: task.v1.QueryV1AuditMaterialResponse.view:type_name -> task.v1.V1AuditMaterialViewV1
-	10, // 4: task.v1.QueryV1DrawHeightSeedResponse.seed:type_name -> task.v1.DrawHeightSeedState
-	11, // 5: task.v1.QueryV1OutageClockResponse.clock:type_name -> task.v1.OutagePauseClockState
-	6,  // [6:6] is the sub-list for method output_type
-	6,  // [6:6] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	24, // 4: task.v1.QueryV1DrawHeightSeedResponse.seed:type_name -> task.v1.DrawHeightSeedState
+	25, // 5: task.v1.QueryV1MaterialHolderStatsResponse.stats:type_name -> task.v1.V1HolderDisputeStatsState
+	26, // 6: task.v1.QueryOperatorEnvClassResponse.state:type_name -> task.v1.OperatorEnvClassState
+	10, // 7: task.v1.QueryV1DispatchPausesResponse.pauses:type_name -> task.v1.V1DispatchPauseEntryV1
+	13, // 8: task.v1.QueryV1VerifierTasksResponse.tasks:type_name -> task.v1.V1VerifierTaskEntryV1
+	27, // 9: task.v1.QueryV1PanelVoteResponse.vote:type_name -> task.v1.V1PanelVoteState
+	28, // 10: task.v1.QueryV1TaskBillingInputsResponse.task_type:type_name -> shared.v1.TaskType
+	29, // 11: task.v1.QueryV1OutageClockResponse.clock:type_name -> task.v1.OutagePauseClockState
+	30, // 12: task.v1.QueryV1OutageClockResponse.declarations:type_name -> task.v1.V1ManualOutageDeclarationState
+	13, // [13:13] is the sub-list for method output_type
+	13, // [13:13] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_query_v1_material_proto_init() }
@@ -539,13 +1487,14 @@ func file_task_v1_query_v1_material_proto_init() {
 	file_task_v1_v1_audit_proto_init()
 	file_task_v1_v1_consequence_proto_init()
 	file_task_v1_v1_panel_proto_init()
+	file_task_v1_v1_wiring_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_query_v1_material_proto_rawDesc), len(file_task_v1_query_v1_material_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   7,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

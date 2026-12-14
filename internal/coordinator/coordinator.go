@@ -697,6 +697,7 @@ func (c *Coordinator) newFSM(o types.Order) *taskFSM {
 		fullReveals:           make(map[string]bool),
 		requestReconcile:      c.requestReconcile,
 		confirm:               c.newTxConfirm(),
+		v1route:               c.v1RouteForFSM(),
 		beginExternalHandler:  c.beginCallback,
 		endExternalHandler:    c.callbackWG.Done,
 		persist: func(sn taskSnapshot) error {
