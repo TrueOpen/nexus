@@ -32,6 +32,12 @@ type AuditMaterialConfig struct {
 	ReferenceGRPCAddrs []string `yaml:"reference_grpc_addrs"`
 	// MaxBundleBytes bounds an envelope (256 MiB).
 	MaxBundleBytes uint64 `yaml:"max_bundle_bytes"`
+	// ConfirmMemoryBytes bounds the memory the confirmations in progress may
+	// hold together, counted as three times each envelope (the envelope,
+	// its plaintext and the unpacked files); a confirmation that does not fit
+	// waits for one to finish. Default 1 GiB: one 256 MiB envelope with room
+	// for small ones beside it.
+	ConfirmMemoryBytes uint64 `yaml:"confirm_memory_bytes"`
 	// DataCenters are the S3 gateways, in preference order.
 	DataCenters []AuditDataCenterConfig `yaml:"data_centers"`
 }
