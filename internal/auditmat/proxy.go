@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -19,6 +20,13 @@ import (
 // records whether every byte was written to the Verifier. A report that the
 // material is unavailable is ruled false only when the reporter received the
 // whole object before it reported (internal/v1material).
+//
+// A delivery is recorded only when every byte was written and the receiving
+// TCP stack acknowledged all of them (Linux SIOCOUTQ reaches 0 within
+// AckTimeout): bytes buffered on this side but never received are no
+// delivery. With a TLS terminator in front, the acknowledging peer is the
+// terminator. On other systems no delivery is ever recorded (no report is then
+// ruled false).
 //
 // The object is the sealed envelope: without the key, which only the signed
 // RPC returns, it is opaque, and the Verifier checks its SHA-256 against the
@@ -45,6 +53,21 @@ type ProxyConfig struct {
 	PublicBaseURL string
 	MaxConcurrent int
 	SliceBytes    int
+	// AckTimeout bounds the wait for the receiver to acknowledge the last
+	// bytes (0: DefaultProxyAckTimeout).
+	AckTimeout time.Duration
+}
+
+// DefaultProxyAckTimeout is how long the proxy waits for the receiver to
+// acknowledge the whole object once it is written.
+const DefaultProxyAckTimeout = 30 * time.Second
+
+type proxyConnKey struct{}
+
+// ProxyConnContext must be the http.Server's ConnContext of the proxy
+// listener: the handler reads the connection's acknowledged bytes.
+func ProxyConnContext(ctx context.Context, c net.Conn) context.Context {
+	return context.WithValue(ctx, proxyConnKey{}, c)
 }
 
 type proxyGrant struct {
@@ -59,10 +82,11 @@ type proxyGrant struct {
 }
 
 type downloadProxy struct {
-	svc   *Service
-	base  string
-	slice uint64
-	slots chan struct{}
+	svc        *Service
+	base       string
+	slice      uint64
+	slots      chan struct{}
+	ackTimeout time.Duration
 
 	mu     sync.Mutex
 	grants map[string]proxyGrant
@@ -82,8 +106,11 @@ func (s *Service) EnableDownloadProxy(cfg ProxyConfig) (http.Handler, error) {
 	if cfg.SliceBytes <= 0 {
 		cfg.SliceBytes = DefaultProxySliceBytes
 	}
+	if cfg.AckTimeout <= 0 {
+		cfg.AckTimeout = DefaultProxyAckTimeout
+	}
 	p := &downloadProxy{svc: s, base: base, slice: uint64(cfg.SliceBytes), slots: make(chan struct{}, cfg.MaxConcurrent),
-		grants: map[string]proxyGrant{}}
+		grants: map[string]proxyGrant{}, ackTimeout: cfg.AckTimeout}
 	s.mu.Lock()
 	s.proxy = p
 	s.mu.Unlock()
@@ -205,6 +232,12 @@ func (p *downloadProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
+	}
+	conn, _ := ctx.Value(proxyConnKey{}).(net.Conn)
+	if !waitAcked(ctx, conn, p.ackTimeout) {
+		p.svc.log.Info("download proxy: the receiver did not acknowledge the whole object; no delivery recorded",
+			"task", hex.EncodeToString(g.taskID), "verifier", g.verifier, "size", g.size)
+		return
 	}
 	if o := p.svc.serveObserver(); o != nil {
 		o.ObserveDelivered(g.taskID, g.verifier, p.svc.height(context.Background()), g.bundle, g.size)

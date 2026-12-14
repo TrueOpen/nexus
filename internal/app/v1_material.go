@@ -101,7 +101,8 @@ func v1SwitchWatchModule(w *v1Wiring) module {
 // downloadProxyModule serves the download proxy on its own listener. No
 // write timeout: a large object streams for as long as the receiver reads.
 func downloadProxyModule(listen string, h http.Handler, w *v1Wiring) module {
-	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second,
+		ConnContext: auditmat.ProxyConnContext}
 	return module{name: "v1-material-download-proxy",
 		start: func(context.Context) error {
 			ln, err := net.Listen("tcp", listen)

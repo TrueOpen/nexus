@@ -6,11 +6,14 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -173,7 +176,8 @@ func proxyRig(t *testing.T, size, slice int) (*Service, *fakeObjectStore, *recor
 	svc := New(Config{ChainID: "c4-chain", BuilderOperator: builderOp, Now: clock}, &fakeChain{height: 100}, nil, nil, nil, nil, st, nil, nil, nil)
 	obs := &recordingObserver{}
 	svc.SetServeObserver(obs)
-	h, err := svc.EnableDownloadProxy(ProxyConfig{PublicBaseURL: "https://proxy.example", MaxConcurrent: 1, SliceBytes: slice})
+	h, err := svc.EnableDownloadProxy(ProxyConfig{PublicBaseURL: "https://proxy.example", MaxConcurrent: 1, SliceBytes: slice,
+		AckTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,9 +203,12 @@ func grantFor(svc *Service, size int, expires time.Time) string {
 // Task Builder's fault; an address works once and not after it expired; a
 // busy proxy refuses (this Task Builder's fault) rather than queueing.
 func TestDownloadProxyReportsOnlyWholeDeliveries(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("deliveries are confirmed with SIOCOUTQ (Linux)")
+	}
 	const size = 10_000
 	svc, obj, obs, h, clock := proxyRig(t, size, 3000)
-	srv := httptest.NewServer(h)
+	srv := proxyServer(h)
 	defer srv.Close()
 
 	path := grantFor(svc, size, clock().Add(time.Minute))
@@ -246,7 +253,7 @@ func TestDownloadProxyReportsOnlyWholeDeliveries(t *testing.T) {
 	// (the object is far larger than the loopback socket buffers).
 	big := 48 << 20
 	svc2, _, obs2, h2, clock2 := proxyRig(t, big, 1<<20)
-	srv2 := httptest.NewServer(h2)
+	srv2 := proxyServer(h2)
 	defer srv2.Close()
 	resp, err = http.Get(srv2.URL + grantFor(svc2, big, clock2().Add(time.Minute)))
 	if err != nil {
@@ -259,6 +266,39 @@ func TestDownloadProxyReportsOnlyWholeDeliveries(t *testing.T) {
 	if got, delivered := obs2.snapshot(); len(delivered) != 0 || len(got) != 0 {
 		t.Fatalf("a receiver that hung up: delivered %v, observed %+v", delivered, got)
 	}
+}
+
+func proxyServer(h http.Handler) *httptest.Server {
+	srv := httptest.NewUnstartedServer(h)
+	srv.Config.ConnContext = ProxyConnContext
+	srv.Start()
+	return srv
+}
+
+// A receiver whose TCP stack never acknowledges the object (it stops reading
+// with a tiny receive window) gets no delivery, even though the proxy wrote
+// every byte into its own buffers; one that reads it all does.
+func TestDownloadProxyNeedsTheReceiversAcknowledgement(t *testing.T) {
+	const size = 256 << 10
+	svc, _, obs, h, clock := proxyRig(t, size, 64<<10)
+	srv := proxyServer(h)
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	d := net.Dialer{Control: func(_, _ string, c syscall.RawConn) error {
+		return c.Control(func(fd uintptr) { _ = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 2048) })
+	}}
+	conn, err := d.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: x\r\n\r\n", grantFor(svc, size, clock().Add(time.Minute)))
+	buf := make([]byte, 1024)
+	_, _ = io.ReadFull(conn, buf) // then stop reading
+	time.Sleep(3 * time.Second)   // past the acknowledgement wait
+	if _, delivered := obs.snapshot(); len(delivered) != 0 {
+		t.Fatalf("delivered without the receiver's acknowledgement: %v", delivered)
+	}
+	conn.Close()
 }
 
 // The proxy is bounded: with every slot in use another request is refused
