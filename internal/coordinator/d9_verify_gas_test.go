@@ -7,10 +7,10 @@ import (
 	"log/slog"
 	"testing"
 
+	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/signer"
-	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 )
 
 // GPU1 §7 item 6 / D9: three Verifier results of a round are relayed at about the same time and
