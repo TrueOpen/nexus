@@ -3,6 +3,7 @@ package billingcheck
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -638,5 +639,48 @@ func TestPromptUpperBoundUsesSpecImageAlgorithm(t *testing.T) {
 	}
 	if rec := f.await(s, tk, nil); rec.BillingStatus != dispatch.BillingCheckStatusVerified {
 		t.Fatalf("honest LLaVA small image: %+v", rec)
+	}
+}
+
+// testPCMWAV is a 16 kHz mono 16-bit PCM WAV of ms milliseconds.
+func testPCMWAV(ms int) []byte {
+	data := make([]byte, 32*ms)
+	h := make([]byte, 44)
+	copy(h[0:], "RIFF")
+	binary.LittleEndian.PutUint32(h[4:], uint32(36+len(data)))
+	copy(h[8:], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(h[16:], 16)
+	binary.LittleEndian.PutUint16(h[20:], 1)
+	binary.LittleEndian.PutUint16(h[22:], 1)
+	binary.LittleEndian.PutUint32(h[24:], 16000)
+	binary.LittleEndian.PutUint32(h[28:], 32000)
+	binary.LittleEndian.PutUint16(h[32:], 2)
+	binary.LittleEndian.PutUint16(h[34:], 16)
+	copy(h[36:], "data")
+	binary.LittleEndian.PutUint32(h[40:], uint32(len(data)))
+	return append(h, data...)
+}
+
+// Round 3, second revision: the Builder flags only over-reported audio. A Worker reporting less
+// than the scanned duration (an ASR duration from the transcript's last segment) is VERIFIED at its
+// own lower number; one reporting beyond scan + tolerance is still suspected.
+func TestAudioCheckFlagsOnlyOverReporting(t *testing.T) {
+	f := newTextFixture(t, nil)
+	wav := testPCMWAV(6_000)
+	cases := []struct {
+		n        byte
+		reported uint64
+		verified bool
+	}{{0x60, 4_100, true}, {0x62, 6_000, true}, {0x64, 9_000, false}}
+	for _, c := range cases {
+		s, tk := f.task(c.n)
+		f.svc.ObserveAudioBilling(AudioVerifyJob{SessionID: s, TaskID: tk, MinerReportedMS: c.reported, InlineBytes: wav})
+		rec := f.await(s, tk, nil)
+		if c.verified && (rec.BillingStatus != dispatch.BillingCheckStatusVerified || rec.AttestedBillingUnits != c.reported) {
+			t.Fatalf("reported %d of 6000 ms: %+v", c.reported, rec)
+		}
+		if !c.verified && rec.BillingAnomalyClass != dispatch.BillingAnomalySuspectedMismatch {
+			t.Fatalf("over-reported %d of 6000 ms: %+v", c.reported, rec)
+		}
 	}
 }
