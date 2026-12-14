@@ -41,9 +41,46 @@ type ChainView interface {
 	// HeartbeatIntervalBlocks is builder_heartbeat_interval_blocks of the
 	// task parameters in force; 0 when unset.
 	HeartbeatIntervalBlocks(ctx context.Context) (uint64, error)
-	// ManualOutageInForce reports whether the chain's single manual outage
-	// switch is on at the latest height (C4 code audit round 2 N2).
-	ManualOutageInForce(ctx context.Context) (bool, error)
+	// ManualOutage reads the chain's manual outage at the latest height as
+	// declarer sees it (task.v1.Query/V1OutageClock): the aggregate switch and
+	// declarer's own declaration row (package B 第 10 项).
+	ManualOutage(ctx context.Context, declarer string) (OutageState, error)
+	// OutageExtensionMaxBlocks is outage_extension_max_blocks of the task
+	// parameters in force: the chain refuses a declaration whose
+	// max_duration_blocks exceeds it. 0 when unset.
+	OutageExtensionMaxBlocks(ctx context.Context) (uint64, error)
+}
+
+// OutageState is the chain's manual outage as one declarer sees it.
+//
+// Since package B 第 10 项 the chain keeps one declaration row per declarer
+// (the Task Builder's operator address): a Builder lifts only its own row, so
+// another Builder's recovery no longer ends this one's outage, and this one
+// renews by its own row's expiry, never by the aggregate
+// manual_outage_expires_height (which may be another Builder's).
+type OutageState struct {
+	// InForce is the aggregate switch: some declaration row is in force.
+	InForce bool
+	// Rows is the number of declaration rows the query listed. A chain that
+	// predates the per-declarer rows lists none even while the aggregate is in
+	// force; there the aggregate is all a Builder can go by.
+	Rows int
+	// OwnExpires is the expiry height of the declarer's own row; 0 when it has
+	// none (never declared, lifted by x/gov, evicted, or expired).
+	OwnExpires uint64
+}
+
+// perDeclarer reports whether the chain keeps per-declarer rows (on such a
+// chain the aggregate is in force only while some row is).
+func (o OutageState) perDeclarer() bool { return o.Rows > 0 || !o.InForce }
+
+// ownInForce reports whether the declarer's own declaration is in force at
+// head. On a chain without per-declarer rows it is the aggregate switch.
+func (o OutageState) ownInForce(head uint64) bool {
+	if !o.perDeclarer() {
+		return o.InForce
+	}
+	return o.OwnExpires > head
 }
 
 // TxSender submits the two Builder transactions. Both are signed by the
@@ -80,6 +117,10 @@ type Config struct {
 	RunlogPath string
 	// DCID names this Builder's primary data center in the runlog.
 	DCID string
+	// Declarer is the Task Builder's operator address: the chain keys a
+	// declaration row by it (not by the signing service address). Empty uses
+	// the TxSender's BuilderAddress.
+	Declarer string
 }
 
 // Sender is the heartbeat loop. Tick is called once per poll (the app runs it
@@ -99,9 +140,17 @@ type Sender struct {
 	firstBad      uint64 // height the current unhealthy period began
 	reason        string
 	declaredAt    uint64 // height of the last outage declaration (0 none)
-	// checkedAt is the last height the chain's manual outage switch was read
-	// while this Builder was in its own outage.
+	// checkedAt is the last height the chain's manual outage was read while
+	// this Builder was in its own outage.
 	checkedAt uint64
+	// ownExpires is the expiry of this Builder's own declaration row as last
+	// read from the chain (0 unknown).
+	ownExpires uint64
+	// duration is max_duration_blocks of the last declaration sent.
+	duration uint64
+	// maxDuration is the last outage_extension_max_blocks read (0 none yet);
+	// used while the parameter cannot be read (round-01 L3).
+	maxDuration uint64
 	// liftPending is set when the Builder recovered while an outage it
 	// declared may still be in force; liftTriedAt is the last attempt.
 	liftPending bool
@@ -112,9 +161,14 @@ type Sender struct {
 // Stats are counters for tests and the operator status.
 type Stats struct {
 	Heartbeats, HeartbeatErrors, Outages, OutageErrors, Lifts, LiftErrors int
-	// Redeclares counts declarations sent because the chain showed the
-	// manual outage lifted (by another Builder) while this one was down.
+	// Redeclares counts declarations sent because the chain showed this
+	// Builder's own declaration no longer in force (lifted by x/gov, evicted,
+	// or, on a chain without per-declarer rows, lifted by another Builder)
+	// while this one was still down.
 	Redeclares int
+	// Renewals counts declarations sent to renew this Builder's own row
+	// before its expiry.
+	Renewals   int
 	Healthy    bool
 	LastReason string
 }
@@ -128,6 +182,13 @@ func New(cfg Config, chain ChainView, tx TxSender, health Health, sign Digester,
 		log = slog.Default()
 	}
 	return &Sender{cfg: cfg, chain: chain, tx: tx, health: health, sign: sign, log: log}
+}
+
+func (s *Sender) declarer() string {
+	if s.cfg.Declarer != "" {
+		return s.cfg.Declarer
+	}
+	return s.tx.BuilderAddress()
 }
 
 // Stats returns a copy of the counters.
@@ -189,14 +250,31 @@ func (s *Sender) Tick(ctx context.Context, now time.Time) error {
 			s.log.Warn("builder self-check failed; heartbeats stop", "reason", reason, "first_bad_height", firstBad, "height", head)
 		}
 		s.stats.Healthy, s.stats.LastReason = false, reason
-		if s.declaredAt == 0 || head+renewBefore >= s.declaredAt+OutageDurationBlocks {
+		if s.declaredAt == 0 {
 			s.declareLocked(ctx, head, now)
 			return nil
 		}
-		if s.liftedElsewhereLocked(ctx, head) {
-			s.log.Warn("the chain's manual outage was lifted while this Builder is still down; declaring again",
-				"reason", s.reason, "first_bad_height", s.firstBad, "height", head)
-			s.stats.Redeclares++
+		// Renew by this Builder's own declaration row (package B 第 10 项):
+		// the chain's row when it was read, else the local lower bound (the
+		// chain counts the duration from the inclusion height, never before the
+		// height the declaration was sent at).
+		expires := s.declaredAt + s.durationLocked()
+		if st, read := s.readOutageLocked(ctx, head); read {
+			if !st.ownInForce(head) {
+				// Safety net (C4 code audit round 2 N2, kept by package B):
+				// the declaration is gone while this Builder is still down.
+				s.log.Warn("this Builder's manual outage is no longer in force on chain while it is still down; declaring again",
+					"reason", s.reason, "first_bad_height", s.firstBad, "height", head, "own_expires", st.OwnExpires, "aggregate_in_force", st.InForce)
+				s.stats.Redeclares++
+				s.declareLocked(ctx, head, now)
+				return nil
+			}
+			if st.perDeclarer() {
+				expires = st.OwnExpires
+			}
+		}
+		if head+min(renewBefore, s.durationLocked()/2) >= expires {
+			s.stats.Renewals++
 			s.declareLocked(ctx, head, now)
 		}
 		return nil
@@ -204,11 +282,11 @@ func (s *Sender) Tick(ctx context.Context, now time.Time) error {
 	if s.unhealthy {
 		s.log.Info("builder self-checks pass again; heartbeats resume", "height", head)
 	}
-	if s.declaredAt != 0 && head < s.declaredAt+OutageDurationBlocks {
+	if s.declaredAt != 0 && head < max(s.declaredAt+s.durationLocked(), s.ownExpires) {
 		// The outage this Builder declared is still in force: lift it.
 		s.liftPending, s.liftTriedAt = true, 0
 	}
-	s.unhealthy, s.firstBad, s.reason, s.declaredAt, s.checkedAt = false, 0, "", 0, 0
+	s.unhealthy, s.firstBad, s.reason, s.declaredAt, s.checkedAt, s.ownExpires = false, 0, "", 0, 0, 0
 	s.stats.Healthy, s.stats.LastReason = true, ""
 	s.liftLocked(ctx, head)
 	return s.heartbeatLocked(ctx, head, interval)
@@ -221,25 +299,27 @@ const liftRetryBlocks = 5
 // chain's switch is trusted to reflect it.
 const inclusionBlocks = 2
 
-// liftedElsewhereLocked reads the chain's manual outage switch once per block
-// while this Builder is in an outage it declared (C4 code audit round 2 N2).
-// The switch is global: another Builder that recovers lifts it for everyone.
-// When the chain shows it off, the caller declares again at once, with
-// retroactive_from = firstBad, so that the blocks since the lift are paused
-// too. A failed read never triggers a declaration; it is tried again on the
-// next block. A declaration this Builder just sent is given inclusionBlocks
-// to land, and declarations are at least liftRetryBlocks apart.
-func (s *Sender) liftedElsewhereLocked(ctx context.Context, head uint64) bool {
+// readOutageLocked reads the chain's manual outage once per block while this
+// Builder is in an outage it declared. A declaration this Builder just sent is
+// given inclusionBlocks to land, and declarations are at least liftRetryBlocks
+// apart, so nothing is read before that. read is false when nothing was read
+// (too early, already read this block, or a failed query): a failed read never
+// triggers a declaration by itself; the caller falls back to the local renewal
+// point and the read is tried again on the next block.
+func (s *Sender) readOutageLocked(ctx context.Context, head uint64) (OutageState, bool) {
 	if head <= s.checkedAt || head < s.declaredAt+max(inclusionBlocks, liftRetryBlocks) {
-		return false
+		return OutageState{}, false
 	}
 	s.checkedAt = head
-	inForce, err := s.chain.ManualOutageInForce(ctx)
+	st, err := s.chain.ManualOutage(ctx, s.declarer())
 	if err != nil {
-		s.log.Debug("manual outage switch not read", "error", err)
-		return false
+		s.log.Debug("manual outage not read", "error", err)
+		return OutageState{}, false
 	}
-	return !inForce
+	if st.perDeclarer() {
+		s.ownExpires = st.OwnExpires
+	}
+	return st, true
 }
 
 // liftLocked sends MsgSetInfraOutage(active=false) once the Builder that
@@ -292,14 +372,23 @@ func (s *Sender) declareLocked(ctx context.Context, head uint64, now time.Time) 
 	} else if head-from > OutageRetroactiveMax {
 		from = head - OutageRetroactiveMax
 	}
+	// The chain refuses a duration above outage_extension_max_blocks.
+	duration := uint64(OutageDurationBlocks)
+	if limit, err := s.chain.OutageExtensionMaxBlocks(ctx); err == nil && limit > 0 {
+		s.maxDuration = limit
+	}
+	if s.maxDuration > 0 && s.maxDuration < duration {
+		duration = s.maxDuration
+	}
+	s.duration = duration
 	msg := &taskv1.MsgSetInfraOutage{
 		Active: true, Reason: OutageReasonConfirmRPC, RetroactiveFromHeight: from,
-		MaxDurationBlocks: OutageDurationBlocks, SubmitterAddress: s.tx.BuilderAddress(),
+		MaxDurationBlocks: duration, SubmitterAddress: s.tx.BuilderAddress(),
 	}
 	if s.reason != OutageReasonConfirmRPC {
 		msg.Reason = s.reason
 	}
-	s.writeRunlog(head, from, now)
+	s.writeRunlog(head, from, duration, now)
 	if err := s.tx.SendInfraOutage(ctx, msg); err != nil {
 		// Even if the declaration does not land, the stopped heartbeats make
 		// the chain pause after its silent threshold.
@@ -343,7 +432,16 @@ func runlogTrigger(reason string) string {
 	}
 }
 
-func (s *Sender) writeRunlog(head, from uint64, now time.Time) {
+// durationLocked is the duration of the last declaration (the default before
+// any).
+func (s *Sender) durationLocked() uint64 {
+	if s.duration == 0 {
+		return OutageDurationBlocks
+	}
+	return s.duration
+}
+
+func (s *Sender) writeRunlog(head, from, duration uint64, now time.Time) {
 	if s.cfg.RunlogPath == "" {
 		return
 	}
@@ -351,7 +449,7 @@ func (s *Sender) writeRunlog(head, from uint64, now time.Time) {
 		Schema: "TRUEOPEN_OUTAGE_RUNLOG_V1", IncidentID: fmt.Sprintf("%s-%d", s.tx.BuilderAddress(), s.firstBad),
 		DCID: s.cfg.DCID, Trigger: runlogTrigger(s.reason), TargetEndpoint: "ConfirmAuditMaterialUpload",
 		ConsecutiveFailures: 1, FirstFailUnixMs: now.UnixMilli(), DetectedChainHeight: head,
-		RetroactiveFromHeight: from, MaxDurationBlocks: OutageDurationBlocks, BuilderOperator: s.tx.BuilderAddress(),
+		RetroactiveFromHeight: from, MaxDurationBlocks: duration, BuilderOperator: s.tx.BuilderAddress(),
 	}
 	if err := appendRunlog(s.cfg.RunlogPath, line, s.sign); err != nil {
 		s.log.Warn("outage runlog append failed", "error", err)

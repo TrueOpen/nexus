@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"connectrpc.com/connect"
@@ -203,6 +204,71 @@ type Service struct {
 	confirming map[string]bool
 	// budget bounds the memory of the confirmations in progress (R3).
 	budget *memoryBudget
+	// observer learns the outcome of every authenticated download request
+	// (package B); nil when none is set.
+	observer ServeObserver
+	// proxy streams the locked objects to the Verifiers (package B); nil
+	// leaves the downloads to presigned storage addresses.
+	proxy *downloadProxy
+	// lastHeight is the last chain height read (round-01 D1-b).
+	lastHeight atomic.Uint64
+}
+
+// ServeOutcome is how this Task Builder answered one authenticated download
+// request.
+type ServeOutcome int
+
+const (
+	// ServeRefused: the chain's answer refused it (the caller holds no seat,
+	// the material is not locked, another Task Builder holds it).
+	ServeRefused ServeOutcome = iota
+	// ServeFault: this Task Builder failed it (its panel view could not be
+	// read, the chain view, its own record, the object, the key, the presign
+	// or the proxy failed).
+	ServeFault
+	// ServeIssued: a download address (and the key) was returned.
+	ServeIssued
+	// ServeCancelled: the caller went away before the answer (its own
+	// choice; not this Task Builder's fault).
+	ServeCancelled
+	// ServeOverQuota: the Verifier already holds its whole quota on the task
+	// (streams or unused addresses, round-02 N1): its own refusal.
+	ServeOverQuota
+)
+
+// ServeObserver learns how this Task Builder served each Verifier (package B,
+// 第 6 项, LEAD_DECISIONS 第 1 条): every authenticated download request, and
+// every complete delivery of the locked object through the download proxy
+// (EnableDownloadProxy). The recheck rules a report false only when this Task
+// Builder saw the reporter receive the whole object before the report (see
+// internal/v1material). Called on the request goroutine; it must be quick.
+type ServeObserver interface {
+	ObserveServe(taskID []byte, verifier string, height uint64, outcome ServeOutcome, why string)
+	// ObserveDelivered: the proxy wrote all bytes of the locked bundle
+	// bundleHash (size bytes) to verifier.
+	ObserveDelivered(taskID []byte, verifier string, height uint64, bundleHash []byte, size uint64)
+}
+
+// SetServeObserver sets the download observer (nil removes it).
+func (s *Service) SetServeObserver(o ServeObserver) {
+	s.mu.Lock()
+	s.observer = o
+	s.mu.Unlock()
+}
+
+func (s *Service) serveObserver() ServeObserver {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.observer
+}
+
+func (s *Service) observeServe(ctx context.Context, m *nexusv1.AuditDownloadRequestV1, outcome ServeOutcome, why string) {
+	if outcome == ServeFault && ctx.Err() != nil {
+		outcome = ServeCancelled
+	}
+	if o := s.serveObserver(); o != nil {
+		o.ObserveServe(m.GetTaskId(), m.GetVerifierOperatorAddress(), s.height(context.WithoutCancel(ctx)), outcome, why)
+	}
 }
 
 // New builds the service. panel may be nil (DenyPanel). Keys found in the
@@ -249,6 +315,7 @@ type rpcError struct {
 }
 
 func (e *rpcError) Error() string { return e.err.Error() }
+func (e *rpcError) Unwrap() error { return e.err }
 
 func business(code connect.Code, format string, args ...any) error {
 	return &rpcError{code: code, business: true, err: fmt.Errorf(format, args...)}
@@ -310,12 +377,19 @@ func connectErr(err error) error {
 	return connect.NewError(connect.CodeInternal, err)
 }
 
+// height is the chain height, or the last one read when the chain does not
+// answer (0 only before the first answer).
 func (s *Service) height(ctx context.Context) uint64 {
 	h, err := s.chain.LatestHeight(ctx)
-	if err != nil {
-		return 0
+	if err != nil || h == 0 {
+		return s.lastHeight.Load()
 	}
-	return h
+	for {
+		old := s.lastHeight.Load()
+		if h <= old || s.lastHeight.CompareAndSwap(old, h) {
+			return h
+		}
+	}
 }
 
 // checkAddress refuses an operator address that is not a canonical Bech32
@@ -968,22 +1042,43 @@ func (s *Service) download(ctx context.Context, m *nexusv1.AuditDownloadRequestV
 	}
 	allowed, err := s.panel.MayDownload(ctx, m.GetTaskId(), m.GetVerifierOperatorAddress(), m.GetVerifyRound())
 	if err != nil {
+		s.observeServe(ctx, m, ServeFault, "panel view unavailable")
 		return nil, s.fault(ctx, "panel", err)
 	}
 	if !allowed {
+		s.observeServe(ctx, m, ServeRefused, "not a seat")
 		return nil, business(connect.CodePermissionDenied, "UNAUTHORIZED: not a Verifier of the task")
 	}
 	view, err := s.chain.AuditMaterial(ctx, m.GetTaskId())
 	if err != nil {
+		s.observeServe(ctx, m, ServeFault, "chain view unavailable")
 		return nil, s.fault(ctx, "chain view", err)
 	}
 	lock := view.GetMaterial()
 	if lock.GetPhase() != taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_LOCKED {
+		s.observeServe(ctx, m, ServeRefused, "material not locked")
 		return nil, business(connect.CodeFailedPrecondition, "the task's material is not locked")
 	}
 	if err := s.notHolder(lock); err != nil {
+		s.observeServe(ctx, m, ServeRefused, "not the holder")
 		return nil, err
 	}
+	resp, err := s.serve(ctx, m, view, lock)
+	if err != nil {
+		outcome := ServeFault
+		if errors.Is(err, ErrVerifierQuota) {
+			outcome = ServeOverQuota
+		}
+		s.observeServe(ctx, m, outcome, err.Error())
+		return nil, err
+	}
+	s.observeServe(ctx, m, ServeIssued, "")
+	return resp, nil
+}
+
+// serve returns the version-pinned download address of the locked material
+// this Task Builder holds.
+func (s *Service) serve(ctx context.Context, m *nexusv1.AuditDownloadRequestV1, view *taskv1.V1AuditMaterialViewV1, lock *taskv1.MaterialLockState) (*nexusv1.AuditDownloadResponseV1, error) {
 	th := taskHex(m.GetTaskId())
 	rec, found, err := s.store.Record(th, hex.EncodeToString(lock.GetBundleHash()))
 	if err != nil {
@@ -1005,20 +1100,60 @@ func (s *Service) download(ctx context.Context, m *nexusv1.AuditDownloadRequestV
 		return nil, internal("audit key: %v", err)
 	}
 	defer key.Zero()
-	getURL, err := dc.S3.PresignDownload(rec.LockedKey, rec.LockedVersionID, s.cfg.DownloadTTL)
-	if err != nil {
+	hash, _ := hex.DecodeString(rec.BundleHash)
+	var getURL string
+	s.mu.Lock()
+	proxy := s.proxy
+	s.mu.Unlock()
+	if proxy != nil {
+		// Package B: the bytes go through this Task Builder, which sees
+		// whether the Verifier received all of them.
+		getURL, err = proxy.issue(proxyGrant{taskID: append([]byte(nil), m.GetTaskId()...), verifier: m.GetVerifierOperatorAddress(),
+			dc: dc, key: rec.LockedKey, version: rec.LockedVersionID, size: rec.SizeBytes, bundle: hash,
+			expires: s.cfg.Now().Add(s.cfg.DownloadTTL), issuedHeight: s.height(ctx)})
+		if errors.Is(err, ErrVerifierQuota) {
+			return nil, &rpcError{code: connect.CodeResourceExhausted, business: true, err: err}
+		}
+		if err != nil {
+			return nil, internal("download proxy: %v", err)
+		}
+	} else if getURL, err = dc.S3.PresignDownload(rec.LockedKey, rec.LockedVersionID, s.cfg.DownloadTTL); err != nil {
 		return nil, internal("presign: %v", err)
 	}
-	hash, _ := hex.DecodeString(rec.BundleHash)
 	return &nexusv1.AuditDownloadResponseV1{
 		GetUrl: getURL, ExpiresUnixMs: uint64(s.cfg.Now().Add(s.cfg.DownloadTTL).UnixMilli()), DcId: rec.DCID,
 		LockedVersionId: rec.LockedVersionID, BundleHash: hash, BundleSizeBytes: rec.SizeBytes, AuditKey: key.Bytes(),
 	}, nil
 }
 
+// Recheck step deadlines (package B round-01 H1): the facts, the Worker's
+// key and the object read each have their own deadline, so that a slow read
+// of a large object never leaves the facts read without time.
+const (
+	RecheckFactsTimeout = 20 * time.Second
+	RecheckKeyTimeout   = 20 * time.Second
+	// The object read is allowed RecheckReadBase plus RecheckReadPerMiB for
+	// every MiB of the envelope, read in slices of RecheckSliceBytes.
+	RecheckReadBase   = 60 * time.Second
+	RecheckReadPerMiB = time.Second
+	RecheckSliceBytes = 8 << 20
+)
+
+// ErrFactsUnavailable is a recheck that could not read the chain's facts of
+// the task: it rules nothing (the caller retries), since without the facts
+// nothing proves a report false (package B round-01 H1).
+var ErrFactsUnavailable = errors.New("auditmat: the chain's facts of the task could not be read")
+
 // Recheck rules on a Verifier's BUILDER_UNAVAILABLE report of a V1 task
 // (C4 §3.1). It always asks the Worker for its key when the locked object
 // reads back intact, as P-1 requires, before any ruling against the Worker.
+//
+// Package B round-01 H1: when the object reads back intact but the chain's
+// facts cannot be read, Recheck returns ErrFactsUnavailable (retry); when the
+// chain states no facts at all, it rules infrastructure. It never rules a
+// false report on facts it could not read, nor when the input fact is
+// unknown. The memory of the read and its checks (three times the envelope)
+// is taken from the confirmation memory budget.
 func (s *Service) Recheck(ctx context.Context, taskID []byte) (Ruling, error) {
 	th := taskHex(taskID)
 	view, err := s.chain.AuditMaterial(ctx, taskID)
@@ -1047,32 +1182,75 @@ func (s *Service) Recheck(ctx context.Context, taskID []byte) (Ruling, error) {
 	rec, found, err := s.store.Record(th, hex.EncodeToString(lock.GetBundleHash()))
 	if err == nil && found {
 		if dc := s.dcByID(rec.DCID); dc != nil {
-			if env, err := dc.S3.GetVersion(ctx, rec.LockedKey, rec.LockedVersionID, rec.SizeBytes); err == nil {
+			weight, err := s.budget.acquire(ctx, int64(min(rec.SizeBytes, 1<<60))*3)
+			if err != nil {
+				return Ruling{}, fmt.Errorf("memory budget: %w", err)
+			}
+			defer s.budget.release(weight)
+			if env, err := s.readLocked(ctx, dc, rec); err == nil {
 				in.Fetched, in.Envelope = true, env
+			} else if ctx.Err() != nil {
+				return Ruling{}, fmt.Errorf("locked read: %w", ctx.Err())
 			}
 		}
 	}
 	if in.Fetched && bytes.Equal(sha256Bytes(in.Envelope), lock.GetBundleHash()) {
-		facts, err := s.chain.Facts(ctx, taskID)
-		if err != nil {
-			// Without the facts nothing can be held against the Worker.
-			facts = TaskFacts{Worker: rec.Worker}
+		fctx, cancel := context.WithTimeout(ctx, RecheckFactsTimeout)
+		facts, err := s.chain.Facts(fctx, taskID)
+		cancel()
+		switch {
+		case errors.Is(err, ErrNotFound):
+			// The chain states no facts (compacted task, no receipt): nothing
+			// can be held against anyone.
+			return infra(sha256Bytes(in.Envelope), "the chain states no facts of the task"), nil
+		case err != nil:
+			return Ruling{}, fmt.Errorf("%w: %v", ErrFactsUnavailable, err)
 		}
 		in.Facts = facts
 		if k, ok := s.heldKey(keyID(rec.TaskID, rec.BundleHash)); ok {
 			in.OwnKey = &k
 		}
 		if s.fetcher != nil {
-			if k, err := s.fetcher.FetchAuditKey(ctx, recordTarget(rec), taskID); err == nil {
+			kctx, cancel := context.WithTimeout(ctx, RecheckKeyTimeout)
+			if k, err := s.fetcher.FetchAuditKey(kctx, recordTarget(rec), taskID); err == nil {
 				in.WorkerKey = &k
 			}
+			cancel()
 		}
 	}
 	r := Classify(in)
+	if r.Outcome == taskv1.MaterialDisputeOutcomeV1_MATERIAL_DISPUTE_OUTCOME_V1_OBJECT_VALID_FALSE_REPORT && !in.Facts.InputHashKnown {
+		// The input fact holds for every task; without it the checks proved
+		// nothing about the material.
+		key := r.UsableKey
+		r = infra(r.ObservedBundleHash, "the input fact is unknown: the report is not proven false")
+		r.UsableKey = key
+	}
 	if r.UsableKey != nil && found {
 		s.holdKey(keyID(rec.TaskID, rec.BundleHash), *r.UsableKey)
 	}
 	return r, nil
+}
+
+// readLocked reads a locked object in slices (each its own storage request),
+// within RecheckReadBase plus RecheckReadPerMiB per MiB.
+func (s *Service) readLocked(ctx context.Context, dc *DC, rec Record) ([]byte, error) {
+	if rec.SizeBytes == 0 || rec.SizeBytes > s.cfg.MaxBundleBytes {
+		return nil, fmt.Errorf("locked object size %d out of range", rec.SizeBytes)
+	}
+	rctx, cancel := context.WithTimeout(ctx, RecheckReadBase+time.Duration(rec.SizeBytes>>20)*RecheckReadPerMiB)
+	defer cancel()
+	out := make([]byte, 0, rec.SizeBytes)
+	for off := uint64(0); off < rec.SizeBytes; {
+		n := min(uint64(RecheckSliceBytes), rec.SizeBytes-off)
+		part, err := dc.S3.GetVersionSlice(rctx, rec.LockedKey, rec.LockedVersionID, off, n)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, part...)
+		off += n
+	}
+	return out, nil
 }
 
 func sha256Bytes(b []byte) []byte { h := sha256.Sum256(b); return h[:] }

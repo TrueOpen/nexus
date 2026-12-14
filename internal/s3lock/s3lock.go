@@ -359,6 +359,37 @@ func (c *Client) GetVersionRange(ctx context.Context, key, versionID string, n u
 	return io.ReadAll(io.LimitReader(resp.Body, int64(n)))
 }
 
+// GetVersionSlice reads bytes [off, off+n) of one version (package B: the
+// download proxy streams a locked object in slices, each its own request).
+func (c *Client) GetVersionSlice(ctx context.Context, key, versionID string, off, n uint64) ([]byte, error) {
+	if versionID == "" || n == 0 {
+		return nil, errors.New("s3: a ranged read needs a versionId and a length")
+	}
+	resp, err := c.do(ctx, http.MethodGet, key, map[string]string{"versionId": versionID}, nil,
+		map[string]string{"range": fmt.Sprintf("bytes=%d-%d", off, off+n-1)})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return nil, responseError(resp)
+	}
+	// A gateway that ignores Range answers 200 with the whole object; only a
+	// 206 naming exactly this range is these bytes (package B round-02 N4).
+	if resp.StatusCode != http.StatusPartialContent {
+		return nil, fmt.Errorf("s3: ranged read answered %d, not 206", resp.StatusCode)
+	}
+	var from, to uint64
+	if _, err := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-%d/", &from, &to); err != nil || from != off || to != off+n-1 {
+		return nil, fmt.Errorf("s3: ranged read returned Content-Range %q, not bytes %d-%d", resp.Header.Get("Content-Range"), off, off+n-1)
+	}
+	out, err := io.ReadAll(io.LimitReader(resp.Body, int64(n)))
+	if err == nil && uint64(len(out)) != n {
+		err = fmt.Errorf("s3: ranged read returned %d of %d bytes", len(out), n)
+	}
+	return out, err
+}
+
 // DeleteVersion deletes one version. bypass adds
 // x-amz-bypass-governance-retention (storage-admin only).
 func (c *Client) DeleteVersion(ctx context.Context, key, versionID string, bypass bool) error {

@@ -34,17 +34,22 @@ import (
 const builderOp = "trueopen1rfjz7r3u8t65teavh5utquj3kwvsj983p3jclz"
 
 type fakeChain struct {
-	mu       sync.Mutex
-	height   uint64
-	views    map[string]*taskv1.V1AuditMaterialViewV1
-	facts    map[string]TaskFacts
-	builders map[string][]string
-	viewErr  error
+	mu        sync.Mutex
+	height    uint64
+	views     map[string]*taskv1.V1AuditMaterialViewV1
+	facts     map[string]TaskFacts
+	builders  map[string][]string
+	viewErr   error
+	factsErr  error
+	heightErr error
 }
 
 func (c *fakeChain) LatestHeight(context.Context) (uint64, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.heightErr != nil {
+		return 0, c.heightErr
+	}
 	return c.height, nil
 }
 
@@ -76,6 +81,9 @@ func (c *fakeChain) view(id []byte) *taskv1.V1AuditMaterialViewV1 {
 func (c *fakeChain) Facts(_ context.Context, id []byte) (TaskFacts, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.factsErr != nil {
+		return TaskFacts{}, c.factsErr
+	}
 	return c.facts[hex.EncodeToString(id)], nil
 }
 

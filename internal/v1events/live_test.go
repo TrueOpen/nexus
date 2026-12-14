@@ -32,6 +32,7 @@ func TestLiveChainTypedEventsDecode(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := uint64(1)
+	tip-- // the latest height's results may not be stored yet
 	if tip > n {
 		start = tip - n + 1
 	}

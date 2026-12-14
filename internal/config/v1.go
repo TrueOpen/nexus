@@ -14,12 +14,14 @@ import (
 //	v1.events    V1EventsConfig    (this file; package internal/v1events)
 //	v1.receipts  V1ReceiptsConfig  (config/v1_receipts.go; package A)
 //	v1.ops_force V1OpsForceConfig  (config/v1_receipts.go; package A)
+//	v1.material  V1MaterialConfig  (config/v1_material.go; package B)
 //
-// Package B needs no configuration; package D uses the existing probe section.
+// Package D uses the existing probe section.
 type V1Config struct {
 	Events   V1EventsConfig   `yaml:"events"`
 	Receipts V1ReceiptsConfig `yaml:"receipts"`
 	OpsForce V1OpsForceConfig `yaml:"ops_force"`
+	Material V1MaterialConfig `yaml:"material"`
 }
 
 // V1EventsConfig configures the V1 event bus (internal/v1events). Off by default: with it off no
@@ -45,6 +47,9 @@ func (c V1Config) Validate(chain ChainConfig) error {
 		return err
 	}
 	if err := c.Receipts.Validate(); err != nil {
+		return err
+	}
+	if err := c.Material.Validate(chain.ChainID); err != nil {
 		return err
 	}
 	return c.OpsForce.Validate()

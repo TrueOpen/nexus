@@ -52,10 +52,22 @@ type c4Deps struct {
 }
 
 // c4Wiring is what the C4 switches add to the app: modules, and the
-// AuditMaterialService route on the ingress listener.
+// AuditMaterialService route on the ingress listener. material is the
+// material plane package B wires its recheck trigger to (app/v1_material.go);
+// nil unless audit_material.enabled.
 type c4Wiring struct {
 	modules     []module
 	ingressOpts []ingress.Option
+	material    *c4Material
+}
+
+// c4Material is the running material plane: the service, its chain reads,
+// its transaction sender and its event-driven panel cache.
+type c4Material struct {
+	svc   *auditmat.Service
+	chain *c4Chain
+	tx    *c4Tx
+	panel auditmat.ChainPanel
 }
 
 // c4MaterialReadMaxBytes bounds one AuditMaterialService request (they are
@@ -107,9 +119,13 @@ func newC4Modules(d c4Deps) (c4Wiring, error) {
 			return c4Wiring{}, err
 		}
 		fetcher := &c4KeyFetcher{ring: d.ring, chainID: d.cfg.Chain.ChainID, operator: d.operator}
+		// Package B (第 6 项): the panel view is an event-driven cache with
+		// the query as the fallback; app/v1_material.go feeds it the events.
+		panel := auditmat.NewEventPanel(chain, 0, nil)
 		svc = auditmat.New(auditmat.Config{ChainID: d.cfg.Chain.ChainID, BuilderOperator: d.operator, AddressPrefix: d.cfg.Identity.Bech32Prefix,
 			MaxBundleBytes: ac.MaxBundleBytes, ConfirmMemoryBytes: ac.ConfirmMemoryBytes, KeyMirror: mirror}, chain,
-			c4Keys{resolver: d.keys, prefix: d.cfg.Identity.Bech32Prefix}, d.ring, fetcher, auditmat.ChainPanel{Chain: chain}, store, dcs, nil, d.log)
+			c4Keys{resolver: d.keys, prefix: d.cfg.Identity.Bech32Prefix}, d.ring, fetcher, panel, store, dcs, nil, d.log)
+		w.material = &c4Material{svc: svc, chain: chain, tx: tx, panel: panel}
 		path, handler := nexusv1connect.NewAuditMaterialServiceHandler(svc, connect.WithReadMaxBytes(c4MaterialReadMaxBytes))
 		w.ingressOpts = append(w.ingressOpts, ingress.WithRoute(path, http.MaxBytesHandler(handler, 2*c4MaterialReadMaxBytes)))
 		w.modules = append(w.modules, c4ServiceModule(svc, store, tx, chain))
@@ -127,7 +143,8 @@ func newC4Modules(d c4Deps) (c4Wiring, error) {
 		if svc != nil {
 			health = svc
 		}
-		sender := c4heartbeat.New(c4heartbeat.Config{FallbackIntervalBlocks: ac.HeartbeatIntervalFallback, RunlogPath: runlog, DCID: dc},
+		sender := c4heartbeat.New(c4heartbeat.Config{FallbackIntervalBlocks: ac.HeartbeatIntervalFallback, RunlogPath: runlog, DCID: dc,
+			Declarer: d.operator},
 			chain, tx, health, d.ring, d.log)
 		w.modules = append(w.modules, c4LoopModule("c4-heartbeat", func(ctx context.Context) { sender.Run(ctx, time.Second) }))
 	}
@@ -295,14 +312,36 @@ func (c *c4Chain) HeartbeatIntervalBlocks(ctx context.Context) (uint64, error) {
 	return v.GetBuilderHeartbeatIntervalBlocks(), nil
 }
 
-// ManualOutageInForce reads the chain's single manual outage switch (C4 code
-// audit round 2 N2).
-func (c *c4Chain) ManualOutageInForce(ctx context.Context) (bool, error) {
+// ManualOutage reads the chain's manual outage as declarer (the Task
+// Builder's operator address) sees it: the aggregate switch and declarer's
+// own declaration row (package B 第 10 项; the rows come with the
+// V1OutageClock query's declarations list).
+func (c *c4Chain) ManualOutage(ctx context.Context, declarer string) (c4heartbeat.OutageState, error) {
 	resp, err := c.query.V1OutageClock(ctx, connect.NewRequest(&taskv1.QueryV1OutageClockRequest{}))
 	if err != nil {
-		return false, err
+		return c4heartbeat.OutageState{}, err
 	}
-	return resp.Msg.GetManualOutageInForce(), nil
+	return outageStateOf(resp.Msg, declarer), nil
+}
+
+func outageStateOf(m *taskv1.QueryV1OutageClockResponse, declarer string) c4heartbeat.OutageState {
+	st := c4heartbeat.OutageState{InForce: m.GetManualOutageInForce(), Rows: len(m.GetDeclarations())}
+	for _, row := range m.GetDeclarations() {
+		if row.GetDeclarer() == declarer {
+			st.OwnExpires = row.GetExpiresHeight()
+		}
+	}
+	return st
+}
+
+// OutageExtensionMaxBlocks is outage_extension_max_blocks: a manual outage
+// declaration may not ask for more.
+func (c *c4Chain) OutageExtensionMaxBlocks(ctx context.Context) (uint64, error) {
+	v, err := c.params(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return v.GetOutageExtensionMaxBlocks(), nil
 }
 
 func (c *c4Chain) lifecycleCap(ctx context.Context) uint64 {
@@ -362,6 +401,21 @@ func (t *c4Tx) SendAttest(ctx context.Context, m *taskv1.MsgBatchAttestMaterialR
 }
 func (t *c4Tx) SendDispute(ctx context.Context, m *taskv1.MsgResolveMaterialDispute) error {
 	return t.send(ctx, "MsgResolveMaterialDispute", m)
+}
+
+// c4Simulator is the shared submitter's dry run outside the sequence lock.
+type c4Simulator interface {
+	SimulateShieldMsg(ctx context.Context, kind, typeURL string, msg proto.Message, gasLimit uint64) (chaincli.SimResult, error)
+}
+
+// SimulateDispute dry-runs a ruling (package B): a ruling the chain would
+// refuse is not sent.
+func (t *c4Tx) SimulateDispute(ctx context.Context, m *taskv1.MsgResolveMaterialDispute) (chaincli.SimResult, error) {
+	sim, ok := t.submit.(c4Simulator)
+	if !ok {
+		return chaincli.SimResult{}, errors.New("the submitter cannot simulate")
+	}
+	return sim.SimulateShieldMsg(ctx, "MsgResolveMaterialDispute", "/"+string(m.ProtoReflect().Descriptor().FullName()), m, 0)
 }
 
 // c4Keys verifies request signatures against the current ACTIVE service key.

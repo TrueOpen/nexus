@@ -10,7 +10,7 @@ replace github.com/TrueOpen/nexus/gen/trueopen => ./gen/trueopen
 
 // local sibling unified off-chain wire checkout (integ/v1-offchain: C5 + C4 + C6/D5);
 // must be pinned to a tagged wire release before merge.
-replace github.com/TrueOpen/wire => ../v1-PA-wire
+replace github.com/TrueOpen/wire => ../v1-I2-wire
 
 require (
 	connectrpc.com/connect v1.20.0
