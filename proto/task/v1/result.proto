@@ -25,6 +25,32 @@ enum MetricSampleVerdictV1 {
   METRIC_SAMPLE_VERDICT_V1_INCONCLUSIVE = 3;
 }
 
+// BillingCheckVerdictV1 is the Verifier's billing quantity check outcome under
+// the V1 protocol (C3, C6). Value 3 (DIGEST_CLUE_REFER_ARB) is registered to C6
+// per ruling N-11: when the audit material bundle is internally consistent but
+// its recomputed canonical content digest (TRUEOPEN_BILLING_ATTEST_V2, with
+// billing_rule_version > 0; 0 is disallowed) differs from
+// TaskAuditMetaState.attested_billing_digest, the mismatch is never a direct
+// single-sample hard reject; it escalates the panel to reference arbitration.
+// For audio tasks (TTS and ASR, unit_kind == 2), both receipt
+// generated_token_count and attested_billing_units are measured in milliseconds
+// (ms).
+enum BillingCheckVerdictV1 {
+  // Never written on a valid V1 audit reveal.
+  BILLING_CHECK_VERDICT_V1_UNSPECIFIED = 0;
+  // Billed work quantity in the audit material bundle matches the receipt (and
+  // no canonical content digest clue mismatch was observed).
+  BILLING_CHECK_VERDICT_V1_PASSED = 1;
+  // The audit material bundle itself directly proves inflated or invalid billed
+  // quantity (single-sample HARD_REJECT).
+  BILLING_CHECK_VERDICT_V1_MISMATCH = 2;
+  // The audit material bundle is internally self-consistent, but its recomputed
+  // canonical content digest disagrees with attested_billing_digest: forces
+  // escalation to the reference verifier group without penalizing an honest
+  // Worker or marking the Verifier as a wrong voter (N-11).
+  BILLING_CHECK_VERDICT_V1_DIGEST_CLUE_REFER_ARB = 3;
+}
+
 // MetricSummaryV1 is the typed canonical verification summary. Field numbers and
 // order are frozen because they are part of both
 // metric_summary_hash = H_FIELDS_V1("TRUEOPEN_METRIC_SUMMARY_V1", canonical

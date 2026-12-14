@@ -167,6 +167,11 @@ type DispatchConfig struct {
 	// quota pre-reservation. Disabled by default (Enabled=false) so Nexus reserves 100% full MaxFee
 	// and OrderValue matching current on-chain admission until chain task C7 lands.
 	QuotaEstimate QuotaEstimateConfig `yaml:"quota_estimate"`
+	// BillingDemotion configures the V1 C6 binomial anomaly-rate Worker demotion, the model-level
+	// rule breaker and the cross-restart pending-withdrawal snapshot check. The billing check
+	// itself (the D5 service) is Config.BillingCheck. Disabled by default (Enabled=false), so
+	// dispatch is unchanged until V1 protocol activation.
+	BillingDemotion BillingDemotionConfig `yaml:"billing_demotion"`
 	// AnswerGasBase and AnswerGasPerByte give a compensation rebuttal or dispatch challenge
 	// response its gas limit: AnswerGasBase + AnswerGasPerByte for each encoded byte of the Msg
 	// (it carries a whole record or roster). An answer that runs out of gas goes again with more.
@@ -217,7 +222,35 @@ const (
 	DefaultQuotaEstimateMinTokens       = 64
 	DefaultQuotaEstimateSafetyFactorBps = 12500
 	DefaultQuotaEstimateWindowSamples   = 64
+
+	// DefaultBillingAnomalyMinSamples, DefaultBillingAnomalyWindowOrders and related constants are
+	// the C6 §2.3 / §3.3 recommended off-chain billing check and binomial demotion parameters when
+	// dispatch.billing_demotion.enabled is turned on.
+	DefaultBillingAnomalyMinSamples      = uint32(100)
+	DefaultBillingAnomalyWindowOrders    = uint32(500)
+	DefaultBillingModelBreakerMinWorkers = uint32(3)
+	DefaultBillingModelBreakerShareBps   = uint32(2500)
 )
+
+// BillingDemotionConfig configures the C6 binomial anomaly-rate Worker demotion and model-level
+// rule circuit breaking, fed by the D5 billing check outcomes. Disabled by default
+// (Enabled=false) so baseline behavior is byte-identical when V1 is off.
+type BillingDemotionConfig struct {
+	Enabled                bool   `yaml:"enabled"`
+	AnomalyMinSamples      uint32 `yaml:"billing_anomaly_min_samples"`
+	WindowOrders           uint32 `yaml:"window_orders"`
+	ModelBreakerMinWorkers uint32 `yaml:"model_breaker_min_workers"`
+	ModelBreakerShareBps   uint32 `yaml:"model_breaker_share_bps"`
+}
+
+func defaultBillingDemotion() BillingDemotionConfig {
+	return BillingDemotionConfig{
+		AnomalyMinSamples:      DefaultBillingAnomalyMinSamples,
+		WindowOrders:           DefaultBillingAnomalyWindowOrders,
+		ModelBreakerMinWorkers: DefaultBillingModelBreakerMinWorkers,
+		ModelBreakerShareBps:   DefaultBillingModelBreakerShareBps,
+	}
+}
 
 // QuotaEstimateConfig configures experimental in-memory session and Worker quota pre-reservation
 // estimation. Disabled by default (Enabled=false) because current on-chain admission freezes full
@@ -298,6 +331,7 @@ func defaultDispatch() DispatchConfig {
 		RecordGasMax:                         DefaultRecordGasMax,
 		RecordBatchIntervalMs:                DefaultRecordBatchIntervalMs,
 		QuotaEstimate:                        defaultQuotaEstimate(),
+		BillingDemotion:                      defaultBillingDemotion(),
 		AnswerGasBase:                        300_000,
 		AnswerGasPerByte:                     30,
 		FailedOrderRetention:                 DefaultFailedOrderRetention,
@@ -466,6 +500,13 @@ func (c DispatchConfig) Validate() error {
 	case c.QuotaEstimate.DefaultOutputTokens != 0 && c.QuotaEstimate.MinOutputTokens > c.QuotaEstimate.DefaultOutputTokens:
 		return fmt.Errorf("dispatch quota_estimate.min_output_tokens %d must not exceed default_output_tokens %d",
 			c.QuotaEstimate.MinOutputTokens, c.QuotaEstimate.DefaultOutputTokens)
+	case c.BillingDemotion.WindowOrders != 0 && c.BillingDemotion.WindowOrders > maxEstimateWindowSamples:
+		return fmt.Errorf("dispatch billing_demotion.window_orders must not exceed %d", maxEstimateWindowSamples)
+	case c.BillingDemotion.WindowOrders != 0 && c.BillingDemotion.AnomalyMinSamples > c.BillingDemotion.WindowOrders:
+		return fmt.Errorf("dispatch billing_demotion.billing_anomaly_min_samples %d must not exceed window_orders %d",
+			c.BillingDemotion.AnomalyMinSamples, c.BillingDemotion.WindowOrders)
+	case c.BillingDemotion.ModelBreakerShareBps > 10_000:
+		return fmt.Errorf("dispatch billing_demotion.model_breaker_share_bps must not exceed 10000")
 	case c.InlineInputMaxBytes > maxInlineInputBytes:
 		return fmt.Errorf("dispatch inline_input_max_bytes must not exceed %d", maxInlineInputBytes)
 	case c.InlineBacklogPerCortex() < c.InlineInputMaxBytes:
@@ -594,6 +635,11 @@ func applyDispatchEnv(c *DispatchConfig) {
 	c.QuotaEstimate.MinOutputTokens = envUint64("NEXUS_DISPATCH_QUOTA_ESTIMATE_MIN_TOKENS", c.QuotaEstimate.MinOutputTokens)
 	c.QuotaEstimate.SafetyFactorBps = envUint32Clamped("NEXUS_DISPATCH_QUOTA_ESTIMATE_SAFETY_FACTOR_BPS", c.QuotaEstimate.SafetyFactorBps)
 	c.QuotaEstimate.WindowSamples = envUint32Clamped("NEXUS_DISPATCH_QUOTA_ESTIMATE_WINDOW_SAMPLES", c.QuotaEstimate.WindowSamples)
+	c.BillingDemotion.Enabled = envBool("NEXUS_DISPATCH_BILLING_DEMOTION_ENABLED", c.BillingDemotion.Enabled)
+	c.BillingDemotion.AnomalyMinSamples = envUint32Clamped("NEXUS_DISPATCH_BILLING_ANOMALY_MIN_SAMPLES", c.BillingDemotion.AnomalyMinSamples)
+	c.BillingDemotion.WindowOrders = envUint32Clamped("NEXUS_DISPATCH_BILLING_WINDOW_ORDERS", c.BillingDemotion.WindowOrders)
+	c.BillingDemotion.ModelBreakerMinWorkers = envUint32Clamped("NEXUS_DISPATCH_BILLING_MODEL_BREAKER_MIN_WORKERS", c.BillingDemotion.ModelBreakerMinWorkers)
+	c.BillingDemotion.ModelBreakerShareBps = envUint32Clamped("NEXUS_DISPATCH_BILLING_MODEL_BREAKER_SHARE_BPS", c.BillingDemotion.ModelBreakerShareBps)
 }
 
 func envFloat64(key string, def float64) float64 {

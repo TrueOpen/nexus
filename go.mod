@@ -16,7 +16,7 @@ require (
 	connectrpc.com/grpcreflect v1.3.0
 	cosmossdk.io/api v0.9.2
 	github.com/TrueOpen/nexus/gen/trueopen v0.0.0-00010101000000-000000000000
-	github.com/TrueOpen/wire v0.6.4-0.20261211185143-65c35ca07e2e
+	github.com/TrueOpen/wire v0.6.4-0.20261213162818-159b73f23772
 	github.com/cockroachdb/pebble v1.1.5
 	github.com/consensys/gnark-crypto v0.18.0
 	github.com/cosmos/btcutil v1.0.5

@@ -1,6 +1,7 @@
 syntax = "proto3";
 package hub.v1;
 
+import "shared/v1/amount.proto";
 import "shared/v1/model_profile.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1";
@@ -139,4 +140,26 @@ message ProfileState {
 message RegistrationReceipt {
   bytes model_id = 1;
   uint32 profile_version = 2;
+}
+
+// ModelAuditConfigState is the per-model audit configuration of the V1
+// protocol. C1 defines fields 1-3 and 8; fields 4-7 belong to C2 and 9-11 to
+// C3 (tag registry) and are added by those tasks.
+//
+// override_floor_tier false: floor_tier_amount must be "0" and the model uses
+// VerificationParamsV1.default_floor_tier_amount. override_floor_tier true:
+// floor_tier_amount applies as written, "0" included (no floor tier).
+// panel_verify_ratio_bps 0 inherits the derived default.
+message ModelAuditConfigState {
+  bytes model_id = 1;
+  bool override_floor_tier = 2;
+  shared.v1.Amount floor_tier_amount = 3;
+  // V1 protocol, C2. Zero means the global default of VerificationParamsV1.
+  // Honest gray rate of the model.
+  uint32 gray_rate_honest_bps = 4;
+  // Trigger counts of the gray window, the gray review and the gray watch.
+  uint32 gray_window_trigger_count = 5;
+  uint32 gray_probe_trigger_count = 6;
+  uint32 gray_watch_trigger_count = 7;
+  uint32 panel_verify_ratio_bps = 8;
 }

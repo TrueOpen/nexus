@@ -1,0 +1,351 @@
+syntax = "proto3";
+package task.v1;
+
+import "shared/v1/amount.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
+
+// V1 protocol audit draw (C1): the post-receipt audit decision, the tiered audit
+// rate, the outage pause clock, the audit pool ledger and their state. Every row
+// below is written only while VerificationParamsV1.v1_protocol_enabled is true
+// for the task's frozen parameter version; with the switch off none of these
+// stores is touched.
+
+// BillingCheckStatusV1 is the Task Builder's billing check of one receipt.
+enum BillingCheckStatusV1 {
+  // Never written by a Task Builder.
+  BILLING_CHECK_STATUS_V1_UNSPECIFIED = 0;
+  // The Task Builder checked the billed quantity and it matches the receipt.
+  BILLING_CHECK_STATUS_V1_VERIFIED = 1;
+  // Billing is pending: the task is always audited.
+  BILLING_CHECK_STATUS_V1_PENDING = 2;
+  // Chain-internal only: a slow-channel receipt awaiting the Task Builder check.
+  BILLING_CHECK_STATUS_V1_UNCHECKED_SLOW = 3;
+}
+
+// BillingAnomalyClassV1 distinguishes why a Task Builder reported a receipt as
+// BILLING_CHECK_STATUS_V1_PENDING (C6). Both non-zero classes require
+// billing_status == PENDING and trigger a mandatory 100% audit draw.
+enum BillingAnomalyClassV1 {
+  // Required when billing_status is VERIFIED (and on an unattested slow receipt).
+  BILLING_ANOMALY_CLASS_V1_UNSPECIFIED = 0;
+  // Deterministic rule mismatch (inflated token count, illegal empty special
+  // tokens, trailing tokens past a stop token, or media/header duration out of
+  // tolerance). Carries a 32-byte attested_billing_digest
+  // (TRUEOPEN_BILLING_ATTEST_V2) used only as a clue to escalate to reference
+  // arbitration, never as a direct single-sample hard reject (N-11).
+  BILLING_ANOMALY_CLASS_V1_SUSPECTED_MISMATCH = 1;
+  // Rare template or headerless proprietary container not covered by fast
+  // scanning rules: 100% audited for exact measurement, skips
+  // attested_billing_digest comparison completely (N-11), and counts 0 toward
+  // the Worker's off-chain billing anomaly rate (N-12).
+  BILLING_ANOMALY_CLASS_V1_RULE_UNCOVERED = 2;
+}
+
+// AuditTriggerKindV1 says why a task was (or would have been) audited. It is
+// shared by C1, C2 and C3.
+enum AuditTriggerKindV1 {
+  // Never written.
+  AUDIT_TRIGGER_KIND_V1_UNSPECIFIED = 0;
+  // The tiered random draw; the only kind counted in the C2 gray window.
+  AUDIT_TRIGGER_KIND_V1_RANDOM_TIER = 1;
+  // Billing pending, or a slow-channel receipt whose check window lapsed.
+  AUDIT_TRIGGER_KIND_V1_BILLING_PENDING = 2;
+  // C2 escalation after a hard reject.
+  AUDIT_TRIGGER_KIND_V1_ESCALATION = 3;
+  // Probe order or operator forced audit; also the kind of a forced draw at a
+  // height that produced no verified beacon.
+  AUDIT_TRIGGER_KIND_V1_OPS_FORCE = 4;
+}
+
+// AuditConclusionV1 is the final conclusion of one task's audit.
+enum AuditConclusionV1 {
+  // No conclusion yet.
+  AUDIT_CONCLUSION_V1_UNSPECIFIED = 0;
+  // Not selected by the draw: settled as passed.
+  AUDIT_CONCLUSION_V1_UNSELECTED_PASS = 1;
+  // Selected and verified.
+  AUDIT_CONCLUSION_V1_PASS = 2;
+  // Gray zone: refunded in full, no bond penalty.
+  AUDIT_CONCLUSION_V1_GRAY = 3;
+  // Hard reject: refunded in full; C2 decides escalation or cheating.
+  AUDIT_CONCLUSION_V1_HARD_REJECT = 4;
+  // The Worker never delivered the audit material.
+  AUDIT_CONCLUSION_V1_WORKER_MATERIAL_EXPIRED = 5;
+  // Reference arbitration timed out, or a verifier-side outage outlasted the
+  // extension cap: closed without fault.
+  AUDIT_CONCLUSION_V1_UNVERIFIED_TIMEOUT = 6;
+}
+
+// DrawSeedStatusV1 is the state of one receipt height's shared draw seed.
+enum DrawSeedStatusV1 {
+  // Never written.
+  DRAW_SEED_STATUS_V1_UNSPECIFIED = 0;
+  // Still waiting for the proposer beacons of later heights.
+  DRAW_SEED_STATUS_V1_COLLECTING = 1;
+  // height_seed is final; queued tasks are drawn in key order.
+  DRAW_SEED_STATUS_V1_READY = 2;
+}
+
+// V1QueueKindV1 names the three V1 block queues an item can be quarantined
+// from after failing repeatedly.
+enum V1QueueKindV1 {
+  // Not quarantined.
+  V1_QUEUE_KIND_V1_UNSPECIFIED = 0;
+  // The audit draw queue.
+  V1_QUEUE_KIND_V1_DRAW = 1;
+  // The billing hold expiry queue.
+  V1_QUEUE_KIND_V1_BILLING_HOLD = 2;
+  // The verifier arrears queue.
+  V1_QUEUE_KIND_V1_ARREARS = 3;
+  // The slow receipt check expiry queue.
+  V1_QUEUE_KIND_V1_SLOW_RECEIPT = 4;
+}
+
+// SettlementPeriodEpochV1 is one segment of the settlement period schedule:
+// from base_height on, period base_period + k covers the k-th run of
+// period_blocks blocks.
+message SettlementPeriodEpochV1 {
+  uint64 base_height = 1;
+  uint64 base_period = 2;
+  uint64 period_blocks = 3;
+}
+
+// SettlementPeriodBaseState is the append-only settlement period schedule.
+// It is absent until the V1 protocol is first switched on, which means the
+// pre-V1 rule (period = height / period_blocks). Once it exists it stays in
+// force, whether or not the V1 protocol is later switched off. Segments are
+// ordered by base_height, which may repeat when the schedule changes twice in
+// one block (the later segment applies), and strictly by base_period.
+message SettlementPeriodBaseState {
+  repeated SettlementPeriodEpochV1 epochs = 1;
+}
+
+// OutagePauseClockState is the single global outage clock. A block is paused
+// when a manual or an automatic outage is in force at its BeginBlock.
+message OutagePauseClockState {
+  bool manual_outage_active = 1;
+  uint64 manual_outage_expires_height = 2;
+  bool auto_outage_active = 3;
+  uint64 auto_triggered_height = 4;
+  // Height of the last transaction of a registered, active Task Builder that
+  // passed admission (business batches and MsgBuilderHeartbeat alike).
+  uint64 last_builder_tx_height = 5;
+  uint64 cumulative_paused_blocks = 6;
+  // 300-bit sliding window, five words. Bit i (word i/64, bit i%64) says
+  // whether block bitmap_tip_height - i is counted in cumulative_paused_blocks.
+  repeated fixed64 recent_paused_bitmap_300 = 7;
+  // Height bit 0 of the bitmap stands for; 0 before the first tick.
+  uint64 bitmap_tip_height = 8;
+  // Height at which the clock started watching for Builder silence.
+  uint64 watch_from_height = 9;
+}
+
+// BuilderHeartbeatState keeps the last heartbeat height of one Task Builder,
+// which enforces the minimum spacing between two heartbeats.
+message BuilderHeartbeatState {
+  string builder = 1;
+  uint64 last_heartbeat_height = 2;
+}
+
+// AuditPoolLedgerState mirrors the balance of the task_audit_pool module
+// account and the verifier arrears owed from it.
+message AuditPoolLedgerState {
+  shared.v1.Amount balance_total = 1;
+  shared.v1.Amount arrears_total = 2;
+  // Sequence the next arrears row takes; rows are paid first in, first out.
+  uint64 next_seq = 3;
+  // Lowest sequence that may still be unpaid.
+  uint64 head_seq = 4;
+  // Sum of the arrears rows held in quarantine; not part of arrears_total.
+  shared.v1.Amount quarantined_total = 5;
+}
+
+// VerifierArrearsState is one verification fee the pool could not pay when it
+// fell due. net_due goes to the beneficiary, maint_due to the Treasury.
+message VerifierArrearsState {
+  uint64 seq = 1;
+  bytes task_id = 2;
+  string verifier = 3;
+  string beneficiary = 4;
+  shared.v1.Amount net_due = 5;
+  shared.v1.Amount maint_due = 6;
+  uint64 created_height = 7;
+  // Session of the task, for the earnings credit of a late payment.
+  bytes session_id = 8;
+  // Blocks in which paying this row failed although the pool covered it.
+  uint32 failures = 9;
+  // Times the row has been quarantined. Each quarantine waits twice as long
+  // as the one before (up to a day of blocks) before the row is retried.
+  uint32 quarantine_count = 10;
+  // Height the quarantined row is next retried at; zero while it is queued.
+  uint64 quarantine_retry_height = 11;
+}
+
+// TaskAuditMetaState is the per-task audit record. window_start_paused_clock
+// and outage_ext_used are the only authoritative copy of the task's outage
+// extension use; C3 does not keep a second one.
+message TaskAuditMetaState {
+  bytes task_id = 1;
+  uint64 dispatch_period = 2;
+  // Position of the task among the Worker's dispatch records of the period,
+  // from 1, in the order the records reached the chain.
+  uint64 dispatch_seq = 3;
+  uint64 record_height = 4;
+  uint64 receipt_height = 5;
+  // Height whose later proposer beacons seed the draw: the receipt height on
+  // the fast channel, the attestation (or check-window expiry) height on the
+  // slow channel. Zero until the task is queued.
+  uint64 anchor_height = 6;
+  shared.v1.Amount receipt_gross_amount = 7;
+  BillingCheckStatusV1 billing_status = 8;
+  bool has_builder_attestation = 9;
+  uint64 attested_billing_units = 10;
+  bool settlement_held_for_billing = 11;
+  uint64 hold_expire_height = 12;
+  bool ops_force_audit = 13;
+  uint64 window_start_paused_clock = 14;
+  uint64 outage_ext_used = 15;
+  uint64 draw_height = 16;
+  bool sampled = 17;
+  uint32 audit_rate_bps = 18;
+  AuditTriggerKindV1 trigger_kind = 19;
+  uint64 escalation_id = 20;
+  bytes draw_seed = 21;
+  bool beacon_degraded = 22;
+  AuditConclusionV1 conclusion = 23;
+  bool is_probe_revealed = 24;
+  // Winner Worker of the dispatch record, kept so period counters are found
+  // without reading the assignment.
+  string worker = 25;
+  // True when the draw height produced no verified beacon: the task is audited
+  // and C3 hands it to the reference verifier group without drawing a panel.
+  bool forced_no_beacon = 26;
+  // Slow channel: current due height of the Task Builder check window.
+  uint64 slow_due_height = 27;
+  // Work units the settlement bills: set when the conclusion is applied.
+  uint64 settled_units = 28;
+  // True once the receipt has been entered in the period's revenue tree.
+  bool fenwick_counted = 29;
+  // Revenue already entered in the tree for this task.
+  shared.v1.Amount fenwick_revenue = 30;
+  // Task Builder current service address that attested the receipt.
+  string attesting_builder = 31;
+  // Height the conclusion was applied at; zero while open.
+  uint64 conclusion_height = 32;
+  // Blocks in which the task's turn in its current queue (draw, slow receipt
+  // expiry, or billing hold expiry) failed.
+  uint32 queue_failures = 33;
+  // Set when the task was moved out of that queue after failing too often. It
+  // is sent back automatically at quarantine_retry_height, or earlier by
+  // governance with MsgRetryV1Quarantined.
+  V1QueueKindV1 quarantined_queue = 34;
+  // Times the task has been quarantined from its current queue. Each
+  // quarantine waits twice as long as the one before (up to a day of blocks).
+  uint32 quarantine_count = 35;
+  // Height of the first of those quarantines. A task still failing a fixed
+  // lifecycle after it is closed: the user is refunded in full and the Worker
+  // is paid nothing for it.
+  uint64 first_quarantined_height = 36;
+  // Height the quarantined task is next retried (or closed) at; zero while it
+  // is not quarantined.
+  uint64 quarantine_retry_height = 37;
+  // Height the task was closed at after failing in quarantine for its whole
+  // lifecycle; zero otherwise.
+  uint64 force_closed_height = 38;
+  // C6 (tags 39-40): 32-byte canonical content billing attestation digest
+  // (TRUEOPEN_BILLING_ATTEST_V2) when billing_anomaly_class is
+  // SUSPECTED_MISMATCH; empty for VERIFIED and RULE_UNCOVERED (N-11).
+  bytes attested_billing_digest = 39;
+  // C6: cause of a Task Builder PENDING billing check (0 when VERIFIED or unattested).
+  BillingAnomalyClassV1 billing_anomaly_class = 40;
+}
+
+// DrawHeightSeedState is the draw seed every receipt anchored at one height
+// shares. Queueing a task later never changes the seed.
+message DrawHeightSeedState {
+  uint64 anchor_height = 1;
+  DrawSeedStatusV1 status = 2;
+  uint64 h1 = 3;
+  string proposer1_bech32 = 4;
+  bytes rand1 = 5;
+  uint64 h2 = 6;
+  string proposer2_bech32 = 7;
+  bytes rand2 = 8;
+  bytes height_seed = 9;
+  bool force_sample_all = 10;
+  bool beacon_degraded = 11;
+  uint64 pending_count = 12;
+}
+
+// WorkerPeriodDispatchSeqState counts the dispatch records of one Worker in one
+// settlement period.
+message WorkerPeriodDispatchSeqState {
+  string worker = 1;
+  uint64 period = 2;
+  uint64 last_seq = 3;
+}
+
+// WorkerPeriodFloorState is the Worker's floor tier threshold of one settlement
+// period. It only ever rises within the period.
+message WorkerPeriodFloorState {
+  string worker = 1;
+  uint64 period = 2;
+  shared.v1.Amount floor_amount = 3;
+}
+
+// WorkerPeriodSlowUncheckedState counts the Worker's slow-channel receipts of
+// one period that no Task Builder has checked yet.
+message WorkerPeriodSlowUncheckedState {
+  string worker = 1;
+  uint64 period = 2;
+  uint32 count = 3;
+}
+
+// BuilderPeriodOpsForceState counts the forced audits one Task Builder
+// requested in one settlement period.
+message BuilderPeriodOpsForceState {
+  string builder = 1;
+  uint64 period = 2;
+  uint64 count = 3;
+}
+
+// WorkerPeriodFenwickNodeState is one node of the binary indexed tree over the
+// Worker's dispatch sequence of one period.
+message WorkerPeriodFenwickNodeState {
+  string worker = 1;
+  uint64 period = 2;
+  uint32 tree_index = 3;
+  uint32 receipt_count = 4;
+  uint64 gross_revenue = 5;
+}
+
+// WorkerPeriodPruneDueState schedules the removal of one Worker period's
+// counters and tree.
+message WorkerPeriodPruneDueState {
+  uint64 due_height = 1;
+  string worker = 2;
+  uint64 period = 3;
+  // True when the row schedules a Task Builder's forced-audit counter; worker
+  // then holds the Task Builder operator.
+  bool builder = 4;
+}
+
+// QueryTaskBillingAttestationRequest selects one task's public V1 billing
+// check attestation record.
+message QueryTaskBillingAttestationRequest {
+  bytes task_id = 1;
+}
+
+// QueryTaskBillingAttestationResponse returns the public V1 billing check
+// attestation fields of one task for Verifiers and off-chain auditors (C6).
+// Per ruling R3-N3, audit draw trigger reasons (trigger_kind) and internal
+// forced-audit flags are strictly excluded.
+message QueryTaskBillingAttestationResponse {
+  bytes task_id = 1;
+  BillingCheckStatusV1 billing_check_status = 2;
+  bool has_builder_billing_attestation = 3;
+  uint64 builder_attested_billing_units = 4;
+  bytes attested_billing_digest = 5;
+  BillingAnomalyClassV1 billing_anomaly_class = 6;
+}

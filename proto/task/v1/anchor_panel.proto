@@ -33,6 +33,9 @@ enum WorkerBatchStatusV1 {
   WORKER_BATCH_STATUS_V1_FORFEITED_CHEAT = 6;
   // A member task ended LATE_EXPIRED; the Worker is paid nothing for the period.
   WORKER_BATCH_STATUS_V1_FORFEITED_TIMEOUT = 7;
+  // V1 protocol: the period ended; the batch is in its 24-hour publication
+  // window before it can be queued.
+  WORKER_BATCH_STATUS_V1_PUBLISHING = 8;
 }
 
 // AnchorPanelAssignmentV1 is what a drawn Verifier needs to audit one task.
@@ -75,6 +78,23 @@ message WorkerBatchState {
   uint32 awaiting_late_count = 11;
   // Amount redirected to the treasury by a forfeiture.
   shared.v1.Amount forfeited_amount = 12;
+  // V1 protocol, C2. What a V1 batch paid the Worker; unset until a V1 batch
+  // is SETTLED. Nullable so that a batch outside the V1 protocol encodes
+  // exactly as before.
+  shared.v1.Amount paid_amount = 13;
+  // End of the publication window of a V1 batch; zero otherwise.
+  uint64 publication_end_height = 14;
+  // Amount taken back after a paid batch was found cheating; unset until then.
+  shared.v1.Amount clawback_amount = 15;
+  // Field 16 (close_height in the C2 design) is not used: C1 stores the close
+  // height in field 18.
+  // Pending cheat effects that hold this batch; while non-zero the batch is
+  // never queued for payment.
+  uint32 pending_cheat_hold_count = 17;
+  // V1 protocol: height the batch's settlement period closes at, fixed when
+  // the batch is created from the settlement period schedule. Zero on a batch
+  // created before the schedule existed, whose close is period * length + length.
+  uint64 close_height = 18;
 }
 
 // WorkerBatchTaskState records that one task belongs to one Worker batch and

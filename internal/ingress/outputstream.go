@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/TrueOpen/wire/dispatch"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
@@ -121,6 +122,13 @@ func (s *service) UploadTaskOutputStream(
 		return mapTaskDataError(err)
 	}
 	defer session.Close()
+	if s.billingCheck != nil && s.billingCheck.Enabled() {
+		if rawSpec := stream.RequestHeader().Get(dispatch.BillingSegmentSpecHeader); rawSpec != "" {
+			if segSpec, specErr := dispatch.DecodeSegmentParserSpecHeader(rawSpec); specErr == nil {
+				s.billingCheck.ObserveOutputStreamSpec(key.SessionID, key.TaskID, segSpec)
+			}
+		}
+	}
 	if err := stream.Send(&nexusv1.UploadTaskOutputStreamResponse{Reply: &nexusv1.UploadTaskOutputStreamResponse_Progress{Progress: progressToPB(progress)}}); err != nil {
 		return err
 	}
@@ -143,6 +151,9 @@ func (s *service) UploadTaskOutputStream(
 				s.outputStream.tokenObserver(ctx, key.SessionID, key.TaskID, chunk.CumulativeGeneratedTokens, false)
 			}
 			s.metrics.OutputFrame(key.TaskID)
+			if s.billingCheck != nil {
+				s.billingCheck.ObserveOutputChunk(key.SessionID, key.TaskID, chunk.Seq, chunk.Text)
+			}
 			s.outputStream.dispatcher.Publish(key, taskdata.OutputFrame{Chunk: &chunk})
 		case *nexusv1.UploadTaskOutputStreamRequest_Fin:
 			fin := taskdata.OutputFin{
@@ -153,6 +164,9 @@ func (s *service) UploadTaskOutputStream(
 			metadata, err := session.Finish(ctx, fin)
 			if err != nil {
 				return mapTaskDataError(err)
+			}
+			if s.billingCheck != nil {
+				s.billingCheck.ObserveOutputFin(key.SessionID, key.TaskID)
 			}
 			s.outputStream.dispatcher.Publish(key, taskdata.OutputFrame{Fin: &fin})
 			// Fin only means this stream is fully persisted, not that the whole Task Result is READY:

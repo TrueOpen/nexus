@@ -14,7 +14,10 @@ import (
 
 	"connectrpc.com/connect"
 
+	"github.com/TrueOpen/wire/dispatch"
+
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
+	"github.com/TrueOpen/nexus/internal/billingcheck"
 	"github.com/TrueOpen/nexus/internal/hash32text"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/servicekey"
@@ -66,6 +69,27 @@ func (s *service) SubmitInferReceipt(
 	// until the dispatch is recorded.
 	if err := s.h.OnInferReceipt(ctx, receipt); err != nil {
 		return nil, mapInferReceiptErr(err)
+	}
+	if s.billingCheck != nil && s.billingCheck.Enabled() {
+		var promptPtr *uint64
+		if p, ok := dispatch.ParseUint64Header(req.Header().Get(dispatch.BillingPromptTokensHeader)); ok {
+			promptPtr = &p
+		}
+		var inlineIDs []uint32
+		if rawHdr := req.Header().Get(dispatch.BillingTokenIDsHeader); rawHdr != "" {
+			if decoded, decErr := dispatch.DecodeTokenIDsHeader(rawHdr); decErr == nil {
+				inlineIDs = decoded
+			}
+		}
+		var seg *dispatch.CanonicalTextSegmentsV1
+		if rawSegHdr := req.Header().Get(dispatch.BillingSegmentsHeader); rawSegHdr != "" {
+			if decodedSeg, segErr := billingcheck.DecodeSegmentsHeader(rawSegHdr); segErr == nil {
+				seg = decodedSeg
+			}
+		}
+		s.billingCheck.ObserveInferReceiptSubmission(
+			receipt.SessionID, receipt.TaskID, receipt.GeneratedTokenCount, promptPtr, inlineIDs, seg,
+		)
 	}
 	response := &nexusv1.SubmitInferReceiptResponse{
 		RelayAccepted: true, InferReceiptHash: hash32text.Encode(receipt.InferReceiptHash),

@@ -1,6 +1,7 @@
 syntax = "proto3";
 package hub.v1;
 
+import "hub/v1/model_profile_state.proto";
 import "shared/v1/amount.proto";
 import "shared/v1/model_profile.proto";
 
@@ -21,3 +22,13 @@ message MsgRegisterModelProfileResponse {
   uint64 registered_height = 5;
   shared.v1.Amount registration_fee_paid = 6;
 }
+
+// MsgSetModelAuditConfig sets the V1 protocol audit configuration of one
+// registered model. Governance only.
+message MsgSetModelAuditConfig {
+  ModelAuditConfigState config = 1;
+  string authority = 2;
+}
+
+// MsgSetModelAuditConfigResponse is empty.
+message MsgSetModelAuditConfigResponse {}

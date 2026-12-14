@@ -57,6 +57,8 @@ const (
 	MsgSetModelStatusProcedure = "/hub.v1.Msg/SetModelStatus"
 	// MsgSetProfileStatusProcedure is the fully-qualified name of the Msg's SetProfileStatus RPC.
 	MsgSetProfileStatusProcedure = "/hub.v1.Msg/SetProfileStatus"
+	// MsgSetModelAuditConfigProcedure is the fully-qualified name of the Msg's SetModelAuditConfig RPC.
+	MsgSetModelAuditConfigProcedure = "/hub.v1.Msg/SetModelAuditConfig"
 	// MsgStakeServiceProcedure is the fully-qualified name of the Msg's StakeService RPC.
 	MsgStakeServiceProcedure = "/hub.v1.Msg/StakeService"
 	// MsgBeginServiceUnstakeProcedure is the fully-qualified name of the Msg's BeginServiceUnstake RPC.
@@ -112,6 +114,8 @@ type MsgClient interface {
 	SetModelStatus(context.Context, *connect.Request[v1.MsgSetModelStatus]) (*connect.Response[v1.MsgSetModelStatusResponse], error)
 	// SetProfileStatus applies one governance profile status transition.
 	SetProfileStatus(context.Context, *connect.Request[v1.MsgSetProfileStatus]) (*connect.Response[v1.MsgSetProfileStatusResponse], error)
+	// SetModelAuditConfig sets the V1 protocol audit configuration of one model.
+	SetModelAuditConfig(context.Context, *connect.Request[v1.MsgSetModelAuditConfig]) (*connect.Response[v1.MsgSetModelAuditConfigResponse], error)
 	// StakeService registers a Cortex service or tops up its bond.
 	StakeService(context.Context, *connect.Request[v1.MsgStakeService]) (*connect.Response[v1.MsgStakeServiceResponse], error)
 	// BeginServiceUnstake opens one service unbonding entry.
@@ -218,6 +222,12 @@ func NewMsgClient(httpClient connect.HTTPClient, baseURL string, opts ...connect
 			connect.WithSchema(msgMethods.ByName("SetProfileStatus")),
 			connect.WithClientOptions(opts...),
 		),
+		setModelAuditConfig: connect.NewClient[v1.MsgSetModelAuditConfig, v1.MsgSetModelAuditConfigResponse](
+			httpClient,
+			baseURL+MsgSetModelAuditConfigProcedure,
+			connect.WithSchema(msgMethods.ByName("SetModelAuditConfig")),
+			connect.WithClientOptions(opts...),
+		),
 		stakeService: connect.NewClient[v1.MsgStakeService, v1.MsgStakeServiceResponse](
 			httpClient,
 			baseURL+MsgStakeServiceProcedure,
@@ -294,6 +304,7 @@ type msgClient struct {
 	registerModelProfile     *connect.Client[v1.MsgRegisterModelProfile, v1.MsgRegisterModelProfileResponse]
 	setModelStatus           *connect.Client[v1.MsgSetModelStatus, v1.MsgSetModelStatusResponse]
 	setProfileStatus         *connect.Client[v1.MsgSetProfileStatus, v1.MsgSetProfileStatusResponse]
+	setModelAuditConfig      *connect.Client[v1.MsgSetModelAuditConfig, v1.MsgSetModelAuditConfigResponse]
 	stakeService             *connect.Client[v1.MsgStakeService, v1.MsgStakeServiceResponse]
 	beginServiceUnstake      *connect.Client[v1.MsgBeginServiceUnstake, v1.MsgBeginServiceUnstakeResponse]
 	withdrawServiceUnbonded  *connect.Client[v1.MsgWithdrawServiceUnbonded, v1.MsgWithdrawServiceUnbondedResponse]
@@ -359,6 +370,11 @@ func (c *msgClient) SetModelStatus(ctx context.Context, req *connect.Request[v1.
 // SetProfileStatus calls hub.v1.Msg.SetProfileStatus.
 func (c *msgClient) SetProfileStatus(ctx context.Context, req *connect.Request[v1.MsgSetProfileStatus]) (*connect.Response[v1.MsgSetProfileStatusResponse], error) {
 	return c.setProfileStatus.CallUnary(ctx, req)
+}
+
+// SetModelAuditConfig calls hub.v1.Msg.SetModelAuditConfig.
+func (c *msgClient) SetModelAuditConfig(ctx context.Context, req *connect.Request[v1.MsgSetModelAuditConfig]) (*connect.Response[v1.MsgSetModelAuditConfigResponse], error) {
+	return c.setModelAuditConfig.CallUnary(ctx, req)
 }
 
 // StakeService calls hub.v1.Msg.StakeService.
@@ -441,6 +457,8 @@ type MsgHandler interface {
 	SetModelStatus(context.Context, *connect.Request[v1.MsgSetModelStatus]) (*connect.Response[v1.MsgSetModelStatusResponse], error)
 	// SetProfileStatus applies one governance profile status transition.
 	SetProfileStatus(context.Context, *connect.Request[v1.MsgSetProfileStatus]) (*connect.Response[v1.MsgSetProfileStatusResponse], error)
+	// SetModelAuditConfig sets the V1 protocol audit configuration of one model.
+	SetModelAuditConfig(context.Context, *connect.Request[v1.MsgSetModelAuditConfig]) (*connect.Response[v1.MsgSetModelAuditConfigResponse], error)
 	// StakeService registers a Cortex service or tops up its bond.
 	StakeService(context.Context, *connect.Request[v1.MsgStakeService]) (*connect.Response[v1.MsgStakeServiceResponse], error)
 	// BeginServiceUnstake opens one service unbonding entry.
@@ -543,6 +561,12 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 		connect.WithSchema(msgMethods.ByName("SetProfileStatus")),
 		connect.WithHandlerOptions(opts...),
 	)
+	msgSetModelAuditConfigHandler := connect.NewUnaryHandler(
+		MsgSetModelAuditConfigProcedure,
+		svc.SetModelAuditConfig,
+		connect.WithSchema(msgMethods.ByName("SetModelAuditConfig")),
+		connect.WithHandlerOptions(opts...),
+	)
 	msgStakeServiceHandler := connect.NewUnaryHandler(
 		MsgStakeServiceProcedure,
 		svc.StakeService,
@@ -627,6 +651,8 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 			msgSetModelStatusHandler.ServeHTTP(w, r)
 		case MsgSetProfileStatusProcedure:
 			msgSetProfileStatusHandler.ServeHTTP(w, r)
+		case MsgSetModelAuditConfigProcedure:
+			msgSetModelAuditConfigHandler.ServeHTTP(w, r)
 		case MsgStakeServiceProcedure:
 			msgStakeServiceHandler.ServeHTTP(w, r)
 		case MsgBeginServiceUnstakeProcedure:
@@ -698,6 +724,10 @@ func (UnimplementedMsgHandler) SetModelStatus(context.Context, *connect.Request[
 
 func (UnimplementedMsgHandler) SetProfileStatus(context.Context, *connect.Request[v1.MsgSetProfileStatus]) (*connect.Response[v1.MsgSetProfileStatusResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Msg.SetProfileStatus is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SetModelAuditConfig(context.Context, *connect.Request[v1.MsgSetModelAuditConfig]) (*connect.Response[v1.MsgSetModelAuditConfigResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Msg.SetModelAuditConfig is not implemented"))
 }
 
 func (UnimplementedMsgHandler) StakeService(context.Context, *connect.Request[v1.MsgStakeService]) (*connect.Response[v1.MsgStakeServiceResponse], error) {

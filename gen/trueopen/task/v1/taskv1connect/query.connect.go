@@ -49,6 +49,9 @@ const (
 	QueryTaskBuildersProcedure = "/task.v1.Query/TaskBuilders"
 	// QueryInferReceiptProcedure is the fully-qualified name of the Query's InferReceipt RPC.
 	QueryInferReceiptProcedure = "/task.v1.Query/InferReceipt"
+	// QueryTaskBillingAttestationProcedure is the fully-qualified name of the Query's
+	// TaskBillingAttestation RPC.
+	QueryTaskBillingAttestationProcedure = "/task.v1.Query/TaskBillingAttestation"
 	// QueryAnchorAuditProcedure is the fully-qualified name of the Query's AnchorAudit RPC.
 	QueryAnchorAuditProcedure = "/task.v1.Query/AnchorAudit"
 	// QueryAnchorVotesProcedure is the fully-qualified name of the Query's AnchorVotes RPC.
@@ -168,6 +171,9 @@ type QueryClient interface {
 	TaskBuilders(context.Context, *connect.Request[v1.QueryTaskBuildersRequest]) (*connect.Response[v1.QueryTaskBuildersResponse], error)
 	// InferReceipt returns one task's accepted inference receipt.
 	InferReceipt(context.Context, *connect.Request[v1.QueryInferReceiptRequest]) (*connect.Response[v1.QueryInferReceiptResponse], error)
+	// TaskBillingAttestation returns the public V1 billing check attestation of
+	// one task without exposing any audit draw trigger reason (C6 / R3-N3).
+	TaskBillingAttestation(context.Context, *connect.Request[v1.QueryTaskBillingAttestationRequest]) (*connect.Response[v1.QueryTaskBillingAttestationResponse], error)
 	// AnchorAudit returns the anchor commitment audit record of one task (ADR-0040).
 	AnchorAudit(context.Context, *connect.Request[v1.QueryAnchorAuditRequest]) (*connect.Response[v1.QueryAnchorAuditResponse], error)
 	// AnchorVotes returns the validator votes and tally of one task's anchor audit (ADR-0040 v4).
@@ -308,6 +314,12 @@ func NewQueryClient(httpClient connect.HTTPClient, baseURL string, opts ...conne
 			httpClient,
 			baseURL+QueryInferReceiptProcedure,
 			connect.WithSchema(queryMethods.ByName("InferReceipt")),
+			connect.WithClientOptions(opts...),
+		),
+		taskBillingAttestation: connect.NewClient[v1.QueryTaskBillingAttestationRequest, v1.QueryTaskBillingAttestationResponse](
+			httpClient,
+			baseURL+QueryTaskBillingAttestationProcedure,
+			connect.WithSchema(queryMethods.ByName("TaskBillingAttestation")),
 			connect.WithClientOptions(opts...),
 		),
 		anchorAudit: connect.NewClient[v1.QueryAnchorAuditRequest, v1.QueryAnchorAuditResponse](
@@ -557,6 +569,7 @@ type queryClient struct {
 	taskBudget                          *connect.Client[v1.QueryTaskBudgetRequest, v1.QueryTaskBudgetResponse]
 	taskBuilders                        *connect.Client[v1.QueryTaskBuildersRequest, v1.QueryTaskBuildersResponse]
 	inferReceipt                        *connect.Client[v1.QueryInferReceiptRequest, v1.QueryInferReceiptResponse]
+	taskBillingAttestation              *connect.Client[v1.QueryTaskBillingAttestationRequest, v1.QueryTaskBillingAttestationResponse]
 	anchorAudit                         *connect.Client[v1.QueryAnchorAuditRequest, v1.QueryAnchorAuditResponse]
 	anchorVotes                         *connect.Client[v1.QueryAnchorVotesRequest, v1.QueryAnchorVotesResponse]
 	anchorAuditsPending                 *connect.Client[v1.QueryAnchorAuditsPendingRequest, v1.QueryAnchorAuditsPendingResponse]
@@ -636,6 +649,11 @@ func (c *queryClient) TaskBuilders(ctx context.Context, req *connect.Request[v1.
 // InferReceipt calls task.v1.Query.InferReceipt.
 func (c *queryClient) InferReceipt(ctx context.Context, req *connect.Request[v1.QueryInferReceiptRequest]) (*connect.Response[v1.QueryInferReceiptResponse], error) {
 	return c.inferReceipt.CallUnary(ctx, req)
+}
+
+// TaskBillingAttestation calls task.v1.Query.TaskBillingAttestation.
+func (c *queryClient) TaskBillingAttestation(ctx context.Context, req *connect.Request[v1.QueryTaskBillingAttestationRequest]) (*connect.Response[v1.QueryTaskBillingAttestationResponse], error) {
+	return c.taskBillingAttestation.CallUnary(ctx, req)
 }
 
 // AnchorAudit calls task.v1.Query.AnchorAudit.
@@ -856,6 +874,9 @@ type QueryHandler interface {
 	TaskBuilders(context.Context, *connect.Request[v1.QueryTaskBuildersRequest]) (*connect.Response[v1.QueryTaskBuildersResponse], error)
 	// InferReceipt returns one task's accepted inference receipt.
 	InferReceipt(context.Context, *connect.Request[v1.QueryInferReceiptRequest]) (*connect.Response[v1.QueryInferReceiptResponse], error)
+	// TaskBillingAttestation returns the public V1 billing check attestation of
+	// one task without exposing any audit draw trigger reason (C6 / R3-N3).
+	TaskBillingAttestation(context.Context, *connect.Request[v1.QueryTaskBillingAttestationRequest]) (*connect.Response[v1.QueryTaskBillingAttestationResponse], error)
 	// AnchorAudit returns the anchor commitment audit record of one task (ADR-0040).
 	AnchorAudit(context.Context, *connect.Request[v1.QueryAnchorAuditRequest]) (*connect.Response[v1.QueryAnchorAuditResponse], error)
 	// AnchorVotes returns the validator votes and tally of one task's anchor audit (ADR-0040 v4).
@@ -992,6 +1013,12 @@ func NewQueryHandler(svc QueryHandler, opts ...connect.HandlerOption) (string, h
 		QueryInferReceiptProcedure,
 		svc.InferReceipt,
 		connect.WithSchema(queryMethods.ByName("InferReceipt")),
+		connect.WithHandlerOptions(opts...),
+	)
+	queryTaskBillingAttestationHandler := connect.NewUnaryHandler(
+		QueryTaskBillingAttestationProcedure,
+		svc.TaskBillingAttestation,
+		connect.WithSchema(queryMethods.ByName("TaskBillingAttestation")),
 		connect.WithHandlerOptions(opts...),
 	)
 	queryAnchorAuditHandler := connect.NewUnaryHandler(
@@ -1246,6 +1273,8 @@ func NewQueryHandler(svc QueryHandler, opts ...connect.HandlerOption) (string, h
 			queryTaskBuildersHandler.ServeHTTP(w, r)
 		case QueryInferReceiptProcedure:
 			queryInferReceiptHandler.ServeHTTP(w, r)
+		case QueryTaskBillingAttestationProcedure:
+			queryTaskBillingAttestationHandler.ServeHTTP(w, r)
 		case QueryAnchorAuditProcedure:
 			queryAnchorAuditHandler.ServeHTTP(w, r)
 		case QueryAnchorVotesProcedure:
@@ -1363,6 +1392,10 @@ func (UnimplementedQueryHandler) TaskBuilders(context.Context, *connect.Request[
 
 func (UnimplementedQueryHandler) InferReceipt(context.Context, *connect.Request[v1.QueryInferReceiptRequest]) (*connect.Response[v1.QueryInferReceiptResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Query.InferReceipt is not implemented"))
+}
+
+func (UnimplementedQueryHandler) TaskBillingAttestation(context.Context, *connect.Request[v1.QueryTaskBillingAttestationRequest]) (*connect.Response[v1.QueryTaskBillingAttestationResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Query.TaskBillingAttestation is not implemented"))
 }
 
 func (UnimplementedQueryHandler) AnchorAudit(context.Context, *connect.Request[v1.QueryAnchorAuditRequest]) (*connect.Response[v1.QueryAnchorAuditResponse], error) {

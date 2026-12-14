@@ -460,14 +460,19 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 		}
 		if fresh {
 			var ord *dispatchdraw.Order
-			if d.cfg.Dispatch.EnablePrefixAffinity || stickyDec.preferredOp != "" {
-				prefs := d.affinityPreferences(ctx, o, draw.Pool, roster)
-				if stickyDec.preferredOp != "" {
-					prefs = append(prefs, stickyDec.preferredOp)
-				}
-				ord, err = dispatchdraw.NewOrderWithPreferences(draw.Drawn, nil, roster, stickyDec.deterministic, params.Sticky, esh, st.Sequence, prefs)
+			var prefs []string
+			if d.cfg.Dispatch.EnablePrefixAffinity {
+				prefs = d.affinityPreferences(ctx, o, draw.Pool, roster)
+			}
+			if stickyDec.preferredOp != "" {
+				prefs = append(prefs, stickyDec.preferredOp)
+			}
+			stickySnap := stickyDec.deterministic
+			prefs, stickySnap, hasBillingOrder := d.applyBillingPriorityPreferences(o, draw, roster, prefs, stickySnap, params.Sticky, esh)
+			if d.cfg.Dispatch.EnablePrefixAffinity || stickyDec.preferredOp != "" || hasBillingOrder {
+				ord, err = dispatchdraw.NewOrderWithPreferences(draw.Drawn, nil, roster, stickySnap, params.Sticky, esh, st.Sequence, prefs)
 			} else {
-				ord, err = dispatchdraw.NewOrder(draw.Drawn, roster, stickyDec.deterministic, params.Sticky, esh, st.Sequence)
+				ord, err = dispatchdraw.NewOrder(draw.Drawn, roster, stickySnap, params.Sticky, esh, st.Sequence)
 			}
 			if err != nil {
 				return false, d.fail(o, err)
@@ -497,14 +502,19 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 			return false, d.fail(o, err)
 		}
 		var ord *dispatchdraw.Order
-		if d.cfg.Dispatch.EnablePrefixAffinity || stickyDec.preferredOp != "" {
-			prefs := d.affinityPreferences(ctx, o, draw.Pool, allRoster)
-			if stickyDec.preferredOp != "" {
-				prefs = append(prefs, stickyDec.preferredOp)
-			}
-			ord, err = dispatchdraw.NewOrderWithPreferences(draw.Drawn, draw.Pool, allRoster, stickyDec.deterministic, params.Sticky, esh, st.Sequence, prefs)
+		var prefs []string
+		if d.cfg.Dispatch.EnablePrefixAffinity {
+			prefs = d.affinityPreferences(ctx, o, draw.Pool, allRoster)
+		}
+		if stickyDec.preferredOp != "" {
+			prefs = append(prefs, stickyDec.preferredOp)
+		}
+		stickySnap := stickyDec.deterministic
+		prefs, stickySnap, hasBillingOrder := d.applyBillingPriorityPreferences(o, draw, allRoster, prefs, stickySnap, params.Sticky, esh)
+		if d.cfg.Dispatch.EnablePrefixAffinity || stickyDec.preferredOp != "" || hasBillingOrder {
+			ord, err = dispatchdraw.NewOrderWithPreferences(draw.Drawn, draw.Pool, allRoster, stickySnap, params.Sticky, esh, st.Sequence, prefs)
 		} else {
-			ord, err = dispatchdraw.NewOrderForPool(draw.Drawn, draw.Pool, allRoster, stickyDec.deterministic, params.Sticky, esh, st.Sequence)
+			ord, err = dispatchdraw.NewOrderForPool(draw.Drawn, draw.Pool, allRoster, stickySnap, params.Sticky, esh, st.Sequence)
 		}
 		if err != nil {
 			return false, d.fail(o, err)
@@ -720,6 +730,8 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	tier, _ := d.cfg.Dispatch.AcceptTimeoutTier(tierRTT)
 	skip := ""
 	switch {
+	case d.billingPaused(o, operator):
+		skip = opsmetrics.SkipWorkerPaused
 	case !d.cfg.Streams.Connected(operator):
 		skip = opsmetrics.SkipUnreachable
 	case d.cortexPending(ctx, operator, o.signed.GetOrder().GetEarliestSubmitHeight()):

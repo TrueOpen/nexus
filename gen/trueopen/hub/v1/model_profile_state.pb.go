@@ -721,11 +721,122 @@ func (x *RegistrationReceipt) GetProfileVersion() uint32 {
 	return 0
 }
 
+// ModelAuditConfigState is the per-model audit configuration of the V1
+// protocol. C1 defines fields 1-3 and 8; fields 4-7 belong to C2 and 9-11 to
+// C3 (tag registry) and are added by those tasks.
+//
+// override_floor_tier false: floor_tier_amount must be "0" and the model uses
+// VerificationParamsV1.default_floor_tier_amount. override_floor_tier true:
+// floor_tier_amount applies as written, "0" included (no floor tier).
+// panel_verify_ratio_bps 0 inherits the derived default.
+type ModelAuditConfigState struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	ModelId           []byte                 `protobuf:"bytes,1,opt,name=model_id,json=modelId,proto3" json:"model_id,omitempty"`
+	OverrideFloorTier bool                   `protobuf:"varint,2,opt,name=override_floor_tier,json=overrideFloorTier,proto3" json:"override_floor_tier,omitempty"`
+	FloorTierAmount   *v1.Amount             `protobuf:"bytes,3,opt,name=floor_tier_amount,json=floorTierAmount,proto3" json:"floor_tier_amount,omitempty"`
+	// V1 protocol, C2. Zero means the global default of VerificationParamsV1.
+	// Honest gray rate of the model.
+	GrayRateHonestBps uint32 `protobuf:"varint,4,opt,name=gray_rate_honest_bps,json=grayRateHonestBps,proto3" json:"gray_rate_honest_bps,omitempty"`
+	// Trigger counts of the gray window, the gray review and the gray watch.
+	GrayWindowTriggerCount uint32 `protobuf:"varint,5,opt,name=gray_window_trigger_count,json=grayWindowTriggerCount,proto3" json:"gray_window_trigger_count,omitempty"`
+	GrayProbeTriggerCount  uint32 `protobuf:"varint,6,opt,name=gray_probe_trigger_count,json=grayProbeTriggerCount,proto3" json:"gray_probe_trigger_count,omitempty"`
+	GrayWatchTriggerCount  uint32 `protobuf:"varint,7,opt,name=gray_watch_trigger_count,json=grayWatchTriggerCount,proto3" json:"gray_watch_trigger_count,omitempty"`
+	PanelVerifyRatioBps    uint32 `protobuf:"varint,8,opt,name=panel_verify_ratio_bps,json=panelVerifyRatioBps,proto3" json:"panel_verify_ratio_bps,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *ModelAuditConfigState) Reset() {
+	*x = ModelAuditConfigState{}
+	mi := &file_hub_v1_model_profile_state_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ModelAuditConfigState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ModelAuditConfigState) ProtoMessage() {}
+
+func (x *ModelAuditConfigState) ProtoReflect() protoreflect.Message {
+	mi := &file_hub_v1_model_profile_state_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ModelAuditConfigState.ProtoReflect.Descriptor instead.
+func (*ModelAuditConfigState) Descriptor() ([]byte, []int) {
+	return file_hub_v1_model_profile_state_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *ModelAuditConfigState) GetModelId() []byte {
+	if x != nil {
+		return x.ModelId
+	}
+	return nil
+}
+
+func (x *ModelAuditConfigState) GetOverrideFloorTier() bool {
+	if x != nil {
+		return x.OverrideFloorTier
+	}
+	return false
+}
+
+func (x *ModelAuditConfigState) GetFloorTierAmount() *v1.Amount {
+	if x != nil {
+		return x.FloorTierAmount
+	}
+	return nil
+}
+
+func (x *ModelAuditConfigState) GetGrayRateHonestBps() uint32 {
+	if x != nil {
+		return x.GrayRateHonestBps
+	}
+	return 0
+}
+
+func (x *ModelAuditConfigState) GetGrayWindowTriggerCount() uint32 {
+	if x != nil {
+		return x.GrayWindowTriggerCount
+	}
+	return 0
+}
+
+func (x *ModelAuditConfigState) GetGrayProbeTriggerCount() uint32 {
+	if x != nil {
+		return x.GrayProbeTriggerCount
+	}
+	return 0
+}
+
+func (x *ModelAuditConfigState) GetGrayWatchTriggerCount() uint32 {
+	if x != nil {
+		return x.GrayWatchTriggerCount
+	}
+	return 0
+}
+
+func (x *ModelAuditConfigState) GetPanelVerifyRatioBps() uint32 {
+	if x != nil {
+		return x.PanelVerifyRatioBps
+	}
+	return 0
+}
+
 var File_hub_v1_model_profile_state_proto protoreflect.FileDescriptor
 
 const file_hub_v1_model_profile_state_proto_rawDesc = "" +
 	"\n" +
-	" hub/v1/model_profile_state.proto\x12\x06hub.v1\x1a\x1dshared/v1/model_profile.proto\"\xd8\x05\n" +
+	" hub/v1/model_profile_state.proto\x12\x06hub.v1\x1a\x16shared/v1/amount.proto\x1a\x1dshared/v1/model_profile.proto\"\xd8\x05\n" +
 	"\n" +
 	"ModelState\x12\x19\n" +
 	"\bmodel_id\x18\x01 \x01(\fR\amodelId\x12)\n" +
@@ -782,7 +893,16 @@ const file_hub_v1_model_profile_state_proto_rawDesc = "" +
 	"\"_last_freeze_risk_window_evaluated\"Y\n" +
 	"\x13RegistrationReceipt\x12\x19\n" +
 	"\bmodel_id\x18\x01 \x01(\fR\amodelId\x12'\n" +
-	"\x0fprofile_version\x18\x02 \x01(\rR\x0eprofileVersion*\xef\x01\n" +
+	"\x0fprofile_version\x18\x02 \x01(\rR\x0eprofileVersion\"\xb4\x03\n" +
+	"\x15ModelAuditConfigState\x12\x19\n" +
+	"\bmodel_id\x18\x01 \x01(\fR\amodelId\x12.\n" +
+	"\x13override_floor_tier\x18\x02 \x01(\bR\x11overrideFloorTier\x12=\n" +
+	"\x11floor_tier_amount\x18\x03 \x01(\v2\x11.shared.v1.AmountR\x0ffloorTierAmount\x12/\n" +
+	"\x14gray_rate_honest_bps\x18\x04 \x01(\rR\x11grayRateHonestBps\x129\n" +
+	"\x19gray_window_trigger_count\x18\x05 \x01(\rR\x16grayWindowTriggerCount\x127\n" +
+	"\x18gray_probe_trigger_count\x18\x06 \x01(\rR\x15grayProbeTriggerCount\x127\n" +
+	"\x18gray_watch_trigger_count\x18\a \x01(\rR\x15grayWatchTriggerCount\x123\n" +
+	"\x16panel_verify_ratio_bps\x18\b \x01(\rR\x13panelVerifyRatioBps*\xef\x01\n" +
 	"\x12ModelProfileStatus\x12$\n" +
 	" MODEL_PROFILE_STATUS_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fMODEL_PROFILE_STATUS_REGISTERED\x10\x01\x12\x1f\n" +
@@ -813,7 +933,7 @@ func file_hub_v1_model_profile_state_proto_rawDescGZIP() []byte {
 }
 
 var file_hub_v1_model_profile_state_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_hub_v1_model_profile_state_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_hub_v1_model_profile_state_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_hub_v1_model_profile_state_proto_goTypes = []any{
 	(ModelProfileStatus)(0),            // 0: hub.v1.ModelProfileStatus
 	(ModelStatusSource)(0),             // 1: hub.v1.ModelStatusSource
@@ -821,36 +941,39 @@ var file_hub_v1_model_profile_state_proto_goTypes = []any{
 	(*ModelState)(nil),                 // 3: hub.v1.ModelState
 	(*ProfileState)(nil),               // 4: hub.v1.ProfileState
 	(*RegistrationReceipt)(nil),        // 5: hub.v1.RegistrationReceipt
-	(v1.TaskType)(0),                   // 6: shared.v1.TaskType
-	(v1.GenerationType)(0),             // 7: shared.v1.GenerationType
-	(*v1.VerificationProfile)(nil),     // 8: shared.v1.VerificationProfile
-	(*v1.VerificationThresholds)(nil),  // 9: shared.v1.VerificationThresholds
-	(*v1.BatchVerification)(nil),       // 10: shared.v1.BatchVerification
-	(*v1.PricingProfile)(nil),          // 11: shared.v1.PricingProfile
-	(*v1.TimeoutBootstrapProfile)(nil), // 12: shared.v1.TimeoutBootstrapProfile
-	(*v1.ProfileSourceRefV1)(nil),      // 13: shared.v1.ProfileSourceRefV1
-	(*v1.ParserRefV1)(nil),             // 14: shared.v1.ParserRefV1
+	(*ModelAuditConfigState)(nil),      // 6: hub.v1.ModelAuditConfigState
+	(v1.TaskType)(0),                   // 7: shared.v1.TaskType
+	(v1.GenerationType)(0),             // 8: shared.v1.GenerationType
+	(*v1.VerificationProfile)(nil),     // 9: shared.v1.VerificationProfile
+	(*v1.VerificationThresholds)(nil),  // 10: shared.v1.VerificationThresholds
+	(*v1.BatchVerification)(nil),       // 11: shared.v1.BatchVerification
+	(*v1.PricingProfile)(nil),          // 12: shared.v1.PricingProfile
+	(*v1.TimeoutBootstrapProfile)(nil), // 13: shared.v1.TimeoutBootstrapProfile
+	(*v1.ProfileSourceRefV1)(nil),      // 14: shared.v1.ProfileSourceRefV1
+	(*v1.ParserRefV1)(nil),             // 15: shared.v1.ParserRefV1
+	(*v1.Amount)(nil),                  // 16: shared.v1.Amount
 }
 var file_hub_v1_model_profile_state_proto_depIdxs = []int32{
 	0,  // 0: hub.v1.ModelState.status:type_name -> hub.v1.ModelProfileStatus
 	1,  // 1: hub.v1.ModelState.status_source:type_name -> hub.v1.ModelStatusSource
-	6,  // 2: hub.v1.ProfileState.task_types:type_name -> shared.v1.TaskType
-	7,  // 3: hub.v1.ProfileState.generation_type:type_name -> shared.v1.GenerationType
-	8,  // 4: hub.v1.ProfileState.verification_profile:type_name -> shared.v1.VerificationProfile
-	9,  // 5: hub.v1.ProfileState.verification_thresholds:type_name -> shared.v1.VerificationThresholds
-	10, // 6: hub.v1.ProfileState.batch_verification:type_name -> shared.v1.BatchVerification
-	11, // 7: hub.v1.ProfileState.pricing_profile:type_name -> shared.v1.PricingProfile
-	12, // 8: hub.v1.ProfileState.timeout_bootstrap_profile:type_name -> shared.v1.TimeoutBootstrapProfile
+	7,  // 2: hub.v1.ProfileState.task_types:type_name -> shared.v1.TaskType
+	8,  // 3: hub.v1.ProfileState.generation_type:type_name -> shared.v1.GenerationType
+	9,  // 4: hub.v1.ProfileState.verification_profile:type_name -> shared.v1.VerificationProfile
+	10, // 5: hub.v1.ProfileState.verification_thresholds:type_name -> shared.v1.VerificationThresholds
+	11, // 6: hub.v1.ProfileState.batch_verification:type_name -> shared.v1.BatchVerification
+	12, // 7: hub.v1.ProfileState.pricing_profile:type_name -> shared.v1.PricingProfile
+	13, // 8: hub.v1.ProfileState.timeout_bootstrap_profile:type_name -> shared.v1.TimeoutBootstrapProfile
 	0,  // 9: hub.v1.ProfileState.status:type_name -> hub.v1.ModelProfileStatus
 	2,  // 10: hub.v1.ProfileState.status_source:type_name -> hub.v1.ProfileStatusSource
-	13, // 11: hub.v1.ProfileState.source:type_name -> shared.v1.ProfileSourceRefV1
-	14, // 12: hub.v1.ProfileState.tool_call_parser:type_name -> shared.v1.ParserRefV1
-	14, // 13: hub.v1.ProfileState.reasoning_parser:type_name -> shared.v1.ParserRefV1
-	14, // [14:14] is the sub-list for method output_type
-	14, // [14:14] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	14, // 11: hub.v1.ProfileState.source:type_name -> shared.v1.ProfileSourceRefV1
+	15, // 12: hub.v1.ProfileState.tool_call_parser:type_name -> shared.v1.ParserRefV1
+	15, // 13: hub.v1.ProfileState.reasoning_parser:type_name -> shared.v1.ParserRefV1
+	16, // 14: hub.v1.ModelAuditConfigState.floor_tier_amount:type_name -> shared.v1.Amount
+	15, // [15:15] is the sub-list for method output_type
+	15, // [15:15] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_hub_v1_model_profile_state_proto_init() }
@@ -865,7 +988,7 @@ func file_hub_v1_model_profile_state_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hub_v1_model_profile_state_proto_rawDesc), len(file_hub_v1_model_profile_state_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   3,
+			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

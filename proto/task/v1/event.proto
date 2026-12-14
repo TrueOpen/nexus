@@ -11,6 +11,7 @@ import "task/v1/deadline.proto";
 import "task/v1/dispatch_event.proto";
 import "task/v1/session.proto";
 import "task/v1/settlement.proto";
+import "task/v1/v1_audit.proto";
 import "task/v1/value_evidence.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
@@ -475,4 +476,152 @@ message EventAnchorPositionsDrawn {
   uint64 position_beacon_last_height = 3;
   uint64 opening_deadline_height = 4;
   uint64 proof_deadline_height = 5;
+}
+
+// V1 protocol, C1 events.
+
+// EventAutoInfraOutageTriggered is emitted when Task Builder silence pauses the outage clock.
+message EventAutoInfraOutageTriggered {
+  uint64 height = 1;
+  uint64 last_builder_tx_height = 2;
+  uint64 silent_blocks = 3;
+}
+
+// EventAutoInfraOutageCleared is emitted when a Task Builder transaction ends an automatic pause.
+message EventAutoInfraOutageCleared {
+  uint64 height = 1;
+  uint64 paused_blocks = 2;
+}
+
+// EventManualInfraOutageUpdated is emitted for every accepted MsgSetInfraOutage.
+message EventManualInfraOutageUpdated {
+  uint64 height = 1;
+  bool active = 2;
+  uint64 expires_height = 3;
+  uint64 retroactive_from_height = 4;
+  uint64 retroactive_blocks_added = 5;
+  string submitter = 6;
+  string reason = 7;
+}
+
+// EventManualInfraOutageExpired is emitted when a declared outage reaches its expiry.
+message EventManualInfraOutageExpired {
+  uint64 height = 1;
+}
+
+// EventAuditDrawBeaconDegraded is emitted when a draw height's seed could not
+// be built from two distinct proposer beacons. mode is SINGLE_VERIFIED_BEACON
+// or NO_VERIFIED_BEACON_FORCED_AUDIT.
+message EventAuditDrawBeaconDegraded {
+  uint64 anchor_height = 1;
+  string mode = 2;
+  uint64 pending_count = 3;
+}
+
+// EventTaskUnselectedSettled is emitted when the draw does not select a task.
+message EventTaskUnselectedSettled {
+  bytes task_id = 1;
+  string worker = 2;
+  uint64 dispatch_period = 3;
+}
+
+// EventTaskSampledForAudit is emitted when a task is to be audited. It is the
+// same for every reason a task can be audited for: the reason (random draw,
+// probe order, operator forced audit, pending billing, escalation) and the
+// rate are kept in chain state for settlement and never appear in an event.
+message EventTaskSampledForAudit {
+  bytes task_id = 1;
+  string worker = 2;
+  uint64 upload_deadline_height = 3;
+  uint64 dispatch_period = 4;
+}
+
+// EventTaskAuditConcluded is emitted when a task's audit conclusion is
+// applied. It does not say why the task was audited.
+message EventTaskAuditConcluded {
+  bytes task_id = 1;
+  string worker = 2;
+  AuditConclusionV1 conclusion = 3;
+  uint64 settled_units = 4;
+}
+
+// EventAuditPoolFunded is emitted when a settlement pays into the audit pool.
+message EventAuditPoolFunded {
+  bytes task_id = 1;
+  shared.v1.Amount verify_share = 2;
+  shared.v1.Amount network_fee_share = 3;
+  shared.v1.Amount pool_balance = 4;
+}
+
+// EventAuditPoolAutoReplenished is emitted when the Treasury tops the audit pool up.
+message EventAuditPoolAutoReplenished {
+  uint64 height = 1;
+  shared.v1.Amount amount = 2;
+  shared.v1.Amount pool_balance = 3;
+  shared.v1.Amount arrears_total = 4;
+}
+
+// EventVerifierFeePaid is emitted when the audit pool pays one verification fee.
+message EventVerifierFeePaid {
+  bytes task_id = 1;
+  string verifier = 2;
+  string beneficiary = 3;
+  shared.v1.Amount net = 4;
+  shared.v1.Amount maintenance = 5;
+  // Zero when paid at once; the arrears sequence when paid late.
+  uint64 arrears_seq = 6;
+}
+
+// EventVerifierArrearsRecorded is emitted when the audit pool cannot pay a fee that fell due.
+message EventVerifierArrearsRecorded {
+  uint64 seq = 1;
+  bytes task_id = 2;
+  string verifier = 3;
+  shared.v1.Amount net_due = 4;
+  shared.v1.Amount maint_due = 5;
+}
+
+// EventBillingHoldExpiredRefunded is emitted when a settlement held for a
+// missing Task Builder billing check is refunded to the user in full.
+message EventBillingHoldExpiredRefunded {
+  bytes task_id = 1;
+  string worker = 2;
+  uint64 hold_expire_height = 3;
+}
+
+// EventV1QueueItemQuarantined is emitted when an item of a V1 block queue is
+// moved to quarantine after failing in too many blocks. It is sent back to its
+// queue at retry_height, or earlier by MsgRetryV1Quarantined.
+message EventV1QueueItemQuarantined {
+  V1QueueKindV1 queue = 1;
+  bytes task_id = 2;
+  uint64 arrears_seq = 3;
+  uint32 failures = 4;
+  uint64 height = 5;
+  uint64 retry_height = 6;
+  uint32 quarantine_count = 7;
+}
+
+// EventV1QuarantineRetried is emitted when a quarantined item is sent back to
+// its queue: by governance, or automatically when its wait is over.
+message EventV1QuarantineRetried {
+  V1QueueKindV1 queue = 1;
+  bytes task_id = 2;
+  uint64 arrears_seq = 3;
+  uint64 height = 4;
+  bool automatic = 5;
+}
+
+// EventV1QuarantinedTaskClosed is emitted when a task that has kept failing in
+// quarantine for its whole lifecycle is closed. The user is refunded in full
+// and the Worker is paid nothing for the task, without a fault. refunded is
+// false when even the refund could not be settled: the task is then only
+// taken out of its Worker batch, so that the rest of the batch is paid.
+message EventV1QuarantinedTaskClosed {
+  V1QueueKindV1 queue = 1;
+  bytes task_id = 2;
+  string worker = 3;
+  uint64 first_quarantined_height = 4;
+  uint64 height = 5;
+  bool refunded = 6;
 }

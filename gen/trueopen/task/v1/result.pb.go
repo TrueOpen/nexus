@@ -86,6 +86,77 @@ func (MetricSampleVerdictV1) EnumDescriptor() ([]byte, []int) {
 	return file_task_v1_result_proto_rawDescGZIP(), []int{0}
 }
 
+// BillingCheckVerdictV1 is the Verifier's billing quantity check outcome under
+// the V1 protocol (C3, C6). Value 3 (DIGEST_CLUE_REFER_ARB) is registered to C6
+// per ruling N-11: when the audit material bundle is internally consistent but
+// its recomputed canonical content digest (TRUEOPEN_BILLING_ATTEST_V2, with
+// billing_rule_version > 0; 0 is disallowed) differs from
+// TaskAuditMetaState.attested_billing_digest, the mismatch is never a direct
+// single-sample hard reject; it escalates the panel to reference arbitration.
+// For audio tasks (TTS and ASR, unit_kind == 2), both receipt
+// generated_token_count and attested_billing_units are measured in milliseconds
+// (ms).
+type BillingCheckVerdictV1 int32
+
+const (
+	// Never written on a valid V1 audit reveal.
+	BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_UNSPECIFIED BillingCheckVerdictV1 = 0
+	// Billed work quantity in the audit material bundle matches the receipt (and
+	// no canonical content digest clue mismatch was observed).
+	BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_PASSED BillingCheckVerdictV1 = 1
+	// The audit material bundle itself directly proves inflated or invalid billed
+	// quantity (single-sample HARD_REJECT).
+	BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_MISMATCH BillingCheckVerdictV1 = 2
+	// The audit material bundle is internally self-consistent, but its recomputed
+	// canonical content digest disagrees with attested_billing_digest: forces
+	// escalation to the reference verifier group without penalizing an honest
+	// Worker or marking the Verifier as a wrong voter (N-11).
+	BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_DIGEST_CLUE_REFER_ARB BillingCheckVerdictV1 = 3
+)
+
+// Enum value maps for BillingCheckVerdictV1.
+var (
+	BillingCheckVerdictV1_name = map[int32]string{
+		0: "BILLING_CHECK_VERDICT_V1_UNSPECIFIED",
+		1: "BILLING_CHECK_VERDICT_V1_PASSED",
+		2: "BILLING_CHECK_VERDICT_V1_MISMATCH",
+		3: "BILLING_CHECK_VERDICT_V1_DIGEST_CLUE_REFER_ARB",
+	}
+	BillingCheckVerdictV1_value = map[string]int32{
+		"BILLING_CHECK_VERDICT_V1_UNSPECIFIED":           0,
+		"BILLING_CHECK_VERDICT_V1_PASSED":                1,
+		"BILLING_CHECK_VERDICT_V1_MISMATCH":              2,
+		"BILLING_CHECK_VERDICT_V1_DIGEST_CLUE_REFER_ARB": 3,
+	}
+)
+
+func (x BillingCheckVerdictV1) Enum() *BillingCheckVerdictV1 {
+	p := new(BillingCheckVerdictV1)
+	*p = x
+	return p
+}
+
+func (x BillingCheckVerdictV1) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (BillingCheckVerdictV1) Descriptor() protoreflect.EnumDescriptor {
+	return file_task_v1_result_proto_enumTypes[1].Descriptor()
+}
+
+func (BillingCheckVerdictV1) Type() protoreflect.EnumType {
+	return &file_task_v1_result_proto_enumTypes[1]
+}
+
+func (x BillingCheckVerdictV1) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use BillingCheckVerdictV1.Descriptor instead.
+func (BillingCheckVerdictV1) EnumDescriptor() ([]byte, []int) {
+	return file_task_v1_result_proto_rawDescGZIP(), []int{1}
+}
+
 // MetricSummaryV1 is the typed canonical verification summary. Field numbers and
 // order are frozen because they are part of both
 // metric_summary_hash = H_FIELDS_V1("TRUEOPEN_METRIC_SUMMARY_V1", canonical
@@ -822,7 +893,12 @@ const file_task_v1_result_proto_rawDesc = "" +
 	"$METRIC_SAMPLE_VERDICT_V1_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dMETRIC_SAMPLE_VERDICT_V1_PASS\x10\x01\x12#\n" +
 	"\x1fMETRIC_SAMPLE_VERDICT_V1_REJECT\x10\x02\x12)\n" +
-	"%METRIC_SAMPLE_VERDICT_V1_INCONCLUSIVE\x10\x03B7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
+	"%METRIC_SAMPLE_VERDICT_V1_INCONCLUSIVE\x10\x03*\xc1\x01\n" +
+	"\x15BillingCheckVerdictV1\x12(\n" +
+	"$BILLING_CHECK_VERDICT_V1_UNSPECIFIED\x10\x00\x12#\n" +
+	"\x1fBILLING_CHECK_VERDICT_V1_PASSED\x10\x01\x12%\n" +
+	"!BILLING_CHECK_VERDICT_V1_MISMATCH\x10\x02\x122\n" +
+	".BILLING_CHECK_VERDICT_V1_DIGEST_CLUE_REFER_ARB\x10\x03B7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
 
 var (
 	file_task_v1_result_proto_rawDescOnce sync.Once
@@ -836,26 +912,27 @@ func file_task_v1_result_proto_rawDescGZIP() []byte {
 	return file_task_v1_result_proto_rawDescData
 }
 
-var file_task_v1_result_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_task_v1_result_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_task_v1_result_proto_msgTypes = make([]protoimpl.MessageInfo, 4)
 var file_task_v1_result_proto_goTypes = []any{
 	(MetricSampleVerdictV1)(0),      // 0: task.v1.MetricSampleVerdictV1
-	(*MetricSummaryV1)(nil),         // 1: task.v1.MetricSummaryV1
-	(*ResultReceiptV3)(nil),         // 2: task.v1.ResultReceiptV3
-	(*ProofVerdictResultV1)(nil),    // 3: task.v1.ProofVerdictResultV1
-	(*ResultReceiptState)(nil),      // 4: task.v1.ResultReceiptState
-	(AnchorVerdictV1)(0),            // 5: task.v1.AnchorVerdictV1
-	(*AnchorPositionVerdictV1)(nil), // 6: task.v1.AnchorPositionVerdictV1
-	(AnchorAbstainReasonV1)(0),      // 7: task.v1.AnchorAbstainReasonV1
+	(BillingCheckVerdictV1)(0),      // 1: task.v1.BillingCheckVerdictV1
+	(*MetricSummaryV1)(nil),         // 2: task.v1.MetricSummaryV1
+	(*ResultReceiptV3)(nil),         // 3: task.v1.ResultReceiptV3
+	(*ProofVerdictResultV1)(nil),    // 4: task.v1.ProofVerdictResultV1
+	(*ResultReceiptState)(nil),      // 5: task.v1.ResultReceiptState
+	(AnchorVerdictV1)(0),            // 6: task.v1.AnchorVerdictV1
+	(*AnchorPositionVerdictV1)(nil), // 7: task.v1.AnchorPositionVerdictV1
+	(AnchorAbstainReasonV1)(0),      // 8: task.v1.AnchorAbstainReasonV1
 }
 var file_task_v1_result_proto_depIdxs = []int32{
-	1, // 0: task.v1.ResultReceiptV3.metric_summary:type_name -> task.v1.MetricSummaryV1
-	3, // 1: task.v1.ResultReceiptV3.proof_verdict:type_name -> task.v1.ProofVerdictResultV1
-	5, // 2: task.v1.ProofVerdictResultV1.verdict:type_name -> task.v1.AnchorVerdictV1
-	6, // 3: task.v1.ProofVerdictResultV1.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
-	7, // 4: task.v1.ProofVerdictResultV1.abstain_reason:type_name -> task.v1.AnchorAbstainReasonV1
-	1, // 5: task.v1.ResultReceiptState.metric_summary:type_name -> task.v1.MetricSummaryV1
-	3, // 6: task.v1.ResultReceiptState.proof_verdict:type_name -> task.v1.ProofVerdictResultV1
+	2, // 0: task.v1.ResultReceiptV3.metric_summary:type_name -> task.v1.MetricSummaryV1
+	4, // 1: task.v1.ResultReceiptV3.proof_verdict:type_name -> task.v1.ProofVerdictResultV1
+	6, // 2: task.v1.ProofVerdictResultV1.verdict:type_name -> task.v1.AnchorVerdictV1
+	7, // 3: task.v1.ProofVerdictResultV1.verdicts:type_name -> task.v1.AnchorPositionVerdictV1
+	8, // 4: task.v1.ProofVerdictResultV1.abstain_reason:type_name -> task.v1.AnchorAbstainReasonV1
+	2, // 5: task.v1.ResultReceiptState.metric_summary:type_name -> task.v1.MetricSummaryV1
+	4, // 6: task.v1.ResultReceiptState.proof_verdict:type_name -> task.v1.ProofVerdictResultV1
 	7, // [7:7] is the sub-list for method output_type
 	7, // [7:7] is the sub-list for method input_type
 	7, // [7:7] is the sub-list for extension type_name
@@ -875,7 +952,7 @@ func file_task_v1_result_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_result_proto_rawDesc), len(file_task_v1_result_proto_rawDesc)),
-			NumEnums:      1,
+			NumEnums:      2,
 			NumMessages:   4,
 			NumExtensions: 0,
 			NumServices:   0,

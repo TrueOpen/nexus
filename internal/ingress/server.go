@@ -21,7 +21,9 @@ import (
 	"golang.org/x/net/http2/h2c"
 
 	"github.com/TrueOpen/nexus/gen/trueopen/nexus/v1/nexusv1connect"
+	"github.com/TrueOpen/nexus/internal/billingcheck"
 	"github.com/TrueOpen/nexus/internal/config"
+	"github.com/TrueOpen/nexus/internal/inlinemedia"
 	"github.com/TrueOpen/nexus/internal/middleware"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
@@ -50,6 +52,36 @@ func WithTaskDataService(service *taskdata.Service) Option {
 		if service != nil {
 			s.taskData = taskDataRuntime{service: service}
 		}
+	}
+}
+
+// WithBillingCheck wires the optional D5 async billing checker and mounts its HTTP endpoints
+// ONLY when bc.Enabled() is true (disabled by default).
+func WithBillingCheck(bc *billingcheck.Service) Option {
+	return func(s *Server) {
+		if bc == nil || !bc.Enabled() {
+			return
+		}
+		s.billingCheck = bc
+		s.routes = append(s.routes,
+			route{pattern: "POST /v1/billing/worker-meta/{session_id}/{task_id}", handler: bc.WorkerMetaHandler()},
+			route{pattern: "GET /v1/billing/usage/{session_id}/{task_id}", handler: bc.UsageHandler()},
+		)
+	}
+}
+
+// WithInlineMediaRelay wires the optional D5 zero-chain-wait inline multimedia streaming relay
+// ONLY when relay.Enabled() is true (MaxOutputBytes > 0; 0 by default).
+func WithInlineMediaRelay(relay *inlinemedia.Relay) Option {
+	return func(s *Server) {
+		if relay == nil || !relay.Enabled() {
+			return
+		}
+		s.inlineMedia = relay
+		s.routes = append(s.routes,
+			route{pattern: "POST /v1/media/inline/{session_id}/{task_id}", handler: relay.UploadHandler()},
+			route{pattern: "GET /v1/media/inline/{session_id}/{task_id}", handler: relay.DownloadHandler()},
+		)
 	}
 }
 
@@ -119,6 +151,8 @@ type Server struct {
 	builderSync          builderSyncService
 	metrics              *opsmetrics.Registry
 	diffusion            *DiffusionChecker
+	billingCheck         *billingcheck.Service
+	inlineMedia          *inlinemedia.Relay
 	routes               []route
 
 	tlsCertificate *tls.Certificate
@@ -253,6 +287,9 @@ func (s *Server) handler() http.Handler {
 	}
 	if s.diffusion != nil {
 		serviceOptions = append(serviceOptions, withDiffusionChecker(s.diffusion))
+	}
+	if s.billingCheck != nil {
+		serviceOptions = append(serviceOptions, withBillingCheck(s.billingCheck))
 	}
 	service := newService(s.h, s.auth, serviceOptions...)
 	path, legacyHandler := nexusv1connect.NewIngressAPIHandler(service, legacyHandlerOptions...)
