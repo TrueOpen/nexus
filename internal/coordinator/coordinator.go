@@ -103,6 +103,8 @@ type Coordinator struct {
 	// answered so is not asked again before panelsUnsupportedUntil (unix nanoseconds).
 	panels                 AnchorPanelQuerier
 	panelsUnsupportedUntil atomic.Int64
+	// v1 holds the V1 mode resolver and the forced-audit source (v1mode.go).
+	v1 v1Hooks
 	// panelQueryWarn spaces out the warning about a failed audit row read (panelQueryWarnEvery).
 	panelQueryWarn lograte.Limiter
 	// panelWindowWarn does the same for a failed read of a panel round's window.

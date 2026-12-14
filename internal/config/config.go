@@ -42,6 +42,8 @@ type Config struct {
 	BillingCheck   BillingCheckConfig   `yaml:"billing_check"`
 	InlineMedia    InlineMediaConfig    `yaml:"inline_media"`
 	Probe          ProbeConfig          `yaml:"probe"`
+	// V1 holds the V1 off-chain wiring: the event bus and the per-package sections (config/v1*.go).
+	V1 V1Config `yaml:"v1"`
 	// AuditMaterial is the V1 audit material plane and heartbeat (C4); both
 	// switches default to off.
 	AuditMaterial AuditMaterialConfig `yaml:"audit_material"`
@@ -784,6 +786,9 @@ func requireTLSUnlessLoopback(field, addr string) error {
 type ChainConfig struct {
 	GRPCAddr string `yaml:"grpc_addr"` // local node gRPC :9090
 	ChainID  string `yaml:"chain_id"`
+	// CometRPC is the CometBFT RPC endpoint (e.g. http://127.0.0.1:26657) the V1 event bus reads
+	// block_results from (package v1events). Empty leaves the bus off; v1.events.enabled needs it.
+	CometRPC string `yaml:"comet_rpc"`
 
 	// Transaction envelope parameters (used when signing and broadcasting).
 	GasLimit  uint64 `yaml:"gas_limit"`  // gas limit per Tx (fixed value until gas estimation is wired in)

@@ -310,6 +310,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if err := cfg.Probe.Validate(); err != nil {
 		return nil, err
 	}
+	if err := cfg.V1.Validate(cfg.Chain); err != nil {
+		return nil, err
+	}
 	if cfg.Probe.Enabled {
 		// C5: the probe library (internal/probe) is not yet connected to the
 		// order signer, the dispatch path and the chain event and transaction
@@ -1090,6 +1093,22 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		return nil, fmt.Errorf("audit_material: %w", err)
 	}
 	ingressOpts = append(ingressOpts, c4.ingressOpts...)
+	// V1 off-chain wiring (base P0): the event bus and the slots of the work packages
+	// (app/v1.go). With v1.events off and no package enabled it starts nothing.
+	v1w := &v1Wiring{log: log, cfg: &cfg, store: store, selfAddr: selfAddr, taskChain: taskChain,
+		submitter: taskSubmitter, coord: coord, orderPath: orderPath, attempts: attempts,
+		ring: serviceRing, keys: keyCache, metrics: metrics}
+	if err := newV1Wiring(v1w); err != nil {
+		if fastTrackHandler != nil {
+			fastTrackHandler.Close()
+		}
+		if closeShieldRelay != nil {
+			closeShieldRelay()
+		}
+		_ = store.Close()
+		return nil, fmt.Errorf("v1: %w", err)
+	}
+	ingressOpts = append(ingressOpts, v1w.ingressOpts...)
 	ing, err := ingress.New(log, cfg.Ingress, authParams, coord, ingressOpts...)
 	if err != nil {
 		if fastTrackHandler != nil {
@@ -1152,6 +1171,10 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	}
 	if billingSvc != nil {
 		modules = insertBefore(modules, "ingress", module{"billing-check", billingSvc.Start, billingSvc.Stop})
+	}
+	// V1 modules (event bus, package modules) start after the coordinator and before ingress.
+	for _, m := range v1w.modules {
+		modules = insertBefore(modules, "ingress", m)
 	}
 	beginIngressStop := ing.BeginStop
 	if fastTrackHandler != nil {
