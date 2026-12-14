@@ -42,6 +42,10 @@ const (
 	// No pool snapshot of the task's (model, environment class) predates its
 	// draw seed: only the reference group verifies it.
 	ReferenceArbReasonV1_REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT ReferenceArbReasonV1 = 6
+	// A panel seat reported the Worker's evidence in the locked material
+	// inconsistent (MsgReportDataUnavailable WORKER_EVIDENCE_INVALID): the
+	// reference group checks it in depth.
+	ReferenceArbReasonV1_REFERENCE_ARB_REASON_V1_WORKER_EVIDENCE_INVALID ReferenceArbReasonV1 = 7
 )
 
 // Enum value maps for ReferenceArbReasonV1.
@@ -54,6 +58,7 @@ var (
 		4: "REFERENCE_ARB_REASON_V1_OUTLIER_DETECTED",
 		5: "REFERENCE_ARB_REASON_V1_BEACON_DEGRADED_REF_ONLY",
 		6: "REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT",
+		7: "REFERENCE_ARB_REASON_V1_WORKER_EVIDENCE_INVALID",
 	}
 	ReferenceArbReasonV1_value = map[string]int32{
 		"REFERENCE_ARB_REASON_V1_UNSPECIFIED":              0,
@@ -63,6 +68,7 @@ var (
 		"REFERENCE_ARB_REASON_V1_OUTLIER_DETECTED":         4,
 		"REFERENCE_ARB_REASON_V1_BEACON_DEGRADED_REF_ONLY": 5,
 		"REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT":         6,
+		"REFERENCE_ARB_REASON_V1_WORKER_EVIDENCE_INVALID":  7,
 	}
 )
 
@@ -2997,7 +3003,7 @@ const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"\x1aEventV1VerifierPenaltyHeld\x12\x1d\n" +
 	"\n" +
 	"penalty_id\x18\x01 \x01(\x04R\tpenaltyId\x12\x1a\n" +
-	"\bverifier\x18\x02 \x01(\tR\bverifier*\xdd\x02\n" +
+	"\bverifier\x18\x02 \x01(\tR\bverifier*\x92\x03\n" +
 	"\x14ReferenceArbReasonV1\x12'\n" +
 	"#REFERENCE_ARB_REASON_V1_UNSPECIFIED\x10\x00\x12,\n" +
 	"(REFERENCE_ARB_REASON_V1_NO_INITIAL_PANEL\x10\x01\x120\n" +
@@ -3005,7 +3011,8 @@ const file_task_v1_v1_panel_proto_rawDesc = "" +
 	"&REFERENCE_ARB_REASON_V1_SPLIT_VERDICTS\x10\x03\x12,\n" +
 	"(REFERENCE_ARB_REASON_V1_OUTLIER_DETECTED\x10\x04\x124\n" +
 	"0REFERENCE_ARB_REASON_V1_BEACON_DEGRADED_REF_ONLY\x10\x05\x12,\n" +
-	"(REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT\x10\x06*\xe7\x01\n" +
+	"(REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT\x10\x06\x123\n" +
+	"/REFERENCE_ARB_REASON_V1_WORKER_EVIDENCE_INVALID\x10\a*\xe7\x01\n" +
 	"\x0eV1PanelStageV1\x12!\n" +
 	"\x1dV1_PANEL_STAGE_V1_UNSPECIFIED\x10\x00\x12)\n" +
 	"%V1_PANEL_STAGE_V1_AWAITING_ASSIGNMENT\x10\x01\x12'\n" +

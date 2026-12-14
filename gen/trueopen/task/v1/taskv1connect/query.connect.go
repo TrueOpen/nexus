@@ -152,6 +152,9 @@ const (
 	QueryV1DrawHeightSeedProcedure = "/task.v1.Query/V1DrawHeightSeed"
 	// QueryV1OutageClockProcedure is the fully-qualified name of the Query's V1OutageClock RPC.
 	QueryV1OutageClockProcedure = "/task.v1.Query/V1OutageClock"
+	// QueryV1MaterialHolderStatsProcedure is the fully-qualified name of the Query's
+	// V1MaterialHolderStats RPC.
+	QueryV1MaterialHolderStatsProcedure = "/task.v1.Query/V1MaterialHolderStats"
 )
 
 // QueryClient is a client for the task.v1.Query service.
@@ -267,6 +270,9 @@ type QueryClient interface {
 	V1DrawHeightSeed(context.Context, *connect.Request[v1.QueryV1DrawHeightSeedRequest]) (*connect.Response[v1.QueryV1DrawHeightSeedResponse], error)
 	// V1OutageClock returns the global V1 outage clock (C4).
 	V1OutageClock(context.Context, *connect.Request[v1.QueryV1OutageClockRequest]) (*connect.Response[v1.QueryV1OutageClockResponse], error)
+	// V1MaterialHolderStats returns a holding Task Builder's false-report
+	// rulings and unruled material reports (wiring package B).
+	V1MaterialHolderStats(context.Context, *connect.Request[v1.QueryV1MaterialHolderStatsRequest]) (*connect.Response[v1.QueryV1MaterialHolderStatsResponse], error)
 }
 
 // NewQueryClient constructs a client for the task.v1.Query service. By default, it uses the Connect
@@ -586,6 +592,12 @@ func NewQueryClient(httpClient connect.HTTPClient, baseURL string, opts ...conne
 			connect.WithSchema(queryMethods.ByName("V1OutageClock")),
 			connect.WithClientOptions(opts...),
 		),
+		v1MaterialHolderStats: connect.NewClient[v1.QueryV1MaterialHolderStatsRequest, v1.QueryV1MaterialHolderStatsResponse](
+			httpClient,
+			baseURL+QueryV1MaterialHolderStatsProcedure,
+			connect.WithSchema(queryMethods.ByName("V1MaterialHolderStats")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -642,6 +654,7 @@ type queryClient struct {
 	v1AuditMaterial                     *connect.Client[v1.QueryV1AuditMaterialRequest, v1.QueryV1AuditMaterialResponse]
 	v1DrawHeightSeed                    *connect.Client[v1.QueryV1DrawHeightSeedRequest, v1.QueryV1DrawHeightSeedResponse]
 	v1OutageClock                       *connect.Client[v1.QueryV1OutageClockRequest, v1.QueryV1OutageClockResponse]
+	v1MaterialHolderStats               *connect.Client[v1.QueryV1MaterialHolderStatsRequest, v1.QueryV1MaterialHolderStatsResponse]
 }
 
 // Params calls task.v1.Query.Params.
@@ -899,6 +912,11 @@ func (c *queryClient) V1OutageClock(ctx context.Context, req *connect.Request[v1
 	return c.v1OutageClock.CallUnary(ctx, req)
 }
 
+// V1MaterialHolderStats calls task.v1.Query.V1MaterialHolderStats.
+func (c *queryClient) V1MaterialHolderStats(ctx context.Context, req *connect.Request[v1.QueryV1MaterialHolderStatsRequest]) (*connect.Response[v1.QueryV1MaterialHolderStatsResponse], error) {
+	return c.v1MaterialHolderStats.CallUnary(ctx, req)
+}
+
 // QueryHandler is an implementation of the task.v1.Query service.
 type QueryHandler interface {
 	// Params returns Task parameters.
@@ -1012,6 +1030,9 @@ type QueryHandler interface {
 	V1DrawHeightSeed(context.Context, *connect.Request[v1.QueryV1DrawHeightSeedRequest]) (*connect.Response[v1.QueryV1DrawHeightSeedResponse], error)
 	// V1OutageClock returns the global V1 outage clock (C4).
 	V1OutageClock(context.Context, *connect.Request[v1.QueryV1OutageClockRequest]) (*connect.Response[v1.QueryV1OutageClockResponse], error)
+	// V1MaterialHolderStats returns a holding Task Builder's false-report
+	// rulings and unruled material reports (wiring package B).
+	V1MaterialHolderStats(context.Context, *connect.Request[v1.QueryV1MaterialHolderStatsRequest]) (*connect.Response[v1.QueryV1MaterialHolderStatsResponse], error)
 }
 
 // NewQueryHandler builds an HTTP handler from the service implementation. It returns the path on
@@ -1327,6 +1348,12 @@ func NewQueryHandler(svc QueryHandler, opts ...connect.HandlerOption) (string, h
 		connect.WithSchema(queryMethods.ByName("V1OutageClock")),
 		connect.WithHandlerOptions(opts...),
 	)
+	queryV1MaterialHolderStatsHandler := connect.NewUnaryHandler(
+		QueryV1MaterialHolderStatsProcedure,
+		svc.V1MaterialHolderStats,
+		connect.WithSchema(queryMethods.ByName("V1MaterialHolderStats")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/task.v1.Query/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case QueryParamsProcedure:
@@ -1431,6 +1458,8 @@ func NewQueryHandler(svc QueryHandler, opts ...connect.HandlerOption) (string, h
 			queryV1DrawHeightSeedHandler.ServeHTTP(w, r)
 		case QueryV1OutageClockProcedure:
 			queryV1OutageClockHandler.ServeHTTP(w, r)
+		case QueryV1MaterialHolderStatsProcedure:
+			queryV1MaterialHolderStatsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1642,4 +1671,8 @@ func (UnimplementedQueryHandler) V1DrawHeightSeed(context.Context, *connect.Requ
 
 func (UnimplementedQueryHandler) V1OutageClock(context.Context, *connect.Request[v1.QueryV1OutageClockRequest]) (*connect.Response[v1.QueryV1OutageClockResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Query.V1OutageClock is not implemented"))
+}
+
+func (UnimplementedQueryHandler) V1MaterialHolderStats(context.Context, *connect.Request[v1.QueryV1MaterialHolderStatsRequest]) (*connect.Response[v1.QueryV1MaterialHolderStatsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("task.v1.Query.V1MaterialHolderStats is not implemented"))
 }

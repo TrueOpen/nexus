@@ -32,6 +32,10 @@ enum ReferenceArbReasonV1 {
   // No pool snapshot of the task's (model, environment class) predates its
   // draw seed: only the reference group verifies it.
   REFERENCE_ARB_REASON_V1_NO_POOL_SNAPSHOT = 6;
+  // A panel seat reported the Worker's evidence in the locked material
+  // inconsistent (MsgReportDataUnavailable WORKER_EVIDENCE_INVALID): the
+  // reference group checks it in depth.
+  REFERENCE_ARB_REASON_V1_WORKER_EVIDENCE_INVALID = 7;
 }
 
 // V1PanelStageV1 is where a panel stands.

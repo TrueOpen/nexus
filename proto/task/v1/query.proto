@@ -138,6 +138,10 @@ service Query {
 
   // V1OutageClock returns the global V1 outage clock (C4).
   rpc V1OutageClock(QueryV1OutageClockRequest) returns (QueryV1OutageClockResponse);
+
+  // V1MaterialHolderStats returns a holding Task Builder's false-report
+  // rulings and unruled material reports (wiring package B).
+  rpc V1MaterialHolderStats(QueryV1MaterialHolderStatsRequest) returns (QueryV1MaterialHolderStatsResponse);
 }
 
 // Fresh Phase 0 has no settlement preview, challenge-id, proof, opening, or

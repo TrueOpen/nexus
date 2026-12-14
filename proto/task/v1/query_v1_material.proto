@@ -4,6 +4,7 @@ package task.v1;
 import "task/v1/v1_audit.proto";
 import "task/v1/v1_consequence.proto";
 import "task/v1/v1_panel.proto";
+import "task/v1/v1_wiring.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
 
@@ -64,6 +65,17 @@ message QueryV1DrawHeightSeedResponse {
   DrawHeightSeedState seed = 1;
 }
 
+// QueryV1MaterialHolderStatsRequest names a Task Builder operator.
+message QueryV1MaterialHolderStatsRequest {
+  string holder_builder = 1;
+}
+
+// QueryV1MaterialHolderStatsResponse returns the holder's dispute counts;
+// zero counts for a Task Builder that never held a disputed material.
+message QueryV1MaterialHolderStatsResponse {
+  V1HolderDisputeStatsState stats = 1;
+}
+
 // QueryV1OutageClockRequest has no fields: the outage clock is global.
 message QueryV1OutageClockRequest {}
 
@@ -78,4 +90,7 @@ message QueryV1OutageClockResponse {
   uint64 height = 3;
   // manual_outage_active and height below manual_outage_expires_height.
   bool manual_outage_in_force = 4;
+  // Every declaration row, ordered by declarer address bytes. A Task Builder
+  // checks its own row to see whether its declaration is still in force.
+  repeated V1ManualOutageDeclarationState declarations = 5;
 }
