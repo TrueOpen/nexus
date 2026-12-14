@@ -162,9 +162,23 @@ func (c *Coordinator) OnOrder(ctx context.Context, o types.Order) error {
 	}
 	if err := c.dispatcher.Dispatch(ctx, o); err != nil {
 		if !exists {
+			// Its ORDER_RECEIVED is already in the key's journal: close it with the refusal, so a
+			// reader of an earlier attempt of the sequence (which shares the journal) does not take
+			// that ORDER_RECEIVED for an order still being dispatched.
+			code := EvTaskFailed
+			if errors.Is(err, dispatchdraw.ErrNoCapacity) {
+				code = EvNoCapacity
+			}
+			fsm.mu.Lock()
+			fsm.emit(code, 0)
+			fsm.mu.Unlock()
 			c.abandonTask(key, fsm)
 		}
 		return err
+	}
+	if !exists {
+		// The new task supersedes an abandoned record of its key; its journal continued it.
+		c.clearAbandonedRecord(key)
 	}
 	return nil
 }

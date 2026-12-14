@@ -709,8 +709,11 @@ func (c *Coordinator) newFSM(o types.Order) *taskFSM {
 			c.deleteTaskSnapshot(key)
 		},
 	}
-	// The new task supersedes an abandoned record of its key; the journal above continued it.
-	c.clearAbandonedRecord(key)
+	// The abandoned record of the key, if any, stays until the caller knows the new task stands
+	// (OnOrder: its dispatch started; recovery and takeover: at once): a new order that is refused
+	// before it dispatches must not take away the record an earlier, acknowledged attempt's reader
+	// still needs (GPU1 §8 item 6: its GetTaskEvents answered NotFound, the gateway could not tell
+	// the order was off chain and held the session for the whole order window).
 	fsm.onClose = func() {
 		c.deletePayload(orderInput(o))
 		c.retireVerifierMessages(o.TaskID)
