@@ -336,17 +336,20 @@ type V1PanelAssignmentState struct {
 	// The judge configuration frozen when the task was sampled.
 	Judge *V1JudgeSnapshotV1 `protobuf:"bytes,30,opt,name=judge,proto3" json:"judge,omitempty"`
 	// Seed of the step-sampled positions every Verifier and reference
-	// Verifier of the task checks (CHAINFIX1). It is drawn once, when the
-	// material is first locked (or the panel first opens on a locked
-	// material), from the proposer beacon of that block, so the Worker cannot
-	// know it when it hands over the material; a re-lock after a re-upload
-	// keeps it. Empty before the first lock.
+	// Verifier of a step-sampled task checks (CHAINFIX1). It is drawn after the
+	// material is first locked, by the audit draw's rule: from the first two
+	// verified proposer VRF beacons of distinct proposers at heights from
+	// step_seed_height + 2 on (one when a single validator is bonded), or the
+	// degraded or forced seed once max_vrf_wait_blocks has passed. Until it is
+	// drawn the panel waits with its material locked (no commit, no reference
+	// verdict) and its window then runs from the block that drew it. A re-lock
+	// after a re-upload keeps it. Empty for a logprob panel and while waiting.
 	StepSeed []byte `protobuf:"bytes,31,opt,name=step_seed,json=stepSeed,proto3" json:"step_seed,omitempty"`
-	// Height of the block whose beacon seeded step_seed.
+	// Height of the first material lock, the anchor of step_seed; set (with
+	// an empty step_seed) while the panel waits for its seed.
 	StepSeedHeight uint64 `protobuf:"varint,32,opt,name=step_seed_height,json=stepSeedHeight,proto3" json:"step_seed_height,omitempty"`
-	// That block carried no verified proposer beacon (not reachable while the
-	// V1 protocol requires proposer VRF beacons): step_seed is drawn from the
-	// block hash instead.
+	// step_seed comes from the degraded (one beacon) or forced (no beacon)
+	// height seed of the draw rule.
 	StepSeedDegraded bool `protobuf:"varint,33,opt,name=step_seed_degraded,json=stepSeedDegraded,proto3" json:"step_seed_degraded,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
