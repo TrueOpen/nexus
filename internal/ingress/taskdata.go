@@ -366,7 +366,9 @@ func (s *service) openTask(
 		return nil, mapTaskDataError(err)
 	}
 	if s.billingCheck != nil {
-		// Images, uncounted media and tool definitions / tool-call history of the order input.
+		// Images, uncounted media and tool definitions / tool-call history of the order input, with
+		// the tool JSON's byte length (the whole input's when only scanned) for the prompt bound's
+		// tool hard bound (D5 round 5, new 4).
 		media := mediaMarkers.Summary()
 		if len(billingInputBuf) > 0 {
 			media = billingcheck.SummarizeOrderInput(billingInputBuf)

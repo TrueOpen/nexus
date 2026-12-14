@@ -19,6 +19,9 @@
    "model_id": "0x758471e7e23e405a73560fa9e859d5b9f96bb0c3fe8877d904e4abff24e12e12",
    "profile_version": 1,
    "tokenizer_json_path": "qwen3.8-27b-fp8.tokenizer.json",
+   "tokenizer_sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+   "hf_repo": "Qwen/Qwen3.8-27B-FP8",
+   "hf_revision": "017b9c7af6b5689d5dd426a76e0bc077eb5ca20a",
    "stop_token_ids": [
     248044,
     248046
@@ -34,6 +37,9 @@
    "model_id": "0xf5977e825943568850ccc6ae6ef62ae52da04531eb05b7ba86feea4977cc99e1",
    "profile_version": 2,
    "tokenizer_json_path": "qwen3.8-27b-fp8.tokenizer.json",
+   "tokenizer_sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+   "hf_repo": "Qwen/Qwen3.8-27B-FP8",
+   "hf_revision": "017b9c7af6b5689d5dd426a76e0bc077eb5ca20a",
    "stop_token_ids": [
     248044,
     248046
@@ -49,6 +55,9 @@
    "model_id": "0xc5bc2c539fcee13d6050a807b8b15cc75a8109e6cde99dd1dba7ab0bf178c8ea",
    "profile_version": 2,
    "tokenizer_json_path": "qwen3.8-27b-fp8.tokenizer.json",
+   "tokenizer_sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+   "hf_repo": "Qwen/Qwen3.8-27B-FP8",
+   "hf_revision": "017b9c7af6b5689d5dd426a76e0bc077eb5ca20a",
    "stop_token_ids": [
     248044,
     248046

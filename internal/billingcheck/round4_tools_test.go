@@ -66,7 +66,7 @@ func TestPromptBoundToolsAndProfileOverheadThroughBuilderPath(t *testing.T) {
 	f := newTextFixture(t, nil)
 
 	s1, tk1 := f.task(0x80)
-	f.svc.ObserveOrderInputMedia(s1, tk1, 300, MultimodalInputSummary{ToolsPresent: true})
+	f.svc.ObserveOrderInputMedia(s1, tk1, 300, MultimodalInputSummary{ToolsPresent: true, ToolJSONBytes: 200})
 	f.stream(s1, tk1, 0, "ok")
 	if code := f.postMeta(s1, tk1, 300+64+126, byteIDs("ok"), nil); code != http.StatusOK {
 		t.Fatalf("worker-meta answered %d", code)

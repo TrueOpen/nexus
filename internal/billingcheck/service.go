@@ -427,7 +427,14 @@ func (s *Service) LoadTemplateSpecsFromDirReport(dir string) (int, []dispatch.Sk
 	if s == nil || strings.TrimSpace(dir) == "" {
 		return 0, nil, nil
 	}
-	loaded, err := dispatch.LoadBillingTemplateSpecsFromDir(dir)
+	var opts dispatch.BillingSpecLoadOptions
+	if hub := strings.TrimSpace(s.cfg.HFHubCache); hub != "" {
+		opts.HFHubCacheDirs = []string{hub}
+	}
+	// D5 round 5 (new 5): a profile that pins tokenizer_sha256 is loaded only from a file (in dir
+	// or in the hub cache snapshot) that hashes to it; a mismatched or missing file is skipped
+	// and warned below.
+	loaded, err := dispatch.LoadBillingTemplateSpecsFromDirWithOptions(dir, opts)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -575,11 +582,20 @@ func (s *Service) ObserveOrderInput(sessionID, taskID string, inputSizeBytes uin
 // each allowed dispatch.ImageTokenAllowance under the model's spec, whether video or audio parts
 // are present (their token count cannot be bounded, so the input check is rule uncovered), and
 // whether the request carries tool definitions or tool-call history (over the bound: rule
-// uncovered). More than maxSummarizedImages images make the input uncounted.
+// uncovered, up to the tool hard bound). More than maxSummarizedImages images make the input
+// uncounted.
 type MultimodalInputSummary struct {
 	Images         []uint64
 	UncountedMedia bool
 	ToolsPresent   bool
+	// ToolJSONBytes is the raw byte length of the tool-related JSON when ToolsPresent (D5 round 5,
+	// new 4): tools / functions definitions, tool_calls / function_call values, whole tool-,
+	// function- and ipython-role messages and whole Responses function_call(_output) /
+	// custom_tool_call(_output) items, each counted once (nothing inside a counted value is counted
+	// again). An input summarized only by MultimodalMarkerScanner (too large to hold, or not JSON)
+	// has no exact count: ToolJSONBytes is then the whole input's byte length, the most it can be.
+	// The prompt bound accuses a tool request only above upper bound + ToolJSONBytes.
+	ToolJSONBytes uint64
 }
 
 // maxSummarizedImages bounds the per-image list kept for one order.
@@ -637,7 +653,80 @@ func SummarizeMultimodalInputJSON(raw []byte) (MultimodalInputSummary, bool) {
 		return out, false
 	}
 	summarizeMedia(doc, &out)
+	if out.ToolsPresent {
+		out.ToolJSONBytes = toolJSONBytes(raw, 0)
+	}
 	return out, true
+}
+
+// maxToolJSONDepth bounds the nesting toolJSONBytes descends into. Tool JSON in a chat or
+// Responses request sits within a few levels of the top; a deeper value that holds a tool marker is
+// counted whole (only ever a looser bound), which keeps the walk linear in the input size times
+// this depth.
+const maxToolJSONDepth = 16
+
+func jsonStringField(obj map[string]json.RawMessage, key string) string {
+	raw, ok := obj[key]
+	if !ok {
+		return ""
+	}
+	var v string
+	if json.Unmarshal(raw, &v) != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(v))
+}
+
+func containsToolMarker(raw []byte) bool {
+	for _, mk := range toolMarkers {
+		if bytes.Contains(raw, mk) {
+			return true
+		}
+	}
+	return false
+}
+
+// toolJSONBytes sums the raw byte lengths of the tool-related JSON values in raw (see
+// MultimodalInputSummary.ToolJSONBytes): the value of a tools/functions/tool_calls/function_call
+// key, or a whole object whose role is a tool role or whose type is a tool item type. A counted
+// value is not descended into.
+func toolJSONBytes(raw []byte, depth int) uint64 {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || (raw[0] != '{' && raw[0] != '[') {
+		return 0
+	}
+	if depth >= maxToolJSONDepth {
+		if containsToolMarker(raw) {
+			return uint64(len(raw))
+		}
+		return 0
+	}
+	var n uint64
+	if raw[0] == '[' {
+		var arr []json.RawMessage
+		if json.Unmarshal(raw, &arr) != nil {
+			return 0
+		}
+		for _, item := range arr {
+			n += toolJSONBytes(item, depth+1)
+		}
+		return n
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return 0
+	}
+	if toolRoles[jsonStringField(obj, "role")] || toolItemTypes[jsonStringField(obj, "type")] {
+		return uint64(len(raw))
+	}
+	for k, child := range obj {
+		if toolKeys[k] {
+			n += uint64(len(bytes.TrimSpace(child)))
+			continue
+		}
+		n += toolJSONBytes(child, depth+1)
+	}
+	return n
 }
 
 func patchTokensOf(v any) (uint64, bool) {
@@ -734,12 +823,14 @@ func summarizeMedia(v any, out *MultimodalInputSummary) {
 // MultimodalMarkerScanner summarizes an input too large to hold, from its bytes as they stream:
 // every image part counts at the per-image ceiling (its patch_tokens are not parsed), any video or
 // audio marker makes the media uncounted, and any tool marker (a tools/functions/tool_calls/
-// function_call key or a "tool" value such as a tool role) marks tools present. Tool markers may
-// over-detect (an empty "tools" list); that only ever turns an over-bound accusation into rule
-// uncovered. Markers split across chunks are counted once.
+// function_call key or a "tool" value such as a tool role) marks tools present, with the whole
+// input's byte length as ToolJSONBytes. Tool markers may over-detect (an empty "tools" list); that
+// only ever turns an over-bound accusation into rule uncovered. Markers split across chunks are
+// counted once.
 type MultimodalMarkerScanner struct {
 	tail  []byte
 	media MultimodalInputSummary
+	fed   uint64
 }
 
 var (
@@ -752,6 +843,7 @@ const markerTailBytes = 21 // longest marker (`"function_call_output"`) minus on
 
 // Feed scans the next chunk.
 func (m *MultimodalMarkerScanner) Feed(chunk []byte) {
+	m.fed += uint64(len(chunk))
 	combined := append(append([]byte(nil), m.tail...), chunk...)
 	for _, mk := range imageMarkers {
 		// Matches wholly inside the carried tail were counted with the previous chunk.
@@ -776,8 +868,15 @@ func (m *MultimodalMarkerScanner) Feed(chunk []byte) {
 	m.tail = append(m.tail[:0], combined...)
 }
 
-// Summary is the summary of everything fed so far.
-func (m *MultimodalMarkerScanner) Summary() MultimodalInputSummary { return m.media }
+// Summary is the summary of everything fed so far. With tools present, ToolJSONBytes is every byte
+// fed: the scanner cannot delimit the tool JSON, so it takes the whole input as its upper bound.
+func (m *MultimodalMarkerScanner) Summary() MultimodalInputSummary {
+	out := m.media
+	if out.ToolsPresent {
+		out.ToolJSONBytes = m.fed
+	}
+	return out
+}
 
 // ObserveOutputStreamSpec records the optional reasoning/tool-call segment parser specification
 // declared on UploadTaskOutputStream headers.
@@ -1279,6 +1378,9 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 			// allowance (inside the check), and over the bound a request with tool definitions or
 			// tool-call history is rule uncovered.
 			ToolsPresent: media.ToolsPresent,
+			// Round 5 (new 4): ... up to the tool hard bound, upper bound + the tool JSON's bytes;
+			// above it the report is suspected again.
+			ToolJSONBytes: media.ToolJSONBytes,
 		})
 	}
 

@@ -972,7 +972,10 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			}
 			// A spec file that fails to load is skipped (each logged as a warning by the service); the
 			// Builder still starts and those profiles are rule uncovered.
-			log.Info("loaded billing template specs", "spec_dir", cfg.BillingCheck.SpecDir, "count", loadedSpecs, "skipped", len(skippedSpecs))
+			// A profile whose pinned tokenizer (tokenizer_sha256) is missing or hashes differently is
+			// skipped the same way.
+			log.Info("loaded billing template specs", "spec_dir", cfg.BillingCheck.SpecDir, "hf_hub_cache", cfg.BillingCheck.HFHubCache,
+				"count", loadedSpecs, "skipped", len(skippedSpecs))
 		}
 		if cfg.BillingCheck.AudioDurationToleranceBps == 0 {
 			if tolReader, ok := taskChain.(chaincli.AudioToleranceParamsReader); ok {

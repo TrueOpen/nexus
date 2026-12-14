@@ -47,13 +47,23 @@ type Config struct {
 // and zero-chain-wait verified usage endpoint (dev/D5/TASK.md:10-13, dev/C6/DESIGN.md §2.1-2.3).
 // Disabled (false) by default so baseline behavior is 100% preserved unless opted in.
 type BillingCheckConfig struct {
-	Enabled                      bool   `yaml:"enabled"`
-	Workers                      int    `yaml:"workers"`
-	QueueSize                    int    `yaml:"queue_size"`
-	AudioDurationToleranceBps    uint64 `yaml:"audio_duration_tolerance_bps"`
+	Enabled                   bool   `yaml:"enabled"`
+	Workers                   int    `yaml:"workers"`
+	QueueSize                 int    `yaml:"queue_size"`
+	AudioDurationToleranceBps uint64 `yaml:"audio_duration_tolerance_bps"`
+	// PromptTemplateOverheadTokens is the Builder-wide chat-template allowance of the prompt-token
+	// upper bound (0: dispatch.DefaultPromptTemplateOverheadTokens, 64). A profile spec's
+	// prompt_template_overhead_tokens applies when larger: the allowance used is the larger of the
+	// two, so raising this value widens the bound of every profile, including the ones whose spec
+	// sets a smaller value (deploy/billing-specs/README.md).
 	PromptTemplateOverheadTokens uint64 `yaml:"prompt_template_overhead_tokens"`
 	SpecDir                      string `yaml:"spec_dir"`
-	AudioStoreBaseURL            string `yaml:"audio_store_base_url"`
+	// HFHubCache is a Hugging Face hub cache directory (<hub>/models--<owner>--<name>/snapshots/
+	// <revision>/). A spec profile that pins its tokenizer by sha256 and names hf_repo +
+	// hf_revision is also looked up there when the file is not in spec_dir; the sha256 is checked
+	// either way. Empty: spec_dir only.
+	HFHubCache        string `yaml:"hf_hub_cache"`
+	AudioStoreBaseURL string `yaml:"audio_store_base_url"`
 }
 
 // Validate checks BillingCheckConfig limits (audio tolerance 0=default or 10..2000 bps per C6/D5).
@@ -1069,6 +1079,7 @@ func applyEnv(cfg *Config) {
 	cfg.BillingCheck.AudioDurationToleranceBps = envUint64("NEXUS_BILLING_AUDIO_DURATION_TOLERANCE_BPS", cfg.BillingCheck.AudioDurationToleranceBps)
 	cfg.BillingCheck.PromptTemplateOverheadTokens = envUint64("NEXUS_BILLING_PROMPT_TEMPLATE_OVERHEAD_TOKENS", cfg.BillingCheck.PromptTemplateOverheadTokens)
 	cfg.BillingCheck.SpecDir = env("NEXUS_BILLING_SPEC_DIR", cfg.BillingCheck.SpecDir)
+	cfg.BillingCheck.HFHubCache = env("NEXUS_BILLING_HF_HUB_CACHE", cfg.BillingCheck.HFHubCache)
 	cfg.BillingCheck.AudioStoreBaseURL = env("NEXUS_BILLING_AUDIO_STORE_BASE_URL", cfg.BillingCheck.AudioStoreBaseURL)
 	cfg.InlineMedia.MaxOutputBytes = envUint64("NEXUS_INLINE_OUTPUT_MAX_BYTES", cfg.InlineMedia.MaxOutputBytes)
 	cfg.InlineMedia.RetentionTTL = envDuration("NEXUS_INLINE_MEDIA_RETENTION_TTL", cfg.InlineMedia.RetentionTTL)
