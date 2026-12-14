@@ -30,6 +30,13 @@ func TestV1ReceiptsConfigDefaultsAndBounds(t *testing.T) {
 	if err := (V1OpsForceConfig{Enabled: true}).Validate(); err == nil {
 		t.Fatal("an enabled operator force without a bound must be refused")
 	}
+	// I3 item 5: max_per_period alone is no budget; budget_per_period 0 would refuse every request.
+	if err := (V1OpsForceConfig{Enabled: true, MaxPerPeriod: 1000}).Validate(); err == nil || !strings.Contains(err.Error(), "budget_per_period") {
+		t.Fatalf("enabled without budget_per_period: %v", err)
+	}
+	if err := (V1OpsForceConfig{Enabled: true, MaxPerPeriod: 1000, BudgetPerPeriod: 1}).Validate(); err != nil {
+		t.Fatalf("count-only bound with a budget: %v", err)
+	}
 	cfg, err := parseYAMLForTest("v1:\n  receipts:\n    enabled: true\n    batch_interval_ms: 150\n    worker_env_classes: {trueopen1w: integ-cpu}\n  ops_force:\n    enabled: true\n    budget_per_period: 200000000\n    cost_per_audit: 1000000\n")
 	if err != nil || !cfg.V1.Receipts.Enabled || cfg.V1.Receipts.WorkerEnvClasses["trueopen1w"] != "integ-cpu" || cfg.V1.OpsForce.CostPerAudit != 1_000_000 {
 		t.Fatalf("decode: %+v %v", cfg.V1, err)

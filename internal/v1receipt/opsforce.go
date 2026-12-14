@@ -119,14 +119,22 @@ func (o *OpsForce) Take(taskID, worker string, period uint64) (forced bool, op k
 	// The budget is this node's, per settlement period (the C5 design's global 200 USDC a period
 	// is not enforced across Builders). A budget of 0 refuses every operator forced audit.
 	cost := o.cfg.CostPerAudit
-	overBudget := o.cfg.BudgetPerPeriod == 0 ||
-		(cost > 0 && (o.cfg.BudgetPerPeriod < cost || o.state.Spent > o.cfg.BudgetPerPeriod-cost)) ||
-		(o.cfg.MaxPerPeriod > 0 && o.state.Count >= o.cfg.MaxPerPeriod)
-	if overBudget {
+	var limit string
+	switch {
+	case o.cfg.BudgetPerPeriod == 0:
+		limit = "budget_per_period is 0 (refuses every operator forced audit)"
+	case cost > 0 && (o.cfg.BudgetPerPeriod < cost || o.state.Spent > o.cfg.BudgetPerPeriod-cost):
+		limit = "budget_per_period is spent"
+	case o.cfg.MaxPerPeriod > 0 && o.state.Count >= o.cfg.MaxPerPeriod:
+		limit = "max_per_period is reached"
+	}
+	if limit != "" {
 		o.state.Refused++
 		if o.log != nil {
-			o.log.Warn("operator forced audit refused: the period's budget is spent", "task_id", taskID, "worker", worker,
-				"period", period, "spent", o.state.Spent, "count", o.state.Count, "budget", o.cfg.BudgetPerPeriod)
+			// The limit that refused it is named (INTEG2 read "budget is spent" for a budget of 0).
+			o.log.Warn("operator forced audit refused: "+limit, "task_id", taskID, "worker", worker,
+				"period", period, "spent", o.state.Spent, "count", o.state.Count, "budget", o.cfg.BudgetPerPeriod,
+				"cost_per_audit", cost, "max_per_period", o.cfg.MaxPerPeriod)
 		}
 		op, err := o.opLocked()
 		return false, op, err == nil

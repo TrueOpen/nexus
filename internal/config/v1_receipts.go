@@ -163,6 +163,11 @@ func (c V1OpsForceConfig) Validate() error {
 	if c.Enabled && c.CostPerAudit == 0 && c.MaxPerPeriod == 0 {
 		return fmt.Errorf("v1.ops_force.enabled needs cost_per_audit or max_per_period: the budget must bound something")
 	}
+	// A budget of 0 refuses every operator forced audit, whatever max_per_period says (INTEG2 set
+	// only max_per_period and every request was refused as "budget spent"): enabled needs one.
+	if c.Enabled && c.BudgetPerPeriod == 0 {
+		return fmt.Errorf("v1.ops_force.enabled needs budget_per_period (atomic fee units a settlement period may spend on operator forced audits): 0 refuses every one")
+	}
 	if c.RequestPollSeconds > 3600 {
 		return fmt.Errorf("v1.ops_force.request_poll_seconds must not exceed 3600")
 	}
