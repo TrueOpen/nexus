@@ -191,6 +191,9 @@ type Service struct {
 	// cfg.KeyMirror when set.
 	auditKeys map[string]*auditmaterial.Key
 	dcState   map[string]*dcState
+	// confirming holds the nonces of confirmations in progress; the sweep
+	// leaves their ticket records alone (N6).
+	confirming map[string]bool
 }
 
 // New builds the service. panel may be nil (DenyPanel). Keys found in the
@@ -208,7 +211,7 @@ func New(cfg Config, chain Chain, keys Keys, signer servicekey.Signer, fetcher K
 	}
 	s := &Service{cfg: cfg, chain: chain, keys: keys, signer: signer, fetcher: fetcher, panel: panel, store: store, dcs: dcs,
 		monitor: monitor, log: log, started: cfg.Now(), tickets: map[string]*ticket{}, auditKeys: map[string]*auditmaterial.Key{},
-		dcState: map[string]*dcState{}}
+		dcState: map[string]*dcState{}, confirming: map[string]bool{}}
 	if cfg.KeyMirror != nil {
 		loaded, err := cfg.KeyMirror.Load()
 		if err != nil {
@@ -442,7 +445,9 @@ func (s *Service) issue(ctx context.Context, m *nexusv1.AuditUploadTicketRequest
 	if err != nil {
 		return nil, internal("presign: %v", err)
 	}
-	if err := s.store.PutTicket(TicketRecord{Nonce: nonceHex, TaskID: th, DCID: dc.ID, StagingKey: stagingKey, IssuedHeight: s.height(ctx)}); err != nil {
+	bundleHex := hex.EncodeToString(m.GetBundleCipherSha256())
+	if err := s.store.PutTicket(TicketRecord{Nonce: nonceHex, TaskID: th, DCID: dc.ID, StagingKey: stagingKey, IssuedHeight: s.height(ctx),
+		BundleHash: bundleHex, LockedKey: lockedKeyOf(th, bundleHex)}); err != nil {
 		return nil, internal("wal: %v", err)
 	}
 	t := &ticket{nonce: nonceHex, taskHex: th, worker: m.GetWorkerOperatorAddress(), size: m.GetBundleSizeBytes(), isReupload: m.GetIsReupload(),
@@ -466,7 +471,7 @@ func (s *Service) issue(ctx context.Context, m *nexusv1.AuditUploadTicketRequest
 // ConfirmAuditMaterialUpload implements the RPC.
 func (s *Service) ConfirmAuditMaterialUpload(ctx context.Context, req *connect.Request[nexusv1.AuditUploadConfirmRequestV1]) (*connect.Response[nexusv1.AuditUploadConfirmResponseV1], error) {
 	id := s.monitor.Begin(s.cfg.Now())
-	resp, err := s.confirm(ctx, req.Msg)
+	resp, err := s.confirm(ctx, req.Msg, id)
 	outcome := outcomeOf(err)
 	if err == nil && resp.GetFailedCheckItem() != 0 {
 		// The Worker's own invalid bundle (INVALID_MATERIAL_BUNDLE).
@@ -491,7 +496,7 @@ func keyTarget(worker string, m *nexusv1.AuditUploadConfirmRequestV1) (KeyTarget
 	return KeyTarget{Worker: worker, Endpoint: m.GetKeyServiceEndpoint(), CertSHA256: append([]byte(nil), m.GetKeyServiceTlsCertSha256()...)}, nil
 }
 
-func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequestV1) (*nexusv1.AuditUploadConfirmResponseV1, error) {
+func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequestV1, monitorID uint64) (*nexusv1.AuditUploadConfirmResponseV1, error) {
 	if len(m.GetTaskId()) != 32 {
 		return nil, business(connect.CodeInvalidArgument, "task_id must be 32 bytes")
 	}
@@ -518,8 +523,16 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 	t, ok := s.tickets[nonceHex]
 	if ok {
 		delete(s.tickets, nonceHex) // one confirmation per ticket
+		s.confirming[nonceHex] = true
 	}
 	s.mu.Unlock()
+	if ok {
+		defer func() {
+			s.mu.Lock()
+			delete(s.confirming, nonceHex)
+			s.mu.Unlock()
+		}()
+	}
 	if !ok {
 		// A retried confirmation (its reply was lost) returns the receipt of
 		// the bundle sealed with this key, unchanged.
@@ -534,6 +547,9 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 		}
 		return nil, business(connect.CodeFailedPrecondition, "TICKET_EXPIRED: unknown or consumed upload_nonce")
 	}
+	// N4: the confirmation's work grows with the envelope; its latency gate
+	// allows for the declared size.
+	s.monitor.Sized(monitorID, t.size)
 	if t.taskHex != th || t.worker != m.GetWorkerOperatorAddress() {
 		return nil, business(connect.CodePermissionDenied, "UNAUTHORIZED: ticket belongs to another task or Worker")
 	}
@@ -580,7 +596,7 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 		s.dropStaging(ctx, t)
 		return &nexusv1.AuditUploadConfirmResponseV1{FailedCheckItem: auditmaterial.ItemOuter}, nil
 	}
-	lockedKey := "locked/" + th + "/" + bundleHex + ".tar.zst.enc"
+	lockedKey := lockedKeyOf(th, bundleHex)
 	lockedVersion, err := t.dc.S3.LockCopy(ctx, t.stagingKey, stagingVersion, lockedKey, now.Add(s.cfg.LockRetention))
 	if s3lock.IsStatus(err, 412) {
 		// The same ciphertext is already locked (an earlier confirmation of
@@ -591,7 +607,20 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 	if err != nil {
 		return nil, s.fault(ctx, "lock copy", err)
 	}
-	s.dropStaging(ctx, t)
+	// N6: from here the ticket record names a locked copy. It is dropped
+	// once the bundle is recorded or its copy dropped; on any other way out
+	// (a crash included) the sweep drops the copy if no record names it.
+	settled := false
+	defer func() {
+		if settled {
+			if err := s.store.DeleteTicket(t.nonce); err != nil {
+				s.log.Warn("audit ticket record not deleted", "task", t.taskHex, "error", err)
+			}
+		}
+	}()
+	if err := deleteAllVersions(ctx, t.dc.S3, t.stagingKey, false); err != nil {
+		s.log.Warn("audit staging object not deleted; the sweep retries", "task", t.taskHex, "error", err)
+	}
 	envelope, err := t.dc.S3.GetVersion(ctx, lockedKey, lockedVersion, t.size)
 	if err != nil {
 		return nil, s.fault(ctx, "locked read", err)
@@ -599,6 +628,7 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 	if sha256.Sum256(envelope) != t.cipherHash {
 		// The Worker uploaded other bytes than it declared.
 		s.dropLocked(ctx, th, bundleHex, t.dc, lockedKey, lockedVersion)
+		settled = true
 		return &nexusv1.AuditUploadConfirmResponseV1{FailedCheckItem: auditmaterial.ItemOuter}, nil
 	}
 	checkFacts := resolveFacts(s.cfg.ChainID, taskID, key, envelope, facts)
@@ -607,6 +637,7 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 	result.Bundle.Zero()
 	if !result.Passed() {
 		s.dropLocked(ctx, th, bundleHex, t.dc, lockedKey, lockedVersion)
+		settled = true
 		s.log.Info("audit bundle refused", "task", th, "failed_check_item", result.Item)
 		return &nexusv1.AuditUploadConfirmResponseV1{FailedCheckItem: result.Item}, nil
 	}
@@ -648,11 +679,13 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 			_ = s.cfg.KeyMirror.Destroy(id)
 		}
 		s.dropLocked(ctx, th, bundleHex, t.dc, lockedKey, lockedVersion)
+		settled = true
 		return nil, business(connect.CodeFailedPrecondition, "another bundle is already confirmed for this task and phase")
 	}
 	if err != nil {
 		return nil, internal("wal: %v", err)
 	}
+	settled = true
 	if existing && stored.KeyFingerprint != rec.KeyFingerprint {
 		return nil, business(connect.CodePermissionDenied, "UNAUTHORIZED: the bundle was confirmed under another key")
 	}
@@ -736,6 +769,11 @@ func (s *Service) dropStaging(ctx context.Context, t *ticket) {
 	if err := s.store.DeleteTicket(t.nonce); err != nil {
 		s.log.Warn("audit ticket record not deleted", "task", t.taskHex, "error", err)
 	}
+}
+
+// lockedKeyOf is the object key a confirmed bundle is locked under.
+func lockedKeyOf(taskHex, bundleHex string) string {
+	return "locked/" + taskHex + "/" + bundleHex + ".tar.zst.enc"
 }
 
 // dropLocked deletes a locked version that no record names.

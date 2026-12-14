@@ -82,6 +82,12 @@ type TicketRecord struct {
 	DCID         string `json:"dc_id"`
 	StagingKey   string `json:"staging_key"`
 	IssuedHeight uint64 `json:"issued_height"`
+	// BundleHash and LockedKey name the locked copy a confirmation of this
+	// ticket makes. The record is kept until that copy is recorded or
+	// dropped, so the sweep also drops a locked copy no record names (a crash
+	// between the lock copy and the WAL write; C4 code audit round 2 N6).
+	BundleHash string `json:"bundle_hash,omitempty"`
+	LockedKey  string `json:"locked_key,omitempty"`
 }
 
 const (

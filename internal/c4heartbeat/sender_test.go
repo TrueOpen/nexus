@@ -545,3 +545,41 @@ func TestSwitchIsReadOnlyWhileDownAndOncePerBlock(t *testing.T) {
 		t.Fatal("switch read twice in one block")
 	}
 }
+
+// N4: a confirmation is judged by its latency less an allowance for its
+// envelope size, so the largest media bundle (6.2-6.5 s measured for 250 MiB)
+// does not trip the gate, while a slow small one still does.
+func TestLatencyGateAllowsForTheEnvelopeSize(t *testing.T) {
+	if ConfirmAllowance(0) != 0 || ConfirmAllowance(1) != ConfirmLatencyPerMiB || ConfirmAllowance(1<<20) != ConfirmLatencyPerMiB ||
+		ConfirmAllowance(1<<20+1) != 2*ConfirmLatencyPerMiB {
+		t.Fatal("allowance rounds MiB up")
+	}
+	now := time.Unix(1000, 0)
+	big := uint64(256 << 20)
+	for _, c := range []struct {
+		name     string
+		bytes    uint64
+		took     time.Duration
+		degraded bool
+	}{
+		{"256 MiB in 6.5 s (measured 250 MiB)", big, 6500 * time.Millisecond, false},
+		{"256 MiB at the scaled limit", big, ConfirmLatencyLimit + ConfirmAllowance(big), false},
+		{"256 MiB past the scaled limit", big, ConfirmLatencyLimit + ConfirmAllowance(big) + time.Millisecond, true},
+		{"1 MiB in 6.5 s", 1 << 20, 6500 * time.Millisecond, true},
+		{"size unknown (ticket not found) in 6 s", 0, 6 * time.Second, true},
+	} {
+		m := NewMonitor()
+		id := m.Begin(now)
+		if c.bytes != 0 {
+			m.Sized(id, c.bytes)
+		}
+		// While it runs, the pending gate uses the same allowance.
+		if got, _ := m.Stats(100, now.Add(c.took)).Degraded(); got != c.degraded {
+			t.Fatalf("%s pending: degraded %v", c.name, got)
+		}
+		m.End(id, now.Add(c.took), 100, OutcomeOK)
+		if got, _ := m.Stats(100, now.Add(c.took)).Degraded(); got != c.degraded {
+			t.Fatalf("%s: degraded %v", c.name, got)
+		}
+	}
+}

@@ -37,14 +37,36 @@ const (
 	InternalErrorsMin    = 3
 	InternalRateBpsLimit = 2000 // >= 20 %
 	ConfirmLatencyLimit  = 5000 * time.Millisecond
+	// ConfirmLatencyPerMiB is added to ConfirmLatencyLimit for every MiB of
+	// the envelope a confirmation handles (C4 code audit round 2 N4): it
+	// copies the object to its locked key, reads it back whole, decrypts,
+	// unpacks and rechecks it, all in proportion to its size. Measured on
+	// the C4 test machine (SeaweedFS 4.57, one local volume server): 72 ms
+	// for 1 MiB, 1.44 s for 64 MiB, 2.71 s for 128 MiB, 6.2-6.5 s for a
+	// 250 MiB bundle, about 25 ms per MiB. Three times that leaves room for
+	// concurrent confirmations; a 256 MiB envelope is allowed 5 s + 19.2 s.
+	ConfirmLatencyPerMiB = 75 * time.Millisecond
 	monitorCapacity      = 8192
 )
+
+// ConfirmAllowance is the latency a confirmation of an envelope of bytes is
+// allowed beyond ConfirmLatencyLimit.
+func ConfirmAllowance(bytes uint64) time.Duration {
+	mib := bytes>>20 + min(bytes&(1<<20-1), 1)
+	return time.Duration(mib) * ConfirmLatencyPerMiB
+}
 
 type sample struct {
 	height  uint64
 	outcome Outcome
+	// latency of a confirmation, less the allowance for its envelope size.
 	latency time.Duration
 	confirm bool
+}
+
+type pendingConfirm struct {
+	start time.Time
+	bytes uint64
 }
 
 // Monitor records material RPC outcomes by block height. It is safe for
@@ -52,33 +74,44 @@ type sample struct {
 type Monitor struct {
 	mu      sync.Mutex
 	samples []sample
-	pending map[uint64]time.Time
+	pending map[uint64]pendingConfirm
 	nextID  uint64
 	// firstErrorHeight is the height of the oldest unhealthy sample still in
 	// the window; zero when none.
 }
 
 // NewMonitor returns an empty monitor.
-func NewMonitor() *Monitor { return &Monitor{pending: map[uint64]time.Time{}} }
+func NewMonitor() *Monitor { return &Monitor{pending: map[uint64]pendingConfirm{}} }
 
 // Begin marks a confirmation in flight; End must follow with the same id.
 func (m *Monitor) Begin(now time.Time) uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.nextID++
-	m.pending[m.nextID] = now
+	m.pending[m.nextID] = pendingConfirm{start: now}
 	return m.nextID
+}
+
+// Sized records the envelope size of the confirmation begun with id, once
+// its ticket is known; its latency is then judged with ConfirmAllowance.
+func (m *Monitor) Sized(id, bytes uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p, ok := m.pending[id]; ok {
+		p.bytes = bytes
+		m.pending[id] = p
+	}
 }
 
 // End records the outcome of the confirmation begun with id.
 func (m *Monitor) End(id uint64, now time.Time, height uint64, outcome Outcome) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	start, ok := m.pending[id]
+	p, ok := m.pending[id]
 	delete(m.pending, id)
 	latency := time.Duration(0)
 	if ok {
-		latency = now.Sub(start)
+		latency = max(now.Sub(p.start)-ConfirmAllowance(p.bytes), 0)
 	}
 	m.add(sample{height: height, outcome: outcome, latency: latency, confirm: true})
 }
@@ -100,8 +133,10 @@ func (m *Monitor) add(s sample) {
 // WindowStats is one evaluation of the last WindowBlocks blocks.
 type WindowStats struct {
 	OK, Internal, Signer, Business int
-	ConfirmP99                     time.Duration
-	OldestPending                  time.Duration
+	// ConfirmP99 and OldestPending are latencies less each confirmation's
+	// allowance for its envelope size (ConfirmAllowance).
+	ConfirmP99    time.Duration
+	OldestPending time.Duration
 	// FirstBadHeight is the lowest height of an internal or signer failure in
 	// the window (0 when none).
 	FirstBadHeight uint64
@@ -148,8 +183,8 @@ func (m *Monitor) Stats(head uint64, now time.Time) WindowStats {
 		idx := (len(latencies)*99+99)/100 - 1
 		st.ConfirmP99 = latencies[min(max(idx, 0), len(latencies)-1)]
 	}
-	for _, start := range m.pending {
-		if age := now.Sub(start); age > st.OldestPending {
+	for _, p := range m.pending {
+		if age := now.Sub(p.start) - ConfirmAllowance(p.bytes); age > st.OldestPending {
 			st.OldestPending = age
 		}
 	}

@@ -236,9 +236,19 @@ func (s *Service) sweepTickets(ctx context.Context, head uint64) {
 		if head <= t.IssuedHeight+StagingSweepBlocks {
 			continue
 		}
+		s.mu.Lock()
+		busy := s.confirming[t.Nonce]
+		s.mu.Unlock()
+		if busy {
+			continue
+		}
 		if dc := s.dcByID(t.DCID); dc != nil {
 			if err := deleteAllVersions(ctx, dc.S3, t.StagingKey, false); err != nil {
 				s.log.Warn("staging sweep failed; retrying later", "task", t.TaskID, "error", err)
+				continue
+			}
+			if err := s.sweepUnrecordedLocked(ctx, dc, t); err != nil {
+				s.log.Warn("locked sweep failed; retrying later", "task", t.TaskID, "error", err)
 				continue
 			}
 		}
@@ -249,6 +259,27 @@ func (s *Service) sweepTickets(ctx context.Context, head uint64) {
 			s.log.Warn("staging sweep: ticket record", "task", t.TaskID, "error", err)
 		}
 	}
+}
+
+// sweepUnrecordedLocked drops the locked copy of a ticket's bundle when no
+// record names it (N6): a confirmation that locked the copy and stopped
+// before its WAL write. No receipt exists for such a copy (receipts are signed
+// after the WAL), so nothing on chain refers to it. The record is read under
+// commitMu, which a confirmation holds from its WAL write to its receipt.
+func (s *Service) sweepUnrecordedLocked(ctx context.Context, dc *DC, t TicketRecord) error {
+	if t.LockedKey == "" || t.BundleHash == "" {
+		return nil // a ticket recorded before the field existed
+	}
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
+	if _, found, err := s.store.Record(t.TaskID, t.BundleHash); err != nil || found {
+		return err
+	}
+	if err := deleteAllVersions(ctx, dc.S3, t.LockedKey, true); err != nil {
+		return err
+	}
+	s.log.Info("locked audit object without a record dropped", "task", t.TaskID, "bundle", t.BundleHash)
+	return nil
 }
 
 // ProbeDCs runs one read/write probe per data center.

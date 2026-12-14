@@ -1271,3 +1271,53 @@ func TestSeaweedSplitUploadToTwoTaskBuildersIsServedByTheHolder(t *testing.T) {
 		t.Fatalf("A must rule on what it holds: %+v %v", ruling, err)
 	}
 }
+
+// N6: a crash between the lock copy and the WAL write leaves a locked copy no
+// record names. Its ticket record is kept until the bundle is recorded, so the
+// sweep finds and drops that copy; a recorded bundle's copy, and a
+// confirmation still in progress, are left alone.
+func TestSeaweedLockedCopyWithoutARecordIsSwept(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, []byte("the output"), []byte("the output"))
+	out := r.upload(false)
+	th := hex.EncodeToString(r.task)
+	bundle := hex.EncodeToString(out.GetReceipt().GetMaterialBundleHash())
+	locked := lockedKeyOf(th, bundle)
+	if tickets, _ := r.store.Tickets(); len(tickets) != 0 {
+		t.Fatalf("%d ticket records kept after the WAL write", len(tickets))
+	}
+	stale := TicketRecord{Nonce: "aa", TaskID: th, DCID: "eu-ams-dc1", StagingKey: "staging/aa/" + th + ".tar.zst.enc",
+		IssuedHeight: 1, BundleHash: bundle, LockedKey: locked}
+	if err := r.store.PutTicket(stale); err != nil {
+		t.Fatal(err)
+	}
+	r.svc.sweepTickets(ctx, 1000)
+	if _, _, err := r.s3.Head(ctx, locked, ""); err != nil {
+		t.Fatalf("a recorded bundle's locked copy was swept: %v", err)
+	}
+
+	// The crash: the locked copy and its ticket record exist, no record.
+	if err := r.store.DeleteRecord(th, bundle); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store.PutTicket(stale); err != nil {
+		t.Fatal(err)
+	}
+	r.svc.mu.Lock()
+	r.svc.confirming["aa"] = true
+	r.svc.mu.Unlock()
+	r.svc.sweepTickets(ctx, 1000)
+	if _, _, err := r.s3.Head(ctx, locked, ""); err != nil {
+		t.Fatalf("swept under a confirmation in progress: %v", err)
+	}
+	r.svc.mu.Lock()
+	delete(r.svc.confirming, "aa")
+	r.svc.mu.Unlock()
+	r.svc.sweepTickets(ctx, 1000)
+	if _, _, err := r.s3.Head(ctx, locked, ""); !s3lock.IsStatus(err, 404) {
+		t.Fatalf("locked copy without a record not swept: %v", err)
+	}
+	if tickets, _ := r.store.Tickets(); len(tickets) != 0 {
+		t.Fatal("ticket record kept after the sweep")
+	}
+}
