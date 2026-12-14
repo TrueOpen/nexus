@@ -497,14 +497,19 @@ func (s *Service) drainNotes() {
 
 // watchEventLag alerts while the V1 event bus is further behind than pause_propagation_grace_blocks
 // (audit round 1 #8): a dispatch pause the bus has not delivered yet lets orders through that the
-// chain refuses after H_cut + grace.
+// chain refuses after H_cut + grace. One block of lag is the bus's polling granularity, not a fault,
+// and a chain with V1 off has no pauses: neither alerts (real chain, transition period: grace 0 and a
+// steady 1-block lag alerted every minute).
 func (s *Service) watchEventLag() {
 	if s.d.EventLag == nil {
 		return
 	}
+	if on, known := s.ChainV1Now(); !known || !on {
+		return
+	}
 	lag, known := s.d.EventLag()
 	grace := s.params.Load().GetVerification().GetPausePropagationGraceBlocks()
-	if !known || lag <= grace {
+	if !known || lag <= grace+1 {
 		return
 	}
 	s.bump(func(st *Stats) { st.EventLagAlerts++ })

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -284,16 +283,33 @@ func TestPausesAndClassesComeFromTheChainOnAFreshStart(t *testing.T) {
 
 // Audit round 1 #8: the event bus further behind than the pause grace raises the alert.
 func TestEventLagOverThePauseGraceAlerts(t *testing.T) {
-	h := newHarness(t, nil)
-	var lag atomic.Uint64
-	lag.Store(10)
-	h.svc = New(h.cfg, Deps{Store: h.store, Chain: h.chain, Submit: h.sub, Coord: h.coord, Pauses: NewPauseSet(nil, true),
-		EventLag: func() (uint64, bool) { return lag.Load(), true }})
-	if err := h.svc.Start(context.Background()); err != nil {
-		t.Fatal(err)
+	run := func(t *testing.T, lag uint64, v1 bool) *harness {
+		h := newHarness(t, nil)
+		h.chain.params.Verification.V1ProtocolEnabled = v1
+		h.svc = New(h.cfg, Deps{Store: h.store, Chain: h.chain, Submit: h.sub, Coord: h.coord, Pauses: NewPauseSet(nil, true),
+			EventLag: func() (uint64, bool) { return lag, true }})
+		if err := h.svc.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return h
 	}
-	defer h.stop()
+	// grace 2: a 10-block lag alerts.
+	h := run(t, 10, true)
 	h.eventually("lag alert", false, func() bool { return h.svc.Stats().EventLagAlerts > 0 })
+	h.stop()
+	// One block over the grace is the polling granularity; a chain with V1 off has no pauses.
+	for _, c := range []struct {
+		lag uint64
+		v1  bool
+	}{{3, true}, {10, false}} {
+		h := run(t, c.lag, c.v1)
+		h.eventually("params read", false, func() bool { _, known := h.svc.ChainV1Now(); return known })
+		time.Sleep(400 * time.Millisecond)
+		if n := h.svc.Stats().EventLagAlerts; n != 0 {
+			t.Fatalf("lag %d, V1 %v: %d alerts", c.lag, c.v1, n)
+		}
+		h.stop()
+	}
 }
 
 // Audit round 1 #6/#15: the write-back runs inline and only for tasks this Builder handled; a task
