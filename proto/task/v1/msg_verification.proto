@@ -589,13 +589,24 @@ message MsgSubmitReferenceVerdict {
   uint64 verified_billing_units = 7;
   // Digest of the reference group's evidence package, kept off chain.
   bytes evidence_digest = 8;
-  // The reference Verifier recomputed the canonical billing digest from the
-  // material and found that it does not match the Task Builder's attested
-  // digest (CHAINFIX1, C6 clue). When false, every non-reference seat that
-  // revealed a digest clue (BILLING_CHECK_VERDICT_V1_DIGEST_CLUE_REFER_ARB) is
-  // charged one miss and not paid, unless an infrastructure fault or a paused
-  // outage clock excuses it. May be true only on a SUSPECTED_MISMATCH task.
-  bool digest_mismatch_confirmed = 9;
+  // The reference Verifier's finding on the Task Builder's attested billing
+  // digest, recomputed from the material (CHAINFIX1, C6 clue). Only
+  // DIGEST_MISMATCH_FINDING_V1_NOT_CONFIRMED charges a miss (and withholds the
+  // pay) to every non-reference seat that revealed a digest clue, unless an
+  // infrastructure fault or a paused outage clock excuses it; UNSPECIFIED
+  // charges nobody. CONFIRMED and NOT_CONFIRMED are accepted only on a
+  // SUSPECTED_MISMATCH task with an attested digest.
+  DigestMismatchFindingV1 digest_mismatch_finding = 9;
+}
+
+// DigestMismatchFindingV1 is a reference verdict's finding on a C6 digest clue.
+enum DigestMismatchFindingV1 {
+  // No finding: nobody is charged for a clue.
+  DIGEST_MISMATCH_FINDING_V1_UNSPECIFIED = 0;
+  // The recomputed digest does not match the attested one: the clue was right.
+  DIGEST_MISMATCH_FINDING_V1_CONFIRMED = 1;
+  // The recomputed digest matches the attested one: a clue was a false report.
+  DIGEST_MISMATCH_FINDING_V1_NOT_CONFIRMED = 2;
 }
 
 // MsgSubmitReferenceVerdictResponse reports the conclusion.

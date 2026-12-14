@@ -23,13 +23,27 @@ import (
 // followed every block until the chain shows a Task Builder check, whatever opened it.
 
 const (
-	// maxDebtsPerBlock bounds the chain reads of one block's debt pass.
+	// maxDebtsPerBlock bounds the chain reads of one block's pass over the debts of tasks this
+	// Builder holds the order of (its own slow receipts and outbox hand-overs), served first.
 	maxDebtsPerBlock = 64
+	// Debts of tasks this Builder holds no order of (every EventInferReceiptAccepted opens one, so
+	// it can back up the dispatching Builder) have their own queue (audit round 2 N2): they wait
+	// foreignGraceBlocks (a receipt the dispatching Builder batched is attested by then and closes
+	// on one read), at most maxForeignDebtsPerBlock are read per block, and no more than
+	// maxForeignDebts are kept.
+	foreignGraceBlocks      = 3
+	maxForeignDebtsPerBlock = 32
+	maxForeignDebts         = 8192
+	// longDebtBackoff is the retry period of an attestation the chain keeps refusing past
+	// maxDebtRejections: it is never closed for that (audit round 2 N5), only by the chain (hold
+	// expiry, audit record gone).
+	longDebtBackoff = 100
 	// debtMissLimit: a debt whose task shows no audit record and no receipt this many reads in a
 	// row is closed (the receipt never landed); reads back off up to maxBackoffBlocks apart.
 	debtMissLimit = 60
-	// maxDebtRejections: an attestation the chain refuses this many times (with the chain's own
-	// receipt quantity re-read each time) is closed with an alert (audit round 1 #11).
+	// maxDebtRejections: after this many refusals in a row (the chain's own receipt quantity is
+	// re-read each time, audit round 1 #11) an attestation is retried every longDebtBackoff blocks,
+	// with an alert at every maxDebtRejections-th refusal.
 	maxDebtRejections = 10
 	// modeEscalationMisses: after this many failed reads of a debt's V1 mode, a chain that runs V1
 	// now is taken to mean the task does (an attestation of a pre-V1 task is only REJECTED).
@@ -72,6 +86,18 @@ func (s *Service) openDebt(taskID, sessionID, worker, modelID string, taskType s
 	}
 	d := &debtRecord{TaskID: taskID, SessionID: sessionID, Worker: worker, ModelID: modelID, TaskType: taskType,
 		Primary: primary, Source: source, FirstSeen: height, FirstSeenMS: time.Now().UnixMilli(), Verified: verified}
+	if d.foreign() {
+		if len(s.debts) >= maxForeignDebts && s.foreignDebtsLocked() >= maxForeignDebts {
+			s.bump(func(st *Stats) { st.ForeignDebtsDropped++ })
+			if now := time.Now(); now.Sub(s.foreignDropAt) >= time.Minute {
+				s.foreignDropAt = now
+				s.log.Error("backup attestation backlog full; a receipt of another Builder's order is not followed",
+					"alert", "v1_foreign_debts_full", "task_id", taskID, "limit", maxForeignDebts)
+			}
+			return nil
+		}
+		d.NotBefore = height + foreignGraceBlocks
+	}
 	op, err := putJSON(NSAttestDebt, taskID, d)
 	if err != nil {
 		return nil
@@ -87,6 +113,20 @@ func (s *Service) openDebt(taskID, sessionID, worker, modelID string, taskType s
 		return nil
 	}
 	return []kv.WriteOp{op}
+}
+
+// foreign: a debt of a task this Builder holds no order of (opened from a chain event).
+func (d *debtRecord) foreign() bool { return d.SessionID == "" }
+
+// foreignDebtsLocked counts the foreign debts (s.mu held).
+func (s *Service) foreignDebtsLocked() int {
+	n := 0
+	for _, d := range s.debts {
+		if d.foreign() {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *Service) persistDebt(d *debtRecord) {
@@ -118,20 +158,31 @@ func (s *Service) closeDebt(d *debtRecord, h uint64, how string, done bool) {
 // processDebts runs once per block.
 func (s *Service) processDebts(ctx context.Context, h uint64, now time.Time) {
 	s.mu.Lock()
-	due := make([]*debtRecord, 0, len(s.debts))
+	var own, foreign []*debtRecord
 	for _, d := range s.debts {
 		if d.TxHash == "" && d.NotBefore <= h {
-			due = append(due, d)
+			if d.foreign() {
+				foreign = append(foreign, d)
+			} else {
+				own = append(own, d)
+			}
 		}
 	}
 	s.mu.Unlock()
-	if len(due) == 0 {
+	if len(own)+len(foreign) == 0 {
 		return
 	}
-	sort.Slice(due, func(i, j int) bool { return debtUrgency(due[i], due[j]) })
-	if len(due) > maxDebtsPerBlock {
-		due = due[:maxDebtsPerBlock]
+	// The debts of this Builder's own orders first, each queue by urgency with its own quota
+	// (audit round 2 N2): a flood of other Builders' receipts never delays an own slow receipt.
+	sort.Slice(own, func(i, j int) bool { return debtUrgency(own[i], own[j]) })
+	sort.Slice(foreign, func(i, j int) bool { return debtUrgency(foreign[i], foreign[j]) })
+	if len(own) > maxDebtsPerBlock {
+		own = own[:maxDebtsPerBlock]
 	}
+	if len(foreign) > maxForeignDebtsPerBlock {
+		foreign = foreign[:maxForeignDebtsPerBlock]
+	}
+	due := append(own, foreign...)
 	var ready []*debtRecord
 	for _, d := range due {
 		if s.examineDebt(ctx, d, h, now) {
@@ -165,6 +216,17 @@ func (s *Service) processDebts(ctx context.Context, h uint64, now time.Time) {
 
 // examineDebt reads the chain for one debt and reports whether an attestation is to be sent now.
 func (s *Service) examineDebt(ctx context.Context, d *debtRecord, h uint64, now time.Time) bool {
+	if !d.Verified && d.foreign() {
+		// Most receipts of other Builders' orders came in a batch with their check: one read of the
+		// attestation closes them before any membership read (audit round 2 N2).
+		qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		att, err := s.d.Chain.BillingAttestation(qctx, d.TaskID)
+		cancel()
+		if err == nil && att.GetHasBuilderBillingAttestation() {
+			s.closeDebt(d, h, "attested", true)
+			return false
+		}
+	}
 	if !d.Verified {
 		qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		err := s.d.Coord.V1SelectedTaskBuilder(qctx, d.TaskID)
@@ -259,7 +321,10 @@ func (s *Service) examineDebt(ctx context.Context, d *debtRecord, h uint64, now 
 		d.Units = rc.GetGeneratedTokenCount()
 		if d.Fields == nil {
 			receipt := &taskv1.InferReceiptV3{RequiredEvidenceCommitments: rc.GetRequiredEvidenceCommitments()}
-			f, decided := s.resolveFields(ctx, d.SessionID, d.TaskID, receipt, &d.TaskType, d.Units, time.UnixMilli(d.FirstSeenMS), now)
+			f, decided := Uncovered(d.Units, "chain_rejected_fields"), true
+			if !d.FallbackOnly {
+				f, decided = s.resolveFields(ctx, d.SessionID, d.TaskID, receipt, &d.TaskType, d.Units, time.UnixMilli(d.FirstSeenMS), now)
+			}
 			if !decided {
 				return false
 			}
@@ -454,16 +519,30 @@ func (s *Service) applyAttestResult(hx string, debts []*debtRecord, res chaincli
 			d.TxHash = ""
 			d.Rejections++
 			d.Units = 0 // re-read the chain's receipt quantity before the next try (audit round 1 #11)
-			if d.Rejections >= maxDebtRejections {
-				s.bump(func(st *Stats) { st.DebtsAbandoned++ })
-				s.log.Error("slow-receipt attestation refused too often; given up", "alert", "v1_attest_given_up",
-					"task_id", d.TaskID, "rejections", d.Rejections)
-				s.closeDebt(d, h, "attest_refused", false)
+			if d.Fields != nil && d.Fields.Source != SourceFallback {
+				// A refused check goes again at once as the fallback (audit round 2 N1).
+				d.Fields, d.FallbackOnly = nil, true
+				d.NotBefore = h + 1
+				s.bump(func(st *Stats) { st.FieldsCorrected++ })
+				s.log.Warn("slow-receipt attestation with a billing check refused; sent again with the fallback fields",
+					"task_id", d.TaskID, "tx_hash", hx)
+				s.persistDebt(d)
 				continue
 			}
-			d.NotBefore = h + backoff(d.Rejections)
-			s.log.Warn("slow-receipt attestation refused; re-read from the chain", "task_id", d.TaskID,
-				"rejections", d.Rejections, "tx_hash", hx)
+			if d.Rejections >= maxDebtRejections {
+				// Never closed for being refused (audit round 2 N5): a long backoff until the chain
+				// closes the matter (hold expiry, audit record gone).
+				d.NotBefore = h + longDebtBackoff
+				if d.Rejections%maxDebtRejections == 0 {
+					s.bump(func(st *Stats) { st.AttestRefusalAlerts++ })
+					s.log.Error("slow-receipt attestation keeps being refused; retried every longDebtBackoff blocks",
+						"alert", "v1_attest_refused", "task_id", d.TaskID, "rejections", d.Rejections, "every_blocks", longDebtBackoff)
+				}
+			} else {
+				d.NotBefore = h + backoff(d.Rejections)
+				s.log.Warn("slow-receipt attestation refused; re-read from the chain", "task_id", d.TaskID,
+					"rejections", d.Rejections, "tx_hash", hx)
+			}
 			s.persistDebt(d)
 		}
 	}

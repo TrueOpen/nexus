@@ -672,6 +672,20 @@ func (s *Service) receiptRejected(ctx context.Context, r *receiptRecord, h uint6
 		s.pastDeadline(ctx, r, h)
 		return
 	}
+	// CHAINFIX1 refuses an entry whose billing fields break the chain's rule by name, as REJECTED
+	// inside a batch that goes through (no longer a whole-batch refusal the simulation names), so a
+	// refused entry that carried a check goes again at once with the fallback the chain always takes
+	// (audit round 2 N1). A refused fallback backs off.
+	if r.Fields != nil && r.Fields.Source != SourceFallback {
+		f := Uncovered(r.Units, "chain_rejected_fields")
+		s.log.Warn("receipt entry refused with a billing check; sent again with the fallback fields",
+			"task_id", r.TaskID, "status", r.Fields.Status.String(), "class", r.Fields.Class.String())
+		r.Fields = &f
+		r.NotBefore = h + 1
+		s.bump(func(st *Stats) { st.FieldsCorrected++ })
+		s.persistReceipt(r)
+		return
+	}
 	r.NotBefore = h + backoff(r.Rejections)
 	s.alertFailing(r.TaskID, r.Rejections, "entry refused by the chain")
 	s.persistReceipt(r)

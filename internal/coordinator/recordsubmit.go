@@ -1,10 +1,10 @@
 package coordinator
 
 import (
-	"time"
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"

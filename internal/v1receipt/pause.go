@@ -33,10 +33,13 @@ type PauseSet struct {
 	// a restart in a pause the first walk dispatched before its class read finished).
 	chainClasses atomic.Bool
 
-	mu    sync.Mutex
-	rows  map[string]pauseRow // key: model|class|reason
-	snap  atomic.Pointer[pauseSnapshot]
-	grace atomic.Uint64
+	mu   sync.Mutex
+	rows map[string]pauseRow // key: model|class|reason
+	// resumedAt keeps the height of the last resume event per key, so a chain list read before
+	// that resume does not bring the pause back (audit round 2 N3).
+	resumedAt map[string]uint64
+	snap      atomic.Pointer[pauseSnapshot]
+	grace     atomic.Uint64
 	// envOf names a Worker's environment class; unknownPausesModel decides for a Worker whose
 	// class is not known.
 	envOf              func(operator string) (string, bool)
@@ -58,7 +61,7 @@ func NewPauseSet(envOf func(string) (string, bool), unknownPausesModel bool) *Pa
 	if envOf == nil {
 		envOf = func(string) (string, bool) { return "", false }
 	}
-	return &PauseSet{rows: make(map[string]pauseRow), envOf: envOf, unknownPausesModel: unknownPausesModel,
+	return &PauseSet{rows: make(map[string]pauseRow), resumedAt: make(map[string]uint64), envOf: envOf, unknownPausesModel: unknownPausesModel,
 		envReq: make(chan string, 1024)}
 }
 
@@ -134,6 +137,9 @@ func (p *PauseSet) apply(modelID []byte, class string, reason uint32, height uin
 		p.rows[key] = row
 		op = kv.WriteOp{NS: NSPause, Key: key, Val: raw}
 	} else {
+		if height > p.resumedAt[key] {
+			p.resumedAt[key] = height
+		}
 		if _, ok := p.rows[key]; !ok {
 			return kv.WriteOp{}, false
 		}
@@ -179,7 +185,8 @@ func (p *PauseSet) publishLocked() {
 // a model (MsgDeclareOperatorEnvClass carries the model) and the (model, class) pairs paused now.
 type EnvSource interface {
 	OperatorEnvClass(ctx context.Context, operator string, modelID []byte) (class string, found bool, err error)
-	ModelEnvPauses(ctx context.Context) ([]PauseRow, error)
+	// ModelEnvPauses returns the pauses in force and the height the chain read them at.
+	ModelEnvPauses(ctx context.Context) ([]PauseRow, uint64, error)
 }
 
 // PauseRow is one paused (model, class) pair with its cause and cut height.
@@ -224,21 +231,43 @@ func (p *PauseSet) requestEnv(key string) {
 	}
 }
 
-// replaceFromChain makes the set the chain's current pauses and returns the ops that persist it.
-func (p *PauseSet) replaceFromChain(rows []PauseRow) []kv.WriteOp {
+// replaceFromChain makes the set the chain's pauses read at height at, merged with what the event
+// bus wrote after that read (audit round 2 N3): a pause that began after at is kept, and a pause the
+// chain listed that a later event lifted stays lifted. It returns the ops that persist the set.
+func (p *PauseSet) replaceFromChain(rows []PauseRow, at uint64) []kv.WriteOp {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var ops []kv.WriteOp
-	for k := range p.rows {
-		ops = append(ops, del(NSPause, k))
+	next := make(map[string]pauseRow, len(rows))
+	for k, row := range p.rows {
+		if row.Height > at {
+			next[k] = row // began after the chain's read
+		}
 	}
-	p.rows = make(map[string]pauseRow, len(rows))
 	for _, r := range rows {
 		row := pauseRow{ModelID: hex.EncodeToString(r.ModelID), Class: r.Class, Reason: r.Reason, Height: r.Height}
 		key := pauseKey(row.ModelID, row.Class, row.Reason)
-		p.rows[key] = row
+		if p.resumedAt[key] > at {
+			continue // lifted after the chain's read
+		}
+		if _, newer := next[key]; !newer {
+			next[key] = row
+		}
+	}
+	var ops []kv.WriteOp
+	for k := range p.rows {
+		if _, ok := next[k]; !ok {
+			ops = append(ops, del(NSPause, k))
+		}
+	}
+	for k, row := range next {
 		raw, _ := json.Marshal(row)
-		ops = append(ops, kv.WriteOp{NS: NSPause, Key: key, Val: raw})
+		ops = append(ops, kv.WriteOp{NS: NSPause, Key: k, Val: raw})
+	}
+	p.rows = next
+	for k, h := range p.resumedAt {
+		if h <= at {
+			delete(p.resumedAt, k) // the chain's list already reflects it
+		}
 	}
 	p.publishLocked()
 	return ops
@@ -284,7 +313,7 @@ func (s *Service) syncPausesFromChain(ctx context.Context) {
 		return
 	}
 	qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	rows, err := s.d.Envs.ModelEnvPauses(qctx)
+	rows, at, err := s.d.Envs.ModelEnvPauses(qctx)
 	cancel()
 	if err != nil {
 		if !errors.Is(err, ErrEnvQueryUnsupported) {
@@ -294,7 +323,7 @@ func (s *Service) syncPausesFromChain(ctx context.Context) {
 	}
 	// The chain serves the CHAINFIX1 queries: hold Workers whose class is still being read.
 	s.d.Pauses.chainClasses.Store(true)
-	if err := s.d.Store.WriteBatch(s.d.Pauses.replaceFromChain(rows)...); err != nil {
+	if err := s.d.Store.WriteBatch(s.d.Pauses.replaceFromChain(rows, at)...); err != nil {
 		s.log.Warn("dispatch pauses from the chain not stored", "err", err)
 	}
 	s.log.Info("dispatch pauses synced from the chain", "paused_pairs", len(rows))
@@ -312,6 +341,6 @@ func (UnsupportedEnvSource) OperatorEnvClass(context.Context, string, []byte) (s
 }
 
 // ModelEnvPauses implements EnvSource.
-func (UnsupportedEnvSource) ModelEnvPauses(context.Context) ([]PauseRow, error) {
-	return nil, ErrEnvQueryUnsupported
+func (UnsupportedEnvSource) ModelEnvPauses(context.Context) ([]PauseRow, uint64, error) {
+	return nil, 0, ErrEnvQueryUnsupported
 }

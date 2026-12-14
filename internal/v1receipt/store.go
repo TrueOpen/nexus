@@ -139,12 +139,15 @@ type debtRecord struct {
 	// operator budget is not spent twice.
 	ForceDecided bool    `json:"force_decided,omitempty"`
 	Fields       *Fields `json:"fields,omitempty"`
-	TxHash       string  `json:"tx_hash,omitempty"`
-	TxIndex      int     `json:"tx_index,omitempty"`
-	SentHeight   uint64  `json:"sent_height,omitempty"`
-	TxFailures   int     `json:"tx_failures,omitempty"`
-	Rejections   int     `json:"rejections,omitempty"`
-	Isolate      bool    `json:"isolate,omitempty"`
+	// FallbackOnly: the chain refused an attestation that carried a check; every later one carries
+	// the fallback fields (audit round 2 N1).
+	FallbackOnly bool   `json:"fallback_only,omitempty"`
+	TxHash       string `json:"tx_hash,omitempty"`
+	TxIndex      int    `json:"tx_index,omitempty"`
+	SentHeight   uint64 `json:"sent_height,omitempty"`
+	TxFailures   int    `json:"tx_failures,omitempty"`
+	Rejections   int    `json:"rejections,omitempty"`
+	Isolate      bool   `json:"isolate,omitempty"`
 	// Alerted* keep each overdue alert to one line.
 	AlertedWindow bool `json:"alerted_window,omitempty"`
 	AlertedHold   bool `json:"alerted_hold,omitempty"`

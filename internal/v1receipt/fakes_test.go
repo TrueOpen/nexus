@@ -40,6 +40,11 @@ type fakeChain struct {
 	attestErr error
 	// rejectTask refuses the entry of these tasks (REJECTED in the response).
 	rejectTask map[string]bool
+	// rejectChecked refuses, as REJECTED inside a batch that goes through (the CHAINFIX1 contract),
+	// an entry or attestation of these tasks that carries anything but the fallback fields.
+	rejectChecked map[string]bool
+	// rejectAttest refuses every attestation of these tasks (a lasting refusal, audit round 2 N5).
+	rejectAttest map[string]bool
 	// failTx fails the next n transactions as a whole (DeliverTx code).
 	failTx int
 	// dropTx swallows the next n broadcasts (never included).
@@ -71,7 +76,7 @@ type pendingTx struct {
 
 func newFakeChain() *fakeChain {
 	return &fakeChain{height: 100, receipts: map[string]*chainTask{}, txs: map[string]chaincli.TxResult{},
-		tasks: map[string]TaskFacts{}, rejectTask: map[string]bool{},
+		tasks: map[string]TaskFacts{}, rejectTask: map[string]bool{}, rejectChecked: map[string]bool{}, rejectAttest: map[string]bool{},
 		params: &taskv1.TaskParamsV1{SchemaVersion: 3,
 			Batch:        &taskv1.BatchParamsV1{MaxBatchReceiptItems: 128, MaxBatchReceiptBytes: 1 << 20},
 			Deadlines:    &taskv1.TaskDeadlineParamsV1{SelfRescueMarginBlocks: 5},
@@ -181,6 +186,12 @@ func (c *fakeChain) mine() {
 	c.pending = nil
 }
 
+// isFallback: PENDING + RULE_UNCOVERED, the fields the chain always takes.
+func isFallback(f Fields) bool {
+	return f.Status == taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_PENDING &&
+		f.Class == taskv1.BillingAnomalyClassV1_BILLING_ANOMALY_CLASS_V1_RULE_UNCOVERED
+}
+
 func fieldsOfEntry(status taskv1.BillingCheckStatusV1, units uint64, class taskv1.BillingAnomalyClassV1, digest []byte) Fields {
 	return Fields{Status: status, Units: units, Class: class, Digest: digest}
 }
@@ -191,6 +202,9 @@ func (c *fakeChain) applyEntry(e *taskv1.BatchReceiptEntryV1) sharedv1.MutationS
 		return sharedv1.MutationStatusV1_MUTATION_STATUS_V1_REJECTED
 	}
 	f := fieldsOfEntry(e.GetBillingStatus(), e.GetAttestedBillingUnits(), e.GetBillingAnomalyClass(), e.GetAttestedBillingDigest())
+	if c.rejectChecked[id] && !isFallback(f) {
+		return sharedv1.MutationStatusV1_MUTATION_STATUS_V1_REJECTED
+	}
 	if t, ok := c.receipts[id]; ok {
 		if t.attested {
 			return sharedv1.MutationStatusV1_MUTATION_STATUS_V1_NOOP
@@ -215,6 +229,9 @@ func (c *fakeChain) applyAttest(it *taskv1.SlowReceiptAttestationV1) sharedv1.Mu
 	}
 	if t.attested {
 		return sharedv1.MutationStatusV1_MUTATION_STATUS_V1_NOOP
+	}
+	if c.rejectAttest[id] || (c.rejectChecked[id] && !isFallback(fieldsOfEntry(it.GetBillingStatus(), it.GetAttestedBillingUnits(), it.GetBillingAnomalyClass(), it.GetAttestedBillingDigest()))) {
+		return sharedv1.MutationStatusV1_MUTATION_STATUS_V1_REJECTED
 	}
 	t.attested = true
 	t.attestCount++
@@ -355,6 +372,8 @@ type fakeCoord struct {
 	dispatched map[string]bool
 	reconciles []string
 	models     map[string]string
+	// selectReads counts the Task Builder membership reads.
+	selectReads int
 }
 
 func newFakeCoord() *fakeCoord {
@@ -365,6 +384,7 @@ func (c *fakeCoord) V1Mode(context.Context, string) (bool, error) { return c.v1,
 func (c *fakeCoord) V1SelectedTaskBuilder(context.Context, string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.selectReads++
 	if c.selected {
 		return nil
 	}
@@ -379,7 +399,11 @@ func (c *fakeCoord) V1TaskModel(taskID string) (string, bool) {
 	m, ok := c.models[taskID]
 	return m, ok
 }
-func (c *fakeCoord) V1DispatchedHere(taskID string) bool { return c.dispatched[taskID] }
+func (c *fakeCoord) V1DispatchedHere(taskID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.dispatched[taskID]
+}
 func (c *fakeCoord) SessionForTask(_ context.Context, taskID string) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -508,6 +532,7 @@ type fakeEnvs struct {
 	mu      sync.Mutex
 	classes map[string]string // operator|model hex -> class
 	pauses  []PauseRow
+	at      uint64 // the height the pause list is read at
 	reads   int
 }
 
@@ -519,10 +544,10 @@ func (e *fakeEnvs) OperatorEnvClass(_ context.Context, operator string, modelID 
 	return c, ok, nil
 }
 
-func (e *fakeEnvs) ModelEnvPauses(context.Context) ([]PauseRow, error) {
+func (e *fakeEnvs) ModelEnvPauses(context.Context) ([]PauseRow, uint64, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return append([]PauseRow(nil), e.pauses...), nil
+	return append([]PauseRow(nil), e.pauses...), e.at, nil
 }
 
 func protoMarshal(m proto.Message) ([]byte, error) { return proto.Marshal(m) }

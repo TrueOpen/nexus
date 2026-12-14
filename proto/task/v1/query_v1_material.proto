@@ -170,6 +170,9 @@ message QueryV1VerifierTasksResponse {
   // The reference-group scan stopped at its row bound: ask again with
   // reference_scan_after set to this task id.
   bytes reference_scan_next = 3;
+  // The seat and substitute scan stopped at its row bound: the list of the
+  // Verifier's own seats is incomplete; follow the panel events instead.
+  bool seats_truncated = 4;
 }
 
 // QueryV1PanelVoteRequest selects one seat (CHAINFIX1, package C G3).

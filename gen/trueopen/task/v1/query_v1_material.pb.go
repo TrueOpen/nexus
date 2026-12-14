@@ -906,8 +906,11 @@ type QueryV1VerifierTasksResponse struct {
 	// The reference-group scan stopped at its row bound: ask again with
 	// reference_scan_after set to this task id.
 	ReferenceScanNext []byte `protobuf:"bytes,3,opt,name=reference_scan_next,json=referenceScanNext,proto3" json:"reference_scan_next,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// The seat and substitute scan stopped at its row bound: the list of the
+	// Verifier's own seats is incomplete; follow the panel events instead.
+	SeatsTruncated bool `protobuf:"varint,4,opt,name=seats_truncated,json=seatsTruncated,proto3" json:"seats_truncated,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *QueryV1VerifierTasksResponse) Reset() {
@@ -959,6 +962,13 @@ func (x *QueryV1VerifierTasksResponse) GetReferenceScanNext() []byte {
 		return x.ReferenceScanNext
 	}
 	return nil
+}
+
+func (x *QueryV1VerifierTasksResponse) GetSeatsTruncated() bool {
+	if x != nil {
+		return x.SeatsTruncated
+	}
+	return false
 }
 
 // QueryV1PanelVoteRequest selects one seat (CHAINFIX1, package C G3).
@@ -1374,11 +1384,12 @@ const file_task_v1_query_v1_material_proto_rawDesc = "" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12!\n" +
 	"\fis_reference\x18\x02 \x01(\bR\visReference\x12\x16\n" +
 	"\x06seated\x18\x03 \x01(\bR\x06seated\x12'\n" +
-	"\x0freference_stage\x18\x04 \x01(\bR\x0ereferenceStage\"\x9c\x01\n" +
+	"\x0freference_stage\x18\x04 \x01(\bR\x0ereferenceStage\"\xc5\x01\n" +
 	"\x1cQueryV1VerifierTasksResponse\x124\n" +
 	"\x05tasks\x18\x01 \x03(\v2\x1e.task.v1.V1VerifierTaskEntryV1R\x05tasks\x12\x16\n" +
 	"\x06height\x18\x02 \x01(\x04R\x06height\x12.\n" +
-	"\x13reference_scan_next\x18\x03 \x01(\fR\x11referenceScanNext\"N\n" +
+	"\x13reference_scan_next\x18\x03 \x01(\fR\x11referenceScanNext\x12'\n" +
+	"\x0fseats_truncated\x18\x04 \x01(\bR\x0eseatsTruncated\"N\n" +
 	"\x17QueryV1PanelVoteRequest\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x1a\n" +
 	"\bverifier\x18\x02 \x01(\tR\bverifier\"_\n" +

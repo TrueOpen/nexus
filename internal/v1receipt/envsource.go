@@ -48,23 +48,23 @@ func (s chainEnvSource) OperatorEnvClass(ctx context.Context, operator string, m
 	return resp.Msg.GetState().GetEnvClassId(), true, nil
 }
 
-// ModelEnvPauses implements EnvSource. A list the chain cut at its row bound is not used: replacing
+// ModelEnvPauses implements EnvSource, with the height the chain read the list at. A list the chain cut at its row bound is not used: replacing
 // the set with a partial list could lift a pause, so the event-fed set is kept.
-func (s chainEnvSource) ModelEnvPauses(ctx context.Context) ([]PauseRow, error) {
+func (s chainEnvSource) ModelEnvPauses(ctx context.Context) ([]PauseRow, uint64, error) {
 	resp, err := s.q.V1DispatchPauses(ctx, connect.NewRequest(&taskv1.QueryV1DispatchPausesRequest{}))
 	if err != nil {
-		return nil, envErr("v1 dispatch pauses", err)
+		return nil, 0, envErr("v1 dispatch pauses", err)
 	}
 	if resp.Msg.GetTruncated() {
-		return nil, fmt.Errorf("query v1 dispatch pauses: the chain cut the list at its row bound")
+		return nil, 0, fmt.Errorf("query v1 dispatch pauses: the chain cut the list at its row bound")
 	}
 	rows := make([]PauseRow, 0, len(resp.Msg.GetPauses()))
 	for _, p := range resp.Msg.GetPauses() {
 		if len(p.GetModelId()) != 32 || p.GetEnvClassId() == "" {
-			return nil, fmt.Errorf("query v1 dispatch pauses: malformed entry %v", p)
+			return nil, 0, fmt.Errorf("query v1 dispatch pauses: malformed entry %v", p)
 		}
 		rows = append(rows, PauseRow{ModelID: append([]byte(nil), p.GetModelId()...), Class: p.GetEnvClassId(),
 			Reason: p.GetReason(), Height: p.GetSinceHeight()})
 	}
-	return rows, nil
+	return rows, resp.Msg.GetHeight(), nil
 }

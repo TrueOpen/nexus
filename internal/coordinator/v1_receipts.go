@@ -2,6 +2,7 @@ package coordinator
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/types"
 )
@@ -360,10 +362,34 @@ func (c *Coordinator) v1ExternalDiffusionReceipt(ctx context.Context, receipt ty
 	height, _ := c.currentChainHeight()
 	item := V1ReceiptItem{
 		SessionID: receipt.SessionID, TaskID: receipt.TaskID, Receipt: protoReceipt, Worker: receipt.WorkerAddress,
-		// The infer deadline is not read here (the task read is the one that can fail): the
-		// receipt's own expiry bounds it.
 		Primary:        c.dispatchedHere(receipt.TaskID),
 		ObservedHeight: height,
+	}
+	// The winner, session and infer deadline come from the task (audit round 2 N4). A task read
+	// that fails (the chain's Query/Task, which failed for V1 tasks before CHAINFIX1) still lets the
+	// receipt through, bounded by its own expiry: the chain checks it against the task anyway.
+	queryCtx, cancel := context.WithTimeout(ctx, reconcileQueryTimeout)
+	task, terr := c.taskByID.QueryTaskByID(queryCtx, receipt.TaskID)
+	cancel()
+	switch {
+	case terr == nil:
+		if task.SessionID != "" && task.SessionID != receipt.SessionID {
+			return true, fmt.Errorf("%w: task session_id mismatch", types.ErrInvalidArgument)
+		}
+		if task.Winner == "" || task.Winner != receipt.WorkerAddress {
+			return true, fmt.Errorf("%w: receipt worker is not the selected winner", types.ErrUnauthorized)
+		}
+		if task.ReceiptAccepted || task.InferReceipt.InferReceiptHash != "" {
+			if task.InferReceipt.OutputHash != "" && task.InferReceipt.OutputHash != hex.EncodeToString(receipt.OutputHash) {
+				return true, fmt.Errorf("%w: accepted infer receipt differs", types.ErrInvalidArgument)
+			}
+		}
+		item.InferDeadlineHeight = task.Assignment.InferDeadlineHeight
+	case errors.Is(terr, chaincli.ErrNotFound):
+		return true, ErrTaskNotFound
+	default:
+		c.log.Warn("task unreadable; the V1 diffusion receipt is queued bounded by its own expiry",
+			"task_id", receipt.TaskID, "err", terr)
 	}
 	if err := sink.EnqueueReceipt(item); err != nil {
 		return true, fmt.Errorf("%w: queue V1 receipt: %v", types.ErrUnavailable, err)

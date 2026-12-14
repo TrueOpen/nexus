@@ -173,6 +173,8 @@ type Service struct {
 	notes    chan coordinator.V1ReceiptOnChain
 	jobs     chan func(ctx context.Context)
 	lagAt    time.Time
+	// foreignDropAt rate-limits the full-backlog alert (s.mu).
+	foreignDropAt time.Time
 	// pauseSyncAt is when the pauses were last read from the chain (debt loop).
 	pauseSyncAt time.Time
 
@@ -197,9 +199,12 @@ type Stats struct {
 	Fallbacks, D5Fields, FixedUnitFields               uint64
 	OpsForced                                          uint64
 	ResultMisses, ModeEscalations, EventLagAlerts      uint64
-	JobsDropped, TxFailAlerts, DebtsAbandoned          uint64
-	Outbox, Debts                                      int
-	MarginP1Blocks, MarginMinBlocks                    int64
+	JobsDropped, TxFailAlerts                          uint64
+	// ForeignDebtsDropped: receipts of other Builders' orders not followed, the backup backlog
+	// being full; AttestRefusalAlerts: alerts for attestations refused maxDebtRejections times.
+	ForeignDebtsDropped, AttestRefusalAlerts uint64
+	Outbox, Debts                            int
+	MarginP1Blocks, MarginMinBlocks          int64
 	// Account sequence lock (audit round 1 #7), from the submitter: dispatch records that had to
 	// wait for it, and the V1 receipt sends that yielded to queued records.
 	RecordLockWaits, RecordLockWaitMs, V1LockYields, V1LockYieldMs uint64
@@ -580,6 +585,7 @@ func (s *Service) logStats() {
 		"fixed_unit_fields", st.FixedUnitFields, "ops_forced", st.OpsForced, "retractions", st.Retractions,
 		"pauses", st.Pauses, "resumes", st.Resumes, "mode_escalations", st.ModeEscalations,
 		"event_lag_alerts", st.EventLagAlerts, "jobs_dropped", st.JobsDropped,
+		"foreign_debts_dropped", st.ForeignDebtsDropped, "attest_refusal_alerts", st.AttestRefusalAlerts,
 		"margin_p1_blocks", st.MarginP1Blocks, "margin_min_blocks", st.MarginMinBlocks,
 		"record_lock_waits", st.RecordLockWaits, "record_lock_wait_ms", st.RecordLockWaitMs,
 		"v1_lock_yields", st.V1LockYields, "v1_lock_yield_ms", st.V1LockYieldMs)

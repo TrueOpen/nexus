@@ -81,11 +81,39 @@ func TestExternalDiffusionReceiptRoutesBeforeTheTaskRead(t *testing.T) {
 	sink.mu.Lock()
 	item := sink.items[0]
 	sink.mu.Unlock()
-	if item.Primary || item.Receipt.GetGeneratedTokenCount() != 420 {
+	if item.Primary || item.Receipt.GetGeneratedTokenCount() != 420 || item.InferDeadlineHeight != 0 {
 		t.Fatalf("item %+v", item)
 	}
-	if len(sub.openVerify) != 0 || chain.tasksHits.Load() != 0 {
-		t.Fatalf("single receipts %d, task reads %d", len(sub.openVerify), chain.tasksHits.Load())
+	if len(sub.openVerify) != 0 {
+		t.Fatalf("single receipts %d", len(sub.openVerify))
+	}
+
+	// Audit round 2 N4: with the task readable (CHAINFIX1), the winner is checked and the infer
+	// deadline taken from the task.
+	chain.mu.Lock()
+	chain.taskErr = nil
+	task := chaincli.OnChainTask{TaskID: taskID, SessionID: receipt.SessionID, Winner: testOperator("someone-else")}
+	task.Assignment.InferDeadlineHeight = 777
+	chain.tasks[taskID] = task
+	chain.mu.Unlock()
+	if err := c.OnDiffusionInferReceipt(ctx, receipt); !errors.Is(err, types.ErrUnauthorized) {
+		t.Fatalf("a receipt of another worker: %v", err)
+	}
+	if n, _ := sink.counts(); n != 1 {
+		t.Fatalf("a receipt of another worker was queued (%d)", n)
+	}
+	chain.mu.Lock()
+	task.Winner = receipt.WorkerAddress
+	chain.tasks[taskID] = task
+	chain.mu.Unlock()
+	if err := c.OnDiffusionInferReceipt(ctx, receipt); err != nil {
+		t.Fatalf("winner's receipt: %v", err)
+	}
+	sink.mu.Lock()
+	last := sink.items[len(sink.items)-1]
+	sink.mu.Unlock()
+	if last.InferDeadlineHeight != 777 {
+		t.Fatalf("infer deadline %d, want 777 from the task", last.InferDeadlineHeight)
 	}
 }
 
