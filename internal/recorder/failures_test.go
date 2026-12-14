@@ -28,7 +28,8 @@ func (e *env) fail(raw []byte, height int64, codespace string, code uint32) {
 
 // recordGas is the gas the test formula gives msg.
 func recordGas(msg *taskv1.MsgRecordDispatch) uint64 {
-	return testGasBase + testGasPerEntry*uint64(len(msg.GetEntries())) + testGasPerByte*uint64(proto.Size(msg))
+	gas := testGasBase + testGasPerEntry*uint64(len(msg.GetEntries())) + testGasPerByte*uint64(proto.Size(msg))
+	return gas + gas*recordGasMarginPercent/100
 }
 
 // A record transaction gets gas for its entries and its bytes: base, a share per entry and a

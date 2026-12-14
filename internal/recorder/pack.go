@@ -353,10 +353,18 @@ func (r *Recorder) pack(ctx context.Context, height uint64) {
 }
 
 // recordGas is the gas a record message needs at gas factor 1: the base, a share per entry and a
-// share per encoded byte, which the chain charges for what the record stores.
+// share per encoded byte, which the chain charges for what the record stores, plus
+// recordGasMarginPercent. The formula is a fit with no room of its own: what a record costs also
+// grows with chain state it reads (GPU1: 1,111,850 wanted, 1,111,893 used; D9 before: 7 of 61
+// record transactions refused), and every refusal costs a block before the batch goes again at
+// twice the gas.
 func (r *Recorder) recordGas(msg *taskv1.MsgRecordDispatch) uint64 {
-	return r.cfg.GasBase + r.cfg.GasPerEntry*uint64(len(msg.GetEntries())) + r.cfg.GasPerByte*uint64(proto.Size(msg))
+	gas := r.cfg.GasBase + r.cfg.GasPerEntry*uint64(len(msg.GetEntries())) + r.cfg.GasPerByte*uint64(proto.Size(msg))
+	return gas + gas*recordGasMarginPercent/100
 }
+
+// recordGasMarginPercent is the room recordGas adds to the fitted formula.
+const recordGasMarginPercent = 10
 
 // submit signs and broadcasts one record transaction, with gasLimit (gasFactor times the formula's
 // gas, at most GasMax). Each signed transaction is stored, and its
