@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
@@ -49,17 +50,39 @@ func (s *defaultSubmitter) SubmitRecordDispatch(ctx context.Context, msg *taskv1
 	if msg.GetSubmitterAddress() != s.signer.Address() {
 		return chaincli.TxResult{}, prepareSubmissionError("MsgRecordDispatch: submitter_address must be the service account %s", s.signer.Address())
 	}
-	build := func(p chaincli.TxParams) ([]byte, error) {
-		return chaincli.BuildRecordDispatchTx(s.signer, s.withGas(p, gasLimit), msg)
-	}
-	// Dispatch records go first (package A, audit round 1 #7): V1 receipt sends yield while one waits.
+	// Dispatch records go first (package A, audit round 1 #7): V1 receipt sends yield while one
+	// waits. D9 takes the lock before the simulation, so the wait ends (and the count drops) once
+	// the lock is held, before the simulation runs.
 	s.recordWaiting.Add(1)
 	waitStart := time.Now()
 	s.seqMu.Lock()
 	s.recordWaiting.Add(-1)
 	s.lockStats.noteRecordWait(time.Since(waitStart))
 	defer s.seqMu.Unlock()
+	formula := gasLimit
+	gasLimit = s.formulaGasLocked(ctx, "MsgRecordDispatch", gasLimit, func(p chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildRecordDispatchTx(s.signer, p, msg)
+	})
+	if s.recordGasCap != 0 && gasLimit > s.recordGasCap {
+		// The simulation raises a record up to dispatch.record_gas_max, not past it; a caller's
+		// own formula is kept (D9 round-01 #10). The Recorder reads the gas each signed
+		// transaction carries from its bytes.
+		gasLimit = max(s.recordGasCap, formula)
+	}
+	build := func(p chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildRecordDispatchTx(s.signer, s.withGas(p, gasLimit), msg)
+	}
 	return s.submitBuiltLocked(ctx, "MsgRecordDispatch", chaincli.TypeURLMsgRecordDispatch, build, persist)
+}
+
+// SetRecordGasCap bounds the gas a record transaction of r is raised to by its simulation
+// (dispatch.record_gas_max). r built by NewRecordSubmitter; others are left as they are.
+func SetRecordGasCap(r RecordSubmitter, cap uint64) {
+	if s, ok := r.(*defaultSubmitter); ok {
+		s.seqMu.Lock()
+		s.recordGasCap = cap
+		s.seqMu.Unlock()
+	}
 }
 
 // SubmitRebutDispatchCompensation implements RecordSubmitter.
@@ -67,11 +90,14 @@ func (s *defaultSubmitter) SubmitRebutDispatchCompensation(ctx context.Context, 
 	if s.signer == nil {
 		return chaincli.TxResult{}, prepareSubmissionError("MsgRebutDispatchCompensation: service signer is required")
 	}
+	s.seqMu.Lock()
+	defer s.seqMu.Unlock()
+	gasLimit = s.formulaGasLocked(ctx, "MsgRebutDispatchCompensation", gasLimit, func(p chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildRebutDispatchCompensationTx(s.signer, p, msg)
+	})
 	build := func(p chaincli.TxParams) ([]byte, error) {
 		return chaincli.BuildRebutDispatchCompensationTx(s.signer, s.withGas(p, gasLimit), msg)
 	}
-	s.seqMu.Lock()
-	defer s.seqMu.Unlock()
 	return s.submitBuiltLocked(ctx, "MsgRebutDispatchCompensation", chaincli.TypeURLMsgRebutDispatchCompensation, build, nil)
 }
 
@@ -80,12 +106,62 @@ func (s *defaultSubmitter) SubmitRespondDispatchChallenge(ctx context.Context, m
 	if s.signer == nil {
 		return chaincli.TxResult{}, prepareSubmissionError("MsgRespondDispatchChallenge: service signer is required")
 	}
+	s.seqMu.Lock()
+	defer s.seqMu.Unlock()
+	gasLimit = s.formulaGasLocked(ctx, "MsgRespondDispatchChallenge", gasLimit, func(p chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildRespondDispatchChallengeTx(s.signer, p, msg)
+	})
 	build := func(p chaincli.TxParams) ([]byte, error) {
 		return chaincli.BuildRespondDispatchChallengeTx(s.signer, s.withGas(p, gasLimit), msg)
 	}
-	s.seqMu.Lock()
-	defer s.seqMu.Unlock()
 	return s.submitBuiltLocked(ctx, "MsgRespondDispatchChallenge", chaincli.TypeURLMsgRespondDispatchChallenge, build, nil)
+}
+
+// formulaGasLocked is the gas to sign a message whose caller sized it by a formula (formula, 0 =
+// chain.gas_limit) with: the formula, raised to the message's simulated gas with the usual margin
+// when the simulation asks for more. A formula fitted on one chain state falls short on another
+// (V1 records, longer histories: GPU1 and the PA run had record transactions out of gas and resent
+// at twice the gas, a block later each time); the simulation sizes the message on the state it
+// will execute on. A simulation that cannot run, is refused, or takes longer than
+// simulateGasTimeout leaves the formula, and the caller's own out-of-gas handling, as before.
+// Caller holds seqMu.
+func (s *defaultSubmitter) formulaGasLocked(ctx context.Context, kind string, formula uint64, build func(chaincli.TxParams) ([]byte, error)) uint64 {
+	if formula == 0 {
+		formula = s.chainCfg.GasLimit
+	}
+	if s.sequenceStale() {
+		if err := s.refreshSequence(ctx); err != nil {
+			return formula
+		}
+	}
+	raw, err := build(s.withGas(s.txParams(), formula))
+	if err != nil {
+		return formula
+	}
+	simCtx, cancel := context.WithTimeout(ctx, simulateGasTimeout)
+	defer cancel()
+	sim, err := s.chain.Simulate(simCtx, raw)
+	if err == nil && !sim.OK && strings.Contains(sim.Error, "account sequence mismatch") && s.refreshSequence(simCtx) == nil {
+		// Our cached sequence was behind the node's: once more at the refreshed one.
+		if raw, err = build(s.withGas(s.txParams(), formula)); err != nil {
+			return formula
+		}
+		sim, err = s.chain.Simulate(simCtx, raw)
+	}
+	if err != nil || !sim.OK || sim.GasEstimate == 0 {
+		if s.log != nil {
+			s.log.Debug("gas simulation unavailable; signing with the formula", "kind", kind, "formula", formula, "err", err, "sim_error", sim.Error)
+		}
+		return formula
+	}
+	estimate := min(uint64(float64(sim.GasEstimate+unsimulatedGasReserve(kind))*estimatedGasMargin)+estimatedGasHeadroom, uint64(estimatedGasCap))
+	if estimate > formula {
+		if s.log != nil {
+			s.log.Debug("gas raised to the simulation", "kind", kind, "formula", formula, "simulated", sim.GasEstimate, "estimate", estimate)
+		}
+		return estimate
+	}
+	return formula
 }
 
 // withGas sets gasLimit on p unless it is 0, with the fee for it (chain gas_price).

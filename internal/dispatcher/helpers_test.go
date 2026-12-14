@@ -720,7 +720,9 @@ func (e *env) open(store kv.Store) {
 	e.evidence = dispatchevidence.New(store, dispatchevidence.Params{RecordDeadlineBlocks: 20, ClaimWindowBlocks: 30, RebuttalBlocks: 10})
 	cfg := Config{
 		ChainID: testChainID, Builder: e.builder,
-		Dispatch:        config.DispatchConfig{AcceptTimeoutMsByRTTTier: testTiers},
+		// The offer gate (dispatch.max_offers_out_per_worker) is off here: these tests drive
+		// several orders to one Worker at once; d9_offer_gate_test.go turns it on.
+		Dispatch:        config.DispatchConfig{AcceptTimeoutMsByRTTTier: testTiers, MaxOffersOutPerWorker: -1},
 		InputChunkBytes: 4, Signer: e.signer, Store: store, Ledger: e.ledger, Sessions: e.sessions,
 		Streams: e.streams, Handraises: e.handraises, Drawer: e.drawer, Keys: e.keys, Inputs: e.inputs,
 		Recorder: e.recorder, Observer: e.observer, Attempts: e.attempts, Evidence: e.evidence, Clock: e.clock,

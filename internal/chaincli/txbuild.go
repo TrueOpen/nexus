@@ -165,3 +165,16 @@ func BuildSignedTx(s TxSigner, p TxParams, msgs ...*anypb.Any) ([]byte, error) {
 	}
 	return raw, nil
 }
+
+// TxGasLimit is the gas limit a signed transaction (TxRaw bytes) was signed with.
+func TxGasLimit(raw []byte) (uint64, error) {
+	var tx txv1beta1.TxRaw
+	if err := proto.Unmarshal(raw, &tx); err != nil {
+		return 0, fmt.Errorf("tx gas limit: decode: %w", err)
+	}
+	var auth txv1beta1.AuthInfo
+	if err := proto.Unmarshal(tx.GetAuthInfoBytes(), &auth); err != nil {
+		return 0, fmt.Errorf("tx gas limit: decode auth info: %w", err)
+	}
+	return auth.GetFee().GetGasLimit(), nil
+}

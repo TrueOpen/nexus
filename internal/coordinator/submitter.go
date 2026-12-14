@@ -96,6 +96,9 @@ type defaultSubmitter struct {
 	signer        chaincli.TxSigner
 	serviceSigner signer.Signer
 	chainCfg      config.ChainConfig
+	// recordGasCap bounds the gas a record transaction is raised to by its simulation
+	// (dispatch.record_gas_max; 0: estimatedGasCap). Set with SetRecordGasCap.
+	recordGasCap uint64
 
 	// Local sequence cache: avoids querying the account per Tx and sequence races under concurrent submits.
 	// seqMu serializes signed submissions (the sequence of one account is inherently a serial resource).
@@ -204,20 +207,66 @@ func (s *defaultSubmitter) estimateGasLocked(ctx context.Context, kind string, m
 		if s.log != nil {
 			s.log.Debug("gas estimate unavailable; signing with chain.gas_limit", "kind", kind, "gas_limit", s.chainCfg.GasLimit, "err", err)
 		}
-		return s.chainCfg.GasLimit
+		return max(s.chainCfg.GasLimit, unsimulatedFloor(kind))
 	}
 	return s.gasFromSimulation(kind, sim)
 }
 
+// unsimulatedFloor is the least gas a kind with a reserve is signed with when it cannot be
+// simulated: the measured cost of its closing path (291,124 / 201,832) with the margin, so a node
+// that cannot simulate does not run the last Verifier answer of a round out of gas.
+func unsimulatedFloor(kind string) uint64 {
+	switch kind {
+	case "MsgBatchSubmitVerifyResult":
+		return 400_000
+	case "MsgBatchSubmitVerifyCommit":
+		return 280_000
+	default:
+		return 0
+	}
+}
+
+// Gas a message may spend on chain beyond what its simulation measured, because what it does
+// depends on transactions the simulation cannot see. The Verifiers of a round answer at about the
+// same time and their commits and results are relayed one after the other, each simulated against
+// the last committed state: none of the simulations sees the others, but the one the block
+// executes last also starts the reveal phase (commits: allSelectedVerifierCommitsAccepted ->
+// startRevealPhaseFromAssignment) or closes the round (results: AcceptedResultCount ==
+// SelectedVerifierCount -> closeRoundOnce). Measured with three Verifiers (D9, local chain,
+// gas_audit.py): a result 169,460 gas, the result that closes the round 291,124 (+121,664); a
+// commit 141,840, the commit that starts the reveal 201,832 (+59,992). The 200,000 a result was
+// signed with ran the last one out of gas (GPU1: 200,066 at Delete; D9 before: 82 results and
+// 129 commits refused), and the relay then failed the Verifier's submission. The reserves are
+// about 1.6 times the measured extra cost (more Verifiers in a round, a longer close), added to
+// the simulated gas before the margin.
+const (
+	verifyResultCloseGasReserve  = 200_000
+	verifyCommitRevealGasReserve = 100_000
+)
+
+// unsimulatedGasReserve is the reserve of kind (see above); 0 for a message whose simulation
+// covers what it does.
+func unsimulatedGasReserve(kind string) uint64 {
+	switch kind {
+	case "MsgBatchSubmitVerifyResult":
+		return verifyResultCloseGasReserve
+	case "MsgBatchSubmitVerifyCommit":
+		return verifyCommitRevealGasReserve
+	default:
+		return 0
+	}
+}
+
 // gasFromSimulation is the gas limit for a message whose simulation returned sim: chain.gas_limit
-// when it was refused or reported nothing, otherwise the simulated gas with margin, never below
+// when it was refused or reported nothing, otherwise the simulated gas plus the kind's reserve for
+// what the simulation could not see (unsimulatedGasReserve) with margin, never below
 // chain.gas_limit and never above estimatedGasCap.
 func (s *defaultSubmitter) gasFromSimulation(kind string, sim chaincli.SimResult) uint64 {
 	configured := s.chainCfg.GasLimit
 	if !sim.OK || sim.GasEstimate == 0 {
-		return configured
+		return max(configured, unsimulatedFloor(kind))
 	}
-	estimate := uint64(float64(sim.GasEstimate)*estimatedGasMargin) + estimatedGasHeadroom
+	estimate := uint64(float64(sim.GasEstimate+unsimulatedGasReserve(kind))*estimatedGasMargin) + estimatedGasHeadroom
 	estimate = min(estimate, uint64(estimatedGasCap))
 	if s.log != nil {
 		s.log.Debug("gas estimated", "kind", kind, "simulated", sim.GasEstimate, "estimate", estimate, "gas_limit", configured)

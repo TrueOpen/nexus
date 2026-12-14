@@ -33,10 +33,13 @@ func (s *defaultSubmitter) SubmitBatchConfirmModelSupport(ctx context.Context, m
 	if s.signer == nil {
 		return chaincli.TxResult{}, prepareSubmissionError("MsgBatchConfirmModelSupport: account signer is required")
 	}
+	s.seqMu.Lock()
+	defer s.seqMu.Unlock()
+	gasLimit = s.formulaGasLocked(ctx, "MsgBatchConfirmModelSupport", gasLimit, func(p chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildBatchConfirmModelSupportTx(s.signer, p, msg)
+	})
 	build := func(p chaincli.TxParams) ([]byte, error) {
 		return chaincli.BuildBatchConfirmModelSupportTx(s.signer, s.withGas(p, gasLimit), msg)
 	}
-	s.seqMu.Lock()
-	defer s.seqMu.Unlock()
 	return s.submitBuiltLocked(ctx, "MsgBatchConfirmModelSupport", chaincli.TypeURLMsgBatchConfirmModelSupport, build, nil)
 }

@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/coordinator"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
@@ -353,10 +354,22 @@ func (r *Recorder) pack(ctx context.Context, height uint64) {
 }
 
 // recordGas is the gas a record message needs at gas factor 1: the base, a share per entry and a
-// share per encoded byte, which the chain charges for what the record stores.
+// share per encoded byte, which the chain charges for what the record stores, plus
+// recordGasMarginPercent. The formula is a fit with no room of its own: what a record costs also
+// grows with chain state it reads (GPU1: 1,111,850 wanted, 1,111,893 used; D9 before: 7 of 61
+// record transactions refused), and every refusal costs a block before the batch goes again at
+// twice the gas.
 func (r *Recorder) recordGas(msg *taskv1.MsgRecordDispatch) uint64 {
-	return r.cfg.GasBase + r.cfg.GasPerEntry*uint64(len(msg.GetEntries())) + r.cfg.GasPerByte*uint64(proto.Size(msg))
+	gas := r.cfg.GasBase + r.cfg.GasPerEntry*uint64(len(msg.GetEntries())) + r.cfg.GasPerByte*uint64(proto.Size(msg))
+	return gas + gas*recordGasMarginPercent/100
 }
+
+// recordGasMarginPercent is the room recordGas adds to the fitted formula. The submitter also
+// raises a record transaction to its simulation (formulaGasLocked), but a batch whose entries
+// follow entries still in the mempool simulates against a state without them and comes out low:
+// with 10% one 6-entry batch of 111 still ran short (3,211,945 wanted, 3,214,703 used; the plain
+// formula was 10.1% under it). 25% covers what the D9 and GPU1 runs saw.
+const recordGasMarginPercent = 25
 
 // submit signs and broadcasts one record transaction, with gasLimit (gasFactor times the formula's
 // gas, at most GasMax). Each signed transaction is stored, and its
@@ -371,7 +384,13 @@ func (r *Recorder) submit(ctx context.Context, height uint64, msg *taskv1.MsgRec
 	var current string
 	persist := func(raw []byte) error {
 		sum := sha256.Sum256(raw)
-		tx := &txRecord{Hash: hex.EncodeToString(sum[:]), Raw: append([]byte(nil), raw...), Objects: objects, SentHeight: height, GasFactor: gasFactor, GasLimit: gasLimit}
+		// The gas the transaction was signed with, which the submitter may have raised to its
+		// simulation: an out-of-gas refusal is judged against it (D9 round-01 #10).
+		signedGas := gasLimit
+		if g, err := chaincli.TxGasLimit(raw); err == nil && g != 0 {
+			signedGas = g
+		}
+		tx := &txRecord{Hash: hex.EncodeToString(sum[:]), Raw: append([]byte(nil), raw...), Objects: objects, SentHeight: height, GasFactor: gasFactor, GasLimit: signedGas}
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		op, err := putOp(txKey(tx.Hash), tx)

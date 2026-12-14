@@ -245,6 +245,12 @@ dispatch:
   record_batch_interval_ms: 200
   record_batch_max_entries: 0
   record_batch_max_bytes: 0
+  # Offers out to one Worker at a time (0 = 1, negative = no bound): an order whose candidate has
+  # that many unanswered offers waits, in arrival order, and its accept window starts when it is
+  # offered. It waits at most max_offer_gate_wait_ms (0 = 3000); past that the candidate is passed
+  # over like an unsent ticket, and the walk goes on or fails NO_CAPACITY.
+  max_offers_out_per_worker: 0
+  max_offer_gate_wait_ms: 0
   # Experimental D2 dispatch switches; ALL THREE MUST STAY false until on-chain task C7 updates
   # MsgChallengeDispatchDraw, validateDispatchSticky, session MaxFee escrow, and Worker quota rules.
   enable_nonblocking_sticky: false
