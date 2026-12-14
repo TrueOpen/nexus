@@ -26,7 +26,7 @@ echo "nexus harness at $URL"
 
 set +e
 ( cd "$CORTEX_DIR" && CORTEX_D5_XREPO_NEXUS_URL="$URL" \
-    go test -count=1 -race -run '^TestD5CrossRepoWorkerMetaAgainstRealNexus$' -v ./internal/worker/ )
+    go test -count=1 -race -run "^TestD5CrossRepo" -v ./internal/worker/ )
 CORTEX_RC=$?
 touch "$ADDR.done"
 wait "$NEXUS_PID"

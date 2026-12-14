@@ -548,13 +548,24 @@ func (s *Service) ObserveOrderInput(sessionID, taskID string, inputSizeBytes uin
 }
 
 // MultimodalInputSummary is what the input upper bound needs to know about an order's media
-// parts: the patch_tokens the request states for its images, the images that state none (added at
-// the model's per-image ceiling), and whether video or audio parts are present (their token count
-// cannot be bounded, so the input check is rule uncovered).
+// parts: one entry per image with the patch_tokens the request states for it (0 when it states
+// none), each allowed dispatch.ImageTokenAllowance under the model's spec, and whether video or
+// audio parts are present (their token count cannot be bounded, so the input check is rule
+// uncovered). More than maxSummarizedImages images make the input uncounted.
 type MultimodalInputSummary struct {
-	PatchTokens              uint64
-	ImagesWithoutPatchTokens uint64
-	UncountedMedia           bool
+	Images         []uint64
+	UncountedMedia bool
+}
+
+// maxSummarizedImages bounds the per-image list kept for one order.
+const maxSummarizedImages = 4096
+
+func (m *MultimodalInputSummary) addImage(stated uint64) {
+	if len(m.Images) >= maxSummarizedImages {
+		m.UncountedMedia = true
+		return
+	}
+	m.Images = append(m.Images, stated)
 }
 
 // ObserveOrderInputMedia records the canonical order input byte size and its media summary at
@@ -607,11 +618,11 @@ func patchTokensOf(v any) (uint64, bool) {
 func summarizeImage(part map[string]any, out *MultimodalInputSummary) {
 	for _, holder := range []any{part["image_url"], part} {
 		if n, ok := patchTokensOf(holder); ok {
-			out.PatchTokens += n
+			out.addImage(n)
 			return
 		}
 	}
-	out.ImagesWithoutPatchTokens++
+	out.addImage(0)
 }
 
 func summarizeMedia(v any, out *MultimodalInputSummary) {
@@ -633,11 +644,8 @@ func summarizeMedia(v any, out *MultimodalInputSummary) {
 			case k == "images":
 				if arr, ok := child.([]any); ok {
 					for _, img := range arr {
-						if n, ok := patchTokensOf(img); ok {
-							out.PatchTokens += n
-						} else {
-							out.ImagesWithoutPatchTokens++
-						}
+						n, _ := patchTokensOf(img)
+						out.addImage(n)
 					}
 				}
 			case k == "videos" || k == "audios" || k == "audio":
@@ -674,8 +682,8 @@ func (m *MultimodalMarkerScanner) Feed(chunk []byte) {
 	for _, mk := range imageMarkers {
 		// Matches wholly inside the carried tail were counted with the previous chunk.
 		n := bytes.Count(combined, mk) - bytes.Count(m.tail, mk)
-		if n > 0 {
-			m.media.ImagesWithoutPatchTokens += uint64(n)
+		for ; n > 0; n-- {
+			m.media.addImage(0)
 		}
 	}
 	for _, mk := range mediaMarkers {
@@ -1168,11 +1176,12 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 			CanonicalPromptBytes:    inputBytes,
 			TemplateOverheadTokens:  s.cfg.PromptTemplateOverheadTokens,
 			MaxTokensPerImage:       maxTokensPerImage,
-			// Round 2 (audit 2): no spec, no accusation; images at their stated patch_tokens.
-			HasTemplateSpec:          profile != nil,
-			ImagePatchTokens:         media.PatchTokens,
-			ImagesWithoutPatchTokens: media.ImagesWithoutPatchTokens,
-			UncountedMedia:           media.UncountedMedia,
+			// Round 2 (audit 2): no spec, no accusation. Round 3 (new 3): each image is allowed
+			// dispatch.ImageTokenAllowance under the profile spec's image token algorithm.
+			HasTemplateSpec: profile != nil,
+			Images:          media.Images,
+			Spec:            profile,
+			UncountedMedia:  media.UncountedMedia,
 		})
 	}
 

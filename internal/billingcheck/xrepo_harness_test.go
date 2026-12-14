@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -104,7 +105,7 @@ func TestCrossRepoHarnessServe(t *testing.T) {
 			return
 		}
 		output, err := base64.StdEncoding.DecodeString(in.OutputB64)
-		if err != nil || in.TokenCount == 0 {
+		if err != nil || (in.TokenCount == 0) != (len(output) == 0) {
 			http.Error(w, "bad output", http.StatusBadRequest)
 			return
 		}
@@ -124,6 +125,11 @@ func TestCrossRepoHarnessServe(t *testing.T) {
 			AuthorizationNonce: in.Nonce, Status: servicekey.StatusActive,
 		}
 		h.mu.Unlock()
+		if len(output) == 0 {
+			// A media order: only the attempt and the Worker's key are scaffolding here.
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		// A tokenizer for the Worker's fake engine: token FirstTokenID+i emits the i-th of TokenCount
 		// equal slices of the committed output.
 		vocab := make([][]byte, int(in.FirstTokenID+in.TokenCount))
@@ -144,6 +150,19 @@ func TestCrossRepoHarnessServe(t *testing.T) {
 		svc.ObserveOutputChunk(s, tk, 0, output[:cut])
 		svc.ObserveOutputChunk(s, tk, 1, output[cut:])
 		svc.ObserveOutputFin(s, tk)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	// The delivered audio file, as the Builder receives it from the Worker's upload; the duration
+	// the Worker reported comes from its real billing metadata, posted before this.
+	mux.HandleFunc("POST /xrepo/audio/{session_id}/{task_id}", func(w http.ResponseWriter, r *http.Request) {
+		s, okS := hash32text.ToInternal(r.PathValue("session_id"))
+		tk, okT := hash32text.ToInternal(r.PathValue("task_id"))
+		body, err := io.ReadAll(io.LimitReader(r.Body, 8<<20))
+		if !okS || !okT || err != nil || len(body) == 0 {
+			http.Error(w, "bad audio", http.StatusBadRequest)
+			return
+		}
+		svc.ObserveAudioBilling(AudioVerifyJob{SessionID: s, TaskID: tk, InlineBytes: body})
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /xrepo/outcome/{session_id}/{task_id}", func(w http.ResponseWriter, r *http.Request) {
