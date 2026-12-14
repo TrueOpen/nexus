@@ -36,11 +36,14 @@ func (f *OutcomeFeeder) Observe(o TaskBillingOutcome) {
 		return
 	}
 	suspected := o.BillingStatus == dispatch.BillingCheckStatusPending && o.BillingAnomalyClass == dispatch.BillingAnomalySuspectedMismatch
-	verified := o.BillingStatus == dispatch.BillingCheckStatusVerified
+	// Re-derived as VERIFIED or as RULE_UNCOVERED, a suspicion no longer stands (round 2 audit 6,
+	// round 3 new 5).
+	cleared := o.BillingStatus == dispatch.BillingCheckStatusVerified ||
+		(o.BillingStatus == dispatch.BillingCheckStatusPending && o.BillingAnomalyClass == dispatch.BillingAnomalyRuleUncovered)
 	f.mu.Lock()
 	prevSuspected, seen := f.seen[o.TaskID]
-	if seen && prevSuspected && verified {
-		// The check was re-derived as VERIFIED: take the anomaly back (round 2 audit 6).
+	if seen && prevSuspected && cleared {
+		// Take the anomaly back.
 		f.seen[o.TaskID] = false
 		f.mu.Unlock()
 		if worker, modelID, height, ok := f.resolve(o.SessionID, o.TaskID); ok {

@@ -3,6 +3,7 @@ package billingcheck
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -572,7 +573,7 @@ func TestPromptUpperBoundHonestCasesThroughBuilderPath(t *testing.T) {
 	}
 
 	s2, tk2 := f.task(0x20)
-	f.svc.ObserveOrderInputMedia(s2, tk2, 300, MultimodalInputSummary{PatchTokens: 20_480})
+	f.svc.ObserveOrderInputMedia(s2, tk2, 300, MultimodalInputSummary{Images: []uint64{20_480}})
 	f.stream(s2, tk2, 0, "a cat")
 	if code := f.postMeta(s2, tk2, 20_000, byteIDs("a cat"), nil); code != http.StatusOK {
 		t.Fatalf("worker-meta answered %d", code)
@@ -597,13 +598,13 @@ func TestSummarizeMultimodalInput(t *testing.T) {
 		`{"type":"image_url","image_url":{"url":"cas://x","patch_tokens":1234}},` +
 		`{"type":"image_url","image_url":{"url":"https://y"}},{"type":"input_audio","input_audio":{"data":"..."}}]}]}`)
 	got, ok := SummarizeMultimodalInputJSON(raw)
-	if !ok || got.PatchTokens != 1234 || got.ImagesWithoutPatchTokens != 1 || !got.UncountedMedia {
+	if !ok || len(got.Images) != 2 || got.Images[0] != 1234 || got.Images[1] != 0 || !got.UncountedMedia {
 		t.Fatalf("summary %+v ok=%v", got, ok)
 	}
 	var sc MultimodalMarkerScanner
 	sc.Feed([]byte(`{"type":"image`))
 	sc.Feed([]byte(`_url","image_url":{}}`))
-	if sum := sc.Summary(); sum.ImagesWithoutPatchTokens != 2 || sum.UncountedMedia {
+	if sum := sc.Summary(); len(sum.Images) != 2 || sum.UncountedMedia {
 		t.Fatalf("streamed markers %+v", sum)
 	}
 }
@@ -616,5 +617,70 @@ func TestAudioWithoutReportedDurationIsRuleUncovered(t *testing.T) {
 	rec := f.await(s, tk, nil)
 	if rec.BillingAnomalyClass != dispatch.BillingAnomalyRuleUncovered || rec.Reason != "miner_audio_duration_not_reported" || rec.AttestedBillingDigest != ([32]byte{}) {
 		t.Fatalf("unreported duration: %+v", rec)
+	}
+}
+
+// Round 3 (new 3): with a spec declaring LLaVA's fixed 576 tokens per image, an honest small image
+// (gateway patch_tokens 16) passes the input bound through the Builder path.
+func TestPromptUpperBoundUsesSpecImageAlgorithm(t *testing.T) {
+	f := newTextFixture(t, nil)
+	spec := byteSpec()
+	spec.ImageTokenAlgorithm = dispatch.ImageTokensFixed
+	spec.ImageFixedTokens = 576
+	f.svc.RegisterTemplateSpec("llava", 1, spec)
+	s, tk := f.task(0x50)
+	f.mu.Lock()
+	f.models[tk] = "llava"
+	f.mu.Unlock()
+	f.svc.ObserveOrderInputMedia(s, tk, 40, MultimodalInputSummary{Images: []uint64{16}})
+	f.stream(s, tk, 0, "a dog")
+	if code := f.postMeta(s, tk, 600, byteIDs("a dog"), nil); code != http.StatusOK {
+		t.Fatalf("worker-meta answered %d", code)
+	}
+	if rec := f.await(s, tk, nil); rec.BillingStatus != dispatch.BillingCheckStatusVerified {
+		t.Fatalf("honest LLaVA small image: %+v", rec)
+	}
+}
+
+// testPCMWAV is a 16 kHz mono 16-bit PCM WAV of ms milliseconds.
+func testPCMWAV(ms int) []byte {
+	data := make([]byte, 32*ms)
+	h := make([]byte, 44)
+	copy(h[0:], "RIFF")
+	binary.LittleEndian.PutUint32(h[4:], uint32(36+len(data)))
+	copy(h[8:], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(h[16:], 16)
+	binary.LittleEndian.PutUint16(h[20:], 1)
+	binary.LittleEndian.PutUint16(h[22:], 1)
+	binary.LittleEndian.PutUint32(h[24:], 16000)
+	binary.LittleEndian.PutUint32(h[28:], 32000)
+	binary.LittleEndian.PutUint16(h[32:], 2)
+	binary.LittleEndian.PutUint16(h[34:], 16)
+	copy(h[36:], "data")
+	binary.LittleEndian.PutUint32(h[40:], uint32(len(data)))
+	return append(h, data...)
+}
+
+// Round 3, second revision: the Builder flags only over-reported audio. A Worker reporting less
+// than the scanned duration (an ASR duration from the transcript's last segment) is VERIFIED at its
+// own lower number; one reporting beyond scan + tolerance is still suspected.
+func TestAudioCheckFlagsOnlyOverReporting(t *testing.T) {
+	f := newTextFixture(t, nil)
+	wav := testPCMWAV(6_000)
+	cases := []struct {
+		n        byte
+		reported uint64
+		verified bool
+	}{{0x60, 4_100, true}, {0x62, 6_000, true}, {0x64, 9_000, false}}
+	for _, c := range cases {
+		s, tk := f.task(c.n)
+		f.svc.ObserveAudioBilling(AudioVerifyJob{SessionID: s, TaskID: tk, MinerReportedMS: c.reported, InlineBytes: wav})
+		rec := f.await(s, tk, nil)
+		if c.verified && (rec.BillingStatus != dispatch.BillingCheckStatusVerified || rec.AttestedBillingUnits != c.reported) {
+			t.Fatalf("reported %d of 6000 ms: %+v", c.reported, rec)
+		}
+		if !c.verified && rec.BillingAnomalyClass != dispatch.BillingAnomalySuspectedMismatch {
+			t.Fatalf("over-reported %d of 6000 ms: %+v", c.reported, rec)
+		}
 	}
 }
