@@ -46,6 +46,8 @@ type v1Wiring struct {
 	billing *billingcheck.Service
 	// events is the V1 event bus; nil unless v1.events.enabled.
 	events *v1events.Bus
+	// material is the C4 material plane; nil unless audit_material.enabled.
+	material *c4Material
 
 	// Filled by the registration functions.
 	modules     []module

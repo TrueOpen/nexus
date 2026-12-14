@@ -203,6 +203,40 @@ type Service struct {
 	confirming map[string]bool
 	// budget bounds the memory of the confirmations in progress (R3).
 	budget *memoryBudget
+	// observer learns the outcome of every authenticated download request
+	// (package B); nil when none is set.
+	observer ServeObserver
+}
+
+// ServeObserver learns how this Task Builder answered each authenticated
+// Verifier's download request (package B, 第 6 项): served is true when it
+// returned a download address; false when this Task Builder failed the
+// request (its panel view could not be read, the chain view, its own record,
+// the object, the key or the presign failed) after the caller was admitted or
+// could not be checked. A refusal the chain decides (the caller holds no seat,
+// the material is not locked, another Task Builder holds it) is not reported.
+// The recheck must not rule a report false when this Task Builder itself
+// failed the reporter (see internal/v1material). Called on the request
+// goroutine; it must be quick.
+type ServeObserver interface {
+	ObserveServe(taskID []byte, verifier string, height uint64, served bool, why string)
+}
+
+// SetServeObserver sets the download observer (nil removes it).
+func (s *Service) SetServeObserver(o ServeObserver) {
+	s.mu.Lock()
+	s.observer = o
+	s.mu.Unlock()
+}
+
+func (s *Service) observeServe(ctx context.Context, m *nexusv1.AuditDownloadRequestV1, served bool, why string) {
+	s.mu.Lock()
+	o := s.observer
+	s.mu.Unlock()
+	if o == nil {
+		return
+	}
+	o.ObserveServe(m.GetTaskId(), m.GetVerifierOperatorAddress(), s.height(context.WithoutCancel(ctx)), served, why)
 }
 
 // New builds the service. panel may be nil (DenyPanel). Keys found in the
@@ -968,6 +1002,7 @@ func (s *Service) download(ctx context.Context, m *nexusv1.AuditDownloadRequestV
 	}
 	allowed, err := s.panel.MayDownload(ctx, m.GetTaskId(), m.GetVerifierOperatorAddress(), m.GetVerifyRound())
 	if err != nil {
+		s.observeServe(ctx, m, false, "panel view unavailable")
 		return nil, s.fault(ctx, "panel", err)
 	}
 	if !allowed {
@@ -975,6 +1010,7 @@ func (s *Service) download(ctx context.Context, m *nexusv1.AuditDownloadRequestV
 	}
 	view, err := s.chain.AuditMaterial(ctx, m.GetTaskId())
 	if err != nil {
+		s.observeServe(ctx, m, false, "chain view unavailable")
 		return nil, s.fault(ctx, "chain view", err)
 	}
 	lock := view.GetMaterial()
@@ -984,6 +1020,18 @@ func (s *Service) download(ctx context.Context, m *nexusv1.AuditDownloadRequestV
 	if err := s.notHolder(lock); err != nil {
 		return nil, err
 	}
+	resp, err := s.serve(ctx, m, view, lock)
+	if err != nil {
+		s.observeServe(ctx, m, false, err.Error())
+		return nil, err
+	}
+	s.observeServe(ctx, m, true, "")
+	return resp, nil
+}
+
+// serve returns the version-pinned download address of the locked material
+// this Task Builder holds.
+func (s *Service) serve(ctx context.Context, m *nexusv1.AuditDownloadRequestV1, view *taskv1.V1AuditMaterialViewV1, lock *taskv1.MaterialLockState) (*nexusv1.AuditDownloadResponseV1, error) {
 	th := taskHex(m.GetTaskId())
 	rec, found, err := s.store.Record(th, hex.EncodeToString(lock.GetBundleHash()))
 	if err != nil {

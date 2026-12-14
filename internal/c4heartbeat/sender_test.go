@@ -21,23 +21,56 @@ import (
 type fakeChain struct {
 	head, lag, interval uint64
 	err                 error
-	// The chain's single manual outage switch.
-	manual      bool
-	manualUntil uint64
+	// The chain's manual outage declaration rows (package B 第 10 项):
+	// declarer -> expiry height. A row is in force while head < expiry.
+	rows map[string]uint64
+	// legacy is a chain that predates the rows: the query lists none and the
+	// aggregate is all it shows.
+	legacy      bool
 	switchErr   error
 	switchReads int
+	asked       []string
+	// maxDuration is outage_extension_max_blocks (0 unset).
+	maxDuration uint64
+}
+
+func (c *fakeChain) OutageExtensionMaxBlocks(context.Context) (uint64, error) {
+	return c.maxDuration, nil
 }
 
 func (c *fakeChain) Head(context.Context) (uint64, uint64, error) { return c.head, c.lag, c.err }
 func (c *fakeChain) HeartbeatIntervalBlocks(context.Context) (uint64, error) {
 	return c.interval, nil
 }
-func (c *fakeChain) ManualOutageInForce(context.Context) (bool, error) {
+func (c *fakeChain) ManualOutage(_ context.Context, declarer string) (OutageState, error) {
 	c.switchReads++
+	c.asked = append(c.asked, declarer)
 	if c.switchErr != nil {
-		return false, c.switchErr
+		return OutageState{}, c.switchErr
 	}
-	return c.manual && c.head < c.manualUntil, nil
+	var st OutageState
+	for _, expires := range c.rows {
+		if c.head < expires {
+			st.InForce = true
+			st.Rows++
+		}
+	}
+	if expires := c.rows[declarer]; c.head < expires {
+		st.OwnExpires = expires
+	}
+	if c.legacy {
+		st.Rows, st.OwnExpires = 0, 0
+	}
+	return st, nil
+}
+
+// lift removes a declarer's row (its own lift, or every row for x/gov).
+func (c *fakeChain) lift(declarer string) {
+	if declarer == "" {
+		c.rows = map[string]uint64{}
+		return
+	}
+	delete(c.rows, declarer)
 }
 
 type fakeTx struct {
@@ -45,6 +78,9 @@ type fakeTx struct {
 	outages []*taskv1.MsgSetInfraOutage
 	failTx  bool
 	chain   *fakeChain
+	// operator is the operator address the chain maps the signer to (the
+	// declaration row's key); empty is the signer itself.
+	operator string
 }
 
 func (t *fakeTx) BuilderAddress() string { return "trueopen1builder" }
@@ -61,9 +97,17 @@ func (t *fakeTx) SendInfraOutage(_ context.Context, m *taskv1.MsgSetInfraOutage)
 	}
 	t.outages = append(t.outages, m)
 	if t.chain != nil {
-		t.chain.manual, t.chain.manualUntil = m.GetActive(), 0
+		declarer := t.operator
+		if declarer == "" {
+			declarer = t.BuilderAddress()
+		}
+		if t.chain.rows == nil {
+			t.chain.rows = map[string]uint64{}
+		}
 		if m.GetActive() {
-			t.chain.manualUntil = t.chain.head + 1 + m.GetMaxDurationBlocks()
+			t.chain.rows[declarer] = t.chain.head + 1 + m.GetMaxDurationBlocks()
+		} else {
+			delete(t.chain.rows, declarer)
 		}
 	}
 	return nil
@@ -464,10 +508,34 @@ func TestSlowBlocksDoNotTripTheChainGate(t *testing.T) {
 	}
 }
 
-// N2: the manual outage switch is global. When another Builder lifts it while
-// this one is still down, this one declares again on the next block, back to
-// the height its own outage began (within the chain's retroactive limit).
-func TestAnotherBuildersLiftIsDeclaredAgainAtOnce(t *testing.T) {
+// Package B 第 10 项: another Builder's lift ends only its own row. This
+// Builder's declaration stays in force and is neither declared again nor
+// renewed early.
+func TestAnotherBuildersLiftLeavesThisOutageInForce(t *testing.T) {
+	r := newRig(t)
+	r.chain.rows = map[string]uint64{"trueopen1other": r.chain.head + 1 + OutageDurationBlocks}
+	r.advance(t, 20)
+	r.health.probe = false
+	r.advance(t, 10)
+	if len(r.tx.outages) != 1 || !r.tx.outages[0].GetActive() {
+		t.Fatalf("declarations %v", r.tx.outages)
+	}
+	r.chain.lift("trueopen1other")
+	r.advance(t, 30)
+	if len(r.tx.outages) != 1 {
+		t.Fatalf("declared again after another Builder lifted its own row: %v", r.tx.outages)
+	}
+	if st := r.s.Stats(); st.Redeclares != 0 || st.Healthy {
+		t.Fatalf("stats %+v", st)
+	}
+}
+
+// The safety net (C4 code audit round 2 N2, kept by package B): when this
+// Builder's own row is gone while it is still down (x/gov lifted every row,
+// or it was evicted), it declares again on the next block, back to the height
+// its own outage began (within the chain's retroactive limit). A failed read
+// never declares.
+func TestOwnDeclarationGoneIsDeclaredAgainAtOnce(t *testing.T) {
 	r := newRig(t)
 	r.advance(t, 20)
 	r.health.probe = false
@@ -480,14 +548,14 @@ func TestAnotherBuildersLiftIsDeclaredAgainAtOnce(t *testing.T) {
 	r.s.mu.Unlock()
 	r.advance(t, 10)
 	if len(r.tx.outages) != 1 {
-		t.Fatal("declared again while the switch is on")
+		t.Fatal("declared again while its row is in force")
 	}
 
-	// Builder B recovers and lifts the switch for everyone.
-	r.chain.manual = false
+	// x/gov lifts every row.
+	r.chain.lift("")
 	r.advance(t, 1)
 	if len(r.tx.outages) != 2 {
-		t.Fatalf("not declared again after a foreign lift: %d declarations", len(r.tx.outages))
+		t.Fatalf("not declared again after its row was lifted: %d declarations", len(r.tx.outages))
 	}
 	again := r.tx.outages[1]
 	if !again.GetActive() || again.GetRetroactiveFromHeight() != firstBad || again.GetMaxDurationBlocks() != OutageDurationBlocks {
@@ -498,31 +566,142 @@ func TestAnotherBuildersLiftIsDeclaredAgainAtOnce(t *testing.T) {
 	}
 	r.advance(t, 30)
 	if len(r.tx.outages) != 2 {
-		t.Fatal("declared again while the switch is back on")
+		t.Fatal("declared again while its row is back in force")
 	}
 
 	// Long after the outage began, the retroactive start is clipped to the
 	// chain's limit.
 	r.advance(t, OutageRetroactiveMax)
-	r.chain.manual = false
+	r.chain.lift("trueopen1builder")
 	r.advance(t, 1)
 	last := r.tx.outages[len(r.tx.outages)-1]
 	if !last.GetActive() || last.GetRetroactiveFromHeight() != r.chain.head-OutageRetroactiveMax {
 		t.Fatalf("clipped re-declaration %v at %d", last, r.chain.head)
 	}
 
-	// A failed read of the switch never declares.
+	// A failed read never declares.
 	n := len(r.tx.outages)
-	r.chain.manual = false
+	r.chain.lift("")
 	r.chain.switchErr = errors.New("rpc down")
 	r.advance(t, liftRetryBlocks+3)
 	if len(r.tx.outages) != n {
-		t.Fatal("declared on a failed switch read")
+		t.Fatal("declared on a failed read")
 	}
 	r.chain.switchErr = nil
 	r.advance(t, 1)
 	if len(r.tx.outages) != n+1 {
-		t.Fatal("not declared once the switch read works again")
+		t.Fatal("not declared once the read works again")
+	}
+}
+
+// Package B: the renewal follows this Builder's own row, never the aggregate.
+// Another Builder's row that runs far longer must not delay the renewal (the
+// pause would end at this Builder's own expiry and its Workers would be
+// charged late), and the renewal lands before the own row expires.
+func TestRenewalFollowsTheOwnRowNotTheAggregate(t *testing.T) {
+	r := newRig(t)
+	r.health.probe = false
+	r.advance(t, 1)
+	own := r.chain.rows["trueopen1builder"]
+	r.chain.rows["trueopen1other"] = own + 10*OutageDurationBlocks
+	// The chain counts the duration from the inclusion height; make the own
+	// row expire earlier than the local estimate, as a late inclusion would
+	// not, to show the chain's row is what counts.
+	r.chain.rows["trueopen1builder"] = own - 40
+	own -= 40
+	for r.chain.head+1 < own {
+		r.advance(t, 1)
+		if r.chain.rows["trueopen1builder"] != own {
+			break
+		}
+	}
+	if st := r.s.Stats(); st.Renewals != 1 || st.Redeclares != 0 {
+		t.Fatalf("stats %+v", st)
+	}
+	// The local estimate (declaration height + duration) would renew 40
+	// blocks later; the aggregate would not renew at all.
+	if renewedAt := r.chain.head; renewedAt != own-renewBefore {
+		t.Fatalf("renewed at %d, want %d (%d blocks before the own expiry %d)", renewedAt, own-renewBefore, renewBefore, own)
+	}
+	if r.chain.rows["trueopen1builder"] <= own {
+		t.Fatal("own row not extended")
+	}
+	for _, who := range r.chain.asked {
+		if who != "trueopen1builder" {
+			t.Fatalf("asked for %q's row", who)
+		}
+	}
+}
+
+// The chain keys a declaration row by the Task Builder's operator address,
+// not by the service address that signs: the sender reads the operator's row.
+func TestTheOwnRowIsTheOperatorsRow(t *testing.T) {
+	r := newRig(t)
+	r.tx.operator = "trueopen1operator"
+	r.s = New(Config{Declarer: "trueopen1operator"}, r.chain, r.tx, r.health, nil, nil)
+	r.advance(t, 5)
+	r.health.probe = false
+	r.advance(t, 40)
+	if len(r.tx.outages) != 1 || r.s.Stats().Redeclares != 0 {
+		t.Fatalf("declarations %v stats %+v", r.tx.outages, r.s.Stats())
+	}
+	for _, who := range r.chain.asked {
+		if who != "trueopen1operator" {
+			t.Fatalf("asked for %q's row", who)
+		}
+	}
+}
+
+// The chain refuses a declaration longer than outage_extension_max_blocks:
+// the declaration is clipped to it, renewed before its own row expires, and a
+// lift carries no duration and no retroactive height.
+func TestTheDeclarationRespectsTheChainsMaximumDuration(t *testing.T) {
+	r := newRig(t)
+	r.chain.maxDuration = 100
+	r.health.probe = false
+	r.advance(t, 400)
+	if len(r.tx.outages) < 4 {
+		t.Fatalf("%d declarations over 400 blocks of a 100-block maximum", len(r.tx.outages))
+	}
+	for _, o := range r.tx.outages {
+		if o.GetMaxDurationBlocks() != 100 {
+			t.Fatalf("declaration %v exceeds the chain's maximum", o)
+		}
+	}
+	if st := r.s.Stats(); st.Redeclares != 0 {
+		t.Fatalf("the own row lapsed before its renewal: %+v", st)
+	}
+	r.health.probe = true
+	r.advance(t, 1)
+	last := r.tx.outages[len(r.tx.outages)-1]
+	if last.GetActive() || last.GetMaxDurationBlocks() != 0 || last.GetRetroactiveFromHeight() != 0 {
+		t.Fatalf("lift %v", last)
+	}
+}
+
+// A chain without per-declarer rows shows only the aggregate switch: there the
+// old rule holds (the switch off while this Builder is down means declare
+// again), and the renewal falls back to the local estimate.
+func TestAChainWithoutRowsKeepsTheAggregateRule(t *testing.T) {
+	r := newRig(t)
+	r.chain.legacy = true
+	r.health.probe = false
+	r.advance(t, 10)
+	if len(r.tx.outages) != 1 {
+		t.Fatalf("declarations %v", r.tx.outages)
+	}
+	r.advance(t, 10)
+	if len(r.tx.outages) != 1 {
+		t.Fatal("declared again while the aggregate is in force")
+	}
+	r.chain.lift("")
+	r.advance(t, 1)
+	if len(r.tx.outages) != 2 || r.s.Stats().Redeclares != 1 {
+		t.Fatalf("declarations %d stats %+v", len(r.tx.outages), r.s.Stats())
+	}
+	r.advance(t, OutageDurationBlocks)
+	if r.s.Stats().Renewals == 0 {
+		t.Fatal("no renewal by the local estimate")
 	}
 }
 

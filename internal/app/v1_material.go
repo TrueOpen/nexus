@@ -1,8 +1,66 @@
 package app
 
-// registerV1Material is the slot of package B: EventV1DataUnavailableReported -> holder recheck, event-driven ChainPanel, NOT_HOLDER answers.
-// Reserved by the P0 base; it does nothing yet. See v1Wiring for what it may use and add.
+import (
+	"context"
+	"errors"
+
+	"github.com/TrueOpen/nexus/internal/v1material"
+)
+
+// registerV1Material is the slot of package B (dev/V1_OFFCHAIN_WIRING_PLAN.md 包 B nexus):
+//
+//   - EventV1DataUnavailableReported (BUILDER_UNAVAILABLE, this Task Builder the holder) queues a
+//     recheck; the ruling goes on chain as MsgResolveMaterialDispute through the shared signed
+//     submitter (internal/v1material);
+//   - the panel events keep the material plane's panel cache current (the query stays the
+//     fallback, auditmat.NewEventPanel);
+//   - the material plane tells the serve ledger how it answered each Verifier, so that a report
+//     is never ruled false when this Task Builder failed the reporter.
+//
+// Without the material plane there is nothing to hold, serve or rule on. With it, the events are
+// required on a V1 chain: a report this Task Builder never rules on is counted against it and
+// leaves the reporter's audit to run out its windows.
 func registerV1Material(w *v1Wiring) error {
-	_ = w
+	m := w.material
+	if m == nil || m.svc == nil {
+		return nil
+	}
+	if w.events == nil {
+		v1On, err := v1ChainCheck(w.cfg.Chain)
+		if err != nil {
+			w.log.Warn("could not read whether the chain runs the V1 protocol at startup", "err", err)
+		}
+		if v1On {
+			return errors.New("audit_material.enabled on a V1 chain needs v1.events.enabled (chain.comet_rpc): the holder must rule on material reports")
+		}
+		w.log.Warn("audit material plane without the V1 event bus: material reports are not ruled on and the panel view is not cached")
+		return nil
+	}
+	svc := v1material.New(v1material.Config{Self: w.selfAddr}, v1material.Deps{
+		Log:     w.log,
+		Store:   w.store,
+		Chain:   v1MaterialChain{m.chain},
+		Recheck: m.svc,
+		Tx:      m.tx,
+		Panel:   m.panel,
+		Metrics: w.metrics,
+	})
+	if err := svc.Register(w.events); err != nil {
+		return err
+	}
+	m.svc.SetServeObserver(svc)
+	w.modules = append(w.modules, module{"v1-material", svc.Start, svc.Stop})
+	w.log.Info("V1 material reports enabled: this Task Builder rechecks and rules on the material it holds", "holder", w.selfAddr)
 	return nil
+}
+
+// v1MaterialChain adds the silent-outage threshold to the material plane's chain reads.
+type v1MaterialChain struct{ *c4Chain }
+
+func (c v1MaterialChain) SilentThresholdBlocks(ctx context.Context) uint64 {
+	v, err := c.params(ctx)
+	if err != nil {
+		return 0
+	}
+	return v.GetBuilderSilentOutageThresholdBlocks()
 }
