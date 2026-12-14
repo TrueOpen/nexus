@@ -87,11 +87,15 @@ tool (its template also inserts a ~45-token reasoning-effort system prompt), Qwe
 
 Requests with tool definitions or tool-call history: tool rendering grows with the request (about 3
 tokens per tool-call argument in the history), so prompt_tokens over the bound are RULE_UNCOVERED
-(`prompt_tokens_over_bound_with_tools`) up to a loose hard bound of `upper bound + tool JSON bytes`
-(the raw byte length of the tool definitions, tool calls, tool-role messages and Responses
-function-call items in the order input; for an input over 2 MiB, which the Builder only scans, the
-whole input's byte length). Above the hard bound the report is SUSPECTED_MISMATCH
-(`prompt_tokens_exceeds_tool_hard_bound`).
+(`prompt_tokens_over_bound_with_tools`) up to a loose hard bound of
+`upper bound + tool JSON bytes + 256` (tool JSON bytes: the raw byte length of the tool definitions,
+tool calls, tool-role messages and Responses function-call items in the order input; for an input
+over 2 MiB, which the Builder only scans, the whole input's byte length; 256: the template's fixed
+tool preamble, `dispatch.ToolHardBoundPreambleTokens`). Above the hard bound the report is
+SUSPECTED_MISMATCH (`prompt_tokens_exceeds_tool_hard_bound`). Measured 2026-12-14: one
+parameterless tool (`{"type":"function","function":{"name":"f"}}`) puts Qwen3.8 167 tokens over the
+payload bytes (above its 160 allowance, so such orders are RULE_UNCOVERED, not accused) and Qwen3.5
+129 (above 120).
 
 Stop tokens equal the manifest's `eos_token_ids`; reasoning and tool parsers equal the manifest's
 (`qwen3@1` + `hermes@1` for Qwen3-8B, `qwen3@1` + `qwen3_coder@1` with `starts_in_reasoning_block` for

@@ -73,14 +73,15 @@ func TestToolJSONBytesFromOrderInput(t *testing.T) {
 
 // D5 round 5 (new 4) through the Builder path (order input bytes -> SummarizeOrderInput or the
 // streamed marker scan, as ingress taskdata.go does -> billing check): a tool request whose
-// prompt_tokens exceed the upper bound is rule uncovered only up to upper + tool JSON bytes, and
-// above that suspected with an accusation digest. The fixture's allowance is 64 tokens.
+// prompt_tokens exceed the upper bound is rule uncovered only up to upper + tool JSON bytes + the
+// 256-token tool preamble, and above that suspected with an accusation digest. The fixture's
+// allowance is 64 tokens.
 func TestPromptToolHardBoundThroughBuilderPath(t *testing.T) {
 	f := newTextFixture(t, nil)
 	const tools = `[{"type":"function","function":{"name":"get_weather","description":"Weather for a city","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}]`
 	input := `{"model":"m","messages":[{"role":"user","content":"weather in Paris?"}],"tools":` + tools + `}`
 	upper := uint64(len(input)) + 64
-	hard := upper + uint64(len(tools))
+	hard := upper + uint64(len(tools)) + 256
 
 	run := func(n byte, inputBytes uint64, media MultimodalInputSummary, prompt uint64) AttestationRecord {
 		t.Helper()
@@ -120,7 +121,7 @@ func TestPromptToolHardBoundThroughBuilderPath(t *testing.T) {
 	suspected("far over", run(0x98, uint64(len(input)), media, 1_000_000))
 
 	// An input above the 2 MiB capture limit is only scanned: the whole input stands in for the
-	// tool JSON, so the hard bound is input + 64 + input.
+	// tool JSON, so the hard bound is input + 64 + input + 256.
 	big := `{"messages":[{"role":"user","content":"` + strings.Repeat("z", 3<<20) + `"}],"tools":` + tools + `}`
 	var sc MultimodalMarkerScanner
 	for i := 0; i < len(big); i += 64 << 10 {
@@ -128,7 +129,7 @@ func TestPromptToolHardBoundThroughBuilderPath(t *testing.T) {
 	}
 	bigMedia := sc.Summary()
 	bigUpper := uint64(len(big)) + 64
-	bigHard := bigUpper + uint64(len(big))
+	bigHard := bigUpper + uint64(len(big)) + 256
 	if !bigMedia.ToolsPresent || bigMedia.ToolJSONBytes != uint64(len(big)) {
 		t.Fatalf("big summary: ToolsPresent=%v ToolJSONBytes=%d", bigMedia.ToolsPresent, bigMedia.ToolJSONBytes)
 	}

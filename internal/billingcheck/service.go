@@ -594,7 +594,8 @@ type MultimodalInputSummary struct {
 	// custom_tool_call(_output) items, each counted once (nothing inside a counted value is counted
 	// again). An input summarized only by MultimodalMarkerScanner (too large to hold, or not JSON)
 	// has no exact count: ToolJSONBytes is then the whole input's byte length, the most it can be.
-	// The prompt bound accuses a tool request only above upper bound + ToolJSONBytes.
+	// The prompt bound accuses a tool request only above upper bound + ToolJSONBytes +
+	// dispatch.ToolHardBoundPreambleTokens.
 	ToolJSONBytes uint64
 }
 
@@ -1378,8 +1379,8 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 			// allowance (inside the check), and over the bound a request with tool definitions or
 			// tool-call history is rule uncovered.
 			ToolsPresent: media.ToolsPresent,
-			// Round 5 (new 4): ... up to the tool hard bound, upper bound + the tool JSON's bytes;
-			// above it the report is suspected again.
+			// Round 5 (new 4): ... up to the tool hard bound, upper bound + the tool JSON's bytes +
+			// dispatch.ToolHardBoundPreambleTokens; above it the report is suspected again.
 			ToolJSONBytes: media.ToolJSONBytes,
 		})
 	}
