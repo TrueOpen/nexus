@@ -21,16 +21,17 @@ type CheckOutcome struct {
 // ReceiptFieldsFromOutcome maps a D5 outcome onto the receipt fields under the node's field rules:
 // VERIFIED carries the verified units and neither class nor digest; PENDING + SUSPECTED_MISMATCH
 // carries the non-zero TRUEOPEN_BILLING_ATTEST_V2 digest; PENDING + RULE_UNCOVERED carries the class
-// and no digest. Audio units are milliseconds. ok is false for an outcome that fits none of these,
-// which the caller must leave unattested (slow path) rather than invent.
-func ReceiptFieldsFromOutcome(o TaskBillingOutcome) (CheckOutcome, bool) {
+// and no digest. VERIFIED attests the receipt's own generated_token_count (receiptUnits): for
+// speech that is the Worker's milliseconds, and the duration the Builder scanned only decided
+// whether the receipt is within tolerance (round 2 ruling 4); the chain requires equality. ok is
+// false for an outcome that fits none of these, which the caller must leave unattested (slow
+// path) rather than invent.
+func ReceiptFieldsFromOutcome(o TaskBillingOutcome, receiptUnits uint64) (CheckOutcome, bool) {
 	out := CheckOutcome{AttestedBillingUnits: o.AttestedBillingUnits, Reason: o.Reason}
 	switch {
 	case o.BillingStatus == dispatch.BillingCheckStatusVerified:
 		out.Status = taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_VERIFIED
-		if o.UnitKind == dispatch.BillingUnitAudioDurationUnits && o.MeasuredAudioDurationMS > 0 {
-			out.AttestedBillingUnits = o.MeasuredAudioDurationMS
-		}
+		out.AttestedBillingUnits = receiptUnits
 	case o.BillingStatus == dispatch.BillingCheckStatusPending && o.BillingAnomalyClass == dispatch.BillingAnomalySuspectedMismatch:
 		if o.AttestedBillingDigest == ([32]byte{}) {
 			return CheckOutcome{}, false

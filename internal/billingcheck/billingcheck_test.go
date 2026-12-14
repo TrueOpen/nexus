@@ -193,28 +193,30 @@ func TestReceiptFieldsFromD5Outcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	verified, ok := ReceiptFieldsFromOutcome(TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusVerified, UnitKind: dispatch.BillingUnitTextOutputTokens, AttestedBillingUnits: 42})
+	verified, ok := ReceiptFieldsFromOutcome(TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusVerified, UnitKind: dispatch.BillingUnitTextOutputTokens, AttestedBillingUnits: 42}, 42)
 	if !ok || verified.Status != taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_VERIFIED || verified.AttestedBillingUnits != 42 ||
 		verified.AnomalyClass != taskv1.BillingAnomalyClassV1_BILLING_ANOMALY_CLASS_V1_UNSPECIFIED || len(verified.AttestedBillingDigest) != 0 {
 		t.Fatalf("verified: %+v", verified)
 	}
-	audio, ok := ReceiptFieldsFromOutcome(TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusVerified, UnitKind: dispatch.BillingUnitAudioDurationUnits, MeasuredAudioDurationMS: 18_000})
+	// Speech: the Builder scanned 18,040 ms, the receipt says 18,000 ms (within tolerance): the
+	// attestation carries the receipt's number, which the chain compares for equality.
+	audio, ok := ReceiptFieldsFromOutcome(TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusVerified, UnitKind: dispatch.BillingUnitAudioDurationUnits, MeasuredAudioDurationMS: 18_040}, 18_000)
 	if !ok || audio.AttestedBillingUnits != 18_000 {
-		t.Fatalf("audio units are milliseconds: %+v", audio)
+		t.Fatalf("verified speech must attest the receipt's milliseconds: %+v", audio)
 	}
-	suspected, ok := ReceiptFieldsFromOutcome(TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusPending, BillingAnomalyClass: dispatch.BillingAnomalySuspectedMismatch, AttestedBillingUnits: 42, AttestedBillingDigest: digest})
+	suspected, ok := ReceiptFieldsFromOutcome(TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusPending, BillingAnomalyClass: dispatch.BillingAnomalySuspectedMismatch, AttestedBillingUnits: 42, AttestedBillingDigest: digest}, 50)
 	entry := suspected.ApplyToBatchEntry(&taskv1.InferReceiptV3{}, false)
 	if !ok || entry.BillingStatus != taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_PENDING ||
 		entry.BillingAnomalyClass != taskv1.BillingAnomalyClassV1_BILLING_ANOMALY_CLASS_V1_SUSPECTED_MISMATCH ||
 		hex.EncodeToString(entry.AttestedBillingDigest) != dispatch.GoldenVector1AttestedBillingDigestHex || entry.AttestedBillingUnits != 42 {
 		t.Fatalf("suspected: %+v", entry)
 	}
-	uncovered, ok := ReceiptFieldsFromOutcome(TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusPending, BillingAnomalyClass: dispatch.BillingAnomalyRuleUncovered, AttestedBillingUnits: 7})
+	uncovered, ok := ReceiptFieldsFromOutcome(TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusPending, BillingAnomalyClass: dispatch.BillingAnomalyRuleUncovered, AttestedBillingUnits: 7}, 7)
 	slow := uncovered.ApplyToSlowAttestation([]byte{1}, false)
 	if !ok || slow.BillingAnomalyClass != taskv1.BillingAnomalyClassV1_BILLING_ANOMALY_CLASS_V1_RULE_UNCOVERED || len(slow.AttestedBillingDigest) != 0 {
 		t.Fatalf("uncovered: %+v", slow)
 	}
-	if _, ok := ReceiptFieldsFromOutcome(TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusPending, BillingAnomalyClass: dispatch.BillingAnomalySuspectedMismatch}); ok {
+	if _, ok := ReceiptFieldsFromOutcome(TaskBillingOutcome{BillingStatus: dispatch.BillingCheckStatusPending, BillingAnomalyClass: dispatch.BillingAnomalySuspectedMismatch}, 1); ok {
 		t.Fatal("a suspected outcome without a digest must not be attested")
 	}
 }
