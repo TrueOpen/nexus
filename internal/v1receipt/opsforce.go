@@ -62,7 +62,9 @@ type OpsForceRequest struct {
 }
 
 // OpsForceRequestDir is where requests are dropped.
-func OpsForceRequestDir(dataDir string) string { return filepath.Join(dataDir, "ops", "v1_force_audit") }
+func OpsForceRequestDir(dataDir string) string {
+	return filepath.Join(dataDir, "ops", "v1_force_audit")
+}
 
 // NewOpsForce returns the operator source; nil when disabled.
 func NewOpsForce(cfg config.V1OpsForceConfig, dataDir string, log *slog.Logger) *OpsForce {

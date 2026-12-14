@@ -241,7 +241,7 @@ type fakeSubmitter struct {
 	// simRefuseVerified names these tasks' entries as refused while they carry VERIFIED (a rule
 	// change on chain the local check does not know).
 	simRefuseVerified map[string]bool
-	gasPerEntry      uint64
+	gasPerEntry       uint64
 	// crashAfterPersist panics the caller's goroutine right after persist (a crash between the
 	// write of the hash and the broadcast).
 	stopAfterPersist bool

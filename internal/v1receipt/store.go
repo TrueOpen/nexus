@@ -132,19 +132,19 @@ type debtRecord struct {
 	NotBefore   uint64 `json:"not_before,omitempty"`
 	// Verified: membership in the task's Task Builder group and its V1 mode were checked (a debt
 	// opened from a chain event is checked first).
-	Verified   bool    `json:"verified,omitempty"`
-	Units      uint64  `json:"units,omitempty"`
-	OpsForce   bool    `json:"ops_force,omitempty"`
+	Verified bool   `json:"verified,omitempty"`
+	Units    uint64 `json:"units,omitempty"`
+	OpsForce bool   `json:"ops_force,omitempty"`
 	// ForceDecided: OpsForce was decided already (a debt taken over from the outbox), so the
 	// operator budget is not spent twice.
 	ForceDecided bool    `json:"force_decided,omitempty"`
 	Fields       *Fields `json:"fields,omitempty"`
 	TxHash       string  `json:"tx_hash,omitempty"`
-	TxIndex    int     `json:"tx_index,omitempty"`
-	SentHeight uint64  `json:"sent_height,omitempty"`
-	TxFailures int     `json:"tx_failures,omitempty"`
-	Rejections int     `json:"rejections,omitempty"`
-	Isolate    bool    `json:"isolate,omitempty"`
+	TxIndex      int     `json:"tx_index,omitempty"`
+	SentHeight   uint64  `json:"sent_height,omitempty"`
+	TxFailures   int     `json:"tx_failures,omitempty"`
+	Rejections   int     `json:"rejections,omitempty"`
+	Isolate      bool    `json:"isolate,omitempty"`
 	// Alerted* keep each overdue alert to one line.
 	AlertedWindow bool `json:"alerted_window,omitempty"`
 	AlertedHold   bool `json:"alerted_hold,omitempty"`

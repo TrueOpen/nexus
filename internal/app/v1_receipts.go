@@ -59,11 +59,11 @@ func registerV1Receipts(w *v1Wiring) error {
 	}
 	if ok {
 		g.SetSingleReceiptGuard(w.coord.V1SingleReceiptGuard(func(taskID string, v1 bool, err error) {
-		if w.metrics != nil {
-			w.metrics.Inc(v1receipt.CounterV1Receipts, "single_receipt_blocked")
-		}
-		w.log.Error("a single MsgSubmitInferReceipt was refused for a V1 task (or one whose mode is unreadable)",
-			"alert", "v1_single_receipt_blocked", "task_id", taskID, "v1", v1, "err", err)
+			if w.metrics != nil {
+				w.metrics.Inc(v1receipt.CounterV1Receipts, "single_receipt_blocked")
+			}
+			w.log.Error("a single MsgSubmitInferReceipt was refused for a V1 task (or one whose mode is unreadable)",
+				"alert", "v1_single_receipt_blocked", "task_id", taskID, "v1", v1, "err", err)
 		}))
 	}
 	if !rc.Enabled {

@@ -362,7 +362,7 @@ func (c *Coordinator) v1ExternalDiffusionReceipt(ctx context.Context, receipt ty
 		SessionID: receipt.SessionID, TaskID: receipt.TaskID, Receipt: protoReceipt, Worker: receipt.WorkerAddress,
 		// The infer deadline is not read here (the task read is the one that can fail): the
 		// receipt's own expiry bounds it.
-		Primary: c.dispatchedHere(receipt.TaskID),
+		Primary:        c.dispatchedHere(receipt.TaskID),
 		ObservedHeight: height,
 	}
 	if err := sink.EnqueueReceipt(item); err != nil {

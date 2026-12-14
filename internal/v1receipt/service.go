@@ -22,8 +22,8 @@ package v1receipt
 
 import (
 	"context"
-	"encoding/json"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"sort"
@@ -154,19 +154,19 @@ type Service struct {
 	receipts map[string]*receiptRecord
 	debts    map[string]*debtRecord
 
-	height    atomic.Uint64
-	params    atomic.Pointer[taskv1.TaskParamsV1]
-	heightAt  time.Time
-	paramsAt  time.Time
-	followAt  time.Time
+	height   atomic.Uint64
+	params   atomic.Pointer[taskv1.TaskParamsV1]
+	heightAt time.Time
+	paramsAt time.Time
+	followAt time.Time
 	// receiptFollowAt paces the receipt loop's block result reads (followAt the debt loop's).
 	receiptFollowAt time.Time
-	debtsAt   uint64
-	opsAt     time.Time
-	pruneAt   time.Time
-	statsAt   time.Time
-	lastSend  time.Time
-	lastAttst time.Time
+	debtsAt         uint64
+	opsAt           time.Time
+	pruneAt         time.Time
+	statsAt         time.Time
+	lastSend        time.Time
+	lastAttst       time.Time
 
 	wake     chan struct{}
 	debtWake chan struct{}
