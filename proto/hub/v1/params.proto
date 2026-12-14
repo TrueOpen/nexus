@@ -310,6 +310,13 @@ message BridgeParamsV1 {
 // false to true; stakeless_admission true requires weight_rule_version 2. Both
 // are frozen into each candidate pool snapshot header on activation.
 //
+// V1 protocol: TaskParamsV1.verification.v1_protocol_enabled requires
+// stakeless_admission == false, and stakeless_admission cannot be switched on
+// while the V1 protocol is enabled. A chain that already switched
+// stakeless_admission on cannot enable the V1 protocol by a parameter update,
+// because the false-to-true rule above forbids switching it back; such a chain
+// needs an upgrade handler that rewrites the Hub parameter body.
+//
 // The group has no unset state: counting runs from the upgrade under rule 1,
 // so the scores have history before rule 2 is switched on. The values the
 // upgrade writes are starting points that governance calibrates, not fixed

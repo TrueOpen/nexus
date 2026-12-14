@@ -161,4 +161,9 @@ message GenesisState {
   // Day numbering anchor of the performance counters; absent until
   // performance_day_blocks first changes.
   PerformanceDayBaseState performance_day_base = 120;
+  // V1 protocol, C1: the security fund ledger and the per-model audit
+  // configuration. Absent and empty on a chain that never enabled the V1
+  // protocol.
+  SecurityFundState security_fund = 121;
+  repeated ModelAuditConfigState model_audit_configs = 122;
 }

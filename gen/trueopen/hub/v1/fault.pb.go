@@ -39,6 +39,11 @@ const (
 	// challenge Hash32 and effect_index starts at 1.
 	// SLASH_SOURCE_KIND_CHALLENGE_EFFECT identifies the corresponding protocol value.
 	SlashSourceKind_SLASH_SOURCE_KIND_CHALLENGE_EFFECT SlashSourceKind = 2
+	// V1 protocol (C2): a V1 penalty (confirmed cheat, undelivered material,
+	// late submission); source_id is the Hash32 the Task module derives for the
+	// penalty step and effect_index is always 0. No role fault row exists; the
+	// Task module schedules the summary's removal.
+	SlashSourceKind_SLASH_SOURCE_KIND_V1_PENALTY SlashSourceKind = 3
 )
 
 // Enum value maps for SlashSourceKind.
@@ -47,11 +52,13 @@ var (
 		0: "SLASH_SOURCE_KIND_UNSPECIFIED",
 		1: "SLASH_SOURCE_KIND_ROLE_FAULT",
 		2: "SLASH_SOURCE_KIND_CHALLENGE_EFFECT",
+		3: "SLASH_SOURCE_KIND_V1_PENALTY",
 	}
 	SlashSourceKind_value = map[string]int32{
 		"SLASH_SOURCE_KIND_UNSPECIFIED":      0,
 		"SLASH_SOURCE_KIND_ROLE_FAULT":       1,
 		"SLASH_SOURCE_KIND_CHALLENGE_EFFECT": 2,
+		"SLASH_SOURCE_KIND_V1_PENALTY":       3,
 	}
 )
 
@@ -99,6 +106,14 @@ const (
 	// effect slash.
 	// SLASH_DESTINATION_CHALLENGE_EFFECT_POOL identifies the corresponding protocol value.
 	SlashDestination_SLASH_DESTINATION_CHALLENGE_EFFECT_POOL SlashDestination = 2
+	// V1 protocol: the security fund (hub_security_fund); a paid batch taken
+	// back after a confirmed cheat.
+	SlashDestination_SLASH_DESTINATION_SECURITY_FUND SlashDestination = 3
+	// V1 protocol: the proportional slash of a confirmed cheat. It is paid out
+	// in priority order: the unpaid routing fee and gas of the refunded task,
+	// the audit pool's unreimbursed subsidy of the period, then the security
+	// fund.
+	SlashDestination_SLASH_DESTINATION_V1_CHEAT_WATERFALL SlashDestination = 4
 )
 
 // Enum value maps for SlashDestination.
@@ -107,11 +122,15 @@ var (
 		0: "SLASH_DESTINATION_UNSPECIFIED",
 		1: "SLASH_DESTINATION_TREASURY",
 		2: "SLASH_DESTINATION_CHALLENGE_EFFECT_POOL",
+		3: "SLASH_DESTINATION_SECURITY_FUND",
+		4: "SLASH_DESTINATION_V1_CHEAT_WATERFALL",
 	}
 	SlashDestination_value = map[string]int32{
 		"SLASH_DESTINATION_UNSPECIFIED":           0,
 		"SLASH_DESTINATION_TREASURY":              1,
 		"SLASH_DESTINATION_CHALLENGE_EFFECT_POOL": 2,
+		"SLASH_DESTINATION_SECURITY_FUND":         3,
+		"SLASH_DESTINATION_V1_CHEAT_WATERFALL":    4,
 	}
 )
 
@@ -501,15 +520,18 @@ const file_hub_v1_fault_proto_rawDesc = "" +
 	"\x0eapplied_height\x18\x11 \x01(\x04R\rappliedHeight\x12!\n" +
 	"\fbond_version\x18\x12 \x01(\x04R\vbondVersionB\n" +
 	"\n" +
-	"\b_task_id*~\n" +
+	"\b_task_id*\xa0\x01\n" +
 	"\x0fSlashSourceKind\x12!\n" +
 	"\x1dSLASH_SOURCE_KIND_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cSLASH_SOURCE_KIND_ROLE_FAULT\x10\x01\x12&\n" +
-	"\"SLASH_SOURCE_KIND_CHALLENGE_EFFECT\x10\x02*\x82\x01\n" +
+	"\"SLASH_SOURCE_KIND_CHALLENGE_EFFECT\x10\x02\x12 \n" +
+	"\x1cSLASH_SOURCE_KIND_V1_PENALTY\x10\x03*\xd1\x01\n" +
 	"\x10SlashDestination\x12!\n" +
 	"\x1dSLASH_DESTINATION_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aSLASH_DESTINATION_TREASURY\x10\x01\x12+\n" +
-	"'SLASH_DESTINATION_CHALLENGE_EFFECT_POOL\x10\x02B5Z3github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1b\x06proto3"
+	"'SLASH_DESTINATION_CHALLENGE_EFFECT_POOL\x10\x02\x12#\n" +
+	"\x1fSLASH_DESTINATION_SECURITY_FUND\x10\x03\x12(\n" +
+	"$SLASH_DESTINATION_V1_CHEAT_WATERFALL\x10\x04B5Z3github.com/TrueOpen/nexus/gen/trueopen/hub/v1;hubv1b\x06proto3"
 
 var (
 	file_hub_v1_fault_proto_rawDescOnce sync.Once

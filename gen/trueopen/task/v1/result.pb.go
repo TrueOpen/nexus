@@ -86,13 +86,31 @@ func (MetricSampleVerdictV1) EnumDescriptor() ([]byte, []int) {
 	return file_task_v1_result_proto_rawDescGZIP(), []int{0}
 }
 
-// BillingCheckVerdictV1 is the Verifier's billing quantity check outcome under V1 (C3, C6).
+// BillingCheckVerdictV1 is the Verifier's billing quantity check outcome under
+// the V1 protocol (C3, C6). Value 3 (DIGEST_CLUE_REFER_ARB) is registered to C6
+// per ruling N-11: when the audit material bundle is internally consistent but
+// its recomputed canonical content digest (TRUEOPEN_BILLING_ATTEST_V2, with
+// billing_rule_version > 0; 0 is disallowed) differs from
+// TaskAuditMetaState.attested_billing_digest, the mismatch is never a direct
+// single-sample hard reject; it escalates the panel to reference arbitration.
+// For audio tasks (TTS and ASR, unit_kind == 2), both receipt
+// generated_token_count and attested_billing_units are measured in milliseconds
+// (ms).
 type BillingCheckVerdictV1 int32
 
 const (
-	BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_UNSPECIFIED           BillingCheckVerdictV1 = 0
-	BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_PASSED                BillingCheckVerdictV1 = 1
-	BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_MISMATCH              BillingCheckVerdictV1 = 2
+	// Never written on a valid V1 audit reveal.
+	BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_UNSPECIFIED BillingCheckVerdictV1 = 0
+	// Billed work quantity in the audit material bundle matches the receipt (and
+	// no canonical content digest clue mismatch was observed).
+	BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_PASSED BillingCheckVerdictV1 = 1
+	// The audit material bundle itself directly proves inflated or invalid billed
+	// quantity (single-sample HARD_REJECT).
+	BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_MISMATCH BillingCheckVerdictV1 = 2
+	// The audit material bundle is internally self-consistent, but its recomputed
+	// canonical content digest disagrees with attested_billing_digest: forces
+	// escalation to the reference verifier group without penalizing an honest
+	// Worker or marking the Verifier as a wrong voter (N-11).
 	BillingCheckVerdictV1_BILLING_CHECK_VERDICT_V1_DIGEST_CLUE_REFER_ARB BillingCheckVerdictV1 = 3
 )
 

@@ -24,6 +24,9 @@ message TaskParamsV1 {
   ChallengeParamsV1 challenge = 12;
 
   DispatchParamsV1 dispatch = 13;
+  // schema_version 3 additionally frames the V1 protocol fields of
+  // VerificationParamsV1, TaskCleanupParamsV1 and BatchParamsV1.
+  //
   // Present and framed in TRUEOPEN_TASK_PARAMS_V1 only when schema_version >= 2.
   // Historical schema_version 1 bodies frame fields 1-13 and leave these values
   // disabled/empty/zero so their published parameter commitments stay unchanged.
@@ -211,9 +214,136 @@ message VerificationParamsV1 {
   // recorded, that are aggregated for the position draw. At least 2 whenever
   // anchor_list_window_blocks is set; at most 256.
   uint32 anchor_position_beacon_blocks = 43;
+
+  // V1 protocol, C1 and C6. Fields 44-57, 126, 127 and
+  // 150-152 are framed in TRUEOPEN_TASK_PARAMS_V1 only when the enclosing
+  // TaskParamsV1.schema_version is 3 or higher, so every parameter body
+  // published before them keeps its commitment. A body below schema version 3
+  // must leave all of them zero. The four amounts are nullable for the same
+  // reason: an unset one adds no bytes to a stored body or an exported genesis.
+
+  // Master switch of the V1 protocol. While false the chain behaves exactly as
+  // before these fields existed. True requires schema_version >= 3 and
+  // HubParamsV2.dispatch_weight.stakeless_admission == false.
   bool v1_protocol_enabled = 44;
+  // Longest wait, counted from receipt height + 2, for the proposer beacons
+  // that seed a draw.
+  uint64 max_vrf_wait_blocks = 45;
+  // Distinct block proposers whose beacons are combined: 2, or 1 only on a
+  // chain with a single bonded validator.
+  uint32 min_distinct_vrf_proposers = 46;
+  // Blocks a slow-channel receipt waits for the Task Builder billing check.
+  uint64 slow_receipt_check_window_blocks = 47;
+  // Unchecked slow-channel receipts one Worker may hold per settlement period.
+  uint32 max_unattested_slow_receipts_per_period = 48;
+  // Draws EndBlock performs per block.
+  uint32 max_draws_per_block = 49;
+  // Audit rate before the Worker's period revenue reaches its floor tier.
+  uint32 tier2_audit_rate_bps = 50;
+  // Steady-state audit rate.
+  uint32 tier3_audit_rate_bps = 51;
+  // Floor tier threshold of a model without its own override.
+  shared.v1.Amount default_floor_tier_amount = 52;
+  // Share of the Worker network fee routed to the audit pool.
+  uint32 audit_pool_network_fee_share_bps = 53;
+  // Audit pool balance the automatic top-up restores.
+  shared.v1.Amount audit_pool_target_reserve = 54;
+  // Most the Treasury tops the audit pool up by in one block.
+  shared.v1.Amount audit_pool_auto_topup_max_per_block = 55;
+  // Blocks without any Task Builder transaction after which the outage clock
+  // pauses by itself. Greater than twice builder_heartbeat_interval_blocks.
+  uint64 builder_silent_outage_threshold_blocks = 56;
+  // Cap on the outage extension one task may use, shared by C1, C2 and C3.
+  uint64 outage_extension_max_blocks = 57;
+
+  // V1 protocol, C2 (consequences of a conclusion and the Worker-side state
+  // machine). Framed like the C1 fields, only from schema_version 3 on.
+
+  // Randomly drawn audits per gray window of one Worker and model.
+  uint32 gray_window_size = 58;
+  // Honest gray rate of a model without its own value.
+  uint32 default_gray_rate_honest_bps = 59;
+  // A gray window with more GRAY audits than this opens a gray review.
+  uint32 default_gray_window_trigger_count = 60;
+  // Bound on the false trigger probability of one gray window, in ppm.
+  uint32 max_gray_false_trigger_ppm = 61;
+  // Probe orders of one gray review, and of one gray watch batch.
+  uint32 gray_probe_orders = 62;
+  // A gray review with more bad probes than this records a sporadic hit.
+  uint32 default_gray_probe_trigger_count = 63;
+  // Deadline of a gray review; it only releases the unbonding gate.
+  uint64 gray_review_max_blocks = 64;
+  // Length of the gray watch.
+  uint64 gray_watch_blocks = 65;
+  // Share of the Worker's traffic the Task Builder probes during the watch.
+  uint32 gray_watch_probe_rate_bps = 66;
+  // Most probe batches one gray watch can run.
+  uint32 gray_watch_max_batches = 67;
+  // A gray watch batch with more bad probes than this records a sporadic hit.
+  uint32 default_gray_watch_trigger_count = 68;
+  // Orders audited after a hard reject.
+  uint32 escalation_orders = 69;
+  // Phase NATURAL of an escalation.
+  uint64 escalation_window_blocks = 70;
+  // Phase SUPPLEMENT of an escalation.
+  uint64 escalation_supplement_blocks = 71;
+  // Sporadic hits inside cheat_rolling_window_blocks that confirm a cheat.
+  uint32 sporadic_hit_cheat_threshold = 72;
+  // Rolling window of the transition ladder and of the sporadic hits.
+  uint64 cheat_rolling_window_blocks = 73;
+  // Transition ladder: slash of the first, second and third confirmed cheat.
+  uint32 transition_cheat_slash_tier1_bps = 74;
+  uint32 transition_cheat_slash_tier2_bps = 75;
+  uint32 transition_cheat_slash_tier3_bps = 76;
+  // Transition ladder: stop after the first and the second confirmed cheat,
+  // counted from the confirmation height.
+  uint64 transition_cheat_jail_tier1_blocks = 77;
+  uint64 transition_cheat_jail_tier2_blocks = 78;
+  // Slash of the first undelivered material inside the 30-day window.
+  uint32 late_unsubmitted_slash_tier1_bps = 79;
+  // Rolling window of the undelivered materials.
+  uint64 late_unsubmitted_window_blocks = 80;
+  // Publication window after a V1 batch closes.
+  uint64 batch_publication_window_blocks = 81;
+  // Cadence of the probe commitment roots.
+  uint64 probe_root_cadence_blocks = 82;
+  // Validity of a probe commitment root.
+  uint64 probe_root_ttl_blocks = 83;
+  // Rolling window of the probe refusals.
+  uint64 probe_refusal_window_blocks = 84;
+  // Probe refusals inside the window that count as one late submission.
+  uint32 probe_refusal_threshold = 85;
+
+  // Fields 86-125 are assigned to C3-C5 in the tag registry.
+
+  // Allowed deviation, in basis points (with a 500 ms floor), between the audio
+  // container/frame-header duration scanned by the Task Builder and the
+  // duration reported on the Worker's receipt (C6, tag 126). 10..2000 when the
+  // V1 protocol is enabled.
   uint32 audio_duration_header_tolerance_bps = 126;
+  // Longest billing quantity, in milliseconds, a V1 speech receipt may state
+  // (C6, tag 127). For a SPEECH_GENERATION or SPEECH_TRANSCRIPTION task the
+  // receipt's generated_token_count is the audio duration in milliseconds, so
+  // the chain checks it against this bound instead of max_output_tokens.
+  // 1000..86400000 when the V1 protocol is enabled.
+  uint64 speech_max_billing_duration_ms = 127;
+
+  // Fields 128-135 are assigned to C6 and 136-149 to C7 in the tag registry.
+
+  // Interval at which an idle Task Builder sends MsgBuilderHeartbeat.
+  uint64 builder_heartbeat_interval_blocks = 150;
+  // Longest a settlement is held for a missing Task Builder billing check; at
+  // expiry the task is refunded to the user in full.
   uint64 billing_attest_max_hold_blocks = 151;
+  // Treasury balance the automatic audit pool top-up never draws below.
+  shared.v1.Amount audit_pool_treasury_min_reserve = 152;
+
+  // V1 protocol, C2.
+  // Security review multisig that may CANCEL or HOLD a pending cheat effect
+  // (never APPLY); empty leaves the decision to x/gov alone.
+  string cheat_review_authority = 170;
+  // Hard cap on the life of one audit, counted from its draw height.
+  uint64 max_audit_lifecycle_blocks = 171;
 }
 
 // EvidenceLimitParamsV1 bounds evidence payloads and supported version catalogs.
@@ -248,6 +378,18 @@ message TaskCleanupParamsV1 {
   uint32 max_epoch_task_summary_support_candidates = 5;
   uint64 max_epoch_task_summary_bytes = 6;
   uint32 max_task_failure_class_prune_items_per_block = 7;
+  // V1 protocol, C1; framed only when TaskParamsV1.schema_version >= 3.
+  // Revenue tree nodes EndBlock removes per block.
+  uint32 max_fenwick_prune_nodes_per_block = 8;
+  // V1 protocol, C2; framed only when TaskParamsV1.schema_version >= 3.
+  // Probe roots EndBlock removes per block.
+  uint32 max_probe_root_prune_per_block = 9;
+  // Ended Worker batches and audit subsidy rows EndBlock removes per block.
+  uint32 max_worker_batch_prune_per_block = 10;
+  // Expired Worker fault ledger entries EndBlock removes per block.
+  uint32 max_v1_fault_ledger_prune_per_block = 11;
+  // Verifier arrears EndBlock pays per block.
+  uint32 max_arrears_payouts_per_block = 12;
 }
 
 // BatchParamsV1 bounds verification batch item counts and canonical bytes.
@@ -256,6 +398,9 @@ message BatchParamsV1 {
   uint32 max_batch_result_items = 2;
   uint64 max_batch_commit_bytes = 3;
   uint64 max_batch_result_bytes = 4;
+  // V1 protocol, C1; framed only when TaskParamsV1.schema_version >= 3.
+  uint32 max_batch_receipt_items = 5;
+  uint64 max_batch_receipt_bytes = 6;
 }
 
 // GenerationLimitParamsV1 bounds GenerationParamsV1 wire collections.

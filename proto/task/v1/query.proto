@@ -8,6 +8,7 @@ import "task/v1/query_dispatch.proto";
 import "task/v1/query_session.proto";
 import "task/v1/query_settlement_build.proto";
 import "task/v1/query_task.proto";
+import "task/v1/v1_audit.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
 
@@ -37,6 +38,9 @@ service Query {
   rpc TaskBuilders(QueryTaskBuildersRequest) returns (QueryTaskBuildersResponse);
   // InferReceipt returns one task's accepted inference receipt.
   rpc InferReceipt(QueryInferReceiptRequest) returns (QueryInferReceiptResponse);
+  // TaskBillingAttestation returns the public V1 billing check attestation of
+  // one task without exposing any audit draw trigger reason (C6 / R3-N3).
+  rpc TaskBillingAttestation(QueryTaskBillingAttestationRequest) returns (QueryTaskBillingAttestationResponse);
   // AnchorAudit returns the anchor commitment audit record of one task (ADR-0040).
   rpc AnchorAudit(QueryAnchorAuditRequest) returns (QueryAnchorAuditResponse);
   // AnchorVotes returns the validator votes and tally of one task's anchor audit (ADR-0040 v4).

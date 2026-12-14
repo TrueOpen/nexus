@@ -38,6 +38,9 @@ type TaskParamsV1 struct {
 	Fee           *TaskFeeParamsV1         `protobuf:"bytes,11,opt,name=fee,proto3" json:"fee,omitempty"`
 	Challenge     *ChallengeParamsV1       `protobuf:"bytes,12,opt,name=challenge,proto3" json:"challenge,omitempty"`
 	Dispatch      *DispatchParamsV1        `protobuf:"bytes,13,opt,name=dispatch,proto3" json:"dispatch,omitempty"`
+	// schema_version 3 additionally frames the V1 protocol fields of
+	// VerificationParamsV1, TaskCleanupParamsV1 and BatchParamsV1.
+	//
 	// Present and framed in TRUEOPEN_TASK_PARAMS_V1 only when schema_version >= 2.
 	// Historical schema_version 1 bodies frame fields 1-13 and leave these values
 	// disabled/empty/zero so their published parameter commitments stay unchanged.
@@ -849,12 +852,120 @@ type VerificationParamsV1 struct {
 	// Number of consecutive block beacons, all produced after the list was
 	// recorded, that are aggregated for the position draw. At least 2 whenever
 	// anchor_list_window_blocks is set; at most 256.
-	AnchorPositionBeaconBlocks      uint32 `protobuf:"varint,43,opt,name=anchor_position_beacon_blocks,json=anchorPositionBeaconBlocks,proto3" json:"anchor_position_beacon_blocks,omitempty"`
-	V1ProtocolEnabled               bool   `protobuf:"varint,44,opt,name=v1_protocol_enabled,json=v1ProtocolEnabled,proto3" json:"v1_protocol_enabled,omitempty"`
+	AnchorPositionBeaconBlocks uint32 `protobuf:"varint,43,opt,name=anchor_position_beacon_blocks,json=anchorPositionBeaconBlocks,proto3" json:"anchor_position_beacon_blocks,omitempty"`
+	// Master switch of the V1 protocol. While false the chain behaves exactly as
+	// before these fields existed. True requires schema_version >= 3 and
+	// HubParamsV2.dispatch_weight.stakeless_admission == false.
+	V1ProtocolEnabled bool `protobuf:"varint,44,opt,name=v1_protocol_enabled,json=v1ProtocolEnabled,proto3" json:"v1_protocol_enabled,omitempty"`
+	// Longest wait, counted from receipt height + 2, for the proposer beacons
+	// that seed a draw.
+	MaxVrfWaitBlocks uint64 `protobuf:"varint,45,opt,name=max_vrf_wait_blocks,json=maxVrfWaitBlocks,proto3" json:"max_vrf_wait_blocks,omitempty"`
+	// Distinct block proposers whose beacons are combined: 2, or 1 only on a
+	// chain with a single bonded validator.
+	MinDistinctVrfProposers uint32 `protobuf:"varint,46,opt,name=min_distinct_vrf_proposers,json=minDistinctVrfProposers,proto3" json:"min_distinct_vrf_proposers,omitempty"`
+	// Blocks a slow-channel receipt waits for the Task Builder billing check.
+	SlowReceiptCheckWindowBlocks uint64 `protobuf:"varint,47,opt,name=slow_receipt_check_window_blocks,json=slowReceiptCheckWindowBlocks,proto3" json:"slow_receipt_check_window_blocks,omitempty"`
+	// Unchecked slow-channel receipts one Worker may hold per settlement period.
+	MaxUnattestedSlowReceiptsPerPeriod uint32 `protobuf:"varint,48,opt,name=max_unattested_slow_receipts_per_period,json=maxUnattestedSlowReceiptsPerPeriod,proto3" json:"max_unattested_slow_receipts_per_period,omitempty"`
+	// Draws EndBlock performs per block.
+	MaxDrawsPerBlock uint32 `protobuf:"varint,49,opt,name=max_draws_per_block,json=maxDrawsPerBlock,proto3" json:"max_draws_per_block,omitempty"`
+	// Audit rate before the Worker's period revenue reaches its floor tier.
+	Tier2AuditRateBps uint32 `protobuf:"varint,50,opt,name=tier2_audit_rate_bps,json=tier2AuditRateBps,proto3" json:"tier2_audit_rate_bps,omitempty"`
+	// Steady-state audit rate.
+	Tier3AuditRateBps uint32 `protobuf:"varint,51,opt,name=tier3_audit_rate_bps,json=tier3AuditRateBps,proto3" json:"tier3_audit_rate_bps,omitempty"`
+	// Floor tier threshold of a model without its own override.
+	DefaultFloorTierAmount *v1.Amount `protobuf:"bytes,52,opt,name=default_floor_tier_amount,json=defaultFloorTierAmount,proto3" json:"default_floor_tier_amount,omitempty"`
+	// Share of the Worker network fee routed to the audit pool.
+	AuditPoolNetworkFeeShareBps uint32 `protobuf:"varint,53,opt,name=audit_pool_network_fee_share_bps,json=auditPoolNetworkFeeShareBps,proto3" json:"audit_pool_network_fee_share_bps,omitempty"`
+	// Audit pool balance the automatic top-up restores.
+	AuditPoolTargetReserve *v1.Amount `protobuf:"bytes,54,opt,name=audit_pool_target_reserve,json=auditPoolTargetReserve,proto3" json:"audit_pool_target_reserve,omitempty"`
+	// Most the Treasury tops the audit pool up by in one block.
+	AuditPoolAutoTopupMaxPerBlock *v1.Amount `protobuf:"bytes,55,opt,name=audit_pool_auto_topup_max_per_block,json=auditPoolAutoTopupMaxPerBlock,proto3" json:"audit_pool_auto_topup_max_per_block,omitempty"`
+	// Blocks without any Task Builder transaction after which the outage clock
+	// pauses by itself. Greater than twice builder_heartbeat_interval_blocks.
+	BuilderSilentOutageThresholdBlocks uint64 `protobuf:"varint,56,opt,name=builder_silent_outage_threshold_blocks,json=builderSilentOutageThresholdBlocks,proto3" json:"builder_silent_outage_threshold_blocks,omitempty"`
+	// Cap on the outage extension one task may use, shared by C1, C2 and C3.
+	OutageExtensionMaxBlocks uint64 `protobuf:"varint,57,opt,name=outage_extension_max_blocks,json=outageExtensionMaxBlocks,proto3" json:"outage_extension_max_blocks,omitempty"`
+	// Randomly drawn audits per gray window of one Worker and model.
+	GrayWindowSize uint32 `protobuf:"varint,58,opt,name=gray_window_size,json=grayWindowSize,proto3" json:"gray_window_size,omitempty"`
+	// Honest gray rate of a model without its own value.
+	DefaultGrayRateHonestBps uint32 `protobuf:"varint,59,opt,name=default_gray_rate_honest_bps,json=defaultGrayRateHonestBps,proto3" json:"default_gray_rate_honest_bps,omitempty"`
+	// A gray window with more GRAY audits than this opens a gray review.
+	DefaultGrayWindowTriggerCount uint32 `protobuf:"varint,60,opt,name=default_gray_window_trigger_count,json=defaultGrayWindowTriggerCount,proto3" json:"default_gray_window_trigger_count,omitempty"`
+	// Bound on the false trigger probability of one gray window, in ppm.
+	MaxGrayFalseTriggerPpm uint32 `protobuf:"varint,61,opt,name=max_gray_false_trigger_ppm,json=maxGrayFalseTriggerPpm,proto3" json:"max_gray_false_trigger_ppm,omitempty"`
+	// Probe orders of one gray review, and of one gray watch batch.
+	GrayProbeOrders uint32 `protobuf:"varint,62,opt,name=gray_probe_orders,json=grayProbeOrders,proto3" json:"gray_probe_orders,omitempty"`
+	// A gray review with more bad probes than this records a sporadic hit.
+	DefaultGrayProbeTriggerCount uint32 `protobuf:"varint,63,opt,name=default_gray_probe_trigger_count,json=defaultGrayProbeTriggerCount,proto3" json:"default_gray_probe_trigger_count,omitempty"`
+	// Deadline of a gray review; it only releases the unbonding gate.
+	GrayReviewMaxBlocks uint64 `protobuf:"varint,64,opt,name=gray_review_max_blocks,json=grayReviewMaxBlocks,proto3" json:"gray_review_max_blocks,omitempty"`
+	// Length of the gray watch.
+	GrayWatchBlocks uint64 `protobuf:"varint,65,opt,name=gray_watch_blocks,json=grayWatchBlocks,proto3" json:"gray_watch_blocks,omitempty"`
+	// Share of the Worker's traffic the Task Builder probes during the watch.
+	GrayWatchProbeRateBps uint32 `protobuf:"varint,66,opt,name=gray_watch_probe_rate_bps,json=grayWatchProbeRateBps,proto3" json:"gray_watch_probe_rate_bps,omitempty"`
+	// Most probe batches one gray watch can run.
+	GrayWatchMaxBatches uint32 `protobuf:"varint,67,opt,name=gray_watch_max_batches,json=grayWatchMaxBatches,proto3" json:"gray_watch_max_batches,omitempty"`
+	// A gray watch batch with more bad probes than this records a sporadic hit.
+	DefaultGrayWatchTriggerCount uint32 `protobuf:"varint,68,opt,name=default_gray_watch_trigger_count,json=defaultGrayWatchTriggerCount,proto3" json:"default_gray_watch_trigger_count,omitempty"`
+	// Orders audited after a hard reject.
+	EscalationOrders uint32 `protobuf:"varint,69,opt,name=escalation_orders,json=escalationOrders,proto3" json:"escalation_orders,omitempty"`
+	// Phase NATURAL of an escalation.
+	EscalationWindowBlocks uint64 `protobuf:"varint,70,opt,name=escalation_window_blocks,json=escalationWindowBlocks,proto3" json:"escalation_window_blocks,omitempty"`
+	// Phase SUPPLEMENT of an escalation.
+	EscalationSupplementBlocks uint64 `protobuf:"varint,71,opt,name=escalation_supplement_blocks,json=escalationSupplementBlocks,proto3" json:"escalation_supplement_blocks,omitempty"`
+	// Sporadic hits inside cheat_rolling_window_blocks that confirm a cheat.
+	SporadicHitCheatThreshold uint32 `protobuf:"varint,72,opt,name=sporadic_hit_cheat_threshold,json=sporadicHitCheatThreshold,proto3" json:"sporadic_hit_cheat_threshold,omitempty"`
+	// Rolling window of the transition ladder and of the sporadic hits.
+	CheatRollingWindowBlocks uint64 `protobuf:"varint,73,opt,name=cheat_rolling_window_blocks,json=cheatRollingWindowBlocks,proto3" json:"cheat_rolling_window_blocks,omitempty"`
+	// Transition ladder: slash of the first, second and third confirmed cheat.
+	TransitionCheatSlashTier1Bps uint32 `protobuf:"varint,74,opt,name=transition_cheat_slash_tier1_bps,json=transitionCheatSlashTier1Bps,proto3" json:"transition_cheat_slash_tier1_bps,omitempty"`
+	TransitionCheatSlashTier2Bps uint32 `protobuf:"varint,75,opt,name=transition_cheat_slash_tier2_bps,json=transitionCheatSlashTier2Bps,proto3" json:"transition_cheat_slash_tier2_bps,omitempty"`
+	TransitionCheatSlashTier3Bps uint32 `protobuf:"varint,76,opt,name=transition_cheat_slash_tier3_bps,json=transitionCheatSlashTier3Bps,proto3" json:"transition_cheat_slash_tier3_bps,omitempty"`
+	// Transition ladder: stop after the first and the second confirmed cheat,
+	// counted from the confirmation height.
+	TransitionCheatJailTier1Blocks uint64 `protobuf:"varint,77,opt,name=transition_cheat_jail_tier1_blocks,json=transitionCheatJailTier1Blocks,proto3" json:"transition_cheat_jail_tier1_blocks,omitempty"`
+	TransitionCheatJailTier2Blocks uint64 `protobuf:"varint,78,opt,name=transition_cheat_jail_tier2_blocks,json=transitionCheatJailTier2Blocks,proto3" json:"transition_cheat_jail_tier2_blocks,omitempty"`
+	// Slash of the first undelivered material inside the 30-day window.
+	LateUnsubmittedSlashTier1Bps uint32 `protobuf:"varint,79,opt,name=late_unsubmitted_slash_tier1_bps,json=lateUnsubmittedSlashTier1Bps,proto3" json:"late_unsubmitted_slash_tier1_bps,omitempty"`
+	// Rolling window of the undelivered materials.
+	LateUnsubmittedWindowBlocks uint64 `protobuf:"varint,80,opt,name=late_unsubmitted_window_blocks,json=lateUnsubmittedWindowBlocks,proto3" json:"late_unsubmitted_window_blocks,omitempty"`
+	// Publication window after a V1 batch closes.
+	BatchPublicationWindowBlocks uint64 `protobuf:"varint,81,opt,name=batch_publication_window_blocks,json=batchPublicationWindowBlocks,proto3" json:"batch_publication_window_blocks,omitempty"`
+	// Cadence of the probe commitment roots.
+	ProbeRootCadenceBlocks uint64 `protobuf:"varint,82,opt,name=probe_root_cadence_blocks,json=probeRootCadenceBlocks,proto3" json:"probe_root_cadence_blocks,omitempty"`
+	// Validity of a probe commitment root.
+	ProbeRootTtlBlocks uint64 `protobuf:"varint,83,opt,name=probe_root_ttl_blocks,json=probeRootTtlBlocks,proto3" json:"probe_root_ttl_blocks,omitempty"`
+	// Rolling window of the probe refusals.
+	ProbeRefusalWindowBlocks uint64 `protobuf:"varint,84,opt,name=probe_refusal_window_blocks,json=probeRefusalWindowBlocks,proto3" json:"probe_refusal_window_blocks,omitempty"`
+	// Probe refusals inside the window that count as one late submission.
+	ProbeRefusalThreshold uint32 `protobuf:"varint,85,opt,name=probe_refusal_threshold,json=probeRefusalThreshold,proto3" json:"probe_refusal_threshold,omitempty"`
+	// Allowed deviation, in basis points (with a 500 ms floor), between the audio
+	// container/frame-header duration scanned by the Task Builder and the
+	// duration reported on the Worker's receipt (C6, tag 126). 10..2000 when the
+	// V1 protocol is enabled.
 	AudioDurationHeaderToleranceBps uint32 `protobuf:"varint,126,opt,name=audio_duration_header_tolerance_bps,json=audioDurationHeaderToleranceBps,proto3" json:"audio_duration_header_tolerance_bps,omitempty"`
-	BillingAttestMaxHoldBlocks      uint64 `protobuf:"varint,151,opt,name=billing_attest_max_hold_blocks,json=billingAttestMaxHoldBlocks,proto3" json:"billing_attest_max_hold_blocks,omitempty"`
-	unknownFields                   protoimpl.UnknownFields
-	sizeCache                       protoimpl.SizeCache
+	// Longest billing quantity, in milliseconds, a V1 speech receipt may state
+	// (C6, tag 127). For a SPEECH_GENERATION or SPEECH_TRANSCRIPTION task the
+	// receipt's generated_token_count is the audio duration in milliseconds, so
+	// the chain checks it against this bound instead of max_output_tokens.
+	// 1000..86400000 when the V1 protocol is enabled.
+	SpeechMaxBillingDurationMs uint64 `protobuf:"varint,127,opt,name=speech_max_billing_duration_ms,json=speechMaxBillingDurationMs,proto3" json:"speech_max_billing_duration_ms,omitempty"`
+	// Interval at which an idle Task Builder sends MsgBuilderHeartbeat.
+	BuilderHeartbeatIntervalBlocks uint64 `protobuf:"varint,150,opt,name=builder_heartbeat_interval_blocks,json=builderHeartbeatIntervalBlocks,proto3" json:"builder_heartbeat_interval_blocks,omitempty"`
+	// Longest a settlement is held for a missing Task Builder billing check; at
+	// expiry the task is refunded to the user in full.
+	BillingAttestMaxHoldBlocks uint64 `protobuf:"varint,151,opt,name=billing_attest_max_hold_blocks,json=billingAttestMaxHoldBlocks,proto3" json:"billing_attest_max_hold_blocks,omitempty"`
+	// Treasury balance the automatic audit pool top-up never draws below.
+	AuditPoolTreasuryMinReserve *v1.Amount `protobuf:"bytes,152,opt,name=audit_pool_treasury_min_reserve,json=auditPoolTreasuryMinReserve,proto3" json:"audit_pool_treasury_min_reserve,omitempty"`
+	// V1 protocol, C2.
+	// Security review multisig that may CANCEL or HOLD a pending cheat effect
+	// (never APPLY); empty leaves the decision to x/gov alone.
+	CheatReviewAuthority string `protobuf:"bytes,170,opt,name=cheat_review_authority,json=cheatReviewAuthority,proto3" json:"cheat_review_authority,omitempty"`
+	// Hard cap on the life of one audit, counted from its draw height.
+	MaxAuditLifecycleBlocks uint64 `protobuf:"varint,171,opt,name=max_audit_lifecycle_blocks,json=maxAuditLifecycleBlocks,proto3" json:"max_audit_lifecycle_blocks,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *VerificationParamsV1) Reset() {
@@ -1152,6 +1263,293 @@ func (x *VerificationParamsV1) GetV1ProtocolEnabled() bool {
 	return false
 }
 
+func (x *VerificationParamsV1) GetMaxVrfWaitBlocks() uint64 {
+	if x != nil {
+		return x.MaxVrfWaitBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetMinDistinctVrfProposers() uint32 {
+	if x != nil {
+		return x.MinDistinctVrfProposers
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetSlowReceiptCheckWindowBlocks() uint64 {
+	if x != nil {
+		return x.SlowReceiptCheckWindowBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetMaxUnattestedSlowReceiptsPerPeriod() uint32 {
+	if x != nil {
+		return x.MaxUnattestedSlowReceiptsPerPeriod
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetMaxDrawsPerBlock() uint32 {
+	if x != nil {
+		return x.MaxDrawsPerBlock
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetTier2AuditRateBps() uint32 {
+	if x != nil {
+		return x.Tier2AuditRateBps
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetTier3AuditRateBps() uint32 {
+	if x != nil {
+		return x.Tier3AuditRateBps
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetDefaultFloorTierAmount() *v1.Amount {
+	if x != nil {
+		return x.DefaultFloorTierAmount
+	}
+	return nil
+}
+
+func (x *VerificationParamsV1) GetAuditPoolNetworkFeeShareBps() uint32 {
+	if x != nil {
+		return x.AuditPoolNetworkFeeShareBps
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetAuditPoolTargetReserve() *v1.Amount {
+	if x != nil {
+		return x.AuditPoolTargetReserve
+	}
+	return nil
+}
+
+func (x *VerificationParamsV1) GetAuditPoolAutoTopupMaxPerBlock() *v1.Amount {
+	if x != nil {
+		return x.AuditPoolAutoTopupMaxPerBlock
+	}
+	return nil
+}
+
+func (x *VerificationParamsV1) GetBuilderSilentOutageThresholdBlocks() uint64 {
+	if x != nil {
+		return x.BuilderSilentOutageThresholdBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetOutageExtensionMaxBlocks() uint64 {
+	if x != nil {
+		return x.OutageExtensionMaxBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetGrayWindowSize() uint32 {
+	if x != nil {
+		return x.GrayWindowSize
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetDefaultGrayRateHonestBps() uint32 {
+	if x != nil {
+		return x.DefaultGrayRateHonestBps
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetDefaultGrayWindowTriggerCount() uint32 {
+	if x != nil {
+		return x.DefaultGrayWindowTriggerCount
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetMaxGrayFalseTriggerPpm() uint32 {
+	if x != nil {
+		return x.MaxGrayFalseTriggerPpm
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetGrayProbeOrders() uint32 {
+	if x != nil {
+		return x.GrayProbeOrders
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetDefaultGrayProbeTriggerCount() uint32 {
+	if x != nil {
+		return x.DefaultGrayProbeTriggerCount
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetGrayReviewMaxBlocks() uint64 {
+	if x != nil {
+		return x.GrayReviewMaxBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetGrayWatchBlocks() uint64 {
+	if x != nil {
+		return x.GrayWatchBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetGrayWatchProbeRateBps() uint32 {
+	if x != nil {
+		return x.GrayWatchProbeRateBps
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetGrayWatchMaxBatches() uint32 {
+	if x != nil {
+		return x.GrayWatchMaxBatches
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetDefaultGrayWatchTriggerCount() uint32 {
+	if x != nil {
+		return x.DefaultGrayWatchTriggerCount
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetEscalationOrders() uint32 {
+	if x != nil {
+		return x.EscalationOrders
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetEscalationWindowBlocks() uint64 {
+	if x != nil {
+		return x.EscalationWindowBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetEscalationSupplementBlocks() uint64 {
+	if x != nil {
+		return x.EscalationSupplementBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetSporadicHitCheatThreshold() uint32 {
+	if x != nil {
+		return x.SporadicHitCheatThreshold
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetCheatRollingWindowBlocks() uint64 {
+	if x != nil {
+		return x.CheatRollingWindowBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetTransitionCheatSlashTier1Bps() uint32 {
+	if x != nil {
+		return x.TransitionCheatSlashTier1Bps
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetTransitionCheatSlashTier2Bps() uint32 {
+	if x != nil {
+		return x.TransitionCheatSlashTier2Bps
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetTransitionCheatSlashTier3Bps() uint32 {
+	if x != nil {
+		return x.TransitionCheatSlashTier3Bps
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetTransitionCheatJailTier1Blocks() uint64 {
+	if x != nil {
+		return x.TransitionCheatJailTier1Blocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetTransitionCheatJailTier2Blocks() uint64 {
+	if x != nil {
+		return x.TransitionCheatJailTier2Blocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetLateUnsubmittedSlashTier1Bps() uint32 {
+	if x != nil {
+		return x.LateUnsubmittedSlashTier1Bps
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetLateUnsubmittedWindowBlocks() uint64 {
+	if x != nil {
+		return x.LateUnsubmittedWindowBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetBatchPublicationWindowBlocks() uint64 {
+	if x != nil {
+		return x.BatchPublicationWindowBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetProbeRootCadenceBlocks() uint64 {
+	if x != nil {
+		return x.ProbeRootCadenceBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetProbeRootTtlBlocks() uint64 {
+	if x != nil {
+		return x.ProbeRootTtlBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetProbeRefusalWindowBlocks() uint64 {
+	if x != nil {
+		return x.ProbeRefusalWindowBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetProbeRefusalThreshold() uint32 {
+	if x != nil {
+		return x.ProbeRefusalThreshold
+	}
+	return 0
+}
+
 func (x *VerificationParamsV1) GetAudioDurationHeaderToleranceBps() uint32 {
 	if x != nil {
 		return x.AudioDurationHeaderToleranceBps
@@ -1159,9 +1557,44 @@ func (x *VerificationParamsV1) GetAudioDurationHeaderToleranceBps() uint32 {
 	return 0
 }
 
+func (x *VerificationParamsV1) GetSpeechMaxBillingDurationMs() uint64 {
+	if x != nil {
+		return x.SpeechMaxBillingDurationMs
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetBuilderHeartbeatIntervalBlocks() uint64 {
+	if x != nil {
+		return x.BuilderHeartbeatIntervalBlocks
+	}
+	return 0
+}
+
 func (x *VerificationParamsV1) GetBillingAttestMaxHoldBlocks() uint64 {
 	if x != nil {
 		return x.BillingAttestMaxHoldBlocks
+	}
+	return 0
+}
+
+func (x *VerificationParamsV1) GetAuditPoolTreasuryMinReserve() *v1.Amount {
+	if x != nil {
+		return x.AuditPoolTreasuryMinReserve
+	}
+	return nil
+}
+
+func (x *VerificationParamsV1) GetCheatReviewAuthority() string {
+	if x != nil {
+		return x.CheatReviewAuthority
+	}
+	return ""
+}
+
+func (x *VerificationParamsV1) GetMaxAuditLifecycleBlocks() uint64 {
+	if x != nil {
+		return x.MaxAuditLifecycleBlocks
 	}
 	return 0
 }
@@ -1327,8 +1760,20 @@ type TaskCleanupParamsV1 struct {
 	MaxEpochTaskSummarySupportCandidates     uint32                 `protobuf:"varint,5,opt,name=max_epoch_task_summary_support_candidates,json=maxEpochTaskSummarySupportCandidates,proto3" json:"max_epoch_task_summary_support_candidates,omitempty"`
 	MaxEpochTaskSummaryBytes                 uint64                 `protobuf:"varint,6,opt,name=max_epoch_task_summary_bytes,json=maxEpochTaskSummaryBytes,proto3" json:"max_epoch_task_summary_bytes,omitempty"`
 	MaxTaskFailureClassPruneItemsPerBlock    uint32                 `protobuf:"varint,7,opt,name=max_task_failure_class_prune_items_per_block,json=maxTaskFailureClassPruneItemsPerBlock,proto3" json:"max_task_failure_class_prune_items_per_block,omitempty"`
-	unknownFields                            protoimpl.UnknownFields
-	sizeCache                                protoimpl.SizeCache
+	// V1 protocol, C1; framed only when TaskParamsV1.schema_version >= 3.
+	// Revenue tree nodes EndBlock removes per block.
+	MaxFenwickPruneNodesPerBlock uint32 `protobuf:"varint,8,opt,name=max_fenwick_prune_nodes_per_block,json=maxFenwickPruneNodesPerBlock,proto3" json:"max_fenwick_prune_nodes_per_block,omitempty"`
+	// V1 protocol, C2; framed only when TaskParamsV1.schema_version >= 3.
+	// Probe roots EndBlock removes per block.
+	MaxProbeRootPrunePerBlock uint32 `protobuf:"varint,9,opt,name=max_probe_root_prune_per_block,json=maxProbeRootPrunePerBlock,proto3" json:"max_probe_root_prune_per_block,omitempty"`
+	// Ended Worker batches and audit subsidy rows EndBlock removes per block.
+	MaxWorkerBatchPrunePerBlock uint32 `protobuf:"varint,10,opt,name=max_worker_batch_prune_per_block,json=maxWorkerBatchPrunePerBlock,proto3" json:"max_worker_batch_prune_per_block,omitempty"`
+	// Expired Worker fault ledger entries EndBlock removes per block.
+	MaxV1FaultLedgerPrunePerBlock uint32 `protobuf:"varint,11,opt,name=max_v1_fault_ledger_prune_per_block,json=maxV1FaultLedgerPrunePerBlock,proto3" json:"max_v1_fault_ledger_prune_per_block,omitempty"`
+	// Verifier arrears EndBlock pays per block.
+	MaxArrearsPayoutsPerBlock uint32 `protobuf:"varint,12,opt,name=max_arrears_payouts_per_block,json=maxArrearsPayoutsPerBlock,proto3" json:"max_arrears_payouts_per_block,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *TaskCleanupParamsV1) Reset() {
@@ -1410,6 +1855,41 @@ func (x *TaskCleanupParamsV1) GetMaxTaskFailureClassPruneItemsPerBlock() uint32 
 	return 0
 }
 
+func (x *TaskCleanupParamsV1) GetMaxFenwickPruneNodesPerBlock() uint32 {
+	if x != nil {
+		return x.MaxFenwickPruneNodesPerBlock
+	}
+	return 0
+}
+
+func (x *TaskCleanupParamsV1) GetMaxProbeRootPrunePerBlock() uint32 {
+	if x != nil {
+		return x.MaxProbeRootPrunePerBlock
+	}
+	return 0
+}
+
+func (x *TaskCleanupParamsV1) GetMaxWorkerBatchPrunePerBlock() uint32 {
+	if x != nil {
+		return x.MaxWorkerBatchPrunePerBlock
+	}
+	return 0
+}
+
+func (x *TaskCleanupParamsV1) GetMaxV1FaultLedgerPrunePerBlock() uint32 {
+	if x != nil {
+		return x.MaxV1FaultLedgerPrunePerBlock
+	}
+	return 0
+}
+
+func (x *TaskCleanupParamsV1) GetMaxArrearsPayoutsPerBlock() uint32 {
+	if x != nil {
+		return x.MaxArrearsPayoutsPerBlock
+	}
+	return 0
+}
+
 // BatchParamsV1 bounds verification batch item counts and canonical bytes.
 type BatchParamsV1 struct {
 	state               protoimpl.MessageState `protogen:"open.v1"`
@@ -1417,8 +1897,11 @@ type BatchParamsV1 struct {
 	MaxBatchResultItems uint32                 `protobuf:"varint,2,opt,name=max_batch_result_items,json=maxBatchResultItems,proto3" json:"max_batch_result_items,omitempty"`
 	MaxBatchCommitBytes uint64                 `protobuf:"varint,3,opt,name=max_batch_commit_bytes,json=maxBatchCommitBytes,proto3" json:"max_batch_commit_bytes,omitempty"`
 	MaxBatchResultBytes uint64                 `protobuf:"varint,4,opt,name=max_batch_result_bytes,json=maxBatchResultBytes,proto3" json:"max_batch_result_bytes,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// V1 protocol, C1; framed only when TaskParamsV1.schema_version >= 3.
+	MaxBatchReceiptItems uint32 `protobuf:"varint,5,opt,name=max_batch_receipt_items,json=maxBatchReceiptItems,proto3" json:"max_batch_receipt_items,omitempty"`
+	MaxBatchReceiptBytes uint64 `protobuf:"varint,6,opt,name=max_batch_receipt_bytes,json=maxBatchReceiptBytes,proto3" json:"max_batch_receipt_bytes,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *BatchParamsV1) Reset() {
@@ -1475,6 +1958,20 @@ func (x *BatchParamsV1) GetMaxBatchCommitBytes() uint64 {
 func (x *BatchParamsV1) GetMaxBatchResultBytes() uint64 {
 	if x != nil {
 		return x.MaxBatchResultBytes
+	}
+	return 0
+}
+
+func (x *BatchParamsV1) GetMaxBatchReceiptItems() uint32 {
+	if x != nil {
+		return x.MaxBatchReceiptItems
+	}
+	return 0
+}
+
+func (x *BatchParamsV1) GetMaxBatchReceiptBytes() uint64 {
+	if x != nil {
+		return x.MaxBatchReceiptBytes
 	}
 	return 0
 }
@@ -2285,7 +2782,7 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"\ak_stake\x18\t \x01(\rR\x06kStake\x127\n" +
 	"\x18candidate_weight_ppm_max\x18\n" +
 	" \x01(\rR\x15candidateWeightPpmMax\x12U\n" +
-	"(max_weighted_draw_attempts_per_selection\x18\v \x01(\rR#maxWeightedDrawAttemptsPerSelection\"\x8c\x15\n" +
+	"(max_weighted_draw_attempts_per_selection\x18\v \x01(\rR#maxWeightedDrawAttemptsPerSelection\"\xa8,\n" +
 	"\x14VerificationParamsV1\x12B\n" +
 	"\x1eworker_infer_timeout_slash_bps\x18\x01 \x01(\rR\x1aworkerInferTimeoutSlashBps\x12D\n" +
 	"\x1fresult_reveal_missing_slash_bps\x18\x04 \x01(\rR\x1bresultRevealMissingSlashBps\x125\n" +
@@ -2324,9 +2821,55 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"\x15input_token_tolerance\x18) \x01(\x04R\x13inputTokenTolerance\x129\n" +
 	"\x19anchor_list_window_blocks\x18* \x01(\x04R\x16anchorListWindowBlocks\x12A\n" +
 	"\x1danchor_position_beacon_blocks\x18+ \x01(\rR\x1aanchorPositionBeaconBlocks\x12.\n" +
-	"\x13v1_protocol_enabled\x18, \x01(\bR\x11v1ProtocolEnabled\x12L\n" +
-	"#audio_duration_header_tolerance_bps\x18~ \x01(\rR\x1faudioDurationHeaderToleranceBps\x12C\n" +
-	"\x1ebilling_attest_max_hold_blocks\x18\x97\x01 \x01(\x04R\x1abillingAttestMaxHoldBlocksJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x06\x10\aR\x19verifier_miss_jail_blocksR#verifier_result_missing_jail_blocksR!verifier_miss_clear_success_count\"\xc0\b\n" +
+	"\x13v1_protocol_enabled\x18, \x01(\bR\x11v1ProtocolEnabled\x12-\n" +
+	"\x13max_vrf_wait_blocks\x18- \x01(\x04R\x10maxVrfWaitBlocks\x12;\n" +
+	"\x1amin_distinct_vrf_proposers\x18. \x01(\rR\x17minDistinctVrfProposers\x12F\n" +
+	" slow_receipt_check_window_blocks\x18/ \x01(\x04R\x1cslowReceiptCheckWindowBlocks\x12S\n" +
+	"'max_unattested_slow_receipts_per_period\x180 \x01(\rR\"maxUnattestedSlowReceiptsPerPeriod\x12-\n" +
+	"\x13max_draws_per_block\x181 \x01(\rR\x10maxDrawsPerBlock\x12/\n" +
+	"\x14tier2_audit_rate_bps\x182 \x01(\rR\x11tier2AuditRateBps\x12/\n" +
+	"\x14tier3_audit_rate_bps\x183 \x01(\rR\x11tier3AuditRateBps\x12L\n" +
+	"\x19default_floor_tier_amount\x184 \x01(\v2\x11.shared.v1.AmountR\x16defaultFloorTierAmount\x12E\n" +
+	" audit_pool_network_fee_share_bps\x185 \x01(\rR\x1bauditPoolNetworkFeeShareBps\x12L\n" +
+	"\x19audit_pool_target_reserve\x186 \x01(\v2\x11.shared.v1.AmountR\x16auditPoolTargetReserve\x12]\n" +
+	"#audit_pool_auto_topup_max_per_block\x187 \x01(\v2\x11.shared.v1.AmountR\x1dauditPoolAutoTopupMaxPerBlock\x12R\n" +
+	"&builder_silent_outage_threshold_blocks\x188 \x01(\x04R\"builderSilentOutageThresholdBlocks\x12=\n" +
+	"\x1boutage_extension_max_blocks\x189 \x01(\x04R\x18outageExtensionMaxBlocks\x12(\n" +
+	"\x10gray_window_size\x18: \x01(\rR\x0egrayWindowSize\x12>\n" +
+	"\x1cdefault_gray_rate_honest_bps\x18; \x01(\rR\x18defaultGrayRateHonestBps\x12H\n" +
+	"!default_gray_window_trigger_count\x18< \x01(\rR\x1ddefaultGrayWindowTriggerCount\x12:\n" +
+	"\x1amax_gray_false_trigger_ppm\x18= \x01(\rR\x16maxGrayFalseTriggerPpm\x12*\n" +
+	"\x11gray_probe_orders\x18> \x01(\rR\x0fgrayProbeOrders\x12F\n" +
+	" default_gray_probe_trigger_count\x18? \x01(\rR\x1cdefaultGrayProbeTriggerCount\x123\n" +
+	"\x16gray_review_max_blocks\x18@ \x01(\x04R\x13grayReviewMaxBlocks\x12*\n" +
+	"\x11gray_watch_blocks\x18A \x01(\x04R\x0fgrayWatchBlocks\x128\n" +
+	"\x19gray_watch_probe_rate_bps\x18B \x01(\rR\x15grayWatchProbeRateBps\x123\n" +
+	"\x16gray_watch_max_batches\x18C \x01(\rR\x13grayWatchMaxBatches\x12F\n" +
+	" default_gray_watch_trigger_count\x18D \x01(\rR\x1cdefaultGrayWatchTriggerCount\x12+\n" +
+	"\x11escalation_orders\x18E \x01(\rR\x10escalationOrders\x128\n" +
+	"\x18escalation_window_blocks\x18F \x01(\x04R\x16escalationWindowBlocks\x12@\n" +
+	"\x1cescalation_supplement_blocks\x18G \x01(\x04R\x1aescalationSupplementBlocks\x12?\n" +
+	"\x1csporadic_hit_cheat_threshold\x18H \x01(\rR\x19sporadicHitCheatThreshold\x12=\n" +
+	"\x1bcheat_rolling_window_blocks\x18I \x01(\x04R\x18cheatRollingWindowBlocks\x12F\n" +
+	" transition_cheat_slash_tier1_bps\x18J \x01(\rR\x1ctransitionCheatSlashTier1Bps\x12F\n" +
+	" transition_cheat_slash_tier2_bps\x18K \x01(\rR\x1ctransitionCheatSlashTier2Bps\x12F\n" +
+	" transition_cheat_slash_tier3_bps\x18L \x01(\rR\x1ctransitionCheatSlashTier3Bps\x12J\n" +
+	"\"transition_cheat_jail_tier1_blocks\x18M \x01(\x04R\x1etransitionCheatJailTier1Blocks\x12J\n" +
+	"\"transition_cheat_jail_tier2_blocks\x18N \x01(\x04R\x1etransitionCheatJailTier2Blocks\x12F\n" +
+	" late_unsubmitted_slash_tier1_bps\x18O \x01(\rR\x1clateUnsubmittedSlashTier1Bps\x12C\n" +
+	"\x1elate_unsubmitted_window_blocks\x18P \x01(\x04R\x1blateUnsubmittedWindowBlocks\x12E\n" +
+	"\x1fbatch_publication_window_blocks\x18Q \x01(\x04R\x1cbatchPublicationWindowBlocks\x129\n" +
+	"\x19probe_root_cadence_blocks\x18R \x01(\x04R\x16probeRootCadenceBlocks\x121\n" +
+	"\x15probe_root_ttl_blocks\x18S \x01(\x04R\x12probeRootTtlBlocks\x12=\n" +
+	"\x1bprobe_refusal_window_blocks\x18T \x01(\x04R\x18probeRefusalWindowBlocks\x126\n" +
+	"\x17probe_refusal_threshold\x18U \x01(\rR\x15probeRefusalThreshold\x12L\n" +
+	"#audio_duration_header_tolerance_bps\x18~ \x01(\rR\x1faudioDurationHeaderToleranceBps\x12B\n" +
+	"\x1espeech_max_billing_duration_ms\x18\x7f \x01(\x04R\x1aspeechMaxBillingDurationMs\x12J\n" +
+	"!builder_heartbeat_interval_blocks\x18\x96\x01 \x01(\x04R\x1ebuilderHeartbeatIntervalBlocks\x12C\n" +
+	"\x1ebilling_attest_max_hold_blocks\x18\x97\x01 \x01(\x04R\x1abillingAttestMaxHoldBlocks\x12X\n" +
+	"\x1faudit_pool_treasury_min_reserve\x18\x98\x01 \x01(\v2\x11.shared.v1.AmountR\x1bauditPoolTreasuryMinReserve\x125\n" +
+	"\x16cheat_review_authority\x18\xaa\x01 \x01(\tR\x14cheatReviewAuthority\x12<\n" +
+	"\x1amax_audit_lifecycle_blocks\x18\xab\x01 \x01(\x04R\x17maxAuditLifecycleBlocksJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x06\x10\aR\x19verifier_miss_jail_blocksR#verifier_result_missing_jail_blocksR!verifier_miss_clear_success_count\"\xc0\b\n" +
 	"\x15EvidenceLimitParamsV1\x12A\n" +
 	"\x1dmax_evidence_retention_blocks\x18\x02 \x01(\x04R\x1amaxEvidenceRetentionBlocks\x12Y\n" +
 	"*max_infer_evidence_commitments_per_receipt\x18\x03 \x01(\rR%maxInferEvidenceCommitmentsPerReceipt\x12J\n" +
@@ -2342,7 +2885,7 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"\x1cencryption_activation_height\x18\f \x01(\x04R\x1aencryptionActivationHeight\x12P\n" +
 	"%verifier_value_evidence_window_blocks\x18\r \x01(\x04R!verifierValueEvidenceWindowBlocks\x12P\n" +
 	"%max_verifier_value_evidence_positions\x18\x0e \x01(\rR!maxVerifierValueEvidencePositions\x12H\n" +
-	"!max_verifier_value_evidence_bytes\x18\x0f \x01(\x04R\x1dmaxVerifierValueEvidenceBytesJ\x04\b\x01\x10\x02R\x1cmax_full_result_reveal_bytes\"\xdb\x04\n" +
+	"!max_verifier_value_evidence_bytes\x18\x0f \x01(\x04R\x1dmaxVerifierValueEvidenceBytesJ\x04\b\x01\x10\x02R\x1cmax_full_result_reveal_bytes\"\xbc\a\n" +
 	"\x13TaskCleanupParamsV1\x12E\n" +
 	" max_task_cleanup_items_per_block\x18\x01 \x01(\rR\x1bmaxTaskCleanupItemsPerBlock\x12R\n" +
 	"&task_terminal_summary_retention_blocks\x18\x02 \x01(\x04R\"taskTerminalSummaryRetentionBlocks\x12a\n" +
@@ -2350,12 +2893,20 @@ const file_task_v1_params_proto_rawDesc = "" +
 	"&max_epoch_task_summary_items_per_block\x18\x04 \x01(\rR maxEpochTaskSummaryItemsPerBlock\x12W\n" +
 	")max_epoch_task_summary_support_candidates\x18\x05 \x01(\rR$maxEpochTaskSummarySupportCandidates\x12>\n" +
 	"\x1cmax_epoch_task_summary_bytes\x18\x06 \x01(\x04R\x18maxEpochTaskSummaryBytes\x12[\n" +
-	",max_task_failure_class_prune_items_per_block\x18\a \x01(\rR%maxTaskFailureClassPruneItemsPerBlock\"\xe3\x01\n" +
+	",max_task_failure_class_prune_items_per_block\x18\a \x01(\rR%maxTaskFailureClassPruneItemsPerBlock\x12G\n" +
+	"!max_fenwick_prune_nodes_per_block\x18\b \x01(\rR\x1cmaxFenwickPruneNodesPerBlock\x12A\n" +
+	"\x1emax_probe_root_prune_per_block\x18\t \x01(\rR\x19maxProbeRootPrunePerBlock\x12E\n" +
+	" max_worker_batch_prune_per_block\x18\n" +
+	" \x01(\rR\x1bmaxWorkerBatchPrunePerBlock\x12J\n" +
+	"#max_v1_fault_ledger_prune_per_block\x18\v \x01(\rR\x1dmaxV1FaultLedgerPrunePerBlock\x12@\n" +
+	"\x1dmax_arrears_payouts_per_block\x18\f \x01(\rR\x19maxArrearsPayoutsPerBlock\"\xd1\x02\n" +
 	"\rBatchParamsV1\x123\n" +
 	"\x16max_batch_commit_items\x18\x01 \x01(\rR\x13maxBatchCommitItems\x123\n" +
 	"\x16max_batch_result_items\x18\x02 \x01(\rR\x13maxBatchResultItems\x123\n" +
 	"\x16max_batch_commit_bytes\x18\x03 \x01(\x04R\x13maxBatchCommitBytes\x123\n" +
-	"\x16max_batch_result_bytes\x18\x04 \x01(\x04R\x13maxBatchResultBytes\"\xcb\x02\n" +
+	"\x16max_batch_result_bytes\x18\x04 \x01(\x04R\x13maxBatchResultBytes\x125\n" +
+	"\x17max_batch_receipt_items\x18\x05 \x01(\rR\x14maxBatchReceiptItems\x125\n" +
+	"\x17max_batch_receipt_bytes\x18\x06 \x01(\x04R\x14maxBatchReceiptBytes\"\xcb\x02\n" +
 	"\x17GenerationLimitParamsV1\x125\n" +
 	"\x17stop_sequence_max_items\x18\x01 \x01(\rR\x14stopSequenceMaxItems\x12>\n" +
 	"\x1cstop_sequence_max_bytes_each\x18\x02 \x01(\rR\x18stopSequenceMaxBytesEach\x12@\n" +
@@ -2475,22 +3026,26 @@ var file_task_v1_params_proto_depIdxs = []int32{
 	18, // 13: task.v1.SessionParamsV1.session_min_prefund:type_name -> shared.v1.Amount
 	19, // 14: task.v1.IsolatedSessionParamsV1.isolated_session_funder_types:type_name -> task.v1.SessionFunderKindV1
 	18, // 15: task.v1.IsolatedSessionParamsV1.isolated_session_admin_reserve:type_name -> shared.v1.Amount
-	18, // 16: task.v1.TaskFeeParamsV1.max_reimbursement_per_tx:type_name -> shared.v1.Amount
-	18, // 17: task.v1.TaskFeeParamsV1.max_reimbursement_per_task:type_name -> shared.v1.Amount
-	18, // 18: task.v1.ChallengeParamsV1.challenge_open_bond:type_name -> shared.v1.Amount
-	15, // 19: task.v1.DispatchParamsV1.prefill_compensation_by_model_tier:type_name -> task.v1.PrefillCompensationV1
-	16, // 20: task.v1.DispatchParamsV1.dispatch_fault_penalty_by_kind:type_name -> task.v1.DispatchFaultPenaltyV1
-	17, // 21: task.v1.DispatchParamsV1.dispatch_challenge_gas_cap_by_kind:type_name -> task.v1.DispatchChallengeGasCapV1
-	18, // 22: task.v1.DispatchParamsV1.builder_compensation_account_min_balance:type_name -> shared.v1.Amount
-	18, // 23: task.v1.PrefillCompensationV1.amount:type_name -> shared.v1.Amount
-	20, // 24: task.v1.DispatchFaultPenaltyV1.kind:type_name -> shared.v1.DispatchChallengeKindV1
-	18, // 25: task.v1.DispatchFaultPenaltyV1.amount:type_name -> shared.v1.Amount
-	20, // 26: task.v1.DispatchChallengeGasCapV1.kind:type_name -> shared.v1.DispatchChallengeKindV1
-	27, // [27:27] is the sub-list for method output_type
-	27, // [27:27] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	18, // 16: task.v1.VerificationParamsV1.default_floor_tier_amount:type_name -> shared.v1.Amount
+	18, // 17: task.v1.VerificationParamsV1.audit_pool_target_reserve:type_name -> shared.v1.Amount
+	18, // 18: task.v1.VerificationParamsV1.audit_pool_auto_topup_max_per_block:type_name -> shared.v1.Amount
+	18, // 19: task.v1.VerificationParamsV1.audit_pool_treasury_min_reserve:type_name -> shared.v1.Amount
+	18, // 20: task.v1.TaskFeeParamsV1.max_reimbursement_per_tx:type_name -> shared.v1.Amount
+	18, // 21: task.v1.TaskFeeParamsV1.max_reimbursement_per_task:type_name -> shared.v1.Amount
+	18, // 22: task.v1.ChallengeParamsV1.challenge_open_bond:type_name -> shared.v1.Amount
+	15, // 23: task.v1.DispatchParamsV1.prefill_compensation_by_model_tier:type_name -> task.v1.PrefillCompensationV1
+	16, // 24: task.v1.DispatchParamsV1.dispatch_fault_penalty_by_kind:type_name -> task.v1.DispatchFaultPenaltyV1
+	17, // 25: task.v1.DispatchParamsV1.dispatch_challenge_gas_cap_by_kind:type_name -> task.v1.DispatchChallengeGasCapV1
+	18, // 26: task.v1.DispatchParamsV1.builder_compensation_account_min_balance:type_name -> shared.v1.Amount
+	18, // 27: task.v1.PrefillCompensationV1.amount:type_name -> shared.v1.Amount
+	20, // 28: task.v1.DispatchFaultPenaltyV1.kind:type_name -> shared.v1.DispatchChallengeKindV1
+	18, // 29: task.v1.DispatchFaultPenaltyV1.amount:type_name -> shared.v1.Amount
+	20, // 30: task.v1.DispatchChallengeGasCapV1.kind:type_name -> shared.v1.DispatchChallengeKindV1
+	31, // [31:31] is the sub-list for method output_type
+	31, // [31:31] is the sub-list for method input_type
+	31, // [31:31] is the sub-list for extension type_name
+	31, // [31:31] is the sub-list for extension extendee
+	0,  // [0:31] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_params_proto_init() }
