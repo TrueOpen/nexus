@@ -1,7 +1,6 @@
 package ingress
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -298,8 +297,7 @@ func (s *service) openTask(
 	if captureBillingInput {
 		billingInputBuf = make([]byte, 0, int(uploadHeader.SizeBytes))
 	}
-	var streamedImageMarkers uint64
-	var markerTail []byte
+	var mediaMarkers billingcheck.MultimodalMarkerScanner
 	chunks := 0
 	streamStart := time.Now()
 	for stream.Receive() {
@@ -318,13 +316,7 @@ func (s *service) openTask(
 		} else if captureBillingInput {
 			billingInputBuf = append(billingInputBuf, chunkFrame.Chunk...)
 		} else if s.billingCheck != nil && s.billingCheck.Enabled() {
-			combined := append(markerTail, chunkFrame.Chunk...)
-			streamedImageMarkers += uint64(bytes.Count(combined, []byte(`"image_url"`)) + bytes.Count(combined, []byte(`"input_image"`)))
-			if len(combined) > 16 {
-				markerTail = append(markerTail[:0], combined[len(combined)-16:]...)
-			} else {
-				markerTail = append(markerTail[:0], combined...)
-			}
+			mediaMarkers.Feed(chunkFrame.Chunk)
 		}
 		chunks++
 	}
@@ -374,11 +366,17 @@ func (s *service) openTask(
 		return nil, mapTaskDataError(err)
 	}
 	if s.billingCheck != nil {
-		imageCount := streamedImageMarkers
+		media := mediaMarkers.Summary()
 		if len(billingInputBuf) > 0 {
-			imageCount = billingcheck.CountMultimodalImagesJSON(billingInputBuf)
+			if parsed, ok := billingcheck.SummarizeMultimodalInputJSON(billingInputBuf); ok {
+				media = parsed
+			} else {
+				var scan billingcheck.MultimodalMarkerScanner
+				scan.Feed(billingInputBuf)
+				media = scan.Summary()
+			}
 		}
-		s.billingCheck.ObserveOrderInputWithImages(order.SessionID, order.TaskID, uploadHeader.SizeBytes, imageCount)
+		s.billingCheck.ObserveOrderInputMedia(order.SessionID, order.TaskID, uploadHeader.SizeBytes, media)
 	}
 	if takeover != nil {
 		resp := s.takeoverResponse(order, takeover)

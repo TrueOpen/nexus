@@ -270,6 +270,22 @@ func (s *Service) ObserveAudioBilling(job AudioVerifyJob) {
 	}
 	sh.mu.Unlock()
 	if job.MinerReportedMS == 0 {
+		// No Worker-reported duration (yet): record RULE_UNCOVERED so the task is never left
+		// looking unchecked and never accused; Worker metadata carrying the duration re-runs the
+		// check and replaces this record.
+		rec := &AttestationRecord{
+			SessionID:             sNorm,
+			TaskID:                tNorm,
+			UnitKind:              dispatch.BillingUnitAudioDurationUnits,
+			BillingStatus:         dispatch.BillingCheckStatusPending,
+			BillingAnomalyClass:   dispatch.BillingAnomalyRuleUncovered,
+			HoldForReview:         true,
+			SettlementDisposition: SettlementDispositionHoldRuleUncoveredNoPenalty,
+			RuleVersion:           dispatch.DefaultBillingRuleVersion,
+			Reason:                "miner_audio_duration_not_reported",
+			UpdatedAt:             time.Now().UTC(),
+		}
+		s.finalizeRecord(sNorm, tNorm, rec, "")
 		return
 	}
 

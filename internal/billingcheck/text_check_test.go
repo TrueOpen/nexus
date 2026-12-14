@@ -78,6 +78,7 @@ type textFixture struct {
 	mu       sync.Mutex
 	attempts staticAttempts
 	maxOut   map[string]uint64
+	models   map[string]string // task -> model id override (a model with no spec)
 }
 
 func (f *textFixture) Current(taskID string) (attempt.Attempt, bool) {
@@ -104,6 +105,7 @@ func newTextFixture(t *testing.T, keys ServiceKeyLookup) *textFixture {
 		modelID:  strings.Repeat("99", 32),
 		attempts: staticAttempts{},
 		maxOut:   map[string]uint64{},
+		models:   map[string]string{},
 	}
 	for i := range f.ticket {
 		f.ticket[i] = 0x44
@@ -128,7 +130,11 @@ func newTextFixture(t *testing.T, keys ServiceKeyLookup) *textFixture {
 		TaskMeta: func(sID, tID string) (TaskMetaInfo, bool) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			return TaskMetaInfo{ModelID: f.modelID, ProfileVersion: 1, MaxOutputTokens: f.maxOut[tID], StopSequences: []string{"<STOP>"}}, true
+			model := f.modelID
+			if m, ok := f.models[tID]; ok {
+				model = m
+			}
+			return TaskMetaInfo{ModelID: model, ProfileVersion: 1, MaxOutputTokens: f.maxOut[tID], StopSequences: []string{"<STOP>"}}, true
 		},
 		RequestAuth: RequestAuthConfig{
 			Chain:       sdkauthtest.Chain{Height: 100, Keys: map[string][]byte{f.user.Address: f.user.PubKey}},
@@ -545,5 +551,70 @@ func TestAPISignedUsageHeaderVerifiesInNexus(t *testing.T) {
 	}
 	if code := verify(user.Address, "trueopen-2"); code != http.StatusUnauthorized {
 		t.Fatalf("api-signed header on another chain answered %d", code)
+	}
+}
+
+// Round 2 (audit 2): the input upper bound never accuses without a spec, counts images at the
+// patch_tokens the request states, and gives up on video/audio input.
+func TestPromptUpperBoundHonestCasesThroughBuilderPath(t *testing.T) {
+	f := newTextFixture(t, nil)
+
+	s1, tk1 := f.task(0x10)
+	f.mu.Lock()
+	f.models[tk1] = "no-spec-model"
+	f.mu.Unlock()
+	f.stream(s1, tk1, 0, "ok")
+	if code := f.postMeta(s1, tk1, 99_999, byteIDs("ok"), nil); code != http.StatusOK {
+		t.Fatalf("worker-meta answered %d", code)
+	}
+	if rec := f.await(s1, tk1, nil); rec.BillingAnomalyClass != dispatch.BillingAnomalyRuleUncovered || rec.AttestedBillingDigest != ([32]byte{}) {
+		t.Fatalf("no spec: %+v", rec)
+	}
+
+	s2, tk2 := f.task(0x20)
+	f.svc.ObserveOrderInputMedia(s2, tk2, 300, MultimodalInputSummary{PatchTokens: 20_480})
+	f.stream(s2, tk2, 0, "a cat")
+	if code := f.postMeta(s2, tk2, 20_000, byteIDs("a cat"), nil); code != http.StatusOK {
+		t.Fatalf("worker-meta answered %d", code)
+	}
+	if rec := f.await(s2, tk2, nil); rec.BillingStatus != dispatch.BillingCheckStatusVerified {
+		t.Fatalf("16-megapixel image with stated patch tokens: %+v", rec)
+	}
+
+	s3, tk3 := f.task(0x30)
+	f.svc.ObserveOrderInputMedia(s3, tk3, 300, MultimodalInputSummary{UncountedMedia: true})
+	f.stream(s3, tk3, 0, "a song")
+	if code := f.postMeta(s3, tk3, 5_000, byteIDs("a song"), nil); code != http.StatusOK {
+		t.Fatalf("worker-meta answered %d", code)
+	}
+	if rec := f.await(s3, tk3, nil); rec.BillingAnomalyClass != dispatch.BillingAnomalyRuleUncovered || rec.Reason != "multimodal_media_not_counted" {
+		t.Fatalf("audio input: %+v", rec)
+	}
+}
+
+func TestSummarizeMultimodalInput(t *testing.T) {
+	raw := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"hi"},` +
+		`{"type":"image_url","image_url":{"url":"cas://x","patch_tokens":1234}},` +
+		`{"type":"image_url","image_url":{"url":"https://y"}},{"type":"input_audio","input_audio":{"data":"..."}}]}]}`)
+	got, ok := SummarizeMultimodalInputJSON(raw)
+	if !ok || got.PatchTokens != 1234 || got.ImagesWithoutPatchTokens != 1 || !got.UncountedMedia {
+		t.Fatalf("summary %+v ok=%v", got, ok)
+	}
+	var sc MultimodalMarkerScanner
+	sc.Feed([]byte(`{"type":"image`))
+	sc.Feed([]byte(`_url","image_url":{}}`))
+	if sum := sc.Summary(); sum.ImagesWithoutPatchTokens != 2 || sum.UncountedMedia {
+		t.Fatalf("streamed markers %+v", sum)
+	}
+}
+
+// Round 2 (audit 1): an audio output whose Worker reported no duration is rule uncovered.
+func TestAudioWithoutReportedDurationIsRuleUncovered(t *testing.T) {
+	f := newTextFixture(t, nil)
+	s, tk := f.task(0x40)
+	f.svc.ObserveAudioBilling(AudioVerifyJob{SessionID: s, TaskID: tk, RemoteURI: "http://127.0.0.1:9/a.wav", ExpectedTotalBytes: 44})
+	rec := f.await(s, tk, nil)
+	if rec.BillingAnomalyClass != dispatch.BillingAnomalyRuleUncovered || rec.Reason != "miner_audio_duration_not_reported" || rec.AttestedBillingDigest != ([32]byte{}) {
+		t.Fatalf("unreported duration: %+v", rec)
 	}
 }

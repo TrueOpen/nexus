@@ -90,7 +90,6 @@ type TaskMetaInfo struct {
 	ProfileVersion    uint32
 	HasInputSizeBytes bool
 	InputSizeBytes    uint64
-	ImageCount        uint64
 	MaxOutputTokens   uint64
 	Owner             string
 	// StopSequences and StopTokenIDs are the order's generation_params.decoding_params stops.
@@ -207,7 +206,7 @@ type taskBillingState struct {
 
 	hasObservedInputBytes bool
 	inputBytes            uint64
-	imageCount            uint64
+	media                 MultimodalInputSummary
 
 	hasWorkerMeta             bool
 	workerMetaPromptTokens    uint64
@@ -543,14 +542,24 @@ func normalizeID(raw string) string {
 	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "0x"))
 }
 
-// ObserveOrderInput records the canonical order input byte size at OpenTask intake.
+// ObserveOrderInput records the canonical order input byte size at OpenTask intake (text only).
 func (s *Service) ObserveOrderInput(sessionID, taskID string, inputSizeBytes uint64) {
-	s.ObserveOrderInputWithImages(sessionID, taskID, inputSizeBytes, 0)
+	s.ObserveOrderInputMedia(sessionID, taskID, inputSizeBytes, MultimodalInputSummary{})
 }
 
-// ObserveOrderInputWithImages records the canonical order input byte size and VLM multimodal
-// image count at OpenTask intake (Issue 5).
-func (s *Service) ObserveOrderInputWithImages(sessionID, taskID string, inputSizeBytes, imageCount uint64) {
+// MultimodalInputSummary is what the input upper bound needs to know about an order's media
+// parts: the patch_tokens the request states for its images, the images that state none (added at
+// the model's per-image ceiling), and whether video or audio parts are present (their token count
+// cannot be bounded, so the input check is rule uncovered).
+type MultimodalInputSummary struct {
+	PatchTokens              uint64
+	ImagesWithoutPatchTokens uint64
+	UncountedMedia           bool
+}
+
+// ObserveOrderInputMedia records the canonical order input byte size and its media summary at
+// OpenTask intake (Issue 5; round 2 audit 2).
+func (s *Service) ObserveOrderInputMedia(sessionID, taskID string, inputSizeBytes uint64, media MultimodalInputSummary) {
 	if !s.Enabled() {
 		return
 	}
@@ -560,56 +569,128 @@ func (s *Service) ObserveOrderInputWithImages(sessionID, taskID string, inputSiz
 	st := sh.getOrCreateLocked(sNorm, tNorm)
 	st.hasObservedInputBytes = true
 	st.inputBytes = inputSizeBytes
-	if imageCount > st.imageCount {
-		st.imageCount = imageCount
-	}
+	st.media = media
 	sh.mu.Unlock()
 }
 
-// CountMultimodalImagesJSON counts multimodal image entries in a canonical OpenAI-compatible
-// chat/responses request JSON payload (e.g., {"type":"image_url"}, {"type":"input_image"},
-// or top-level "images":[...]).
-func CountMultimodalImagesJSON(raw []byte) uint64 {
-	if len(raw) == 0 || (!bytes.Contains(raw, []byte("image")) && !bytes.Contains(raw, []byte("data:image/"))) {
-		return 0
+var (
+	imagePartTypes = map[string]bool{"image_url": true, "input_image": true, "image": true}
+	mediaPartTypes = map[string]bool{"video_url": true, "input_video": true, "video": true, "input_audio": true, "audio_url": true, "audio": true}
+)
+
+// SummarizeMultimodalInputJSON reads an OpenAI-compatible chat/responses request JSON. ok is
+// false when it does not parse (the caller then falls back to MultimodalMarkerScanner).
+func SummarizeMultimodalInputJSON(raw []byte) (MultimodalInputSummary, bool) {
+	var out MultimodalInputSummary
+	if len(raw) == 0 {
+		return out, true
 	}
 	var doc any
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return 0
+		return out, false
 	}
-	return countImagesValue(doc)
+	summarizeMedia(doc, &out)
+	return out, true
 }
 
-func countImagesValue(v any) uint64 {
+func patchTokensOf(v any) (uint64, bool) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return 0, false
+	}
+	if n, ok := m["patch_tokens"].(float64); ok && n > 0 && n < 1<<40 {
+		return uint64(n), true
+	}
+	return 0, false
+}
+
+func summarizeImage(part map[string]any, out *MultimodalInputSummary) {
+	for _, holder := range []any{part["image_url"], part} {
+		if n, ok := patchTokensOf(holder); ok {
+			out.PatchTokens += n
+			return
+		}
+	}
+	out.ImagesWithoutPatchTokens++
+}
+
+func summarizeMedia(v any, out *MultimodalInputSummary) {
 	switch val := v.(type) {
 	case map[string]any:
-		var count uint64
 		if typ, ok := val["type"].(string); ok {
-			switch strings.ToLower(strings.TrimSpace(typ)) {
-			case "image_url", "input_image", "image":
-				return 1
+			t := strings.ToLower(strings.TrimSpace(typ))
+			switch {
+			case imagePartTypes[t]:
+				summarizeImage(val, out)
+				return
+			case mediaPartTypes[t]:
+				out.UncountedMedia = true
+				return
 			}
-		}
-		if imgs, ok := val["images"].([]any); ok {
-			count += uint64(len(imgs))
 		}
 		for k, child := range val {
-			if k == "images" {
-				continue
+			switch {
+			case k == "images":
+				if arr, ok := child.([]any); ok {
+					for _, img := range arr {
+						if n, ok := patchTokensOf(img); ok {
+							out.PatchTokens += n
+						} else {
+							out.ImagesWithoutPatchTokens++
+						}
+					}
+				}
+			case k == "videos" || k == "audios" || k == "audio":
+				out.UncountedMedia = true
+			default:
+				summarizeMedia(child, out)
 			}
-			count += countImagesValue(child)
 		}
-		return count
 	case []any:
-		var count uint64
 		for _, item := range val {
-			count += countImagesValue(item)
+			summarizeMedia(item, out)
 		}
-		return count
-	default:
-		return 0
 	}
 }
+
+// MultimodalMarkerScanner summarizes an input too large to hold, from its bytes as they stream:
+// every image part counts at the per-image ceiling (its patch_tokens are not parsed), and any
+// video or audio marker makes the media uncounted. Markers split across chunks are counted once.
+type MultimodalMarkerScanner struct {
+	tail  []byte
+	media MultimodalInputSummary
+}
+
+var (
+	imageMarkers = [][]byte{[]byte(`"image_url"`), []byte(`"input_image"`)}
+	mediaMarkers = [][]byte{[]byte(`"video_url"`), []byte(`"input_video"`), []byte(`"input_audio"`), []byte(`"audio_url"`)}
+)
+
+const markerTailBytes = 15 // longest marker minus one
+
+// Feed scans the next chunk.
+func (m *MultimodalMarkerScanner) Feed(chunk []byte) {
+	combined := append(append([]byte(nil), m.tail...), chunk...)
+	for _, mk := range imageMarkers {
+		// Matches wholly inside the carried tail were counted with the previous chunk.
+		n := bytes.Count(combined, mk) - bytes.Count(m.tail, mk)
+		if n > 0 {
+			m.media.ImagesWithoutPatchTokens += uint64(n)
+		}
+	}
+	for _, mk := range mediaMarkers {
+		if bytes.Contains(combined, mk) {
+			m.media.UncountedMedia = true
+		}
+	}
+	if len(combined) > markerTailBytes {
+		combined = combined[len(combined)-markerTailBytes:]
+	}
+	m.tail = append(m.tail[:0], combined...)
+}
+
+// Summary is the summary of everything fed so far.
+func (m *MultimodalMarkerScanner) Summary() MultimodalInputSummary { return m.media }
 
 // ObserveOutputStreamSpec records the optional reasoning/tool-call segment parser specification
 // declared on UploadTaskOutputStream headers.
@@ -914,7 +995,7 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 
 	hasInputBytes := st.hasObservedInputBytes
 	inputBytes := st.inputBytes
-	imageCount := st.imageCount
+	media := st.media
 	hasMeta := st.hasWorkerMeta
 	promptTokens := st.workerMetaPromptTokens
 	claimedGen := st.workerMetaClaimedGenCount
@@ -945,9 +1026,6 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 			if !hasInputBytes && m.HasInputSizeBytes {
 				hasInputBytes = true
 				inputBytes = m.InputSizeBytes
-			}
-			if imageCount == 0 && m.ImageCount > 0 {
-				imageCount = m.ImageCount
 			}
 		}
 	}
@@ -1089,8 +1167,12 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 			HasCanonicalPromptBytes: hasInputBytes,
 			CanonicalPromptBytes:    inputBytes,
 			TemplateOverheadTokens:  s.cfg.PromptTemplateOverheadTokens,
-			ImageCount:              imageCount,
 			MaxTokensPerImage:       maxTokensPerImage,
+			// Round 2 (audit 2): no spec, no accusation; images at their stated patch_tokens.
+			HasTemplateSpec:          profile != nil,
+			ImagePatchTokens:         media.PatchTokens,
+			ImagesWithoutPatchTokens: media.ImagesWithoutPatchTokens,
+			UncountedMedia:           media.UncountedMedia,
 		})
 	}
 
