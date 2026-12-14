@@ -73,9 +73,9 @@ func TestToolJSONBytesFromOrderInput(t *testing.T) {
 
 // D5 round 5 (new 4) through the Builder path (order input bytes -> SummarizeOrderInput or the
 // streamed marker scan, as ingress taskdata.go does -> billing check): a tool request whose
-// prompt_tokens exceed the upper bound is rule uncovered only up to upper + tool JSON bytes + the
-// 256-token tool preamble, and above that suspected with an accusation digest. The fixture's
-// allowance is 64 tokens.
+// prompt_tokens exceed the upper bound verifies up to upper + tool JSON bytes + the 256-token tool
+// preamble (round 5, second revision), and above that is suspected with an accusation digest. The
+// fixture's allowance is 64 tokens.
 func TestPromptToolHardBoundThroughBuilderPath(t *testing.T) {
 	f := newTextFixture(t, nil)
 	const tools = `[{"type":"function","function":{"name":"get_weather","description":"Weather for a city","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}]`
@@ -93,11 +93,11 @@ func TestPromptToolHardBoundThroughBuilderPath(t *testing.T) {
 		}
 		return f.await(s, tk, nil)
 	}
-	uncovered := func(name string, rec AttestationRecord) {
+	verified := func(name string, prompt uint64, rec AttestationRecord) {
 		t.Helper()
-		if rec.BillingAnomalyClass != dispatch.BillingAnomalyRuleUncovered || rec.Reason != dispatch.PromptOverBoundWithToolsReason ||
-			rec.AttestedBillingDigest != ([32]byte{}) || rec.SettlementDisposition != SettlementDispositionHoldRuleUncoveredNoPenalty {
-			t.Fatalf("%s: want rule uncovered: %+v", name, rec)
+		if rec.BillingStatus != dispatch.BillingCheckStatusVerified || rec.BillingAnomalyClass != dispatch.BillingAnomalyUnspecified ||
+			rec.VerifiedPromptTokens == nil || *rec.VerifiedPromptTokens != prompt || rec.AttestedBillingDigest != ([32]byte{}) || rec.HoldForReview {
+			t.Fatalf("%s: want verified with prompt %d: %+v", name, prompt, rec)
 		}
 	}
 	suspected := func(name string, rec AttestationRecord) {
@@ -115,8 +115,8 @@ func TestPromptToolHardBoundThroughBuilderPath(t *testing.T) {
 	if rec := run(0x90, uint64(len(input)), media, upper); rec.BillingStatus != dispatch.BillingCheckStatusVerified {
 		t.Fatalf("at the upper bound: %+v", rec)
 	}
-	uncovered("just over the upper bound", run(0x92, uint64(len(input)), media, upper+1))
-	uncovered("at the hard bound", run(0x94, uint64(len(input)), media, hard))
+	verified("just over the upper bound", upper+1, run(0x92, uint64(len(input)), media, upper+1))
+	verified("at the hard bound", hard, run(0x94, uint64(len(input)), media, hard))
 	suspected("just over the hard bound", run(0x96, uint64(len(input)), media, hard+1))
 	suspected("far over", run(0x98, uint64(len(input)), media, 1_000_000))
 
@@ -133,6 +133,6 @@ func TestPromptToolHardBoundThroughBuilderPath(t *testing.T) {
 	if !bigMedia.ToolsPresent || bigMedia.ToolJSONBytes != uint64(len(big)) {
 		t.Fatalf("big summary: ToolsPresent=%v ToolJSONBytes=%d", bigMedia.ToolsPresent, bigMedia.ToolJSONBytes)
 	}
-	uncovered("big, at the hard bound", run(0x9a, uint64(len(big)), bigMedia, bigHard))
+	verified("big, at the hard bound", bigHard, run(0x9a, uint64(len(big)), bigMedia, bigHard))
 	suspected("big, over the hard bound", run(0x9c, uint64(len(big)), bigMedia, bigHard+1))
 }

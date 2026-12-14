@@ -581,9 +581,9 @@ func (s *Service) ObserveOrderInput(sessionID, taskID string, inputSizeBytes uin
 // one entry per image with the patch_tokens the request states for it (0 when it states none),
 // each allowed dispatch.ImageTokenAllowance under the model's spec, whether video or audio parts
 // are present (their token count cannot be bounded, so the input check is rule uncovered), and
-// whether the request carries tool definitions or tool-call history (over the bound: rule
-// uncovered, up to the tool hard bound). More than maxSummarizedImages images make the input
-// uncounted.
+// whether the request carries tool definitions or tool-call history (checked against the tool
+// hard bound instead: verified within it, suspected above it). More than maxSummarizedImages images
+// make the input uncounted.
 type MultimodalInputSummary struct {
 	Images         []uint64
 	UncountedMedia bool
@@ -1376,11 +1376,12 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 			Spec:            profile,
 			UncountedMedia:  media.UncountedMedia,
 			// Round 4 (TOKSPEC 1): the profile spec's prompt_template_overhead_tokens raises the
-			// allowance (inside the check), and over the bound a request with tool definitions or
-			// tool-call history is rule uncovered.
+			// allowance (inside the check). A request with tool definitions or tool-call history
+			// is checked against the tool hard bound instead of the byte bound.
 			ToolsPresent: media.ToolsPresent,
-			// Round 5 (new 4): ... up to the tool hard bound, upper bound + the tool JSON's bytes +
-			// dispatch.ToolHardBoundPreambleTokens; above it the report is suspected again.
+			// Round 5 (new 4, second revision): the tool hard bound is upper bound + the tool
+			// JSON's bytes + dispatch.ToolHardBoundPreambleTokens; within it the input side
+			// verifies, above it the report is suspected.
 			ToolJSONBytes: media.ToolJSONBytes,
 		})
 	}

@@ -59,9 +59,9 @@ func TestToolsDetectedInOrderInput(t *testing.T) {
 	}
 }
 
-// Round 4 (TOKSPEC 1) through the Builder path: over the bound, a request with tools is rule
-// uncovered and one without is still suspected; a profile's prompt_template_overhead_tokens
-// verifies the honest Qwen3.8 one-tool count (payload + 136).
+// Round 4 (TOKSPEC 1) through the Builder path, as revised in round 5: over the byte bound, a
+// request with tools verifies within the tool hard bound and one without is still suspected; a
+// profile's prompt_template_overhead_tokens verifies the honest Qwen3.8 one-tool count (payload + 136).
 func TestPromptBoundToolsAndProfileOverheadThroughBuilderPath(t *testing.T) {
 	f := newTextFixture(t, nil)
 
@@ -72,9 +72,9 @@ func TestPromptBoundToolsAndProfileOverheadThroughBuilderPath(t *testing.T) {
 		t.Fatalf("worker-meta answered %d", code)
 	}
 	rec := f.await(s1, tk1, nil)
-	if rec.BillingAnomalyClass != dispatch.BillingAnomalyRuleUncovered || rec.Reason != dispatch.PromptOverBoundWithToolsReason ||
-		rec.AttestedBillingDigest != ([32]byte{}) || rec.SettlementDisposition != SettlementDispositionHoldRuleUncoveredNoPenalty {
-		t.Fatalf("over bound with tools: %+v", rec)
+	if rec.BillingStatus != dispatch.BillingCheckStatusVerified || rec.BillingAnomalyClass != dispatch.BillingAnomalyUnspecified ||
+		rec.VerifiedPromptTokens == nil || *rec.VerifiedPromptTokens != 300+64+126 || rec.AttestedBillingDigest != ([32]byte{}) {
+		t.Fatalf("over bound with tools, within the tool hard bound: %+v", rec)
 	}
 
 	s2, tk2 := f.task(0x82)
