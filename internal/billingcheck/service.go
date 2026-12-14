@@ -547,14 +547,16 @@ func (s *Service) ObserveOrderInput(sessionID, taskID string, inputSizeBytes uin
 	s.ObserveOrderInputMedia(sessionID, taskID, inputSizeBytes, MultimodalInputSummary{})
 }
 
-// MultimodalInputSummary is what the input upper bound needs to know about an order's media
-// parts: one entry per image with the patch_tokens the request states for it (0 when it states
-// none), each allowed dispatch.ImageTokenAllowance under the model's spec, and whether video or
-// audio parts are present (their token count cannot be bounded, so the input check is rule
+// MultimodalInputSummary is what the input upper bound needs to know about an order's input:
+// one entry per image with the patch_tokens the request states for it (0 when it states none),
+// each allowed dispatch.ImageTokenAllowance under the model's spec, whether video or audio parts
+// are present (their token count cannot be bounded, so the input check is rule uncovered), and
+// whether the request carries tool definitions or tool-call history (over the bound: rule
 // uncovered). More than maxSummarizedImages images make the input uncounted.
 type MultimodalInputSummary struct {
 	Images         []uint64
 	UncountedMedia bool
+	ToolsPresent   bool
 }
 
 // maxSummarizedImages bounds the per-image list kept for one order.
@@ -588,6 +590,17 @@ var (
 	imagePartTypes = map[string]bool{"image_url": true, "input_image": true, "image": true}
 	mediaPartTypes = map[string]bool{"video_url": true, "input_video": true, "video": true, "input_audio": true, "audio_url": true, "audio": true}
 )
+
+// SummarizeOrderInput summarizes an order input the ingress held in full: parsed as JSON, or, when
+// it does not parse, by MultimodalMarkerScanner over its bytes.
+func SummarizeOrderInput(raw []byte) MultimodalInputSummary {
+	if parsed, ok := SummarizeMultimodalInputJSON(raw); ok {
+		return parsed
+	}
+	var scan MultimodalMarkerScanner
+	scan.Feed(raw)
+	return scan.Summary()
+}
 
 // SummarizeMultimodalInputJSON reads an OpenAI-compatible chat/responses request JSON. ok is
 // false when it does not parse (the caller then falls back to MultimodalMarkerScanner).
@@ -625,9 +638,38 @@ func summarizeImage(part map[string]any, out *MultimodalInputSummary) {
 	out.addImage(0)
 }
 
+// toolRoles are message roles that carry tool results; toolItemTypes are Responses API input
+// items that carry tool calls or their outputs.
+var (
+	toolRoles     = map[string]bool{"tool": true, "function": true, "ipython": true}
+	toolItemTypes = map[string]bool{"function_call": true, "function_call_output": true, "custom_tool_call": true, "custom_tool_call_output": true}
+	// toolKeys hold tool definitions (tools, functions) or tool-call history (tool_calls,
+	// function_call) when their value is non-empty.
+	toolKeys = map[string]bool{"tools": true, "functions": true, "tool_calls": true, "function_call": true}
+)
+
+func nonEmptyJSONValue(v any) bool {
+	switch val := v.(type) {
+	case nil:
+		return false
+	case []any:
+		return len(val) > 0
+	case map[string]any:
+		return len(val) > 0
+	case string:
+		return val != "" && val != "none"
+	case bool:
+		return val
+	}
+	return true
+}
+
 func summarizeMedia(v any, out *MultimodalInputSummary) {
 	switch val := v.(type) {
 	case map[string]any:
+		if role, ok := val["role"].(string); ok && toolRoles[strings.ToLower(strings.TrimSpace(role))] {
+			out.ToolsPresent = true
+		}
 		if typ, ok := val["type"].(string); ok {
 			t := strings.ToLower(strings.TrimSpace(typ))
 			switch {
@@ -637,9 +679,14 @@ func summarizeMedia(v any, out *MultimodalInputSummary) {
 			case mediaPartTypes[t]:
 				out.UncountedMedia = true
 				return
+			case toolItemTypes[t]:
+				out.ToolsPresent = true
 			}
 		}
 		for k, child := range val {
+			if toolKeys[k] && nonEmptyJSONValue(child) {
+				out.ToolsPresent = true
+			}
 			switch {
 			case k == "images":
 				if arr, ok := child.([]any); ok {
@@ -662,8 +709,11 @@ func summarizeMedia(v any, out *MultimodalInputSummary) {
 }
 
 // MultimodalMarkerScanner summarizes an input too large to hold, from its bytes as they stream:
-// every image part counts at the per-image ceiling (its patch_tokens are not parsed), and any
-// video or audio marker makes the media uncounted. Markers split across chunks are counted once.
+// every image part counts at the per-image ceiling (its patch_tokens are not parsed), any video or
+// audio marker makes the media uncounted, and any tool marker (a tools/functions/tool_calls/
+// function_call key or a "tool" value such as a tool role) marks tools present. Tool markers may
+// over-detect (an empty "tools" list); that only ever turns an over-bound accusation into rule
+// uncovered. Markers split across chunks are counted once.
 type MultimodalMarkerScanner struct {
 	tail  []byte
 	media MultimodalInputSummary
@@ -672,9 +722,10 @@ type MultimodalMarkerScanner struct {
 var (
 	imageMarkers = [][]byte{[]byte(`"image_url"`), []byte(`"input_image"`)}
 	mediaMarkers = [][]byte{[]byte(`"video_url"`), []byte(`"input_video"`), []byte(`"input_audio"`), []byte(`"audio_url"`)}
+	toolMarkers  = [][]byte{[]byte(`"tools"`), []byte(`"functions"`), []byte(`"tool_calls"`), []byte(`"function_call"`), []byte(`"tool"`), []byte(`"function_call_output"`)}
 )
 
-const markerTailBytes = 15 // longest marker minus one
+const markerTailBytes = 21 // longest marker (`"function_call_output"`) minus one
 
 // Feed scans the next chunk.
 func (m *MultimodalMarkerScanner) Feed(chunk []byte) {
@@ -689,6 +740,11 @@ func (m *MultimodalMarkerScanner) Feed(chunk []byte) {
 	for _, mk := range mediaMarkers {
 		if bytes.Contains(combined, mk) {
 			m.media.UncountedMedia = true
+		}
+	}
+	for _, mk := range toolMarkers {
+		if bytes.Contains(combined, mk) {
+			m.media.ToolsPresent = true
 		}
 	}
 	if len(combined) > markerTailBytes {
@@ -1182,6 +1238,10 @@ func (s *Service) processTextJob(sNorm, tNorm string) {
 			Images:          media.Images,
 			Spec:            profile,
 			UncountedMedia:  media.UncountedMedia,
+			// Round 4 (TOKSPEC 1): the profile spec's prompt_template_overhead_tokens raises the
+			// allowance (inside the check), and over the bound a request with tool definitions or
+			// tool-call history is rule uncovered.
+			ToolsPresent: media.ToolsPresent,
 		})
 	}
 
