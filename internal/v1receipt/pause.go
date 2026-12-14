@@ -27,6 +27,11 @@ type PauseSet struct {
 	// ("operator|model hex" -> envEntry); envReq queues the misses for the debt loop to read.
 	envCache sync.Map
 	envReq   chan string
+	// chainClasses: the chain serves OperatorEnvClass (CHAINFIX1). A Worker whose class is still
+	// being read is then held back from a paused model until the read lands, whatever
+	// unknownPausesModel says: that switch is for a class nothing can tell (real chain, run 3: after
+	// a restart in a pause the first walk dispatched before its class read finished).
+	chainClasses atomic.Bool
 
 	mu    sync.Mutex
 	rows  map[string]pauseRow // key: model|class|reason
@@ -73,14 +78,17 @@ func (p *PauseSet) Paused(modelHex, operator string, earliestSubmitHeight uint64
 	grace := p.grace.Load()
 	refused := func(cut uint64) bool { return earliestSubmitHeight > cut+grace }
 	class, known := p.envOf(operator)
+	pending := false
 	if !known {
-		class, known = p.cachedEnv(operator, strings.ToLower(modelHex))
+		var cached bool
+		class, known, cached = p.cachedEnv(operator, strings.ToLower(modelHex))
+		pending = !cached && p.chainClasses.Load()
 	}
 	if known {
 		cut, paused := classes[class]
 		return paused && refused(cut)
 	}
-	if !p.unknownPausesModel {
+	if !p.unknownPausesModel && !pending {
 		return false
 	}
 	for _, cut := range classes {
@@ -195,17 +203,18 @@ type envEntry struct {
 }
 
 // cachedEnv answers from the cache; a miss or a stale entry is queued for a read (never blocks).
-func (p *PauseSet) cachedEnv(operator, model string) (string, bool) {
+// cached is false when no answer has been read yet.
+func (p *PauseSet) cachedEnv(operator, model string) (class string, found, cached bool) {
 	key := operator + "|" + model
 	if v, ok := p.envCache.Load(key); ok {
 		e := v.(envEntry)
 		if time.Since(e.at) > envRefresh {
 			p.requestEnv(key)
 		}
-		return e.class, e.found
+		return e.class, e.found, true
 	}
 	p.requestEnv(key)
-	return "", false
+	return "", false, false
 }
 
 func (p *PauseSet) requestEnv(key string) {
@@ -256,9 +265,14 @@ func (s *Service) resolveEnvClasses(ctx context.Context) {
 		qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		class, found, err := s.d.Envs.OperatorEnvClass(qctx, operator, modelID)
 		cancel()
+		if errors.Is(err, ErrEnvQueryUnsupported) {
+			p.chainClasses.Store(false)
+			continue
+		}
 		if err != nil {
 			continue // unknown stays unknown: the conservative answer
 		}
+		p.chainClasses.Store(true)
 		p.envCache.Store(key, envEntry{class: class, found: found, at: time.Now()})
 	}
 }
@@ -278,6 +292,8 @@ func (s *Service) syncPausesFromChain(ctx context.Context) {
 		}
 		return
 	}
+	// The chain serves the CHAINFIX1 queries: hold Workers whose class is still being read.
+	s.d.Pauses.chainClasses.Store(true)
 	if err := s.d.Store.WriteBatch(s.d.Pauses.replaceFromChain(rows)...); err != nil {
 		s.log.Warn("dispatch pauses from the chain not stored", "err", err)
 	}

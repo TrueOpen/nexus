@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -74,5 +75,37 @@ func TestChainEnvSourceMapsTheCHAINFIX1Queries(t *testing.T) {
 	}
 	if _, err := src.ModelEnvPauses(ctx); !errors.Is(err, ErrEnvQueryUnsupported) {
 		t.Fatalf("unimplemented pause query: %v", err)
+	}
+}
+
+// TestAWorkerWhoseClassIsBeingReadIsHeldBackFromAPausedModel (real chain, run 3): with the chain
+// serving OperatorEnvClass, a Worker whose class has not been read yet is not dispatched for a
+// paused model, even with unknown_env_pauses_model off; once the class is read the gate is exact.
+func TestAWorkerWhoseClassIsBeingReadIsHeldBackFromAPausedModel(t *testing.T) {
+	model := bytes.Repeat([]byte{0xab}, 32)
+	mhex := "abababababababababababababababababababababababababababababababab"
+	p := NewPauseSet(nil, false)
+	p.apply(model, "integ-cpu", 1, 100, true)
+	// No chain class source: unknown_env_pauses_model off lets the unknown Worker through.
+	if p.Paused(mhex, "w1", 200) {
+		t.Fatal("unknown class without a chain source paused the Worker")
+	}
+	p.envCache.Delete("w1|" + mhex)
+	p.chainClasses.Store(true)
+	if !p.Paused(mhex, "w1", 200) {
+		t.Fatal("a Worker whose class is being read went to a paused model")
+	}
+	p.envCache.Store("w1|"+mhex, envEntry{class: "integ-gpu", found: true, at: time.Now()})
+	if p.Paused(mhex, "w1", 200) {
+		t.Fatal("a Worker of another class is not paused")
+	}
+	p.envCache.Store("w1|"+mhex, envEntry{class: "integ-cpu", found: true, at: time.Now()})
+	if !p.Paused(mhex, "w1", 200) {
+		t.Fatal("a Worker of the paused class went through")
+	}
+	// Declared no class (read, not found): the configuration's choice applies again.
+	p.envCache.Store("w1|"+mhex, envEntry{found: false, at: time.Now()})
+	if p.Paused(mhex, "w1", 200) {
+		t.Fatal("an undeclared Worker follows unknown_env_pauses_model")
 	}
 }

@@ -271,7 +271,9 @@ func TestPausesAndClassesComeFromTheChainOnAFreshStart(t *testing.T) {
 	h.eventually("pauses synced and classes read", true, func() bool {
 		pauses.Paused(mh, "w-gpu", 500)
 		pauses.Paused(mh, "w-cpu", 500)
-		return pauses.Paused(mh, "w-gpu", 500)
+		_, gpu := pauses.envCache.Load("w-gpu|" + mh)
+		_, cpu := pauses.envCache.Load("w-cpu|" + mh)
+		return gpu && cpu && pauses.Paused(mh, "w-gpu", 500)
 	})
 	if pauses.Paused(mh, "w-cpu", 500) {
 		t.Fatal("a Worker of another class is not paused")
