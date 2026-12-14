@@ -493,13 +493,24 @@ func TestDownloadProxyDeliveryHeight(t *testing.T) {
 		_, _ = io.ReadAll(resp.Body)
 		resp.Body.Close()
 	}
+	// The proxy reads the delivery height only after the receiver has
+	// acknowledged every byte (SIOCOUTQ drained), which may follow the
+	// client's read: wait for each delivery before the next step, so the
+	// chain error below is never seen by an earlier delivery.
+	delivered := func(n int) {
+		if got := waitDelivered(obs, n); len(got) != n {
+			t.Fatalf("waiting for delivery %d: delivered %v", n, got)
+		}
+	}
 	fetch(50) // chain at 100
+	delivered(1)
 	fetch(150)
+	delivered(2)
 	chain.mu.Lock()
 	chain.heightErr = errors.New("node down")
 	chain.mu.Unlock()
 	fetch(50)
-	waitDelivered(obs, 3)
+	delivered(3)
 	obs.mu.Lock()
 	heights := append([]uint64(nil), obs.heights...)
 	obs.mu.Unlock()
