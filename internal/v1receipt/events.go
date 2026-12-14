@@ -188,10 +188,11 @@ func (s *Service) onHoldExpired(_ context.Context, ev v1events.Event) ([]kv.Writ
 	return []kv.WriteOp{del(NSAttestDebt, taskID)}, nil
 }
 
-// onReceiptAccepted is the event trigger of an attestation debt: a receipt of a task this Builder
-// holds the order of landed on chain without going through this outbox (the Worker's slow
-// channel). A receipt still in the outbox or done is left to it; the debt is checked against the
-// chain (membership, V1 mode, attestation) before anything is sent.
+// onReceiptAccepted is the event trigger of an attestation debt: a receipt landed on chain without
+// going through this outbox (the Worker's slow channel, or another Builder's batch). A receipt still
+// in the outbox or done is left to it; the debt is checked against the chain (membership, V1 mode,
+// attestation) before anything is sent, so a task this Builder is not a selected Task Builder of
+// costs one cached membership read.
 func (s *Service) onReceiptAccepted(ctx context.Context, ev v1events.Event) ([]kv.WriteOp, error) {
 	m, ok := ev.Msg.(*taskv1.EventInferReceiptAccepted)
 	if !ok {
@@ -200,8 +201,12 @@ func (s *Service) onReceiptAccepted(ctx context.Context, ev v1events.Event) ([]k
 	taskID := hex.EncodeToString(m.GetTaskId())
 	sessionID, err := s.d.Coord.SessionForTask(ctx, taskID)
 	if err != nil || sessionID == "" {
-		return nil, nil // not a task this Builder holds the order of
+		// Not an order this Builder holds (no sync of it reached here): it may still be one of the
+		// task's selected Task Builders, the backup that attests when the dispatching one cannot
+		// (plan package A item 10). The debt loop checks the membership on chain first and closes
+		// the debt at once when this Builder is not selected.
+		sessionID = ""
 	}
-	primary := s.d.Coord.V1DispatchedHere(taskID)
+	primary := sessionID != "" && s.d.Coord.V1DispatchedHere(taskID)
 	return s.openDebt(taskID, sessionID, m.GetWorker(), "", 0, primary, ev.Position.Height, "event", false), nil
 }

@@ -637,20 +637,32 @@ func TestHoldExpiryClosesTheDebtWithAnAlert(t *testing.T) {
 	}
 }
 
-func TestEventReceiptAcceptedOpensADebtOnlyForOwnTasks(t *testing.T) {
+func TestEventReceiptAcceptedOpensADebtCheckedForMembership(t *testing.T) {
 	h := newHarness(t, nil)
 	h.start()
 	own, other := taskIDOf("own"), taskIDOf("other")
-	h.coord.sessions[own] = "s"
+	// A task this Builder holds no order of: a debt checked for membership first; not selected, it
+	// is closed without any attestation.
+	h.coord.mu.Lock()
+	h.coord.selected = false
+	h.coord.mu.Unlock()
 	ops, _ := h.svc.onReceiptAccepted(context.Background(), v1eventOf(EventInferReceiptAccepted,
+		&taskv1.EventInferReceiptAccepted{TaskId: mustHex(other), Worker: "w"}, 101))
+	if len(ops) != 1 {
+		t.Fatalf("other Builder's task: ops %v", ops)
+	}
+	h.eventually("closed as not selected", true, func() bool { return h.svc.Stats().Debts == 0 })
+	if ct, _ := h.chainTask(other); ct.attested {
+		t.Fatal("a Builder not selected attested")
+	}
+	h.coord.mu.Lock()
+	h.coord.selected = true
+	h.coord.sessions[own] = "s"
+	h.coord.mu.Unlock()
+	ops, _ = h.svc.onReceiptAccepted(context.Background(), v1eventOf(EventInferReceiptAccepted,
 		&taskv1.EventInferReceiptAccepted{TaskId: mustHex(own), Worker: "w"}, 101))
 	if len(ops) != 1 {
 		t.Fatalf("own task: ops %v", ops)
-	}
-	ops, _ = h.svc.onReceiptAccepted(context.Background(), v1eventOf(EventInferReceiptAccepted,
-		&taskv1.EventInferReceiptAccepted{TaskId: mustHex(other), Worker: "w"}, 101))
-	if len(ops) != 0 {
-		t.Fatalf("other Builder's task: ops %v", ops)
 	}
 	// Its receipt is the Worker's slow one: the debt goes to MsgAttestSlowReceipts.
 	h.chain.workerSelfSubmits(own, 9)

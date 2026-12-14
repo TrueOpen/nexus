@@ -363,6 +363,8 @@ func newFakeCoord() *fakeCoord {
 
 func (c *fakeCoord) V1Mode(context.Context, string) (bool, error) { return c.v1, nil }
 func (c *fakeCoord) V1SelectedTaskBuilder(context.Context, string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.selected {
 		return nil
 	}
@@ -379,6 +381,8 @@ func (c *fakeCoord) V1TaskModel(taskID string) (string, bool) {
 }
 func (c *fakeCoord) V1DispatchedHere(taskID string) bool { return c.dispatched[taskID] }
 func (c *fakeCoord) SessionForTask(_ context.Context, taskID string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	s, ok := c.sessions[taskID]
 	if !ok {
 		return "", coordinator.ErrTaskNotFound
