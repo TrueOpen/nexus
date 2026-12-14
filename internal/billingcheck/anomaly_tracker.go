@@ -234,6 +234,10 @@ type AnomalyTracker struct {
 	lastBasePPM   map[string]uint64                        // modelID -> last published baselinePPM
 	lastBreaker   map[string]bool                          // modelID -> last published breakerOpen
 	medianScratch []uint64
+	// statPauseAllowed is set under mu for the model being rebuilt: the statistical pause needs a
+	// model breaker able to tell a model-wide rule error from one bad Worker, i.e. at least two
+	// Workers with enough samples. Below that the condition only raises the P1 alert.
+	statPauseAllowed bool
 }
 
 // NewAnomalyTracker builds a C6 §3.3 billing anomaly tracker.
@@ -420,6 +424,12 @@ func (t *AnomalyTracker) OnAuditConcluded(
 		}
 	}
 	return t.reconcileModelAndWorkerLocked(modelID, worker, height, mode)
+}
+
+// RetractAnomaly takes back taskID's counted anomaly when its billing check is re-derived as
+// VERIFIED (round 2 audit 6); it is the PASS write-back without a chain conclusion.
+func (t *AnomalyTracker) RetractAnomaly(modelID, worker, taskID string, height uint64) WorkerBillingStatus {
+	return t.OnAuditConcluded(modelID, worker, taskID, taskv1.AuditConclusionV1_AUDIT_CONCLUSION_V1_PASS, false, height)
 }
 
 // Status returns a Worker's current C6 §3.3 priority multiplier and pause status on modelID.
@@ -684,7 +694,7 @@ func (t *AnomalyTracker) buildWorkerSnapshotLocked(
 				tripHardReject = true
 			}
 		}
-		if !tripHardReject && t.isStatPause(n, k, ratePPM, baselinePPM) {
+		if !tripHardReject && t.statPauseAllowed && t.isStatPause(n, k, ratePPM, baselinePPM) {
 			switch {
 			case w.pauseTrips == 0 && (mode == pauseMutateAnomalousOrder || mode == pauseMutateHonestOrder):
 				tripStat = true
@@ -726,6 +736,12 @@ func (t *AnomalyTracker) buildWorkerSnapshotLocked(
 		}
 	}
 
+	if !t.statPauseAllowed && t.isStatPause(n, k, ratePPM, baselinePPM) {
+		// Round 2 (audit 6): with a single Worker the breaker cannot run, so a pause-level rate is
+		// an alert for operators, never a dispatch pause.
+		statAlertP1 = true
+	}
+
 	var hardRejectHeavyUntil uint64
 	if n < t.cfg.MinSamples && len(w.hardRejectHeights) >= 2 {
 		secondNewest := w.hardRejectHeights[len(w.hardRejectHeights)-2]
@@ -752,6 +768,7 @@ func (t *AnomalyTracker) reconcileModelAndWorkerLocked(
 ) WorkerBillingStatus {
 	baselinePPM, rawMedianPPM, activeCount := t.modelMedianPPM(modelID)
 	breakerOpen := t.evaluateModelBreakerLocked(modelID, height, baselinePPM, rawMedianPPM, activeCount)
+	t.statPauseAllowed = activeCount >= 2
 
 	ms := t.snap.Load().models[modelID]
 	modelChanged := t.lastBasePPM[modelID] != baselinePPM || t.lastBreaker[modelID] != breakerOpen
@@ -797,8 +814,9 @@ func (t *AnomalyTracker) refreshAllWorkersOnModelLocked(modelID string, height u
 	if ms == nil {
 		return
 	}
-	baselinePPM, _, _ := t.modelMedianPPM(modelID)
+	baselinePPM, _, activeCount := t.modelMedianPPM(modelID)
 	breakerOpen := t.breakerOpen[modelID]
+	t.statPauseAllowed = activeCount >= 2
 	t.lastBasePPM[modelID] = baselinePPM
 	t.lastBreaker[modelID] = breakerOpen
 	ms.meta.Store(&modelMeta{

@@ -12,7 +12,8 @@ const maxFedTasks = 65_536
 // OutcomeFeeder turns the D5 Service's outcome stream into C6 §3.3 window samples. A task's
 // outcome can be re-derived several times (Worker metadata, receipt, finalized token commitment),
 // so a task enters the window once; a later SUSPECTED_MISMATCH for a task first sampled as clean
-// adds that suspicion once more (it only grows the denominator by one, never double-counts K).
+// adds that suspicion once more (it only grows the denominator by one, never double-counts K), and
+// a later VERIFIED for a task sampled as suspected takes the anomaly back.
 type OutcomeFeeder struct {
 	tracker *AnomalyTracker
 	// Resolve returns the Worker operator, the model id (hex, the dispatcher's form) and the chain
@@ -35,8 +36,18 @@ func (f *OutcomeFeeder) Observe(o TaskBillingOutcome) {
 		return
 	}
 	suspected := o.BillingStatus == dispatch.BillingCheckStatusPending && o.BillingAnomalyClass == dispatch.BillingAnomalySuspectedMismatch
+	verified := o.BillingStatus == dispatch.BillingCheckStatusVerified
 	f.mu.Lock()
 	prevSuspected, seen := f.seen[o.TaskID]
+	if seen && prevSuspected && verified {
+		// The check was re-derived as VERIFIED: take the anomaly back (round 2 audit 6).
+		f.seen[o.TaskID] = false
+		f.mu.Unlock()
+		if worker, modelID, height, ok := f.resolve(o.SessionID, o.TaskID); ok {
+			f.tracker.RetractAnomaly(modelID, worker, o.TaskID, height)
+		}
+		return
+	}
 	if seen && (prevSuspected || !suspected) {
 		f.mu.Unlock()
 		return

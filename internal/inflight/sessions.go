@@ -244,16 +244,21 @@ func (c *SessionCache) ResyncLedgerSessions(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Every session is tried: one unreadable or inconsistent snapshot does not stop the others
+	// (round 2 audit 15); the failures are returned together.
+	var errs []error
 	for _, sessionID := range c.cfg.Ledger.Sessions() {
 		state, err := c.read(ctx, sessionID)
 		if err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("session %s: %w", sessionID, err))
+			continue
 		}
 		if !state.Found {
 			continue
 		}
 		if err := ValidateSessionWithdrawalSnapshot(state.SessionState); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("session %s: %w", sessionID, err))
+			continue
 		}
 		c.mu.Lock()
 		e := c.sessions[sessionID]
@@ -269,7 +274,7 @@ func (c *SessionCache) ResyncLedgerSessions(ctx context.Context) error {
 		c.mu.Unlock()
 		c.prune(sessionID, state.NextExpectedSequence, head, gen)
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // BoundTo counts the cached sessions bound to builder.

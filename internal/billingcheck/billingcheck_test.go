@@ -238,3 +238,39 @@ func TestOutcomeFeederSamplesEachTaskOnce(t *testing.T) {
 		t.Fatalf("after a later suspicion: %+v", st)
 	}
 }
+
+// Round 2 (audit 6): a model with a single Worker has no breaker to separate a rule error from a
+// bad Worker, so a pause-level anomaly rate only raises the alert; the Worker keeps dispatching.
+// (With one Worker the baseline is that Worker's own rate; statPauseAllowed makes the rule explicit
+// for any model whose breaker cannot be evaluated.)
+func TestSingleWorkerModelIsNeverStatPaused(t *testing.T) {
+	tr := NewAnomalyTracker(AnomalyTrackerConfig{Enabled: true, MinSamples: 100, WindowOrders: 200})
+	var st WorkerBillingStatus
+	for i := 0; i < 200; i++ {
+		class := taskv1.BillingAnomalyClassV1_BILLING_ANOMALY_CLASS_V1_UNSPECIFIED
+		if i%2 == 0 {
+			class = taskv1.BillingAnomalyClassV1_BILLING_ANOMALY_CLASS_V1_SUSPECTED_MISMATCH
+		}
+		st = tr.RecordOrder(OrderBillingSample{TaskID: fmt.Sprintf("t%d", i), Worker: "solo", ModelID: "m", Height: uint64(1000 + i), AnomalyClass: class})
+	}
+	if st.Paused {
+		t.Fatalf("single Worker at a 50%% anomaly rate: %+v (want no pause)", st)
+	}
+	if _, paused := tr.WorkerBillingPriority("m", "solo", 1300); paused {
+		t.Fatal("single Worker paused on the dispatch path")
+	}
+}
+
+// Round 2 (audit 6): an outcome re-derived as VERIFIED takes its earlier suspicion back.
+func TestOutcomeFeederRetractsWhenVerified(t *testing.T) {
+	tr := NewAnomalyTracker(AnomalyTrackerConfig{Enabled: true, MinSamples: 1, WindowOrders: 10})
+	f := NewOutcomeFeeder(tr, func(_, _ string) (string, string, uint64, bool) { return "w1", "m1", 100, true })
+	f.Observe(TaskBillingOutcome{TaskID: "0xaa", BillingStatus: dispatch.BillingCheckStatusPending, BillingAnomalyClass: dispatch.BillingAnomalySuspectedMismatch})
+	if st := tr.Status("m1", "w1", 100); st.AnomalyCount != 1 {
+		t.Fatalf("after suspicion: %+v", st)
+	}
+	f.Observe(TaskBillingOutcome{TaskID: "0xaa", BillingStatus: dispatch.BillingCheckStatusVerified})
+	if st := tr.Status("m1", "w1", 100); st.AnomalyCount != 0 {
+		t.Fatalf("after re-derived VERIFIED: %+v", st)
+	}
+}
