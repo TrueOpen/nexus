@@ -164,13 +164,24 @@ func (s *defaultSubmitter) formulaGasLocked(ctx context.Context, kind string, fo
 	return formula
 }
 
-// withGas sets gasLimit on p unless it is 0, with the fee for it (chain gas_price).
+// withGas sets gasLimit on p unless it is 0, with the fee for it (txFee).
 func (s *defaultSubmitter) withGas(p chaincli.TxParams, gasLimit uint64) chaincli.TxParams {
 	if gasLimit != 0 {
 		p.GasLimit = gasLimit
-		p.FeeAmount = s.chainCfg.TxFee(gasLimit)
+		p.FeeAmount = s.txFee(gasLimit)
 	}
 	return p
+}
+
+// txFee is the fee of a transaction with gasLimit: gasLimit × max(chain.gas_price, the node's
+// minimum gas price), 0 when that is 0 (I3 item 2: V1 transactions paid the fixed fee_amount on
+// a chain whose price is 0). The node's price is cached by the chain client (a minute).
+func (s *defaultSubmitter) txFee(gasLimit uint64) string {
+	if pricer, ok := s.chain.(chaincli.ChainGasPricer); ok {
+		price, known := pricer.ChainGasPrice(context.Background(), s.chainCfg.FeeDenom)
+		return s.chainCfg.TxFeeAt(gasLimit, price, known)
+	}
+	return s.chainCfg.TxFee(gasLimit)
 }
 
 // BroadcastTx implements RecordSubmitter.

@@ -182,7 +182,9 @@ func (s *defaultSubmitter) SubmitOpenVerify(ctx context.Context, tx chaincli.Ope
 
 // Gas estimation for a message whose cost depends on its content (an InferReceipt's cost grows
 // with its output frames): the chain's simulation, times estimatedGasMargin plus
-// estimatedGasHeadroom, never below chain.gas_limit and never above estimatedGasCap. A fixed
+// estimatedGasHeadroom, never above estimatedGasCap. chain.gas_limit is the gas of a message that
+// cannot be simulated; since I3 it no longer floors a simulated one, whose fee is its gas × the
+// chain's price (txFee). A fixed
 // chain.gas_limit (200000 by default) ran out on a 32-token receipt (200356 used); the chain then
 // refuses it on every try and the order never settles.
 const (
@@ -259,8 +261,9 @@ func unsimulatedGasReserve(kind string) uint64 {
 
 // gasFromSimulation is the gas limit for a message whose simulation returned sim: chain.gas_limit
 // when it was refused or reported nothing, otherwise the simulated gas plus the kind's reserve for
-// what the simulation could not see (unsimulatedGasReserve) with margin, never below
-// chain.gas_limit and never above estimatedGasCap.
+// what the simulation could not see (unsimulatedGasReserve) with margin, never above
+// estimatedGasCap. A simulated message is signed with that gas even below chain.gas_limit: its
+// fee is gas × price, and a fixed floor made every transaction pay for chain.gas_limit (I3).
 func (s *defaultSubmitter) gasFromSimulation(kind string, sim chaincli.SimResult) uint64 {
 	configured := s.chainCfg.GasLimit
 	if !sim.OK || sim.GasEstimate == 0 {
@@ -271,7 +274,7 @@ func (s *defaultSubmitter) gasFromSimulation(kind string, sim chaincli.SimResult
 	if s.log != nil {
 		s.log.Debug("gas estimated", "kind", kind, "simulated", sim.GasEstimate, "estimate", estimate, "gas_limit", configured)
 	}
-	return max(estimate, configured)
+	return estimate
 }
 
 // SubmitVerifierHandraises relays a Verifier-duty handraise proposal as
@@ -873,7 +876,7 @@ func (s *defaultSubmitter) txParams() chaincli.TxParams {
 		Sequence:      s.sequence,
 		GasLimit:      s.chainCfg.GasLimit,
 		FeeDenom:      s.chainCfg.FeeDenom,
-		FeeAmount:     s.chainCfg.TxFee(s.chainCfg.GasLimit),
+		FeeAmount:     s.txFee(s.chainCfg.GasLimit),
 	}
 }
 

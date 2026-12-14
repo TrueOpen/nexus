@@ -84,10 +84,10 @@ func (s *defaultSubmitter) submitV1(ctx context.Context, kind, typeURL string, m
 	if err != nil {
 		return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Definitive: true, Err: err}
 	}
-	// The caller sizes gasLimit from its own simulation; like every other simulated transaction of
-	// this account (gasFromSimulation, D9) it is never signed below chain.gas_limit, so a V1
-	// receipt or attestation is not the one transaction that can still run out of gas.
-	gasLimit = max(gasLimit, s.chainCfg.GasLimit)
+	// The caller sizes gasLimit from its own simulation (simulated gas × 1.3 + 20,000) and it is
+	// signed as is, like every other simulated transaction of this account (gasFromSimulation): the
+	// fee is that gas × the chain's price (I3 item 2), not chain.gas_limit × price. 0 signs with
+	// chain.gas_limit.
 	build := func(p chaincli.TxParams) ([]byte, error) {
 		return chaincli.BuildSignedTx(s.signer, s.withGas(p, gasLimit), msgAny)
 	}

@@ -804,10 +804,11 @@ type ChainConfig struct {
 	GasLimit  uint64 `yaml:"gas_limit"`  // gas limit per Tx (fixed value until gas estimation is wired in)
 	FeeDenom  string `yaml:"fee_denom"`  // fee denom; empty = no fee (zero-fee devnet)
 	FeeAmount string `yaml:"fee_amount"` // fee amount (big integer as string)
-	// GasPrice, a decimal amount of fee_denom per unit of gas (e.g. "0.025"), makes every
-	// transaction pay gas_limit × gas_price (rounded up) instead of fee_amount, so a transaction
-	// sent with more gas (a record after an out-of-gas) still meets the chain's
-	// minimum-gas-prices. Empty or 0 keeps the fixed fee_amount.
+	// GasPrice, a decimal amount of fee_denom per unit of gas (e.g. "0.025"), is the least price a
+	// transaction pays. Every transaction pays its gas limit × max(gas_price, the node's
+	// minimum-gas-prices read from cosmos.base.node.v1beta1.Service/Config), rounded up; at a
+	// price of 0 it pays nothing (I3 item 2). fee_amount is paid only while the node's price has
+	// never been read and gas_price is empty or 0.
 	GasPrice string `yaml:"gas_price"`
 
 	// DeadlineSweep decides whether this Builder actively submits MsgSweepDeadline.
@@ -885,11 +886,26 @@ func (c ChainConfig) ValidateFee() error {
 	return nil
 }
 
-// TxFee is the fee amount, in fee_denom, of a transaction with gasLimit: gasLimit × gas_price
-// rounded up while gas_price is set and positive, fee_amount otherwise.
+// TxFee is the fee amount, in fee_denom, of a transaction with gasLimit when the chain's price is
+// not known: gasLimit × gas_price rounded up while gas_price is set and positive, fee_amount
+// otherwise. See TxFeeAt.
 func (c ChainConfig) TxFee(gasLimit uint64) string {
+	return c.TxFeeAt(gasLimit, nil, false)
+}
+
+// TxFeeAt is the fee amount, in fee_denom, of a transaction with gasLimit given the chain's
+// minimum gas price (chainKnown false when it has not been read): gasLimit × max(gas_price,
+// chainPrice) rounded up; "0" when the chain's price is known and neither is above 0 (I3 item 2:
+// a chain whose price is 0 is paid nothing); fee_amount when neither price is known.
+func (c ChainConfig) TxFeeAt(gasLimit uint64, chainPrice *big.Rat, chainKnown bool) string {
 	price := c.gasPrice()
+	if chainKnown && chainPrice != nil && chainPrice.Sign() > 0 && (price == nil || chainPrice.Cmp(price) > 0) {
+		price = chainPrice
+	}
 	if price == nil {
+		if chainKnown {
+			return "0"
+		}
 		return c.FeeAmount
 	}
 	fee := new(big.Rat).Mul(new(big.Rat).SetUint64(gasLimit), price)

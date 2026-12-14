@@ -103,7 +103,7 @@ func (s *defaultSubmitter) SimulateShieldBatch(ctx context.Context, msgs []chain
 			Sequence:      acc.Sequence,
 			GasLimit:      s.chainCfg.GasLimit,
 			FeeDenom:      s.chainCfg.FeeDenom,
-			FeeAmount:     s.chainCfg.TxFee(s.chainCfg.GasLimit),
+			FeeAmount:     s.txFee(s.chainCfg.GasLimit),
 		}
 	}
 	raw, err := chaincli.BuildShieldBatchTx(s.signer, s.withGas(params, gasLimit), msgs)

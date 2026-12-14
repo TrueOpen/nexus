@@ -14,9 +14,9 @@ import (
 	"github.com/TrueOpen/nexus/internal/signer"
 )
 
-// The receipt is signed with the simulated gas plus margin when that is above chain.gas_limit
-// (the 200000 default ran out on a 32-token receipt that used 200356), and with chain.gas_limit
-// when the simulation is lower, refused or unavailable.
+// The receipt is signed with the simulated gas plus margin (the 200000 default ran out on a
+// 32-token receipt that used 200356; since I3 also when that is below chain.gas_limit), and with
+// chain.gas_limit when the simulation is refused or unavailable.
 func TestInferReceiptGasFollowsTheSimulation(t *testing.T) {
 	sg, err := signer.NewFromHex(testKeyHex, "trueopen")
 	if err != nil {
@@ -30,7 +30,8 @@ func TestInferReceiptGasFollowsTheSimulation(t *testing.T) {
 	}{
 		{"above the configured limit", func([]string) chaincli.SimResult { return chaincli.SimResult{OK: true, GasEstimate: 200_356} }, nil,
 			gasWithMargin(200_356)},
-		{"below the configured limit", func([]string) chaincli.SimResult { return chaincli.SimResult{OK: true, GasEstimate: 50_000} }, nil, 200_000},
+		{"below the configured limit", func([]string) chaincli.SimResult { return chaincli.SimResult{OK: true, GasEstimate: 50_000} }, nil,
+			gasWithMargin(50_000)},
 		{"refused in simulation", func([]string) chaincli.SimResult {
 			return chaincli.SimResult{OK: false, Error: "failed to execute message"}
 		}, nil, 200_000},
