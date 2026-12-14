@@ -1,0 +1,402 @@
+package v1receipt
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"sort"
+	"time"
+
+	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
+	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+	"github.com/TrueOpen/nexus/internal/chaincli"
+	"github.com/TrueOpen/nexus/internal/coordinator"
+	"github.com/TrueOpen/nexus/internal/kv"
+)
+
+// Attestation debts (plan package A item 5; section 3 defence 3).
+//
+// A V1 receipt the Worker filed itself waits slow_receipt_check_window_blocks (20) for a Task
+// Builder's check and then turns billing-pending (always audited); its unchecked count is the
+// Worker's slow-channel quota. A settlement held for a missing check is refunded in full once
+// billing_attest_max_hold_blocks pass, and the Worker is paid nothing for the task. So a debt is
+// followed every block until the chain shows a Task Builder check, whatever opened it.
+
+const (
+	// maxDebtsPerBlock bounds the chain reads of one block's debt pass.
+	maxDebtsPerBlock = 64
+	// debtMissLimit: a debt whose task the chain shows no audit record for this many reads in a
+	// row is closed (the record is gone, or the receipt never landed).
+	debtMissLimit = 600
+)
+
+// openDebt records that the chain holds (or is about to hold) a V1 task's receipt that may lack
+// this Builder's billing check. Idempotent; a task whose receipt is in the outbox or done is left
+// to that.
+func (s *Service) openDebt(taskID, sessionID, worker, modelID string, taskType sharedv1.TaskType, primary bool, height uint64, source string, verified bool) []kv.WriteOp {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.receipts[taskID]; ok {
+		return nil
+	}
+	if _, ok := s.debts[taskID]; ok {
+		return nil
+	}
+	if _, done, err := s.d.Store.GetWithError(NSDone, taskID); err != nil || done {
+		return nil
+	}
+	if height == 0 {
+		height = s.height.Load()
+	}
+	d := &debtRecord{TaskID: taskID, SessionID: sessionID, Worker: worker, ModelID: modelID, TaskType: taskType,
+		Primary: primary, Source: source, FirstSeen: height, FirstSeenMS: time.Now().UnixMilli(), Verified: verified}
+	op, err := putJSON(NSAttestDebt, taskID, d)
+	if err != nil {
+		return nil
+	}
+	s.debts[taskID] = d
+	s.bump(func(st *Stats) { st.AttestDebtsOpened++ })
+	if source != "event" {
+		// The event path commits the op with the bus cursor; the others write it here.
+		if err := s.d.Store.WriteBatch(op); err != nil {
+			s.log.Warn("attestation debt not stored (kept in memory)", "task_id", taskID, "err", err)
+		}
+		return nil
+	}
+	return []kv.WriteOp{op}
+}
+
+func (s *Service) persistDebt(d *debtRecord) {
+	op, err := putJSON(NSAttestDebt, d.TaskID, d)
+	if err == nil {
+		err = s.d.Store.WriteBatch(op)
+	}
+	if err != nil {
+		s.log.Warn("attestation debt not stored", "task_id", d.TaskID, "err", err)
+	}
+}
+
+func (s *Service) closeDebt(d *debtRecord, h uint64, how string, done bool) {
+	ops := []kv.WriteOp{del(NSAttestDebt, d.TaskID)}
+	if done {
+		ops = append(ops, doneOp(d.TaskID, h))
+	}
+	if err := s.d.Store.WriteBatch(ops...); err != nil {
+		s.log.Warn("attestation debt close not stored; retried", "task_id", d.TaskID, "err", err)
+		return
+	}
+	s.mu.Lock()
+	delete(s.debts, d.TaskID)
+	s.mu.Unlock()
+	s.bump(func(st *Stats) { st.DebtsSettled++ })
+	s.log.Info("attestation debt closed", "task_id", d.TaskID, "how", how, "source", d.Source, "age_blocks", int64(h)-int64(d.FirstSeen))
+}
+
+// processDebts runs once per block.
+func (s *Service) processDebts(ctx context.Context, h uint64, now time.Time) {
+	s.mu.Lock()
+	due := make([]*debtRecord, 0, len(s.debts))
+	for _, d := range s.debts {
+		if d.TxHash == "" && d.NotBefore <= h {
+			due = append(due, d)
+		}
+	}
+	s.mu.Unlock()
+	if len(due) == 0 {
+		return
+	}
+	sort.Slice(due, func(i, j int) bool { return due[i].FirstSeen < due[j].FirstSeen })
+	if len(due) > maxDebtsPerBlock {
+		due = due[:maxDebtsPerBlock]
+	}
+	var ready []*debtRecord
+	for _, d := range due {
+		if s.examineDebt(ctx, d, h, now) {
+			ready = append(ready, d)
+		}
+	}
+	if len(ready) == 0 {
+		return
+	}
+	maxItems, _ := s.limits()
+	for len(ready) > 0 {
+		n := min(len(ready), int(maxItems))
+		batch := ready[:n]
+		ready = ready[n:]
+		var isolated, rest []*debtRecord
+		for _, d := range batch {
+			if d.Isolate {
+				isolated = append(isolated, d)
+			} else {
+				rest = append(rest, d)
+			}
+		}
+		for _, d := range isolated {
+			s.sendAttestBatch(ctx, []*debtRecord{d}, h)
+		}
+		if len(rest) > 0 {
+			s.sendAttestBatch(ctx, rest, h)
+		}
+	}
+}
+
+// examineDebt reads the chain for one debt and reports whether an attestation is to be sent now.
+func (s *Service) examineDebt(ctx context.Context, d *debtRecord, h uint64, now time.Time) bool {
+	if !d.Verified {
+		qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		err := s.d.Coord.V1SelectedTaskBuilder(qctx, d.TaskID)
+		cancel()
+		switch {
+		case errors.Is(err, coordinator.ErrNotSelectedTaskBuilder), errors.Is(err, coordinator.ErrTaskNotFound):
+			s.closeDebt(d, h, "not_a_task_builder_of_it", false)
+			return false
+		case err != nil:
+			d.NotBefore = h + 1
+			return false
+		}
+		qctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+		v1, err := s.d.Coord.V1Mode(qctx, d.TaskID)
+		cancel()
+		if err != nil {
+			d.NotBefore = h + 1
+			return false
+		}
+		if !v1 {
+			s.closeDebt(d, h, "not_a_v1_task", false)
+			return false
+		}
+		d.Verified = true
+		s.persistDebt(d)
+	}
+	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	att, err := s.d.Chain.BillingAttestation(qctx, d.TaskID)
+	cancel()
+	if errors.Is(err, chaincli.ErrNotFound) {
+		d.Misses++
+		if d.Misses >= debtMissLimit {
+			s.closeDebt(d, h, "no_audit_record", false)
+		}
+		return false
+	}
+	if err != nil {
+		return false
+	}
+	d.Misses = 0
+	if att.GetHasBuilderBillingAttestation() {
+		s.closeDebt(d, h, "attested", true)
+		return false
+	}
+	switch att.GetBillingCheckStatus() {
+	case taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_UNCHECKED_SLOW, taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_PENDING:
+	default:
+		// VERIFIED without a Task Builder check cannot happen; leave it to the next read.
+		return false
+	}
+	s.debtAlerts(d, h)
+	if !d.Primary && h < d.FirstSeen+s.cfg.SecondaryGrace {
+		return false // the Builder that carried the stream goes first
+	}
+	if d.Units == 0 || d.Fields == nil {
+		qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		rc, err := s.d.Chain.InferReceipt(qctx, d.TaskID)
+		cancel()
+		if err != nil {
+			return false
+		}
+		d.Units = rc.GetGeneratedTokenCount()
+		if d.Fields == nil {
+			receipt := &taskv1.InferReceiptV3{RequiredEvidenceCommitments: rc.GetRequiredEvidenceCommitments()}
+			f, decided := s.resolveFields(ctx, d.SessionID, d.TaskID, receipt, &d.TaskType, d.Units, time.UnixMilli(d.FirstSeenMS), now)
+			if !decided {
+				return false
+			}
+			if err := ValidateFields(f, d.Units); err != nil {
+				f = Uncovered(d.Units, "fields_failed_local_check")
+			}
+			forced, ops := s.forced(d.TaskID, d.Worker, h)
+			d.Fields, d.OpsForce = &f, forced
+			op, err := putJSON(NSAttestDebt, d.TaskID, d)
+			if err == nil {
+				err = s.d.Store.WriteBatch(append(ops, op)...)
+			}
+			if err != nil {
+				d.Fields = nil
+				return false
+			}
+			s.countFields(f)
+		}
+	}
+	if d.Fields.Status == taskv1.BillingCheckStatusV1_BILLING_CHECK_STATUS_V1_VERIFIED && d.Fields.Units != d.Units {
+		f := Uncovered(d.Units, "receipt_units_changed")
+		d.Fields = &f
+	}
+	return true
+}
+
+// debtAlerts raises the overdue alerts once each: past the slow-receipt window (the task is now
+// always audited), and past the configured share of billing_attest_max_hold_blocks (plan section 3,
+// defence 3: alert at 10%).
+func (s *Service) debtAlerts(d *debtRecord, h uint64) {
+	v := s.params.Load().GetVerification()
+	age := uint64(0)
+	if h > d.FirstSeen {
+		age = h - d.FirstSeen
+	}
+	if w := v.GetSlowReceiptCheckWindowBlocks(); w > 0 && age > w && !d.AlertedWindow {
+		d.AlertedWindow = true
+		s.bump(func(st *Stats) { st.DebtsOverdueWindow++ })
+		s.inc("attest_overdue_window")
+		s.log.Warn("V1 attestation debt past the slow-receipt window: the task is now audited in full",
+			"alert", "v1_attest_overdue_window", "task_id", d.TaskID, "age_blocks", age, "window_blocks", w)
+		s.persistDebt(d)
+	}
+	if hold := v.GetBillingAttestMaxHoldBlocks(); hold > 0 && !d.AlertedHold && age*10_000 >= hold*s.cfg.AlertFractionBps {
+		d.AlertedHold = true
+		s.bump(func(st *Stats) { st.DebtsOverdueHold++ })
+		s.inc("attest_overdue_hold")
+		s.log.Error("V1 attestation debt still open: a held settlement is refunded and the Worker paid 0 at billing_attest_max_hold_blocks",
+			"alert", "v1_attest_overdue_hold", "task_id", d.TaskID, "age_blocks", age, "max_hold_blocks", hold)
+		s.persistDebt(d)
+	}
+}
+
+func (s *Service) attestMsg(debts []*debtRecord) (*taskv1.MsgAttestSlowReceipts, error) {
+	msg := &taskv1.MsgAttestSlowReceipts{SubmitterAddress: s.d.Submit.SignerAddress()}
+	for _, d := range debts {
+		id, err := hex.DecodeString(d.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		msg.Items = append(msg.Items, attestation(id, *d.Fields, d.OpsForce))
+	}
+	return msg, nil
+}
+
+func (s *Service) sendAttestBatch(ctx context.Context, debts []*debtRecord, h uint64) {
+	if len(debts) == 0 {
+		return
+	}
+	msg, err := s.attestMsg(debts)
+	if err != nil {
+		return
+	}
+	qctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	sim, err := s.d.Submit.SimulateAttestSlowReceipts(qctx, msg)
+	cancel()
+	if err != nil {
+		return
+	}
+	if !sim.OK {
+		s.log.Info("attestation batch refused in simulation", "items", len(debts), "error", chaincli.TruncateRawLog(sim.Error))
+		if i := entryIndex(sim.Error); i >= 0 && i < len(debts) {
+			bad := debts[i]
+			if bad.Fields != nil && bad.Fields.Source != SourceFallback {
+				f := Uncovered(bad.Units, "chain_refused_fields")
+				bad.Fields = &f
+				s.persistDebt(bad)
+			} else {
+				bad.NotBefore = h + 10
+				bad.TxFailures++
+			}
+			rest := append(append([]*debtRecord(nil), debts[:i]...), debts[i+1:]...)
+			s.sendAttestBatch(ctx, rest, h)
+			return
+		}
+		if len(debts) > 1 {
+			mid := len(debts) / 2
+			s.sendAttestBatch(ctx, debts[:mid], h)
+			s.sendAttestBatch(ctx, debts[mid:], h)
+			return
+		}
+		debts[0].TxFailures++
+		debts[0].NotBefore = h + backoff(debts[0].TxFailures)
+		s.persistDebt(debts[0])
+		return
+	}
+	gas := gasFor(sim)
+	if gas > s.cfg.MaxGas && len(debts) > 1 {
+		mid := len(debts) / 2
+		s.sendAttestBatch(ctx, debts[:mid], h)
+		s.sendAttestBatch(ctx, debts[mid:], h)
+		return
+	}
+	persist := func(txHash []byte) error {
+		hx := hex.EncodeToString(txHash)
+		ops := make([]kv.WriteOp, 0, len(debts))
+		for i, d := range debts {
+			d.TxHash, d.TxIndex, d.SentHeight = hx, i, h
+			op, err := putJSON(NSAttestDebt, d.TaskID, d)
+			if err != nil {
+				return err
+			}
+			ops = append(ops, op)
+		}
+		return s.d.Store.WriteBatch(ops...)
+	}
+	res, err := s.d.Submit.SubmitAttestSlowReceipts(ctx, msg, gas, persist)
+	s.lastAttst = time.Now()
+	if err != nil {
+		var sub *coordinator.SubmissionError
+		if errors.As(err, &sub) && (sub.Phase == coordinator.SubmissionPrepare || (sub.Definitive && res.Code != 0)) {
+			for _, d := range debts {
+				d.TxHash = ""
+				d.TxFailures++
+				d.Isolate = len(debts) > 1
+				s.persistDebt(d)
+			}
+		}
+		s.log.Warn("attestation batch broadcast failed", "items", len(debts), "err", err)
+		return
+	}
+	s.bump(func(st *Stats) { st.AttestBatches++ })
+	s.log.Info("V1 slow-receipt attestation batch broadcast", "items", len(debts), "gas", gas,
+		"tx_hash", hex.EncodeToString(res.TxHash), "height", h)
+}
+
+func (s *Service) applyAttestResult(hx string, debts []*debtRecord, res chaincli.TxResult, h uint64) {
+	if res.Code != 0 {
+		chaincli.LogTxFailure(s.log, "MsgAttestSlowReceipts", debts[0].TaskID, res)
+		for _, d := range debts {
+			d.TxHash = ""
+			d.TxFailures++
+			d.Isolate = len(debts) > 1
+			d.NotBefore = h + backoff(d.TxFailures)
+			s.persistDebt(d)
+		}
+		return
+	}
+	var resp taskv1.MsgAttestSlowReceiptsResponse
+	if err := chaincli.DecodeMsgResponse(res, 0, &resp); err != nil {
+		for _, d := range debts {
+			d.TxHash = ""
+			s.persistDebt(d)
+		}
+		return
+	}
+	results := resp.GetResults()
+	for _, d := range debts {
+		status := sharedv1.MutationStatusV1_MUTATION_STATUS_V1_REJECTED
+		if d.TxIndex < len(results) {
+			status = results[d.TxIndex].GetStatus()
+		}
+		switch status {
+		case sharedv1.MutationStatusV1_MUTATION_STATUS_V1_APPLIED:
+			s.bump(func(st *Stats) { st.AttestApplied++ })
+			s.inc("attest_applied")
+			s.closeDebt(d, h, "attest_applied", true)
+		case sharedv1.MutationStatusV1_MUTATION_STATUS_V1_NOOP:
+			s.bump(func(st *Stats) { st.AttestNoop++ })
+			s.inc("attest_noop")
+			s.closeDebt(d, h, "attest_noop", true)
+		default:
+			s.bump(func(st *Stats) { st.AttestRejected++ })
+			s.inc("attest_rejected")
+			d.TxHash = ""
+			d.Rejections++
+			d.NotBefore = h + backoff(d.Rejections)
+			s.log.Warn("slow-receipt attestation refused; re-read from the chain", "task_id", d.TaskID,
+				"rejections", d.Rejections, "tx_hash", hx)
+			s.persistDebt(d)
+		}
+	}
+}

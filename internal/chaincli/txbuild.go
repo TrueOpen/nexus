@@ -43,6 +43,9 @@ func keccak256(data []byte) [32]byte {
 // no Worker reveal Msg and no public Challenge Msg.
 const (
 	TypeURLMsgSubmitInferReceipt       = "/task.v1.MsgSubmitInferReceipt"
+	// V1 protocol (C1): the Task Builder's receipt batch and its slow-receipt billing check.
+	TypeURLMsgBatchSubmitInferReceipts = "/task.v1.MsgBatchSubmitInferReceipts"
+	TypeURLMsgAttestSlowReceipts       = "/task.v1.MsgAttestSlowReceipts"
 	TypeURLMsgSubmitVerifierHandraises = "/task.v1.MsgSubmitVerifierHandraises"
 	TypeURLMsgSubmitVerifyCommit       = "/task.v1.MsgSubmitVerifyCommit"
 	TypeURLMsgBatchSubmitVerifyCommit  = "/task.v1.MsgBatchSubmitVerifyCommit"

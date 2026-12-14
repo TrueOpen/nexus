@@ -256,6 +256,16 @@ type taskFSM struct {
 
 	// currentEpoch returns the epoch of the last observed chain height, false when unknown.
 	currentEpoch func() (uint64, bool)
+
+	// V1 receipt routing (package A, v1_receipts.go): v1route is nil on a node that does not run
+	// it. v1Mode is the task's V1 mode by its frozen parameters (not persisted; read again after
+	// a restart), v1ModeResolving marks a read in flight, v1ModeWarnAt spaces out its warning, and
+	// v1OnChainNoted records that the outbox was told the chain holds the receipt.
+	v1route         *v1Route
+	v1Mode          v1ModeState
+	v1ModeResolving bool
+	v1ModeWarnAt    time.Time
+	v1OnChainNoted  bool
 }
 
 // emit records one task event (state/phase taken from current values). Caller must hold the lock.
@@ -428,6 +438,9 @@ func (f *taskFSM) publishOpenVerify() {
 	if f.openVerifyPublished || f.state != types.Assigned || !f.receiptOnChain {
 		return
 	}
+	if f.legacyFlowHeldLocked() {
+		return // a V1 task draws no round 1 Verifier: nobody to invite (package A item 8)
+	}
 	if f.anchorOnlyWindowLocked() {
 		return // no Verifier is drawn for this task: nobody to invite
 	}
@@ -466,6 +479,8 @@ func (f *taskFSM) onInferReceiptAccepted() {
 		f.receiptHeldSince = 0
 		f.save()
 	}
+	// V1: the outbox follows up the Builder's billing check of the receipt (slow channel, hold).
+	f.noteV1ReceiptOnChainLocked()
 	// Every on-chain reconcile reaches here: OPEN_VERIFY is retried until this Builder is
 	// data-ready (sent once per process), and buffered hand-raises whose last submission failed
 	// are retried (still in batches).
@@ -673,6 +688,10 @@ func (f *taskFSM) onWinnerRecorded(winner string, assignedSet []types.BuilderRef
 	f.phase = types.PhaseAssignmentFinalized
 	f.emit(EvDispatchRecorded, height)
 	f.save()
+	// Read the V1 mode now, so a receipt that arrives does not wait for it.
+	if f.v1route != nil {
+		f.resolveV1ModeLocked()
+	}
 	f.log.Info("dispatch recorded on chain: winner known", "task_id", f.taskID, "winner", winner)
 }
 
@@ -751,6 +770,9 @@ func (f *taskFSM) stopVerifierProposalTimerLocked() {
 func (f *taskFSM) submitVerifierProposalLocked() {
 	if f.state != types.Assigned || !f.receiptOnChain || f.anchorOnlyWindowLocked() {
 		return
+	}
+	if f.legacyFlowHeldLocked() {
+		return // the chain refuses a hand-raise proposal for a V1 task (package A item 8)
 	}
 	// An accepted proposal declares this Builder data-ready for the selected Verifiers.
 	// Only a Builder that received the signed receipt and holds the finalized result may make
@@ -1036,6 +1058,16 @@ func (f *taskFSM) submitOpenVerifyLocked() {
 	receipt, err := nodecontract.InferReceiptV3FromSubmission(f.inferReceipt)
 	if err != nil {
 		f.log.Warn("prepare OpenVerifyTx failed", "task_id", f.taskID, "err", err)
+		return
+	}
+	// V1 protocol (package A): a V1 task's receipt goes to the batch outbox and never out as
+	// MsgSubmitInferReceipt; while the mode is being read nothing is sent (onHeight retries).
+	switch f.v1KnownLocked() {
+	case v1ModeUnknown:
+		f.log.Debug("receipt waits for the task's V1 mode", "task_id", f.taskID)
+		return
+	case v1ModeOn:
+		f.submitV1ReceiptLocked(receipt)
 		return
 	}
 	f.openVerifySubmitted = true
@@ -1379,6 +1411,9 @@ func (f *taskFSM) relayVerifyCommit(commit *taskv1.VerifyCommitV1) (types.Verify
 // set of the round: the task's Verifiers for round 1, the drawn members of a Verifier panel
 // round of the task's anchor audit for a later round. Caller must hold the lock.
 func (f *taskFSM) verifyRelayPreconditionsLocked(taskID []byte, round uint32, verifier string) error {
+	if f.v1route != nil && f.v1Mode == v1ModeOn {
+		return fmt.Errorf("%w: a V1 task has no round 1 Verifier relay; its panel submits on its own", types.ErrFailedPrecondition)
+	}
 	if f.state != types.Verifying {
 		return fmt.Errorf("%w: task is not in the verify stage (state %s)", types.ErrFailedPrecondition, f.state)
 	}
@@ -1911,6 +1946,9 @@ func (f *taskFSM) trySettle() {
 	if f.state != types.Verifying || f.terminal || !f.settleStage.ready {
 		return
 	}
+	if f.legacyFlowHeldLocked() {
+		return // the chain settles a V1 task itself, at the draw or the audit's conclusion
+	}
 	rank, known, selected := f.settleRank()
 	if !known {
 		if f.requestReconcile != nil {
@@ -2064,6 +2102,10 @@ func (f *taskFSM) onHeight(height uint64) {
 		return
 	}
 	f.observedHeight = height
+	if f.v1ReceiptPendingLocked() {
+		// A V1 receipt whose mode read or outbox write failed is tried again on every height.
+		f.submitOpenVerifyLocked()
+	}
 	if f.anchorReceiptUnsentLocked() {
 		// The receipt waits for data-ready (receiptWaitsForDataReadyLocked): a check that failed,
 		// or one a restart interrupted, is asked again on every new height.

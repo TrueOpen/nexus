@@ -1,0 +1,224 @@
+package v1receipt
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/TrueOpen/nexus/internal/config"
+	"github.com/TrueOpen/nexus/internal/kv"
+)
+
+// OpsForce is the operator's manual forced audit (plan package A item 9; C5 design): "mark the
+// next N receipts of Worker X ops_force_audit", or a named task, within a budget per settlement
+// period. A forced audit is paid from the audit pool, so the budget bounds what an operator (or a
+// mistake) can spend; a request past it is not forced and is logged.
+//
+// Requests are JSON files dropped in data_dir/ops/v1_force_audit/ (written by
+// `nexus force-audit`), read every request_poll_seconds and removed once applied:
+//
+//	{"worker": "<operator address>", "count": N}  or  {"task_id": "<64 hex>"}
+//
+// The flag is plaintext on chain (a residual written into the design): probe entries and real
+// entries go in the same batches, never in batches of their own (plan section 3, defence 14).
+type OpsForce struct {
+	cfg config.V1OpsForceConfig
+	dir string
+	log *slog.Logger
+
+	mu    sync.Mutex
+	state opsForceState
+}
+
+type opsForceState struct {
+	// Workers: operator -> receipts still to force.
+	Workers map[string]uint64 `json:"workers,omitempty"`
+	// Tasks: task ids to force.
+	Tasks map[string]bool `json:"tasks,omitempty"`
+	// Period is the settlement period the spending counts belong to.
+	Period uint64 `json:"period"`
+	Spent  uint64 `json:"spent"`
+	Count  uint64 `json:"count"`
+	// Refused counts requests the budget refused this period.
+	Refused uint64 `json:"refused"`
+}
+
+const opsForceKey = "state"
+
+// OpsForceRequest is one operator request.
+type OpsForceRequest struct {
+	Worker string `json:"worker,omitempty"`
+	Count  uint64 `json:"count,omitempty"`
+	TaskID string `json:"task_id,omitempty"`
+}
+
+// OpsForceRequestDir is where requests are dropped.
+func OpsForceRequestDir(dataDir string) string { return filepath.Join(dataDir, "ops", "v1_force_audit") }
+
+// NewOpsForce returns the operator source; nil when disabled.
+func NewOpsForce(cfg config.V1OpsForceConfig, dataDir string, log *slog.Logger) *OpsForce {
+	if !cfg.Enabled {
+		return nil
+	}
+	return &OpsForce{cfg: cfg, dir: OpsForceRequestDir(dataDir), log: log,
+		state: opsForceState{Workers: map[string]uint64{}, Tasks: map[string]bool{}}}
+}
+
+func (o *OpsForce) load(store kv.Store) error {
+	if o == nil {
+		return nil
+	}
+	raw, found, err := store.GetWithError(NSOpsForce, opsForceKey)
+	if err != nil || !found {
+		return err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := json.Unmarshal(raw, &o.state); err != nil {
+		return fmt.Errorf("ops force state: %w", err)
+	}
+	if o.state.Workers == nil {
+		o.state.Workers = map[string]uint64{}
+	}
+	if o.state.Tasks == nil {
+		o.state.Tasks = map[string]bool{}
+	}
+	return nil
+}
+
+func (o *OpsForce) opLocked() (kv.WriteOp, error) { return putJSON(NSOpsForce, opsForceKey, o.state) }
+
+// Take decides, once per receipt, whether the operator forces this task's audit, and spends the
+// period's budget when it does. It returns the op that persists the spending (committed with the
+// receipt's fields), or ok false.
+func (o *OpsForce) Take(taskID, worker string, period uint64) (forced bool, op kv.WriteOp, ok bool) {
+	if o == nil {
+		return false, kv.WriteOp{}, false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	byTask := o.state.Tasks[taskID]
+	remaining := o.state.Workers[worker]
+	if !byTask && remaining == 0 {
+		return false, kv.WriteOp{}, false
+	}
+	if period != o.state.Period {
+		o.state.Period, o.state.Spent, o.state.Count, o.state.Refused = period, 0, 0, 0
+	}
+	cost := o.cfg.CostPerAudit
+	overBudget := (cost > 0 && (o.cfg.BudgetPerPeriod < cost || o.state.Spent > o.cfg.BudgetPerPeriod-cost)) ||
+		(o.cfg.MaxPerPeriod > 0 && o.state.Count >= o.cfg.MaxPerPeriod) ||
+		(cost > 0 && o.cfg.BudgetPerPeriod == 0)
+	if overBudget {
+		o.state.Refused++
+		if o.log != nil {
+			o.log.Warn("operator forced audit refused: the period's budget is spent", "task_id", taskID, "worker", worker,
+				"period", period, "spent", o.state.Spent, "count", o.state.Count, "budget", o.cfg.BudgetPerPeriod)
+		}
+		op, err := o.opLocked()
+		return false, op, err == nil
+	}
+	if byTask {
+		delete(o.state.Tasks, taskID)
+	} else {
+		if remaining <= 1 {
+			delete(o.state.Workers, worker)
+		} else {
+			o.state.Workers[worker] = remaining - 1
+		}
+	}
+	o.state.Spent += cost
+	o.state.Count++
+	op, err := o.opLocked()
+	return true, op, err == nil
+}
+
+// Add applies one request and returns the op that persists it.
+func (o *OpsForce) Add(req OpsForceRequest) (kv.WriteOp, error) {
+	if o == nil {
+		return kv.WriteOp{}, errors.New("v1.ops_force is not enabled")
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	switch {
+	case req.TaskID != "":
+		id := strings.ToLower(strings.TrimPrefix(req.TaskID, "0x"))
+		if _, err := taskIDBytes(id); err != nil {
+			return kv.WriteOp{}, err
+		}
+		o.state.Tasks[id] = true
+	case req.Worker != "" && req.Count > 0:
+		o.state.Workers[req.Worker] += req.Count
+	default:
+		return kv.WriteOp{}, errors.New("a request names a worker with a count, or a task_id")
+	}
+	return o.opLocked()
+}
+
+// readRequests applies the request files in the directory, oldest name first, and removes each
+// once its state is stored.
+func (o *OpsForce) readRequests(store kv.Store) {
+	if o == nil {
+		return
+	}
+	entries, err := os.ReadDir(o.dir)
+	if err != nil {
+		return
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".json") {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		path := filepath.Join(o.dir, name)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var req OpsForceRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			o.log.Warn("operator forced audit request ignored: not JSON", "file", path, "err", err)
+			_ = os.Rename(path, path+".bad")
+			continue
+		}
+		op, err := o.Add(req)
+		if err != nil {
+			o.log.Warn("operator forced audit request ignored", "file", path, "err", err)
+			_ = os.Rename(path, path+".bad")
+			continue
+		}
+		if err := store.WriteBatch(op); err != nil {
+			o.log.Warn("operator forced audit request not stored; retried", "file", path, "err", err)
+			return
+		}
+		_ = os.Remove(path)
+		o.log.Info("operator forced audit request applied", "worker", req.Worker, "count", req.Count, "task_id", req.TaskID)
+	}
+}
+
+// WriteOpsForceRequest drops a request file for the running daemon.
+func WriteOpsForceRequest(dataDir string, req OpsForceRequest, name string) (string, error) {
+	dir := OpsForceRequestDir(dataDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, name+".json")
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return "", err
+	}
+	return path, os.Rename(tmp, path)
+}

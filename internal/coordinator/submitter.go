@@ -110,6 +110,10 @@ type defaultSubmitter struct {
 	lastBroadcast time.Duration
 
 	simulate simulateCounters
+
+	// singleReceiptGuard, when set (package A, v1_submit.go), refuses MsgSubmitInferReceipt for a
+	// V1 task (guarded by seqMu).
+	singleReceiptGuard SingleReceiptGuard
 }
 
 // newDefaultSubmitter is the unsigned skeleton submitter (default of coordinator.New).
@@ -141,6 +145,11 @@ func (s *defaultSubmitter) SubmitOpenVerify(ctx context.Context, tx chaincli.Ope
 	}
 	if err := validateInferReceipt(tx.InferReceipt); err != nil {
 		return chaincli.TxResult{}, prepareSubmissionError("MsgSubmitInferReceipt: %v", err)
+	}
+	// Last line of defence 1 of the V1 wiring plan: a V1 task's receipt never leaves as a single
+	// MsgSubmitInferReceipt, whichever caller built it.
+	if err := s.checkSingleReceipt(ctx, tx.TaskID); err != nil {
+		return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Definitive: true, Err: err}
 	}
 	msgAny, err := chaincli.PackAny(chaincli.TypeURLMsgSubmitInferReceipt, &taskv1.MsgSubmitInferReceipt{
 		Receipt:          tx.InferReceipt,

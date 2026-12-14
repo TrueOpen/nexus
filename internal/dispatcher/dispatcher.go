@@ -393,6 +393,8 @@ type Dispatcher struct {
 	clock  Clock
 	params atomic.Pointer[Params]
 	slots  slotBook
+	// v1Pause is the V1 (model, environment class) dispatch pause gate (v1_pause.go); nil: none.
+	v1Pause v1PauseSlot
 
 	affinityMu      sync.Mutex
 	affinitySalt    [32]byte

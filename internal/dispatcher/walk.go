@@ -732,6 +732,8 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	switch {
 	case d.billingPaused(o, operator):
 		skip = opsmetrics.SkipWorkerPaused
+	case d.v1Paused(o, operator):
+		skip = SkipV1EnvPaused
 	case !d.cfg.Streams.Connected(operator):
 		skip = opsmetrics.SkipUnreachable
 	case d.cortexPending(ctx, operator, o.signed.GetOrder().GetEarliestSubmitHeight()):
