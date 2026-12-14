@@ -877,12 +877,15 @@ func (s *Service) dcByID(id string) *DC {
 //
 // Contract with the Verifier (C3): the address, versionId, size, hash and key
 // returned here are transport only. Before a Verifier uses the material it
+// MUST send this request to the Task Builder the chain names in
+// MaterialLockState.holder_builder (any other one answers NOT_HOLDER), and
 // MUST (1) compare the SHA-256 and length of the downloaded envelope with the
 // chain's MaterialLockState bundle_hash and size_bytes, (2) after opening it,
 // compare SHA-256(input.bin) with TaskCoreState.accepted_input_hash, (3) for an
 // image, video or speech generation task compare SHA-256 and length of
-// output.bin with the accepted InferReceipt output_hash and output_size_bytes,
-// and (4) recompute the Worker evidence commitments from the bundle's evidence
+// output.bin with the accepted InferReceipt output_hash and output_size_bytes
+// (a text task's output is the token ids its evidence roots commit to, never
+// output.bin, whose bytes the stream-root output digest does not hash), and (4) recompute the Worker evidence commitments from the bundle's evidence
 // files and compare them with the receipt's required_evidence_commitments (the
 // checks of auditmat.FactsFromChain). A mismatch in (1) is reported as
 // BUILDER_UNAVAILABLE (cause A); a mismatch in (2)-(4) as unusable material.
@@ -918,6 +921,9 @@ func (s *Service) download(ctx context.Context, m *nexusv1.AuditDownloadRequestV
 	lock := view.GetMaterial()
 	if lock.GetPhase() != taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_LOCKED {
 		return nil, business(connect.CodeFailedPrecondition, "the task's material is not locked")
+	}
+	if err := s.notHolder(lock); err != nil {
+		return nil, err
 	}
 	th := taskHex(m.GetTaskId())
 	rec, found, err := s.store.Record(th, hex.EncodeToString(lock.GetBundleHash()))
@@ -964,6 +970,12 @@ func (s *Service) Recheck(ctx context.Context, taskID []byte) (Ruling, error) {
 	if lock.GetPhase() != taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_LOCKED {
 		return Ruling{}, errors.New("no locked material under verification")
 	}
+	// N1: a Task Builder that does not hold the locked object cannot see it;
+	// its ruling would be cause A whatever the object is, so it does not rule
+	// (the chain refuses its ruling too).
+	if err := s.notHolder(lock); err != nil {
+		return Ruling{}, err
+	}
 	var id [32]byte
 	copy(id[:], taskID)
 	in := RecheckInput{ChainID: s.cfg.ChainID, TaskID: id, Lock: LockView{
@@ -1005,6 +1017,20 @@ func (s *Service) Recheck(ctx context.Context, taskID []byte) (Ruling, error) {
 }
 
 func sha256Bytes(b []byte) []byte { h := sha256.Sum256(b); return h[:] }
+
+// notHolder refuses to serve or rule on a locked object another Task Builder
+// holds (C4 code audit round 2 N1). The chain records the holder at lock time
+// (MaterialLockState.holder_builder); the answer names it so that a Verifier
+// asks the right Task Builder instead of reading "not found" as unavailable.
+// An empty holder (a lock written before the field existed) is served by
+// whoever has the record.
+func (s *Service) notHolder(lock *taskv1.MaterialLockState) error {
+	holder := lock.GetHolderBuilder()
+	if holder == "" || holder == s.cfg.BuilderOperator {
+		return nil
+	}
+	return business(connect.CodeFailedPrecondition, "NOT_HOLDER: the locked material is held by Task Builder %s", holder)
+}
 
 // ForgetRecord destroys one bundle of a task: its key is zeroed in memory and
 // in the ramfs mirror, its locked version deleted with bypass, and the record

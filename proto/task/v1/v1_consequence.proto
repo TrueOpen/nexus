@@ -143,6 +143,10 @@ message MaterialLockState {
   uint64 late_period = 17;
   // Height the late window opened; zero when it never did.
   uint64 late_opened_height = 18;
+  // V1 protocol, C4: operator address of the Task Builder that holds the
+  // locked material (the batch submitter, or the signer of a self-rescued
+  // receipt). Verifiers download from it and only it rules on the material.
+  string holder_builder = 19;
 }
 
 // MinerEscalationState is the escalation after a Worker's hard reject

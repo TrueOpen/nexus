@@ -1168,3 +1168,106 @@ func TestSeaweedSignerFailureIsCounted(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 }
+
+// ---- C4 code audit round 2 N1: only the holding Task Builder serves ---------
+
+const otherBuilderOp = "trueopen1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3rsxm9a"
+
+// A Task Builder that does not hold the locked object answers NOT_HOLDER
+// naming the holder (never NotFound, which a Verifier would read as
+// unavailable) and does not rule on it.
+func TestNonHolderNamesTheHolderAndDoesNotRule(t *testing.T) {
+	worker := mustSigner(t, 7)
+	now := time.Unix(1_765_700_000, 0)
+	task := bytes.Repeat([]byte{3}, 32)
+	view := lockedView(task, taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_LOCKED, bytes.Repeat([]byte{0xa}, 32))
+	view.Material.HolderBuilder = otherBuilderOp
+	chain := &fakeChain{height: 100, views: map[string]*taskv1.V1AuditMaterialViewV1{hex.EncodeToString(task): view}}
+	st, _ := OpenStore(t.TempDir())
+	defer st.Close()
+	svc := New(Config{ChainID: "c4-chain", BuilderOperator: builderOp, Now: func() time.Time { return now }}, chain,
+		&fakeKeys{keys: map[string]servicekey.Key{workerOp: {Signer: worker, Nonce: 3}}}, nil, nil, allowPanel{}, st, nil, nil, nil)
+	dl := &nexusv1.AuditDownloadRequestV1{SchemaVersion: 1, ChainId: "c4-chain", TaskId: task, VerifierOperatorAddress: workerOp,
+		VerifyRound: 1, IssuedUnixMs: uint64(now.UnixMilli()), ServiceAuthorizationNonce: 3}
+	dl.ServiceSignature = sign(t, worker, "nexus.v1.AuditDownloadRequestV1", dl)
+	_, err := svc.GetAuditDownloadURL(context.Background(), connect.NewRequest(dl))
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition || !bytes.Contains([]byte(err.Error()), []byte("NOT_HOLDER")) ||
+		!bytes.Contains([]byte(err.Error()), []byte(otherBuilderOp)) {
+		t.Fatalf("download at a non-holder: %v", err)
+	}
+	if _, err := svc.Recheck(context.Background(), task); err == nil {
+		t.Fatal("a non-holder ruled on the material")
+	}
+	// The holder itself (and a lock without a recorded holder) is served.
+	view.Material.HolderBuilder = builderOp
+	if _, err := svc.GetAuditDownloadURL(context.Background(), connect.NewRequest(dl)); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Fatalf("holder without a record must answer NotFound, got %v", err)
+	}
+}
+
+// Split upload: the Worker hands bundle a to Task Builder A and bundle b to
+// Task Builder B (each sees only one bundle and signs a receipt), and the chain
+// locks a with A as the holder. A serves a; B refuses with NOT_HOLDER naming A
+// and does not rule, so a Verifier routed by the chain's holder field gets a.
+func TestSeaweedSplitUploadToTwoTaskBuildersIsServedByTheHolder(t *testing.T) {
+	r := newRig(t, []byte("the output a"), nil)
+	th := hex.EncodeToString(r.task)
+	r.chain.mu.Lock()
+	r.chain.builders[th] = []string{builderOp, otherBuilderOp}
+	r.chain.mu.Unlock()
+	svcA := r.svc
+	outA := r.upload(false)
+	if outA.GetReceipt() == nil {
+		t.Fatal("A signed no receipt")
+	}
+
+	storeB, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeB.Close()
+	svcB := New(Config{ChainID: "c4-chain", BuilderOperator: otherBuilderOp, HeightWait: 2 * time.Second, HeightPoll: 5 * time.Millisecond},
+		r.chain, &fakeKeys{keys: map[string]servicekey.Key{workerOp: {Signer: r.worker, Nonce: 5}}},
+		servicekey.Static(mustSigner(t, 10), 12), r.fetcher, allowPanel{}, storeB, []*DC{{ID: "eu-ams-dc1", S3: r.s3}}, c4heartbeat.NewMonitor(), nil)
+	r.svc = svcB
+	keyB, envB := r.seal([]byte("the output b"))
+	ticket, err := r.ticketFor(envB, false)
+	if err != nil {
+		t.Fatalf("ticket at B: %v", err)
+	}
+	r.put(ticket, envB)
+	outB, err := r.confirm(ticket.GetUploadNonce(), keyB)
+	if err != nil || outB.GetReceipt() == nil {
+		t.Fatalf("B signed no receipt: %v", err)
+	}
+	if bytes.Equal(outA.GetReceipt().GetMaterialBundleHash(), outB.GetReceipt().GetMaterialBundleHash()) {
+		t.Fatal("the two bundles must differ")
+	}
+
+	// The Worker self-rescues a's receipt first: the chain locks a, held by A.
+	r.lockOnChain(outA.GetReceipt())
+	r.chain.mu.Lock()
+	r.chain.views[th].Material.HolderBuilder = builderOp
+	r.chain.mu.Unlock()
+
+	_, err = r.download()
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition || !bytes.Contains([]byte(err.Error()), []byte(builderOp)) {
+		t.Fatalf("download at B: %v", err)
+	}
+	if _, err := svcB.Recheck(context.Background(), r.task); err == nil {
+		t.Fatal("B ruled on material it does not hold")
+	}
+
+	r.svc = svcA
+	got, err := r.download()
+	if err != nil {
+		t.Fatalf("download at A: %v", err)
+	}
+	if !bytes.Equal(got.GetBundleHash(), outA.GetReceipt().GetMaterialBundleHash()) {
+		t.Fatal("A served another bundle")
+	}
+	ruling, err := svcA.Recheck(context.Background(), r.task)
+	if err != nil || ruling.Outcome == 0 {
+		t.Fatalf("A must rule on what it holds: %+v %v", ruling, err)
+	}
+}

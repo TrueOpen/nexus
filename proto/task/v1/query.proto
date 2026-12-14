@@ -131,6 +131,9 @@ service Query {
 
   // V1DrawHeightSeed returns the V1 audit draw seed of one anchor height (C4).
   rpc V1DrawHeightSeed(QueryV1DrawHeightSeedRequest) returns (QueryV1DrawHeightSeedResponse);
+
+  // V1OutageClock returns the global V1 outage clock (C4).
+  rpc V1OutageClock(QueryV1OutageClockRequest) returns (QueryV1OutageClockResponse);
 }
 
 // Fresh Phase 0 has no settlement preview, challenge-id, proof, opening, or

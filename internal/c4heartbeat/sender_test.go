@@ -21,17 +21,30 @@ import (
 type fakeChain struct {
 	head, lag, interval uint64
 	err                 error
+	// The chain's single manual outage switch.
+	manual      bool
+	manualUntil uint64
+	switchErr   error
+	switchReads int
 }
 
 func (c *fakeChain) Head(context.Context) (uint64, uint64, error) { return c.head, c.lag, c.err }
 func (c *fakeChain) HeartbeatIntervalBlocks(context.Context) (uint64, error) {
 	return c.interval, nil
 }
+func (c *fakeChain) ManualOutageInForce(context.Context) (bool, error) {
+	c.switchReads++
+	if c.switchErr != nil {
+		return false, c.switchErr
+	}
+	return c.manual && c.head < c.manualUntil, nil
+}
 
 type fakeTx struct {
 	beats   []*taskv1.MsgBuilderHeartbeat
 	outages []*taskv1.MsgSetInfraOutage
 	failTx  bool
+	chain   *fakeChain
 }
 
 func (t *fakeTx) BuilderAddress() string { return "trueopen1builder" }
@@ -47,6 +60,12 @@ func (t *fakeTx) SendInfraOutage(_ context.Context, m *taskv1.MsgSetInfraOutage)
 		return errors.New("broadcast failed")
 	}
 	t.outages = append(t.outages, m)
+	if t.chain != nil {
+		t.chain.manual, t.chain.manualUntil = m.GetActive(), 0
+		if m.GetActive() {
+			t.chain.manualUntil = t.chain.head + 1 + m.GetMaxDurationBlocks()
+		}
+	}
 	return nil
 }
 
@@ -73,6 +92,7 @@ type rig struct {
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	r := &rig{chain: &fakeChain{head: 100, interval: 15}, tx: &fakeTx{}, health: &fakeHealth{probe: true, monitor: NewMonitor()}, now: time.Unix(1_765_700_000, 0)}
+	r.tx.chain = r.chain
 	r.s = New(Config{}, r.chain, r.tx, r.health, nil, nil)
 	return r
 }
@@ -295,8 +315,10 @@ func TestBroadcastFailureStillStopsHeartbeats(t *testing.T) {
 	if r.s.Stats().OutageErrors == 0 {
 		t.Fatal("failed declaration not counted")
 	}
-	if r.s.Stats().OutageErrors > 1 {
-		t.Fatal("a failed declaration is retried every tick")
+	// The chain shows no outage in force, so the declaration is retried, but
+	// only every liftRetryBlocks blocks, never every tick.
+	if n := r.s.Stats().OutageErrors; n < 2 || n > 50/liftRetryBlocks+1 {
+		t.Fatalf("failed declaration retried %d times in 50 blocks", n)
 	}
 }
 
@@ -439,5 +461,87 @@ func TestSlowBlocksDoNotTripTheChainGate(t *testing.T) {
 	}
 	if len(r.tx.outages) != 0 || !r.s.Stats().Healthy {
 		t.Fatalf("slow blocks tripped the gate: %v", r.tx.outages)
+	}
+}
+
+// N2: the manual outage switch is global. When another Builder lifts it while
+// this one is still down, this one declares again on the next block, back to
+// the height its own outage began (within the chain's retroactive limit).
+func TestAnotherBuildersLiftIsDeclaredAgainAtOnce(t *testing.T) {
+	r := newRig(t)
+	r.advance(t, 20)
+	r.health.probe = false
+	r.advance(t, 10)
+	if len(r.tx.outages) != 1 || !r.tx.outages[0].GetActive() {
+		t.Fatalf("declarations %v", r.tx.outages)
+	}
+	r.s.mu.Lock()
+	firstBad := r.s.firstBad
+	r.s.mu.Unlock()
+	r.advance(t, 10)
+	if len(r.tx.outages) != 1 {
+		t.Fatal("declared again while the switch is on")
+	}
+
+	// Builder B recovers and lifts the switch for everyone.
+	r.chain.manual = false
+	r.advance(t, 1)
+	if len(r.tx.outages) != 2 {
+		t.Fatalf("not declared again after a foreign lift: %d declarations", len(r.tx.outages))
+	}
+	again := r.tx.outages[1]
+	if !again.GetActive() || again.GetRetroactiveFromHeight() != firstBad || again.GetMaxDurationBlocks() != OutageDurationBlocks {
+		t.Fatalf("re-declaration %v (first bad %d)", again, firstBad)
+	}
+	if st := r.s.Stats(); st.Redeclares != 1 || st.Healthy {
+		t.Fatalf("stats %+v", st)
+	}
+	r.advance(t, 30)
+	if len(r.tx.outages) != 2 {
+		t.Fatal("declared again while the switch is back on")
+	}
+
+	// Long after the outage began, the retroactive start is clipped to the
+	// chain's limit.
+	r.advance(t, OutageRetroactiveMax)
+	r.chain.manual = false
+	r.advance(t, 1)
+	last := r.tx.outages[len(r.tx.outages)-1]
+	if !last.GetActive() || last.GetRetroactiveFromHeight() != r.chain.head-OutageRetroactiveMax {
+		t.Fatalf("clipped re-declaration %v at %d", last, r.chain.head)
+	}
+
+	// A failed read of the switch never declares.
+	n := len(r.tx.outages)
+	r.chain.manual = false
+	r.chain.switchErr = errors.New("rpc down")
+	r.advance(t, liftRetryBlocks+3)
+	if len(r.tx.outages) != n {
+		t.Fatal("declared on a failed switch read")
+	}
+	r.chain.switchErr = nil
+	r.advance(t, 1)
+	if len(r.tx.outages) != n+1 {
+		t.Fatal("not declared once the switch read works again")
+	}
+}
+
+// A healthy Builder never reads the switch, and a Builder that is down reads
+// it at most once per block.
+func TestSwitchIsReadOnlyWhileDownAndOncePerBlock(t *testing.T) {
+	r := newRig(t)
+	r.advance(t, 50)
+	if r.chain.switchReads != 0 {
+		t.Fatal("a healthy Builder read the switch")
+	}
+	r.health.probe = false
+	r.advance(t, 20)
+	reads := r.chain.switchReads
+	if reads == 0 || reads > 20 {
+		t.Fatalf("%d switch reads over 20 blocks", reads)
+	}
+	_ = r.s.Tick(context.Background(), r.now) // same block again
+	if r.chain.switchReads != reads {
+		t.Fatal("switch read twice in one block")
 	}
 }

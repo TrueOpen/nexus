@@ -426,8 +426,12 @@ type MaterialLockState struct {
 	LatePeriod uint64 `protobuf:"varint,17,opt,name=late_period,json=latePeriod,proto3" json:"late_period,omitempty"`
 	// Height the late window opened; zero when it never did.
 	LateOpenedHeight uint64 `protobuf:"varint,18,opt,name=late_opened_height,json=lateOpenedHeight,proto3" json:"late_opened_height,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// V1 protocol, C4: operator address of the Task Builder that holds the
+	// locked material (the batch submitter, or the signer of a self-rescued
+	// receipt). Verifiers download from it and only it rules on the material.
+	HolderBuilder string `protobuf:"bytes,19,opt,name=holder_builder,json=holderBuilder,proto3" json:"holder_builder,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MaterialLockState) Reset() {
@@ -584,6 +588,13 @@ func (x *MaterialLockState) GetLateOpenedHeight() uint64 {
 		return x.LateOpenedHeight
 	}
 	return 0
+}
+
+func (x *MaterialLockState) GetHolderBuilder() string {
+	if x != nil {
+		return x.HolderBuilder
+	}
+	return ""
 }
 
 // MinerEscalationState is the escalation after a Worker's hard reject
@@ -4349,7 +4360,7 @@ var File_task_v1_v1_consequence_proto protoreflect.FileDescriptor
 
 const file_task_v1_v1_consequence_proto_rawDesc = "" +
 	"\n" +
-	"\x1ctask/v1/v1_consequence.proto\x12\atask.v1\x1a\x16shared/v1/amount.proto\x1a\x16task/v1/v1_audit.proto\x1a\x16task/v1/v1_panel.proto\"\xff\x05\n" +
+	"\x1ctask/v1/v1_consequence.proto\x12\atask.v1\x1a\x16shared/v1/amount.proto\x1a\x16task/v1/v1_audit.proto\x1a\x16task/v1/v1_panel.proto\"\xa6\x06\n" +
 	"\x11MaterialLockState\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x16\n" +
 	"\x06worker\x18\x02 \x01(\tR\x06worker\x12\x1f\n" +
@@ -4373,7 +4384,8 @@ const file_task_v1_v1_consequence_proto_rawDesc = "" +
 	"\x0fdispatch_period\x18\x10 \x01(\x04R\x0edispatchPeriod\x12\x1f\n" +
 	"\vlate_period\x18\x11 \x01(\x04R\n" +
 	"latePeriod\x12,\n" +
-	"\x12late_opened_height\x18\x12 \x01(\x04R\x10lateOpenedHeight\"\x9e\x04\n" +
+	"\x12late_opened_height\x18\x12 \x01(\x04R\x10lateOpenedHeight\x12%\n" +
+	"\x0eholder_builder\x18\x13 \x01(\tR\rholderBuilder\"\x9e\x04\n" +
 	"\x14MinerEscalationState\x12\x16\n" +
 	"\x06worker\x18\x01 \x01(\tR\x06worker\x12\x16\n" +
 	"\x06active\x18\x02 \x01(\bR\x06active\x12#\n" +

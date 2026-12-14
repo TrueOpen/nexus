@@ -63,3 +63,19 @@ message QueryV1DrawHeightSeedRequest {
 message QueryV1DrawHeightSeedResponse {
   DrawHeightSeedState seed = 1;
 }
+
+// QueryV1OutageClockRequest has no fields: the outage clock is global.
+message QueryV1OutageClockRequest {}
+
+// QueryV1OutageClockResponse returns the global outage clock, so that a Task
+// Builder in a self-declared outage can see that another Builder lifted it
+// (C4 code audit round 2 N2) and declare again at once.
+message QueryV1OutageClockResponse {
+  // False before the first V1 activity created the clock.
+  bool known = 1;
+  OutagePauseClockState clock = 2;
+  // Height of the state the answer was read at.
+  uint64 height = 3;
+  // manual_outage_active and height below manual_outage_expires_height.
+  bool manual_outage_in_force = 4;
+}

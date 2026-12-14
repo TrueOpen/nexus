@@ -342,6 +342,117 @@ func (x *QueryV1DrawHeightSeedResponse) GetSeed() *DrawHeightSeedState {
 	return nil
 }
 
+// QueryV1OutageClockRequest has no fields: the outage clock is global.
+type QueryV1OutageClockRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QueryV1OutageClockRequest) Reset() {
+	*x = QueryV1OutageClockRequest{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryV1OutageClockRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryV1OutageClockRequest) ProtoMessage() {}
+
+func (x *QueryV1OutageClockRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryV1OutageClockRequest.ProtoReflect.Descriptor instead.
+func (*QueryV1OutageClockRequest) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{5}
+}
+
+// QueryV1OutageClockResponse returns the global outage clock, so that a Task
+// Builder in a self-declared outage can see that another Builder lifted it
+// (C4 code audit round 2 N2) and declare again at once.
+type QueryV1OutageClockResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// False before the first V1 activity created the clock.
+	Known bool                   `protobuf:"varint,1,opt,name=known,proto3" json:"known,omitempty"`
+	Clock *OutagePauseClockState `protobuf:"bytes,2,opt,name=clock,proto3" json:"clock,omitempty"`
+	// Height of the state the answer was read at.
+	Height uint64 `protobuf:"varint,3,opt,name=height,proto3" json:"height,omitempty"`
+	// manual_outage_active and height below manual_outage_expires_height.
+	ManualOutageInForce bool `protobuf:"varint,4,opt,name=manual_outage_in_force,json=manualOutageInForce,proto3" json:"manual_outage_in_force,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *QueryV1OutageClockResponse) Reset() {
+	*x = QueryV1OutageClockResponse{}
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QueryV1OutageClockResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QueryV1OutageClockResponse) ProtoMessage() {}
+
+func (x *QueryV1OutageClockResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_query_v1_material_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QueryV1OutageClockResponse.ProtoReflect.Descriptor instead.
+func (*QueryV1OutageClockResponse) Descriptor() ([]byte, []int) {
+	return file_task_v1_query_v1_material_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *QueryV1OutageClockResponse) GetKnown() bool {
+	if x != nil {
+		return x.Known
+	}
+	return false
+}
+
+func (x *QueryV1OutageClockResponse) GetClock() *OutagePauseClockState {
+	if x != nil {
+		return x.Clock
+	}
+	return nil
+}
+
+func (x *QueryV1OutageClockResponse) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *QueryV1OutageClockResponse) GetManualOutageInForce() bool {
+	if x != nil {
+		return x.ManualOutageInForce
+	}
+	return false
+}
+
 var File_task_v1_query_v1_material_proto protoreflect.FileDescriptor
 
 const file_task_v1_query_v1_material_proto_rawDesc = "" +
@@ -371,7 +482,13 @@ const file_task_v1_query_v1_material_proto_rawDesc = "" +
 	"\x1cQueryV1DrawHeightSeedRequest\x12#\n" +
 	"\ranchor_height\x18\x01 \x01(\x04R\fanchorHeight\"Q\n" +
 	"\x1dQueryV1DrawHeightSeedResponse\x120\n" +
-	"\x04seed\x18\x01 \x01(\v2\x1c.task.v1.DrawHeightSeedStateR\x04seedB7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
+	"\x04seed\x18\x01 \x01(\v2\x1c.task.v1.DrawHeightSeedStateR\x04seed\"\x1b\n" +
+	"\x19QueryV1OutageClockRequest\"\xb5\x01\n" +
+	"\x1aQueryV1OutageClockResponse\x12\x14\n" +
+	"\x05known\x18\x01 \x01(\bR\x05known\x124\n" +
+	"\x05clock\x18\x02 \x01(\v2\x1e.task.v1.OutagePauseClockStateR\x05clock\x12\x16\n" +
+	"\x06height\x18\x03 \x01(\x04R\x06height\x123\n" +
+	"\x16manual_outage_in_force\x18\x04 \x01(\bR\x13manualOutageInForceB7Z5github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1b\x06proto3"
 
 var (
 	file_task_v1_query_v1_material_proto_rawDescOnce sync.Once
@@ -385,29 +502,33 @@ func file_task_v1_query_v1_material_proto_rawDescGZIP() []byte {
 	return file_task_v1_query_v1_material_proto_rawDescData
 }
 
-var file_task_v1_query_v1_material_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_task_v1_query_v1_material_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_task_v1_query_v1_material_proto_goTypes = []any{
 	(*QueryV1AuditMaterialRequest)(nil),   // 0: task.v1.QueryV1AuditMaterialRequest
 	(*V1AuditMaterialViewV1)(nil),         // 1: task.v1.V1AuditMaterialViewV1
 	(*QueryV1AuditMaterialResponse)(nil),  // 2: task.v1.QueryV1AuditMaterialResponse
 	(*QueryV1DrawHeightSeedRequest)(nil),  // 3: task.v1.QueryV1DrawHeightSeedRequest
 	(*QueryV1DrawHeightSeedResponse)(nil), // 4: task.v1.QueryV1DrawHeightSeedResponse
-	(AuditConclusionV1)(0),                // 5: task.v1.AuditConclusionV1
-	(*MaterialLockState)(nil),             // 6: task.v1.MaterialLockState
-	(*V1PanelAssignmentState)(nil),        // 7: task.v1.V1PanelAssignmentState
-	(*DrawHeightSeedState)(nil),           // 8: task.v1.DrawHeightSeedState
+	(*QueryV1OutageClockRequest)(nil),     // 5: task.v1.QueryV1OutageClockRequest
+	(*QueryV1OutageClockResponse)(nil),    // 6: task.v1.QueryV1OutageClockResponse
+	(AuditConclusionV1)(0),                // 7: task.v1.AuditConclusionV1
+	(*MaterialLockState)(nil),             // 8: task.v1.MaterialLockState
+	(*V1PanelAssignmentState)(nil),        // 9: task.v1.V1PanelAssignmentState
+	(*DrawHeightSeedState)(nil),           // 10: task.v1.DrawHeightSeedState
+	(*OutagePauseClockState)(nil),         // 11: task.v1.OutagePauseClockState
 }
 var file_task_v1_query_v1_material_proto_depIdxs = []int32{
-	5, // 0: task.v1.V1AuditMaterialViewV1.conclusion:type_name -> task.v1.AuditConclusionV1
-	6, // 1: task.v1.V1AuditMaterialViewV1.material:type_name -> task.v1.MaterialLockState
-	7, // 2: task.v1.V1AuditMaterialViewV1.panel:type_name -> task.v1.V1PanelAssignmentState
-	1, // 3: task.v1.QueryV1AuditMaterialResponse.view:type_name -> task.v1.V1AuditMaterialViewV1
-	8, // 4: task.v1.QueryV1DrawHeightSeedResponse.seed:type_name -> task.v1.DrawHeightSeedState
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	7,  // 0: task.v1.V1AuditMaterialViewV1.conclusion:type_name -> task.v1.AuditConclusionV1
+	8,  // 1: task.v1.V1AuditMaterialViewV1.material:type_name -> task.v1.MaterialLockState
+	9,  // 2: task.v1.V1AuditMaterialViewV1.panel:type_name -> task.v1.V1PanelAssignmentState
+	1,  // 3: task.v1.QueryV1AuditMaterialResponse.view:type_name -> task.v1.V1AuditMaterialViewV1
+	10, // 4: task.v1.QueryV1DrawHeightSeedResponse.seed:type_name -> task.v1.DrawHeightSeedState
+	11, // 5: task.v1.QueryV1OutageClockResponse.clock:type_name -> task.v1.OutagePauseClockState
+	6,  // [6:6] is the sub-list for method output_type
+	6,  // [6:6] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_query_v1_material_proto_init() }
@@ -424,7 +545,7 @@ func file_task_v1_query_v1_material_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_query_v1_material_proto_rawDesc), len(file_task_v1_query_v1_material_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -295,6 +295,16 @@ func (c *c4Chain) HeartbeatIntervalBlocks(ctx context.Context) (uint64, error) {
 	return v.GetBuilderHeartbeatIntervalBlocks(), nil
 }
 
+// ManualOutageInForce reads the chain's single manual outage switch (C4 code
+// audit round 2 N2).
+func (c *c4Chain) ManualOutageInForce(ctx context.Context) (bool, error) {
+	resp, err := c.query.V1OutageClock(ctx, connect.NewRequest(&taskv1.QueryV1OutageClockRequest{}))
+	if err != nil {
+		return false, err
+	}
+	return resp.Msg.GetManualOutageInForce(), nil
+}
+
 func (c *c4Chain) lifecycleCap(ctx context.Context) uint64 {
 	v, err := c.params(ctx)
 	if err != nil {

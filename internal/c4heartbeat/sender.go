@@ -41,6 +41,9 @@ type ChainView interface {
 	// HeartbeatIntervalBlocks is builder_heartbeat_interval_blocks of the
 	// task parameters in force; 0 when unset.
 	HeartbeatIntervalBlocks(ctx context.Context) (uint64, error)
+	// ManualOutageInForce reports whether the chain's single manual outage
+	// switch is on at the latest height (C4 code audit round 2 N2).
+	ManualOutageInForce(ctx context.Context) (bool, error)
 }
 
 // TxSender submits the two Builder transactions. Both are signed by the
@@ -96,6 +99,9 @@ type Sender struct {
 	firstBad      uint64 // height the current unhealthy period began
 	reason        string
 	declaredAt    uint64 // height of the last outage declaration (0 none)
+	// checkedAt is the last height the chain's manual outage switch was read
+	// while this Builder was in its own outage.
+	checkedAt uint64
 	// liftPending is set when the Builder recovered while an outage it
 	// declared may still be in force; liftTriedAt is the last attempt.
 	liftPending bool
@@ -106,8 +112,11 @@ type Sender struct {
 // Stats are counters for tests and the operator status.
 type Stats struct {
 	Heartbeats, HeartbeatErrors, Outages, OutageErrors, Lifts, LiftErrors int
-	Healthy                                                               bool
-	LastReason                                                            string
+	// Redeclares counts declarations sent because the chain showed the
+	// manual outage lifted (by another Builder) while this one was down.
+	Redeclares int
+	Healthy    bool
+	LastReason string
 }
 
 // New builds a sender. health may be nil.
@@ -182,6 +191,13 @@ func (s *Sender) Tick(ctx context.Context, now time.Time) error {
 		s.stats.Healthy, s.stats.LastReason = false, reason
 		if s.declaredAt == 0 || head+renewBefore >= s.declaredAt+OutageDurationBlocks {
 			s.declareLocked(ctx, head, now)
+			return nil
+		}
+		if s.liftedElsewhereLocked(ctx, head) {
+			s.log.Warn("the chain's manual outage was lifted while this Builder is still down; declaring again",
+				"reason", s.reason, "first_bad_height", s.firstBad, "height", head)
+			s.stats.Redeclares++
+			s.declareLocked(ctx, head, now)
 		}
 		return nil
 	}
@@ -192,7 +208,7 @@ func (s *Sender) Tick(ctx context.Context, now time.Time) error {
 		// The outage this Builder declared is still in force: lift it.
 		s.liftPending, s.liftTriedAt = true, 0
 	}
-	s.unhealthy, s.firstBad, s.reason, s.declaredAt = false, 0, "", 0
+	s.unhealthy, s.firstBad, s.reason, s.declaredAt, s.checkedAt = false, 0, "", 0, 0
 	s.stats.Healthy, s.stats.LastReason = true, ""
 	s.liftLocked(ctx, head)
 	return s.heartbeatLocked(ctx, head, interval)
@@ -200,6 +216,31 @@ func (s *Sender) Tick(ctx context.Context, now time.Time) error {
 
 // liftRetryBlocks spaces the retries of a failed lift.
 const liftRetryBlocks = 5
+
+// inclusionBlocks is how long a declaration is given to land before the
+// chain's switch is trusted to reflect it.
+const inclusionBlocks = 2
+
+// liftedElsewhereLocked reads the chain's manual outage switch once per block
+// while this Builder is in an outage it declared (C4 code audit round 2 N2).
+// The switch is global: another Builder that recovers lifts it for everyone.
+// When the chain shows it off, the caller declares again at once, with
+// retroactive_from = firstBad, so that the blocks since the lift are paused
+// too. A failed read never triggers a declaration; it is tried again on the
+// next block. A declaration this Builder just sent is given inclusionBlocks
+// to land, and declarations are at least liftRetryBlocks apart.
+func (s *Sender) liftedElsewhereLocked(ctx context.Context, head uint64) bool {
+	if head <= s.checkedAt || head < s.declaredAt+max(inclusionBlocks, liftRetryBlocks) {
+		return false
+	}
+	s.checkedAt = head
+	inForce, err := s.chain.ManualOutageInForce(ctx)
+	if err != nil {
+		s.log.Debug("manual outage switch not read", "error", err)
+		return false
+	}
+	return !inForce
+}
 
 // liftLocked sends MsgSetInfraOutage(active=false) once the Builder that
 // declared the outage is healthy again (C4 code audit H3), so that the pause
