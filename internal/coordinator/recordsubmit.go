@@ -48,11 +48,14 @@ func (s *defaultSubmitter) SubmitRecordDispatch(ctx context.Context, msg *taskv1
 	if msg.GetSubmitterAddress() != s.signer.Address() {
 		return chaincli.TxResult{}, prepareSubmissionError("MsgRecordDispatch: submitter_address must be the service account %s", s.signer.Address())
 	}
+	s.seqMu.Lock()
+	defer s.seqMu.Unlock()
+	gasLimit = s.formulaGasLocked(ctx, "MsgRecordDispatch", gasLimit, func(p chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildRecordDispatchTx(s.signer, p, msg)
+	})
 	build := func(p chaincli.TxParams) ([]byte, error) {
 		return chaincli.BuildRecordDispatchTx(s.signer, s.withGas(p, gasLimit), msg)
 	}
-	s.seqMu.Lock()
-	defer s.seqMu.Unlock()
 	return s.submitBuiltLocked(ctx, "MsgRecordDispatch", chaincli.TypeURLMsgRecordDispatch, build, persist)
 }
 
@@ -61,11 +64,14 @@ func (s *defaultSubmitter) SubmitRebutDispatchCompensation(ctx context.Context, 
 	if s.signer == nil {
 		return chaincli.TxResult{}, prepareSubmissionError("MsgRebutDispatchCompensation: service signer is required")
 	}
+	s.seqMu.Lock()
+	defer s.seqMu.Unlock()
+	gasLimit = s.formulaGasLocked(ctx, "MsgRebutDispatchCompensation", gasLimit, func(p chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildRebutDispatchCompensationTx(s.signer, p, msg)
+	})
 	build := func(p chaincli.TxParams) ([]byte, error) {
 		return chaincli.BuildRebutDispatchCompensationTx(s.signer, s.withGas(p, gasLimit), msg)
 	}
-	s.seqMu.Lock()
-	defer s.seqMu.Unlock()
 	return s.submitBuiltLocked(ctx, "MsgRebutDispatchCompensation", chaincli.TypeURLMsgRebutDispatchCompensation, build, nil)
 }
 
@@ -74,12 +80,52 @@ func (s *defaultSubmitter) SubmitRespondDispatchChallenge(ctx context.Context, m
 	if s.signer == nil {
 		return chaincli.TxResult{}, prepareSubmissionError("MsgRespondDispatchChallenge: service signer is required")
 	}
+	s.seqMu.Lock()
+	defer s.seqMu.Unlock()
+	gasLimit = s.formulaGasLocked(ctx, "MsgRespondDispatchChallenge", gasLimit, func(p chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildRespondDispatchChallengeTx(s.signer, p, msg)
+	})
 	build := func(p chaincli.TxParams) ([]byte, error) {
 		return chaincli.BuildRespondDispatchChallengeTx(s.signer, s.withGas(p, gasLimit), msg)
 	}
-	s.seqMu.Lock()
-	defer s.seqMu.Unlock()
 	return s.submitBuiltLocked(ctx, "MsgRespondDispatchChallenge", chaincli.TypeURLMsgRespondDispatchChallenge, build, nil)
+}
+
+// formulaGasLocked is the gas to sign a message whose caller sized it by a formula (formula, 0 =
+// chain.gas_limit) with: the formula, raised to the message's simulated gas with the usual margin
+// when the simulation asks for more. A formula fitted on one chain state falls short on another
+// (V1 records, longer histories: GPU1 and the PA run had record transactions out of gas and resent
+// at twice the gas, a block later each time); the simulation sizes the message on the state it
+// will execute on. A simulation that cannot run, is refused, or takes longer than
+// simulateGasTimeout leaves the formula, and the caller's own out-of-gas handling, as before.
+// Caller holds seqMu.
+func (s *defaultSubmitter) formulaGasLocked(ctx context.Context, kind string, formula uint64, build func(chaincli.TxParams) ([]byte, error)) uint64 {
+	if formula == 0 {
+		formula = s.chainCfg.GasLimit
+	}
+	if s.sequenceStale() {
+		if err := s.refreshSequence(ctx); err != nil {
+			return formula
+		}
+	}
+	raw, err := build(s.withGas(s.txParams(), formula))
+	if err != nil {
+		return formula
+	}
+	simCtx, cancel := context.WithTimeout(ctx, simulateGasTimeout)
+	defer cancel()
+	sim, err := s.chain.Simulate(simCtx, raw)
+	if err != nil || !sim.OK || sim.GasEstimate == 0 {
+		return formula
+	}
+	estimate := min(uint64(float64(sim.GasEstimate+unsimulatedGasReserve(kind))*estimatedGasMargin)+estimatedGasHeadroom, uint64(estimatedGasCap))
+	if estimate > formula {
+		if s.log != nil {
+			s.log.Debug("gas raised to the simulation", "kind", kind, "formula", formula, "simulated", sim.GasEstimate, "estimate", estimate)
+		}
+		return estimate
+	}
+	return formula
 }
 
 // withGas sets gasLimit on p unless it is 0, with the fee for it (chain gas_price).

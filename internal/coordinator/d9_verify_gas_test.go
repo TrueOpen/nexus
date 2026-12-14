@@ -69,3 +69,56 @@ func TestVerifyAnswersAreSignedWithRoomForTheClosingPath(t *testing.T) {
 		})
 	}
 }
+
+// A record transaction is sized by the recorder's formula; when the simulation of exactly that
+// transaction needs more (a chain state the formula was not fitted on: V1 records, longer
+// histories), it is signed with the simulation's gas instead of running out and going again a
+// block later at twice the gas. A formula above the simulation is kept.
+func TestFormulaSizedTransactionsAreRaisedToTheirSimulation(t *testing.T) {
+	sg, err := signer.NewFromHex(testKeyHex, "trueopen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		formula uint64
+		sim     uint64
+		want    uint64
+	}{
+		{"simulation above the formula", 1_111_850, 1_111_893, gasWithMargin(1_111_893)},
+		{"formula above the simulation", 2_000_000, 1_000_000, 2_000_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chain := &captureChain{acc: chaincli.AccountInfo{AccountNumber: 7, Sequence: 42}}
+			sim := tc.sim
+			chain.judge = func([]string) chaincli.SimResult { return chaincli.SimResult{OK: true, GasEstimate: sim} }
+			sub := NewSignedSubmitter(slog.New(slog.NewTextHandler(io.Discard, nil)), chain, chain, sg, sg,
+				config.ChainConfig{ChainID: "trueopen-localnet", GasLimit: 200000}).(*defaultSubmitter)
+			if _, err := sub.SubmitRecordDispatch(context.Background(), d9RecordMsg(sg.Address()), tc.formula, nil); err != nil {
+				t.Fatalf("SubmitRecordDispatch: %v", err)
+			}
+			_, auth := decodeBuilderTx(t, chain.broadcast[len(chain.broadcast)-1])
+			if got := auth.GetFee().GetGasLimit(); got != tc.want {
+				t.Fatalf("gas_limit = %d, want %d", got, tc.want)
+			}
+		})
+	}
+	// A node that cannot simulate leaves the formula.
+	chain := &captureChain{acc: chaincli.AccountInfo{AccountNumber: 7, Sequence: 42}, simulateErr: errors.New("node unreachable")}
+	sub := NewSignedSubmitter(slog.New(slog.NewTextHandler(io.Discard, nil)), chain, chain, sg, sg,
+		config.ChainConfig{ChainID: "trueopen-localnet", GasLimit: 200000}).(*defaultSubmitter)
+	if _, err := sub.SubmitRecordDispatch(context.Background(), d9RecordMsg(sg.Address()), 900_000, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, auth := decodeBuilderTx(t, chain.broadcast[0])
+	if got := auth.GetFee().GetGasLimit(); got != 900_000 {
+		t.Fatalf("gas_limit without a simulation = %d, want the formula 900000", got)
+	}
+}
+
+// d9RecordMsg is a record message with one takeover entry, enough for the transaction to build.
+func d9RecordMsg(submitter string) *taskv1.MsgRecordDispatch {
+	return &taskv1.MsgRecordDispatch{SubmitterAddress: submitter, Entries: []*taskv1.DispatchRecordEntryV1{{
+		Entry: &taskv1.DispatchRecordEntryV1_Takeover{Takeover: &taskv1.TakeoverEntryV1{SignedOrder: &taskv1.SignedOrderV2{}}},
+	}}}
+}
