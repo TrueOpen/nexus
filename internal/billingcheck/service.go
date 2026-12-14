@@ -413,15 +413,26 @@ func (s *Service) AudioDurationToleranceBps() uint64 {
 	return dispatch.ClampAudioDurationToleranceBps(s.audioTolBps.Load())
 }
 
-// LoadTemplateSpecsFromDir loads all *.json BillingTemplateSpecV1 (and referenced HuggingFace
-// tokenizer.json vocabularies) from dir and registers them on Service.
+// LoadTemplateSpecsFromDir loads the *.spec.json BillingTemplateSpecV1 files (and the HuggingFace
+// tokenizer.json vocabularies they reference) directly in dir and registers them on Service. A spec
+// file that fails to load is skipped with a warning (its profiles have no spec: RULE_UNCOVERED);
+// only an unreadable dir is an error.
 func (s *Service) LoadTemplateSpecsFromDir(dir string) (int, error) {
+	n, _, err := s.LoadTemplateSpecsFromDirReport(dir)
+	return n, err
+}
+
+// LoadTemplateSpecsFromDirReport is LoadTemplateSpecsFromDir that also returns what was skipped.
+func (s *Service) LoadTemplateSpecsFromDirReport(dir string) (int, []dispatch.SkippedBillingTemplateSpec, error) {
 	if s == nil || strings.TrimSpace(dir) == "" {
-		return 0, nil
+		return 0, nil, nil
 	}
 	loaded, err := dispatch.LoadBillingTemplateSpecsFromDir(dir)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
+	}
+	for _, sk := range loaded.Skipped {
+		s.log.Warn("billingcheck: skipped billing template spec", "path", sk.Path, "model_id", sk.ModelID, "reason", sk.Reason)
 	}
 	count := 0
 	if loaded.Default != nil {
@@ -433,7 +444,7 @@ func (s *Service) LoadTemplateSpecsFromDir(dir string) (int, error) {
 		s.RegisterTemplateSpec(item.ModelID, item.ProfileVersion, item.Spec)
 		count++
 	}
-	return count, nil
+	return count, loaded.Skipped, nil
 }
 
 // Start launches the async frame-accumulator stripes and verification worker goroutines.
