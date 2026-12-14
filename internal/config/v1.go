@@ -49,7 +49,7 @@ func (c V1Config) Validate(chain ChainConfig) error {
 	if err := c.Receipts.Validate(); err != nil {
 		return err
 	}
-	if err := c.Material.Validate(); err != nil {
+	if err := c.Material.Validate(chain.ChainID); err != nil {
 		return err
 	}
 	return c.OpsForce.Validate()

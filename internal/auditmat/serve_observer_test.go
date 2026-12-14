@@ -3,7 +3,9 @@ package auditmat
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -36,6 +38,7 @@ type recordingObserver struct {
 	mu        sync.Mutex
 	got       []observed
 	delivered []string
+	heights   []uint64
 }
 
 func (o *recordingObserver) ObserveServe(_ []byte, verifier string, _ uint64, outcome ServeOutcome, why string) {
@@ -44,9 +47,10 @@ func (o *recordingObserver) ObserveServe(_ []byte, verifier string, _ uint64, ou
 	o.got = append(o.got, observed{verifier, outcome, why})
 }
 
-func (o *recordingObserver) ObserveDelivered(_ []byte, verifier string, _ uint64, bundle []byte, size uint64) {
+func (o *recordingObserver) ObserveDelivered(_ []byte, verifier string, height uint64, bundle []byte, size uint64) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.heights = append(o.heights, height)
 	o.delivered = append(o.delivered, fmt.Sprintf("%s:%x:%d", verifier, bundle[:2], size))
 }
 
@@ -136,6 +140,9 @@ type fakeObjectStore struct {
 	body      []byte
 	failAfter int // fail every read past this many (0: never)
 	reads     int
+	// ignoreRange answers 200 with the whole object; corrupt flips a byte.
+	ignoreRange bool
+	corrupt     bool
 }
 
 func (f *fakeObjectStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -146,6 +153,16 @@ func (f *fakeObjectStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.reads++
+	if f.corrupt {
+		body := append([]byte(nil), f.body...)
+		body[0] ^= 1
+		var from, to int
+		_, _ = fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &from, &to)
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to, len(body)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(body[from : to+1])
+		return
+	}
 	if f.failAfter > 0 && f.reads > f.failAfter {
 		http.Error(w, "<Error><Code>InternalError</Code></Error>", http.StatusInternalServerError)
 		return
@@ -156,6 +173,14 @@ func (f *fakeObjectStore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(to-from+1))
+	if f.ignoreRange {
+		// A gateway that ignores Range: 200 with the whole object.
+		w.Header().Set("Content-Length", strconv.Itoa(len(f.body)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(f.body)
+		return
+	}
+	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to, len(f.body)))
 	w.WriteHeader(http.StatusPartialContent)
 	_, _ = w.Write(f.body[from : to+1])
 }
@@ -184,13 +209,30 @@ func proxyRig(t *testing.T, size, slice int) (*Service, *fakeObjectStore, *recor
 	obj.mu.Lock()
 	obj.body = body
 	obj.mu.Unlock()
+	sum := sha256.Sum256(body)
+	rigMu.Lock()
+	rigBundles[svc] = sum[:]
+	rigMu.Unlock()
 	svc.dcs = []*DC{{ID: "dc", S3: &s3lock.Client{Endpoint: srv.URL, Region: "r", Bucket: "audit-bucket"}}}
 	return svc, obj, obs, h, clock
 }
 
+// rigBundles holds each proxy rig's object hash (the locked bundle hash).
+var (
+	rigMu      sync.Mutex
+	rigBundles = map[*Service][]byte{}
+)
+
 func grantFor(svc *Service, size int, expires time.Time) string {
-	url, err := svc.proxy.issue(proxyGrant{taskID: bytes.Repeat([]byte{1}, 32), verifier: "trueopen1verifier", dc: svc.dcs[0],
-		key: "locked/t/b.tar.zst.enc", version: "v1", size: uint64(size), bundle: []byte{0xbe, 0xef}, expires: expires})
+	return grantAs(svc, "trueopen1verifier", size, expires, 50)
+}
+
+func grantAs(svc *Service, verifier string, size int, expires time.Time, issued uint64) string {
+	rigMu.Lock()
+	bundle := rigBundles[svc]
+	rigMu.Unlock()
+	url, err := svc.proxy.issue(proxyGrant{taskID: bytes.Repeat([]byte{1}, 32), verifier: verifier, dc: svc.dcs[0],
+		key: "locked/t/b.tar.zst.enc", version: "v1", size: uint64(size), bundle: bundle, expires: expires, issuedHeight: issued})
 	if err != nil {
 		panic(err)
 	}
@@ -221,7 +263,8 @@ func TestDownloadProxyReportsOnlyWholeDeliveries(t *testing.T) {
 	if resp.StatusCode != 200 || !bytes.Equal(got, obj.body) {
 		t.Fatalf("status %d, %d bytes", resp.StatusCode, len(got))
 	}
-	if delivered := waitDelivered(obs, 1); len(delivered) != 1 || delivered[0] != "trueopen1verifier:beef:10000" {
+	sum := sha256.Sum256(obj.body)
+	if delivered := waitDelivered(obs, 1); len(delivered) != 1 || delivered[0] != fmt.Sprintf("trueopen1verifier:%x:10000", sum[:2]) {
 		t.Fatalf("delivered %v", delivered)
 	}
 	// One use.
@@ -337,6 +380,131 @@ func waitDelivered(obs *recordingObserver, n int) []string {
 			return delivered
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// round-02 N1: one Verifier holds at most MaxUnusedGrantsPerVerifier unused
+// addresses and MaxStreamsPerVerifier streams of a task; above that it is
+// refused, and the refusal is its own (not this Task Builder's fault).
+func TestDownloadProxyBoundsEachVerifier(t *testing.T) {
+	svc, _, obs, h, clock := proxyRig(t, 1000, 100)
+	exp := clock().Add(time.Minute)
+	var paths []string
+	for i := 0; i < MaxUnusedGrantsPerVerifier; i++ {
+		paths = append(paths, grantAs(svc, "trueopen1greedy", 1000, exp, 50))
+	}
+	rigMu.Lock()
+	bundle := rigBundles[svc]
+	rigMu.Unlock()
+	if _, err := svc.proxy.issue(proxyGrant{taskID: bytes.Repeat([]byte{1}, 32), verifier: "trueopen1greedy", dc: svc.dcs[0],
+		key: "locked/t/b.tar.zst.enc", version: "v1", size: 1000, bundle: bundle, expires: exp}); !errors.Is(err, ErrVerifierQuota) {
+		t.Fatalf("address above the quota: %v", err)
+	}
+	_ = grantAs(svc, "trueopen1other", 1000, exp, 50) // another Verifier is not affected
+	// Streams: the greedy Verifier already holds its streams of the task.
+	svc.proxy.mu.Lock()
+	svc.proxy.active[hex.EncodeToString(bytes.Repeat([]byte{1}, 32))+"|trueopen1greedy"] = MaxStreamsPerVerifier
+	svc.proxy.mu.Unlock()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, paths[0], nil))
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("stream above the quota answered %d", rec.Code)
+	}
+	if got, _ := obs.snapshot(); len(got) != 1 || got[0].outcome != ServeOverQuota || got[0].verifier != "trueopen1greedy" {
+		t.Fatalf("observed %+v", got)
+	}
+}
+
+// round-02 N1: a receiver slower than the minimum rate is cut: no delivery,
+// no fault, and its stream ends.
+func TestDownloadProxyCutsASlowReceiver(t *testing.T) {
+	prevBase, prevRate := proxyWriteBase, minProxyBytesPerSecond
+	proxyWriteBase, minProxyBytesPerSecond = 300*time.Millisecond, 1<<40
+	t.Cleanup(func() { proxyWriteBase, minProxyBytesPerSecond = prevBase, prevRate })
+	const size = 48 << 20
+	svc, _, obs, h, clock := proxyRig(t, size, 1<<20)
+	srv := proxyServer(h)
+	defer srv.Close()
+	conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: x\r\n\r\n", grantFor(svc, size, clock().Add(time.Minute)))
+	_, _ = io.ReadFull(conn, make([]byte, 1024)) // then never read again
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		svc.proxy.mu.Lock()
+		n := len(svc.proxy.active)
+		svc.proxy.mu.Unlock()
+		if n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the slow receiver's stream was not cut")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got, delivered := obs.snapshot(); len(delivered) != 0 || len(got) != 0 {
+		t.Fatalf("slow receiver: delivered %v observed %+v", delivered, got)
+	}
+}
+
+// round-02 N4: a gateway that ignores Range, or bytes that do not hash to the
+// locked bundle, are this Task Builder's fault and no delivery.
+func TestDownloadProxyChecksTheBytes(t *testing.T) {
+	for _, mode := range []string{"ignore range", "corrupt"} {
+		const size = 10_000
+		svc, obj, obs, h, clock := proxyRig(t, size, 3000)
+		obj.mu.Lock()
+		obj.ignoreRange, obj.corrupt = mode == "ignore range", mode == "corrupt"
+		obj.mu.Unlock()
+		srv := proxyServer(h)
+		resp, err := http.Get(srv.URL + grantFor(svc, size, clock().Add(time.Minute)))
+		if err == nil {
+			_, _ = io.ReadAll(resp.Body)
+			resp.Body.Close()
+		}
+		time.Sleep(200 * time.Millisecond)
+		got, delivered := obs.snapshot()
+		if len(delivered) != 0 || len(got) == 0 || got[len(got)-1].outcome != ServeFault {
+			t.Fatalf("%s: delivered %v observed %+v", mode, delivered, got)
+		}
+		srv.Close()
+	}
+}
+
+// round-02 N3: a delivery is recorded at a fresh height, never below the
+// issue height; unknown (0) when the chain cannot be read then.
+func TestDownloadProxyDeliveryHeight(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("deliveries are confirmed with SIOCOUTQ (Linux)")
+	}
+	const size = 5000
+	svc, _, obs, h, clock := proxyRig(t, size, 3000)
+	srv := proxyServer(h)
+	defer srv.Close()
+	chain := svc.chain.(*fakeChain)
+	fetch := func(issued uint64) {
+		resp, err := http.Get(srv.URL + grantAs(svc, "trueopen1verifier", size, clock().Add(time.Minute), issued))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+	}
+	fetch(50) // chain at 100
+	fetch(150)
+	chain.mu.Lock()
+	chain.heightErr = errors.New("node down")
+	chain.mu.Unlock()
+	fetch(50)
+	waitDelivered(obs, 3)
+	obs.mu.Lock()
+	heights := append([]uint64(nil), obs.heights...)
+	obs.mu.Unlock()
+	if len(heights) != 3 || heights[0] != 100 || heights[1] != 150 || heights[2] != 0 {
+		t.Fatalf("delivery heights %v", heights)
 	}
 }
 

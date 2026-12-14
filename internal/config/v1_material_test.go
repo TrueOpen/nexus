@@ -10,7 +10,7 @@ func TestV1MaterialDownloadProxyValidation(t *testing.T) {
 		{Listen: "127.0.0.1:9443", PublicBaseURL: "http://127.0.0.1:9443", AllowInsecureHTTP: true},
 	}
 	for _, c := range ok {
-		if err := (V1MaterialConfig{DownloadProxy: c}).Validate(); err != nil {
+		if err := (V1MaterialConfig{DownloadProxy: c}).Validate("trueopen-localnet-1"); err != nil {
 			t.Fatalf("%+v: %v", c, err)
 		}
 	}
@@ -29,8 +29,31 @@ func TestV1MaterialDownloadProxyValidation(t *testing.T) {
 		{Listen: "127.0.0.1:9443", PublicBaseURL: "https://material.example", TLSCertFile: "c.pem", TLSKeyFile: "k.pem", MaxConcurrent: -1},
 	}
 	for _, c := range bad {
-		if err := (V1MaterialConfig{DownloadProxy: c}).Validate(); err == nil {
+		if err := (V1MaterialConfig{DownloadProxy: c}).Validate("trueopen-localnet-1"); err == nil {
 			t.Fatalf("%+v accepted", c)
 		}
+	}
+}
+
+// round-02 N2: plain http only on a development chain id, or with the explicit
+// confirmation in the environment.
+func TestV1MaterialPlainHTTPOnlyOnDevelopmentChains(t *testing.T) {
+	c := V1MaterialConfig{DownloadProxy: V1DownloadProxyConfig{Listen: "127.0.0.1:9443", PublicBaseURL: "http://127.0.0.1:9443", AllowInsecureHTTP: true}}
+	for _, id := range []string{"trueopen-localnet-1", "trueopen-devnet-7"} {
+		if err := c.Validate(id); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+	}
+	t.Setenv(InsecureMaterialProxyEnv, "")
+	if err := c.Validate("trueopen-1"); err == nil {
+		t.Fatal("plain http accepted on a production chain id")
+	}
+	t.Setenv(InsecureMaterialProxyEnv, "yes")
+	if err := c.Validate("trueopen-1"); err == nil {
+		t.Fatal("a wrong confirmation accepted")
+	}
+	t.Setenv(InsecureMaterialProxyEnv, InsecureMaterialProxyAck)
+	if err := c.Validate("trueopen-1"); err != nil {
+		t.Fatalf("explicit confirmation refused: %v", err)
 	}
 }

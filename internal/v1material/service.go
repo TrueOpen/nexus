@@ -311,6 +311,9 @@ type serveRecord struct {
 	RefusedWhy        string `json:"refused_why,omitempty"`
 	// LastCancelHeight: the Verifier went away before the answer.
 	LastCancelHeight uint64 `json:"last_cancel_height,omitempty"`
+	// LastOverQuotaHeight: the Verifier was refused for holding its whole
+	// download quota (its own doing).
+	LastOverQuotaHeight uint64 `json:"last_over_quota_height,omitempty"`
 	// UnknownHeight: an outcome was observed while the chain height was
 	// unknown; it is then held against no one but this Task Builder
 	// (round-01 D1-b).
@@ -608,6 +611,9 @@ func (s *Service) ObserveServe(taskID []byte, verifier string, height uint64, ou
 			rec.LastRefusedHeight, rec.RefusedWhy = max(rec.LastRefusedHeight, height), truncate(why, 200)
 		case auditmat.ServeCancelled:
 			rec.LastCancelHeight = max(rec.LastCancelHeight, height)
+		case auditmat.ServeOverQuota:
+			// The Verifier's own refusal (round-02 N1): no excuse.
+			rec.LastOverQuotaHeight = max(rec.LastOverQuotaHeight, height)
 		}
 	})
 }
@@ -933,9 +939,10 @@ func (s *Service) process(ctx context.Context, head uint64, key string, rec disp
 		return
 	}
 	// M1: the query node must have applied the report's block before any of
-	// its answers may close the report.
-	if head < rec.ReportHeight {
-		st.NextHeight = rec.ReportHeight
+	// its answers may close the report. The latest block it reports may not
+	// be applied yet (round-02 N5): wait for one more.
+	if head <= rec.ReportHeight {
+		st.NextHeight = rec.ReportHeight + 1
 		s.saveState(key, rec, st)
 		return
 	}

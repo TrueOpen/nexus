@@ -37,9 +37,22 @@ unavailable" reports, the download proxy, and manual outages.
   - A load balancer in front is allowed only as plain TCP pass-through (L4,
     e.g. TCP mode without TLS termination and without proxying buffering); the
     TLS session must end at nexus.
-  - Without `tls_cert_file`/`tls_key_file` the proxy refuses to start;
-    `allow_insecure_http: true` (plain `http://` public URL) is for
-    development stacks only.
+  - Without `tls_cert_file`/`tls_key_file` the proxy refuses to start.
+  - `allow_insecure_http: true` (plain `http://` public URL) is for
+    development stacks only. It is accepted only on a chain id containing
+    `localnet` or `devnet`, or with
+    `NEXUS_ALLOW_INSECURE_MATERIAL_PROXY=i-understand-a-front-proxy-misjudges-deliveries`
+    in the environment, and nexus logs the alert `v1_material_proxy_plaintext`
+    every minute while it runs. **Risk:** an HTTP reverse proxy, CDN or
+    anything else that terminates TCP in front of a plain-http proxy
+    acknowledges the bytes itself; a Verifier whose own link then breaks is
+    ruled a false report and charged a miss. Never run it in production.
+  - Limits per Verifier and task: at most 2 streams and 4 unused download
+    addresses; a slice of 8 MiB must be written within 10 s plus its size at
+    256 KiB/s, or the stream is cut. A Verifier refused for its own quota, or
+    cut for reading too slowly, is not counted as this Task Builder's fault.
+    The bytes sent must hash to the locked bundle, or no delivery is recorded
+    (and the stream counts as this Task Builder's fault).
 
   The object is ciphertext and the Verifier checks its SHA-256 against the
   chain; the key only travels over the signed ingress RPC. Each stream holds

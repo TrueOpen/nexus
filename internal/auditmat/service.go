@@ -231,6 +231,9 @@ const (
 	// ServeCancelled: the caller went away before the answer (its own
 	// choice; not this Task Builder's fault).
 	ServeCancelled
+	// ServeOverQuota: the Verifier already holds its whole quota on the task
+	// (streams or unused addresses, round-02 N1): its own refusal.
+	ServeOverQuota
 )
 
 // ServeObserver learns how this Task Builder served each Verifier (package B,
@@ -312,6 +315,7 @@ type rpcError struct {
 }
 
 func (e *rpcError) Error() string { return e.err.Error() }
+func (e *rpcError) Unwrap() error { return e.err }
 
 func business(code connect.Code, format string, args ...any) error {
 	return &rpcError{code: code, business: true, err: fmt.Errorf(format, args...)}
@@ -1061,7 +1065,11 @@ func (s *Service) download(ctx context.Context, m *nexusv1.AuditDownloadRequestV
 	}
 	resp, err := s.serve(ctx, m, view, lock)
 	if err != nil {
-		s.observeServe(ctx, m, ServeFault, err.Error())
+		outcome := ServeFault
+		if errors.Is(err, ErrVerifierQuota) {
+			outcome = ServeOverQuota
+		}
+		s.observeServe(ctx, m, outcome, err.Error())
 		return nil, err
 	}
 	s.observeServe(ctx, m, ServeIssued, "")
@@ -1102,7 +1110,10 @@ func (s *Service) serve(ctx context.Context, m *nexusv1.AuditDownloadRequestV1, 
 		// whether the Verifier received all of them.
 		getURL, err = proxy.issue(proxyGrant{taskID: append([]byte(nil), m.GetTaskId()...), verifier: m.GetVerifierOperatorAddress(),
 			dc: dc, key: rec.LockedKey, version: rec.LockedVersionID, size: rec.SizeBytes, bundle: hash,
-			expires: s.cfg.Now().Add(s.cfg.DownloadTTL)})
+			expires: s.cfg.Now().Add(s.cfg.DownloadTTL), issuedHeight: s.height(ctx)})
+		if errors.Is(err, ErrVerifierQuota) {
+			return nil, &rpcError{code: connect.CodeResourceExhausted, business: true, err: err}
+		}
 		if err != nil {
 			return nil, internal("download proxy: %v", err)
 		}

@@ -456,6 +456,11 @@ func TestAReportIsFalseOnlyAfterAnObservedWholeDelivery(t *testing.T) {
 		// D1-e: the Verifier cancelled its own request and never received
 		// the object: not proven false (and counted).
 		{"D1-e cancelled by the Verifier", func(r *rig) { r.svc.ObserveServe(taskA, reporter, 112, auditmat.ServeCancelled, "") }, infra},
+		// round-02 N1: the Verifier's own quota refusal excuses nothing.
+		{"an over-quota refusal after a whole delivery does not excuse", func(r *rig) {
+			r.svc.ObserveDelivered(taskA, reporter, 112, bundleA, 1000)
+			r.svc.ObserveServe(taskA, reporter, 114, auditmat.ServeOverQuota, "quota")
+		}, falseReport},
 		{"a cancelled request after a whole delivery does not excuse", func(r *rig) {
 			r.svc.ObserveDelivered(taskA, reporter, 112, bundleA, 1000)
 			r.svc.ObserveServe(taskA, reporter, 114, auditmat.ServeCancelled, "")
@@ -562,7 +567,11 @@ func TestNothingClosesAReportBeforeTheQueryNodeHasItsBlock(t *testing.T) {
 		t.Fatalf("closed from a node behind the report: %+v", st)
 	}
 	r.chain.views[hex.EncodeToString(taskA)] = lockedView(taskA, 125, self)
-	r.tickAt(130)
+	r.tickAt(130) // the latest block may not be applied yet (round-02 N5)
+	if len(r.tx.simmed) != 0 {
+		t.Fatal("simulated at the report's own height")
+	}
+	r.tickAt(131)
 	if len(r.tx.sent) != 1 {
 		t.Fatalf("not ruled once the node has the block: %d", len(r.tx.sent))
 	}

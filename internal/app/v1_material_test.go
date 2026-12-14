@@ -58,7 +58,7 @@ func TestV1MaterialRegistration(t *testing.T) {
 		{"V1 chain without the event bus", true, plane, false, "", "needs v1.events.enabled", 0},
 		{"pre-V1 chain without the event bus", false, plane, false, "", "", 1},
 		{"wired", true, plane, true, "", "", 1},
-		{"wired with a plain-http download proxy (development)", true, plane, true, "http", "", 2},
+		{"wired with a plain-http download proxy (development)", true, plane, true, "http", "", 3},
 		{"wired with the download proxy on nexus' own TLS", true, plane, true, "tls", "", 2},
 		{"the proxy refuses to start without its certificate", true, plane, true, "tls-missing", "TLS certificate", 0},
 	} {

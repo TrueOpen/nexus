@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"strings"
 )
 
@@ -35,7 +36,9 @@ type V1DownloadProxyConfig struct {
 	TLSCertFile string `yaml:"tls_cert_file"`
 	TLSKeyFile  string `yaml:"tls_key_file"`
 	// AllowInsecureHTTP serves plain HTTP and accepts an http:// PublicBaseURL
-	// (development stacks only).
+	// (development stacks only): only on a development chain id
+	// (InsecureMaterialProxyChain) or with InsecureMaterialProxyEnv set to
+	// InsecureMaterialProxyAck (round-02 N2).
 	AllowInsecureHTTP bool `yaml:"allow_insecure_http"`
 	// MaxConcurrent bounds the streams in flight (0: 16).
 	MaxConcurrent int `yaml:"max_concurrent"`
@@ -46,8 +49,23 @@ func (c V1DownloadProxyConfig) Enabled() bool {
 	return strings.TrimSpace(c.Listen) != "" || strings.TrimSpace(c.PublicBaseURL) != ""
 }
 
-// Validate checks v1.material.
-func (c V1MaterialConfig) Validate() error {
+// InsecureMaterialProxyEnv / InsecureMaterialProxyAck: the explicit
+// confirmation that lets allow_insecure_http run on a chain id that does not
+// look like a development chain.
+const (
+	InsecureMaterialProxyEnv = "NEXUS_ALLOW_INSECURE_MATERIAL_PROXY"
+	InsecureMaterialProxyAck = "i-understand-a-front-proxy-misjudges-deliveries"
+)
+
+// InsecureMaterialProxyChain reports whether a chain id is a development
+// chain (localnet or devnet).
+func InsecureMaterialProxyChain(chainID string) bool {
+	id := strings.ToLower(chainID)
+	return strings.Contains(id, "localnet") || strings.Contains(id, "devnet")
+}
+
+// Validate checks v1.material against the chain id.
+func (c V1MaterialConfig) Validate(chainID string) error {
 	p := c.DownloadProxy
 	if !p.Enabled() {
 		return nil
@@ -64,6 +82,10 @@ func (c V1MaterialConfig) Validate() error {
 	case p.AllowInsecureHTTP:
 		if u.Scheme != "http" || tlsSet {
 			return fmt.Errorf("v1.material.download_proxy.allow_insecure_http serves plain http: public_base_url must be http:// and no TLS files set")
+		}
+		if !InsecureMaterialProxyChain(chainID) && os.Getenv(InsecureMaterialProxyEnv) != InsecureMaterialProxyAck {
+			return fmt.Errorf("v1.material.download_proxy.allow_insecure_http is for development chains (chain id %q is not one); set %s=%s only if nothing terminates TCP or TLS in front of the proxy",
+				chainID, InsecureMaterialProxyEnv, InsecureMaterialProxyAck)
 		}
 	case u.Scheme != "https":
 		return fmt.Errorf("v1.material.download_proxy.public_base_url must be https (http only with allow_insecure_http)")

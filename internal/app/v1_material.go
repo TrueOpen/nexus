@@ -43,6 +43,9 @@ func registerV1Material(w *v1Wiring) error {
 			return err
 		}
 		w.modules = append(w.modules, mod)
+		if pc.AllowInsecureHTTP {
+			w.modules = append(w.modules, plaintextProxyAlarmModule(w))
+		}
 		w.log.Info("audit material download proxy enabled: a report is ruled false only after an observed whole download",
 			"listen", pc.Listen, "public_base_url", pc.PublicBaseURL)
 	} else {
@@ -99,6 +102,33 @@ func v1SwitchWatchModule(w *v1Wiring) module {
 			if on, err := v1ChainCheck(w.cfg.Chain); err == nil && on {
 				w.log.Error("the chain now runs the V1 protocol but this node has no V1 event bus: it rules on no material report; restart with v1.events.enabled",
 					"alert", "v1_material_without_event_bus")
+			}
+		}
+	})
+}
+
+// plaintextProxyAlarmInterval spaces the alerts of a plain-http download proxy.
+var plaintextProxyAlarmInterval = time.Minute
+
+// plaintextProxyAlarmModule alerts, at start and then every interval, while
+// the download proxy serves plain http (round-02 N2): anything that
+// terminates TCP or TLS in front of it acknowledges bytes a Verifier may never
+// receive, and that Verifier would be ruled a false report.
+func plaintextProxyAlarmModule(w *v1Wiring) module {
+	alarm := func() {
+		w.log.Warn("the audit material download proxy serves plain http (development only): nothing may terminate TCP or TLS in front of it",
+			"alert", "v1_material_proxy_plaintext", "chain_id", w.cfg.Chain.ChainID)
+	}
+	return c4LoopModule("v1-material-proxy-plaintext-alarm", func(ctx context.Context) {
+		alarm()
+		t := time.NewTicker(plaintextProxyAlarmInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				alarm()
 			}
 		}
 	})

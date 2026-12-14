@@ -1,8 +1,10 @@
 package auditmat
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -46,7 +48,26 @@ const (
 	// memory budget (C4 code audit round 3 R3).
 	DefaultProxySliceBytes = 8 << 20
 	maxProxyGrants         = 4096
+	// MaxStreamsPerVerifier / MaxUnusedGrantsPerVerifier bound what one
+	// Verifier may hold on one task (round-02 N1): it cannot take the whole
+	// proxy, and what it holds above these is its own refusal, not this Task
+	// Builder's fault.
+	MaxStreamsPerVerifier      = 2
+	MaxUnusedGrantsPerVerifier = 4
 )
+
+// Each slice must be written within proxyWriteBase plus its size at
+// minProxyBytesPerSecond; a slower receiver is cut (its own failure, no
+// delivery) (round-02 N1). Variables for tests.
+var (
+	minProxyBytesPerSecond = 256 << 10
+	proxyWriteBase         = 10 * time.Second
+)
+
+// ErrVerifierQuota is a download request refused because the Verifier holds
+// its whole quota on the task (round-02 N1): the refusal is the Verifier's,
+// not this Task Builder's fault.
+var ErrVerifierQuota = errors.New("auditmat: the Verifier holds its whole download quota on this task")
 
 // ProxyConfig configures the download proxy.
 type ProxyConfig struct {
@@ -80,7 +101,11 @@ type proxyGrant struct {
 	size     uint64
 	bundle   []byte
 	expires  time.Time
+	// issuedHeight is the chain height the address was issued at.
+	issuedHeight uint64
 }
+
+func (g proxyGrant) owner() string { return hex.EncodeToString(g.taskID) + "|" + g.verifier }
 
 type downloadProxy struct {
 	svc        *Service
@@ -91,6 +116,8 @@ type downloadProxy struct {
 
 	mu     sync.Mutex
 	grants map[string]proxyGrant
+	// active counts the streams in flight per (task, Verifier).
+	active map[string]int
 }
 
 // EnableDownloadProxy makes GetAuditDownloadURL return addresses of this Task
@@ -111,7 +138,7 @@ func (s *Service) EnableDownloadProxy(cfg ProxyConfig) (http.Handler, error) {
 		cfg.AckTimeout = DefaultProxyAckTimeout
 	}
 	p := &downloadProxy{svc: s, base: base, slice: uint64(cfg.SliceBytes), slots: make(chan struct{}, cfg.MaxConcurrent),
-		grants: map[string]proxyGrant{}, ackTimeout: cfg.AckTimeout}
+		grants: map[string]proxyGrant{}, active: map[string]int{}, ackTimeout: cfg.AckTimeout}
 	s.mu.Lock()
 	s.proxy = p
 	s.mu.Unlock()
@@ -128,6 +155,18 @@ func (p *downloadProxy) issue(g proxyGrant) (string, error) {
 	now := p.svc.cfg.Now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	unused := 0
+	for k, old := range p.grants {
+		switch {
+		case now.After(old.expires):
+			delete(p.grants, k)
+		case old.owner() == g.owner():
+			unused++
+		}
+	}
+	if unused >= MaxUnusedGrantsPerVerifier {
+		return "", ErrVerifierQuota
+	}
 	if len(p.grants) >= maxProxyGrants {
 		for k, old := range p.grants {
 			if now.After(old.expires) {
@@ -154,10 +193,25 @@ func (p *downloadProxy) take(token string) (proxyGrant, bool) {
 	return g, ok
 }
 
-func (p *downloadProxy) fault(g proxyGrant, why string) {
+func (p *downloadProxy) fault(g proxyGrant, why string) { p.observe(g, ServeFault, why) }
+
+func (p *downloadProxy) observe(g proxyGrant, outcome ServeOutcome, why string) {
 	if o := p.svc.serveObserver(); o != nil {
-		o.ObserveServe(g.taskID, g.verifier, p.svc.height(context.Background()), ServeFault, why)
+		o.ObserveServe(g.taskID, g.verifier, p.svc.height(context.Background()), outcome, why)
 	}
+}
+
+// deliveryHeight is the height a delivery is recorded at: a fresh reading,
+// never below the issue height; 0 (unknown: no proof of anything) when the
+// chain cannot be read now (round-02 N3).
+func (p *downloadProxy) deliveryHeight(g proxyGrant) uint64 {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	h, err := p.svc.chain.LatestHeight(ctx)
+	if err != nil || h == 0 {
+		return 0
+	}
+	return max(h, g.issuedHeight)
 }
 
 // ServeHTTP streams one granted object. A storage failure is this Task
@@ -182,6 +236,26 @@ func (p *downloadProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown, used or expired download address; ask GetAuditDownloadURL again", http.StatusNotFound)
 		return
 	}
+	// round-02 N1: one Verifier holds at most MaxStreamsPerVerifier streams
+	// of a task; more is its own refusal.
+	owner := g.owner()
+	p.mu.Lock()
+	if p.active[owner] >= MaxStreamsPerVerifier {
+		p.mu.Unlock()
+		p.observe(g, ServeOverQuota, "the Verifier already holds its streams of this task")
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, "this Verifier already holds its streams of this task", http.StatusTooManyRequests)
+		return
+	}
+	p.active[owner]++
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		if p.active[owner]--; p.active[owner] <= 0 {
+			delete(p.active, owner)
+		}
+		p.mu.Unlock()
+	}()
 	select {
 	case p.slots <- struct{}{}:
 		defer func() { <-p.slots }()
@@ -209,9 +283,14 @@ func (p *downloadProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.FormatUint(g.size, 10))
 	w.WriteHeader(http.StatusOK)
+	rc := http.NewResponseController(w)
+	sum := sha256.New()
 	sent := uint64(0)
 	chunk := first
 	for {
+		sum.Write(chunk)
+		// round-02 N1: a minimum rate per slice; a slower receiver is cut.
+		_ = rc.SetWriteDeadline(time.Now().Add(proxyWriteBase + time.Duration(len(chunk))*time.Second/time.Duration(minProxyBytesPerSecond)))
 		if _, err := w.Write(chunk); err != nil {
 			p.svc.log.Info("download proxy: the receiver stopped reading", "task", hex.EncodeToString(g.taskID),
 				"verifier", g.verifier, "sent", sent, "size", g.size)
@@ -234,6 +313,14 @@ func (p *downloadProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
 	}
+	_ = rc.SetWriteDeadline(time.Time{})
+	// round-02 N4: only the locked bundle's bytes are a delivery.
+	if !bytes.Equal(sum.Sum(nil), g.bundle) {
+		p.fault(g, "download proxy: the bytes read from storage do not hash to the locked bundle")
+		p.svc.log.Error("download proxy: the bytes read from storage do not hash to the locked bundle; no delivery recorded",
+			"task", hex.EncodeToString(g.taskID), "verifier", g.verifier)
+		return
+	}
 	conn, _ := ctx.Value(proxyConnKey{}).(net.Conn)
 	if !waitAcked(ctx, conn, p.ackTimeout) {
 		p.svc.log.Info("download proxy: the receiver did not acknowledge the whole object; no delivery recorded",
@@ -241,6 +328,6 @@ func (p *downloadProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if o := p.svc.serveObserver(); o != nil {
-		o.ObserveDelivered(g.taskID, g.verifier, p.svc.height(context.Background()), g.bundle, g.size)
+		o.ObserveDelivered(g.taskID, g.verifier, p.deliveryHeight(g), g.bundle, g.size)
 	}
 }
