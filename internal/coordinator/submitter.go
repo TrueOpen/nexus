@@ -254,6 +254,14 @@ const (
 // (+33,073 beyond the simulation); about 1.3 times that.
 const heartbeatClockGasReserve = 45_000
 
+// attestMaterialGasReserve is the reserve of MsgBatchAttestMaterialReceipts (I5). An attestation
+// locks material and its cost follows the panel and clock state of the block it runs in, which
+// its simulation on the last committed state does not see. I5 Run A: three attestations out of
+// gas (simulated at about 43,200 and 122,800 gas: 76,228 and 182,080 used); over the I5 runs an
+// attestation used up to about 100,000 gas beyond its simulation. 80,000 with the margin
+// ((sim + 80,000) x 1.3 + 20,000) leaves at least 1.5 times that gap for any simulation.
+const attestMaterialGasReserve = 80_000
+
 // unsimulatedGasReserve is the reserve of kind (see above); 0 for a message whose simulation
 // covers what it does.
 func unsimulatedGasReserve(kind string) uint64 {
@@ -264,6 +272,8 @@ func unsimulatedGasReserve(kind string) uint64 {
 		return verifyCommitRevealGasReserve
 	case "MsgBuilderHeartbeat":
 		return heartbeatClockGasReserve
+	case "MsgBatchAttestMaterialReceipts":
+		return attestMaterialGasReserve
 	default:
 		return 0
 	}
