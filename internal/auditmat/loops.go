@@ -9,6 +9,7 @@ import (
 
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/c4heartbeat"
+	"github.com/TrueOpen/nexus/internal/s3lock"
 )
 
 // Attester sends the Builder's material transactions with its account signer.
@@ -173,8 +174,9 @@ func recordStale(view *taskv1.V1AuditMaterialViewV1, rec Record, head, lifecycle
 
 // Cleanup removes stale material (see recordStale), the material of tasks
 // the chain no longer knows once their lifecycle cap has passed (L2), and
-// staging objects of tickets never confirmed within StagingSweepBlocks (M4);
-// at most CleanupPerPass records per call. A removed bundle's key is zeroed
+// staging objects of tickets never confirmed within StagingSweepBlocks (M4)
+// with the locked copies no record names once the chain no longer needs the
+// task's material (N6); at most CleanupPerPass records per call. A removed bundle's key is zeroed
 // (memory and ramfs), its locked version deleted with bypass and its record
 // dropped.
 func (s *Service) Cleanup(ctx context.Context, lifecycleCap uint64) (int, error) {
@@ -220,13 +222,17 @@ func (s *Service) Cleanup(ctx context.Context, lifecycleCap uint64) (int, error)
 		}
 		done++
 	}
-	s.sweepTickets(ctx, head)
+	s.sweepTickets(ctx, head, lifecycleCap)
 	return done, nil
 }
 
 // sweepTickets deletes the staging objects of tickets issued more than
-// StagingSweepBlocks ago that were never confirmed.
-func (s *Service) sweepTickets(ctx context.Context, head uint64) {
+// StagingSweepBlocks ago that were never confirmed. A ticket whose locked copy
+// must stay (see sweepUnrecordedLocked) is kept and looked at again later.
+func (s *Service) sweepTickets(ctx context.Context, head, lifecycleCap uint64) {
+	if lifecycleCap == 0 {
+		lifecycleCap = DefaultLifecycleCap
+	}
 	tickets, err := s.store.Tickets()
 	if err != nil {
 		s.log.Warn("audit ticket sweep", "error", err)
@@ -243,12 +249,16 @@ func (s *Service) sweepTickets(ctx context.Context, head uint64) {
 			continue
 		}
 		if dc := s.dcByID(t.DCID); dc != nil {
-			if err := deleteAllVersions(ctx, dc.S3, t.StagingKey, false); err != nil {
+			if _, err := deleteAllVersions(ctx, dc.S3, t.StagingKey, false); err != nil {
 				s.log.Warn("staging sweep failed; retrying later", "task", t.TaskID, "error", err)
 				continue
 			}
-			if err := s.sweepUnrecordedLocked(ctx, dc, t); err != nil {
+			keep, err := s.sweepUnrecordedLocked(ctx, dc, t, head, lifecycleCap)
+			if err != nil {
 				s.log.Warn("locked sweep failed; retrying later", "task", t.TaskID, "error", err)
+				continue
+			}
+			if keep {
 				continue
 			}
 		}
@@ -261,25 +271,79 @@ func (s *Service) sweepTickets(ctx context.Context, head uint64) {
 	}
 }
 
+// auditLive reports whether the chain may still need a task's audit
+// material: the task is sampled, its audit not concluded, its material not
+// closed and its lifecycle cap not passed. A conclusion is final, so once
+// this is false it stays false.
+func auditLive(view *taskv1.V1AuditMaterialViewV1, head, lifecycleCap uint64) bool {
+	if !view.GetAuditKnown() || !view.GetSampled() || view.GetConclusion() != taskv1.AuditConclusionV1_AUDIT_CONCLUSION_V1_UNSPECIFIED {
+		return false
+	}
+	if view.GetDrawHeight() != 0 && head > view.GetDrawHeight()+lifecycleCap {
+		return false
+	}
+	return !view.GetMaterialKnown() || view.GetMaterial().GetPhase() != taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_CLOSED
+}
+
+// lockedInFlight reports whether a confirmation in progress copies to key.
+func (s *Service) lockedInFlight(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.confirmingLocked[key] > 0
+}
+
 // sweepUnrecordedLocked drops the locked copy of a ticket's bundle when no
 // record names it (N6): a confirmation that locked the copy and stopped
-// before its WAL write. No receipt exists for such a copy (receipts are signed
-// after the WAL), so nothing on chain refers to it. The record is read under
-// commitMu, which a confirmation holds from its WAL write to its receipt.
-func (s *Service) sweepUnrecordedLocked(ctx context.Context, dc *DC, t TicketRecord) error {
+// before its WAL write. No receipt of this Task Builder exists for such a
+// copy (receipts are signed after the WAL).
+//
+// A locked object is never dropped while the chain may still need the task's
+// material (auditLive), nor while a confirmation in progress copies to its
+// key: keep is then true and the ticket stays for a later pass. Objects of
+// another Task Builder are out of reach (keys are scoped by Builder), but a
+// ticket written before the scoping names the shared key, and an unreadable
+// chain keeps the object too. The record is read under commitMu, which a
+// confirmation holds from its WAL write to its receipt.
+func (s *Service) sweepUnrecordedLocked(ctx context.Context, dc *DC, t TicketRecord, head, lifecycleCap uint64) (keep bool, err error) {
 	if t.LockedKey == "" || t.BundleHash == "" {
-		return nil // a ticket recorded before the field existed
+		return false, nil // a ticket recorded before the field existed
+	}
+	if s.lockedInFlight(t.LockedKey) {
+		return true, nil
+	}
+	if _, _, err := dc.S3.Head(ctx, t.LockedKey, ""); s3lock.IsStatus(err, 404) {
+		return false, nil // nothing was locked under the key
+	} else if err != nil {
+		return true, err
+	}
+	id, _ := hex.DecodeString(t.TaskID)
+	view, err := s.chain.AuditMaterial(ctx, id)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		// The chain pruned the task: its audit concluded long ago.
+	case err != nil:
+		return true, err
+	case auditLive(view, head, lifecycleCap):
+		return true, nil
 	}
 	s.commitMu.Lock()
 	defer s.commitMu.Unlock()
-	if _, found, err := s.store.Record(t.TaskID, t.BundleHash); err != nil || found {
-		return err
+	if _, found, err := s.store.Record(t.TaskID, t.BundleHash); err != nil {
+		return true, err
+	} else if found {
+		return false, nil
 	}
-	if err := deleteAllVersions(ctx, dc.S3, t.LockedKey, true); err != nil {
-		return err
+	if s.lockedInFlight(t.LockedKey) {
+		return true, nil
 	}
-	s.log.Info("locked audit object without a record dropped", "task", t.TaskID, "bundle", t.BundleHash)
-	return nil
+	n, err := deleteAllVersions(ctx, dc.S3, t.LockedKey, true)
+	if err != nil {
+		return true, err
+	}
+	if n > 0 {
+		s.log.Info("locked audit object without a record dropped", "task", t.TaskID, "bundle", t.BundleHash, "key", t.LockedKey, "versions", n)
+	}
+	return false, nil
 }
 
 // ProbeDCs runs one read/write probe per data center.

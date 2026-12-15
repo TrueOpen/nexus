@@ -984,7 +984,7 @@ func TestSeaweedTwoTicketsTwoBundlesGiveOneReceipt(t *testing.T) {
 	} else {
 		loser = sha256Bytes(r.envelope)
 	}
-	if _, _, err := r.s3.Head(context.Background(), "locked/"+th+"/"+hex.EncodeToString(loser)+".tar.zst.enc", ""); !s3lock.IsStatus(err, 404) {
+	if _, _, err := r.s3.Head(context.Background(), lockedKeyOf(builderOp, th, hex.EncodeToString(loser)), ""); !s3lock.IsStatus(err, 404) {
 		t.Fatalf("losing bundle still locked: %v", err)
 	}
 }
@@ -1095,7 +1095,7 @@ func TestSeaweedUnconfirmedStagingIsSwept(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.put(ticket, r.envelope)
-	key := "staging/" + hex.EncodeToString(ticket.GetUploadNonce()) + "/" + hex.EncodeToString(r.task) + ".tar.zst.enc"
+	key := stagingKeyOf(builderOp, hex.EncodeToString(ticket.GetUploadNonce()), hex.EncodeToString(r.task))
 	if _, _, err := r.s3.Head(context.Background(), key, ""); err != nil {
 		t.Fatalf("staging object missing: %v", err)
 	}
@@ -1282,24 +1282,25 @@ func TestSeaweedSplitUploadToTwoTaskBuildersIsServedByTheHolder(t *testing.T) {
 
 // N6: a crash between the lock copy and the WAL write leaves a locked copy no
 // record names. Its ticket record is kept until the bundle is recorded, so the
-// sweep finds and drops that copy; a recorded bundle's copy, and a
-// confirmation still in progress, are left alone.
+// sweep finds and drops that copy once the chain no longer needs the task's
+// material; a recorded bundle's copy, a confirmation still in progress and a
+// live audit leave it alone.
 func TestSeaweedLockedCopyWithoutARecordIsSwept(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, []byte("the output"), []byte("the output"))
 	out := r.upload(false)
 	th := hex.EncodeToString(r.task)
 	bundle := hex.EncodeToString(out.GetReceipt().GetMaterialBundleHash())
-	locked := lockedKeyOf(th, bundle)
+	locked := lockedKeyOf(builderOp, th, bundle)
 	if tickets, _ := r.store.Tickets(); len(tickets) != 0 {
 		t.Fatalf("%d ticket records kept after the WAL write", len(tickets))
 	}
-	stale := TicketRecord{Nonce: "aa", TaskID: th, DCID: "eu-ams-dc1", StagingKey: "staging/aa/" + th + ".tar.zst.enc",
+	stale := TicketRecord{Nonce: "aa", TaskID: th, DCID: "eu-ams-dc1", StagingKey: stagingKeyOf(builderOp, "aa", th),
 		IssuedHeight: 1, BundleHash: bundle, LockedKey: locked}
 	if err := r.store.PutTicket(stale); err != nil {
 		t.Fatal(err)
 	}
-	r.svc.sweepTickets(ctx, 1000)
+	r.svc.sweepTickets(ctx, 1000, 0)
 	if _, _, err := r.s3.Head(ctx, locked, ""); err != nil {
 		t.Fatalf("a recorded bundle's locked copy was swept: %v", err)
 	}
@@ -1311,21 +1312,174 @@ func TestSeaweedLockedCopyWithoutARecordIsSwept(t *testing.T) {
 	if err := r.store.PutTicket(stale); err != nil {
 		t.Fatal(err)
 	}
+	// While the audit is live the copy stays, and so does its ticket.
+	r.svc.sweepTickets(ctx, 1000, 0)
+	if _, _, err := r.s3.Head(ctx, locked, ""); err != nil {
+		t.Fatalf("swept while the chain may still need the material: %v", err)
+	}
+	if tickets, _ := r.store.Tickets(); len(tickets) != 1 {
+		t.Fatal("ticket record of a kept copy dropped")
+	}
+	r.chain.mu.Lock()
+	r.chain.views[th].Conclusion = taskv1.AuditConclusionV1_AUDIT_CONCLUSION_V1_UNVERIFIED_TIMEOUT
+	r.chain.mu.Unlock()
 	r.svc.mu.Lock()
 	r.svc.confirming["aa"] = true
 	r.svc.mu.Unlock()
-	r.svc.sweepTickets(ctx, 1000)
+	r.svc.sweepTickets(ctx, 1000, 0)
 	if _, _, err := r.s3.Head(ctx, locked, ""); err != nil {
 		t.Fatalf("swept under a confirmation in progress: %v", err)
 	}
 	r.svc.mu.Lock()
 	delete(r.svc.confirming, "aa")
+	r.svc.confirmingLocked[locked] = 1 // another ticket's confirmation copies to the same key
 	r.svc.mu.Unlock()
-	r.svc.sweepTickets(ctx, 1000)
+	r.svc.sweepTickets(ctx, 1000, 0)
+	if _, _, err := r.s3.Head(ctx, locked, ""); err != nil {
+		t.Fatalf("swept under a confirmation of the same bundle in progress: %v", err)
+	}
+	r.svc.mu.Lock()
+	delete(r.svc.confirmingLocked, locked)
+	r.svc.mu.Unlock()
+	r.svc.sweepTickets(ctx, 1000, 0)
 	if _, _, err := r.s3.Head(ctx, locked, ""); !s3lock.IsStatus(err, 404) {
 		t.Fatalf("locked copy without a record not swept: %v", err)
 	}
 	if tickets, _ := r.store.Tickets(); len(tickets) != 0 {
 		t.Fatal("ticket record kept after the sweep")
+	}
+}
+
+func TestAuditLive(t *testing.T) {
+	live := lockedView(nil, taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_LOCKED, bytes.Repeat([]byte{0xa}, 32))
+	live.DrawHeight = 900
+	if !auditLive(live, 1000, 1000) {
+		t.Fatal("a sampled, unconcluded, locked audit is live")
+	}
+	for name, mutate := range map[string]func(v *taskv1.V1AuditMaterialViewV1){
+		"unknown":     func(v *taskv1.V1AuditMaterialViewV1) { v.AuditKnown = false },
+		"not sampled": func(v *taskv1.V1AuditMaterialViewV1) { v.Sampled = false },
+		"concluded": func(v *taskv1.V1AuditMaterialViewV1) {
+			v.Conclusion = taskv1.AuditConclusionV1_AUDIT_CONCLUSION_V1_UNVERIFIED_TIMEOUT
+		},
+		"closed": func(v *taskv1.V1AuditMaterialViewV1) {
+			v.Material.Phase = taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_CLOSED
+		},
+		"past the cap": func(v *taskv1.V1AuditMaterialViewV1) { v.DrawHeight = 1 },
+	} {
+		v := proto.Clone(live).(*taskv1.V1AuditMaterialViewV1)
+		mutate(v)
+		if auditLive(v, 1000, 900) {
+			t.Fatalf("%s: live", name)
+		}
+	}
+	awaiting := lockedView(nil, taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_AWAITING_LATE, nil)
+	if !auditLive(awaiting, 1000, 1000) {
+		t.Fatal("an audit awaiting a late upload is live")
+	}
+}
+
+// Devnet 2026-12-15: three Task Builders share one bucket. The Worker's first
+// uploads fail (the presigned address is unreachable from its host), leaving
+// tickets of the same bundle at B; the late upload then succeeds at A and the
+// chain locks it with A as the holder. When B's ticket expires, B's sweep must
+// not delete the bundle A locked: the Verifiers download it from A.
+func TestSeaweedSharedBucketSweepKeepsAnotherBuildersLockedBundle(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, []byte("the output"), []byte("the output"))
+	th := hex.EncodeToString(r.task)
+	r.chain.mu.Lock()
+	r.chain.builders[th] = []string{builderOp, otherBuilderOp}
+	r.chain.mu.Unlock()
+	svcA := r.svc
+	storeB, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeB.Close()
+	svcB := New(Config{ChainID: "c4-chain", BuilderOperator: otherBuilderOp, HeightWait: 2 * time.Second, HeightPoll: 5 * time.Millisecond},
+		r.chain, &fakeKeys{keys: map[string]servicekey.Key{workerOp: {Signer: r.worker, Nonce: 5}}},
+		servicekey.Static(mustSigner(t, 10), 12), r.fetcher, allowPanel{}, storeB, []*DC{{ID: "eu-ams-dc1", S3: r.s3}}, c4heartbeat.NewMonitor(), nil)
+
+	// The failed attempt at B: a ticket of the bundle, no upload.
+	r.svc = svcB
+	if _, err := r.ticketFor(r.envelope, false); err != nil {
+		t.Fatalf("ticket at B: %v", err)
+	}
+	// The late upload at A, locked on chain with A as the holder.
+	r.svc = svcA
+	r.chain.mu.Lock()
+	r.chain.views[th].Material.Phase = taskv1.V1MaterialPhaseV1_V1_MATERIAL_PHASE_V1_AWAITING_LATE
+	r.chain.mu.Unlock()
+	out := r.upload(false)
+	r.lockOnChain(out.GetReceipt())
+	r.chain.mu.Lock()
+	r.chain.views[th].Material.HolderBuilder = builderOp
+	r.chain.mu.Unlock()
+	rec, found, err := r.store.Record(th, hex.EncodeToString(out.GetReceipt().GetMaterialBundleHash()))
+	if err != nil || !found {
+		t.Fatalf("A's record: %v %v", found, err)
+	}
+
+	// B's ticket expires; both sweeps run.
+	r.chain.setHeight(1000 + StagingSweepBlocks + 1)
+	if _, err := svcB.Cleanup(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svcA.Cleanup(ctx, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.s3.Head(ctx, rec.LockedKey, rec.LockedVersionID); err != nil {
+		t.Fatalf("B's sweep deleted the bundle A locked: %v", err)
+	}
+	if _, err := r.download(); err != nil {
+		t.Fatalf("download at the holder after B's sweep: %v", err)
+	}
+	if tickets, _ := storeB.Tickets(); len(tickets) != 0 {
+		t.Fatalf("B kept %d tickets with nothing locked under its own keys", len(tickets))
+	}
+}
+
+// A ticket written before the keys were scoped by Builder names the shared
+// key. Its sweep leaves the object there while the audit is live, whoever
+// locked it, and drops it only after the audit concluded.
+func TestSeaweedLegacySharedKeyTicketKeepsALiveAudit(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, []byte("the output"), []byte("the output"))
+	th := hex.EncodeToString(r.task)
+	bundle := hex.EncodeToString(sha256Bytes(r.envelope))
+	shared := lockedKeyOf("", th, bundle)
+	version, err := r.s3.Put(ctx, shared, r.envelope, nil)
+	if err != nil || version == "" {
+		t.Fatalf("put %q: %v", version, err)
+	}
+	legacy := TicketRecord{Nonce: "bb", TaskID: th, DCID: "eu-ams-dc1", StagingKey: stagingKeyOf("", "bb", th),
+		IssuedHeight: 1, BundleHash: bundle, LockedKey: shared}
+	if err := r.store.PutTicket(legacy); err != nil {
+		t.Fatal(err)
+	}
+	r.lockOnChain(&taskv1.SignedMaterialReceiptV1{MaterialBundleHash: sha256Bytes(r.envelope)})
+	r.chain.mu.Lock()
+	r.chain.views[th].Material.HolderBuilder = otherBuilderOp
+	r.chain.mu.Unlock()
+	r.svc.sweepTickets(ctx, 1000, 0)
+	if _, _, err := r.s3.Head(ctx, shared, version); err != nil {
+		t.Fatalf("a locked bundle of a live audit was swept: %v", err)
+	}
+	r.chain.viewErr = errors.New("chain down")
+	r.svc.sweepTickets(ctx, 1000, 0)
+	if _, _, err := r.s3.Head(ctx, shared, version); err != nil {
+		t.Fatalf("swept while the chain could not be read: %v", err)
+	}
+	r.chain.viewErr = nil
+	r.chain.mu.Lock()
+	r.chain.views[th].Conclusion = taskv1.AuditConclusionV1_AUDIT_CONCLUSION_V1_UNVERIFIED_TIMEOUT
+	r.chain.mu.Unlock()
+	r.svc.sweepTickets(ctx, 1000, 0)
+	if _, _, err := r.s3.Head(ctx, shared, ""); !s3lock.IsStatus(err, 404) {
+		t.Fatalf("not swept after the audit concluded: %v", err)
+	}
+	if tickets, _ := r.store.Tickets(); len(tickets) != 0 {
+		t.Fatal("legacy ticket kept after the sweep")
 	}
 }
