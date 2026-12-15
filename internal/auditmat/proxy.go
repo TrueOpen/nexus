@@ -56,12 +56,14 @@ const (
 	MaxUnusedGrantsPerVerifier = 4
 )
 
-// Each slice must be written within proxyWriteBase plus its size at
-// minProxyBytesPerSecond; a slower receiver is cut (its own failure, no
-// delivery) (round-02 N1). Variables for tests.
-var (
-	minProxyBytesPerSecond = 256 << 10
-	proxyWriteBase         = 10 * time.Second
+// Each slice must be written within the write base plus its size at the
+// minimum rate; a slower receiver is cut (its own failure, no delivery)
+// (round-02 N1). The defaults suit Verifiers near the Task Builder; a Task
+// Builder that serves Verifiers over a slow long-distance path configures a
+// lower rate (ProxyConfig.MinBytesPerSecond, WriteBase) and smaller slices.
+const (
+	DefaultProxyMinBytesPerSecond = 256 << 10
+	DefaultProxyWriteBase         = 10 * time.Second
 )
 
 // ErrVerifierQuota is a download request refused because the Verifier holds
@@ -75,6 +77,11 @@ type ProxyConfig struct {
 	PublicBaseURL string
 	MaxConcurrent int
 	SliceBytes    int
+	// MinBytesPerSecond and WriteBase: each slice must be written within
+	// WriteBase plus its size at MinBytesPerSecond, or the receiver is cut
+	// (0: DefaultProxyMinBytesPerSecond, DefaultProxyWriteBase).
+	MinBytesPerSecond int
+	WriteBase         time.Duration
 	// AckTimeout bounds the wait for the receiver to acknowledge the last
 	// bytes (0: DefaultProxyAckTimeout).
 	AckTimeout time.Duration
@@ -113,6 +120,8 @@ type downloadProxy struct {
 	slice      uint64
 	slots      chan struct{}
 	ackTimeout time.Duration
+	minRate    int
+	writeBase  time.Duration
 
 	mu     sync.Mutex
 	grants map[string]proxyGrant
@@ -137,12 +146,24 @@ func (s *Service) EnableDownloadProxy(cfg ProxyConfig) (http.Handler, error) {
 	if cfg.AckTimeout <= 0 {
 		cfg.AckTimeout = DefaultProxyAckTimeout
 	}
+	if cfg.MinBytesPerSecond <= 0 {
+		cfg.MinBytesPerSecond = DefaultProxyMinBytesPerSecond
+	}
+	if cfg.WriteBase <= 0 {
+		cfg.WriteBase = DefaultProxyWriteBase
+	}
 	p := &downloadProxy{svc: s, base: base, slice: uint64(cfg.SliceBytes), slots: make(chan struct{}, cfg.MaxConcurrent),
-		grants: map[string]proxyGrant{}, active: map[string]int{}, ackTimeout: cfg.AckTimeout}
+		grants: map[string]proxyGrant{}, active: map[string]int{}, ackTimeout: cfg.AckTimeout,
+		minRate: cfg.MinBytesPerSecond, writeBase: cfg.WriteBase}
 	s.mu.Lock()
 	s.proxy = p
 	s.mu.Unlock()
 	return p, nil
+}
+
+// sliceDeadline is the time one slice of n bytes may take to write.
+func (p *downloadProxy) sliceDeadline(n int) time.Duration {
+	return p.writeBase + time.Duration(n)*time.Second/time.Duration(p.minRate)
 }
 
 // issue stores a one-time grant and returns its address.
@@ -290,10 +311,11 @@ func (p *downloadProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for {
 		sum.Write(chunk)
 		// round-02 N1: a minimum rate per slice; a slower receiver is cut.
-		_ = rc.SetWriteDeadline(time.Now().Add(proxyWriteBase + time.Duration(len(chunk))*time.Second/time.Duration(minProxyBytesPerSecond)))
+		_ = rc.SetWriteDeadline(time.Now().Add(p.sliceDeadline(len(chunk))))
 		if _, err := w.Write(chunk); err != nil {
 			p.svc.log.Info("download proxy: the receiver stopped reading", "task", hex.EncodeToString(g.taskID),
-				"verifier", g.verifier, "sent", sent, "size", g.size)
+				"verifier", g.verifier, "sent", sent, "size", g.size, "slice_bytes", len(chunk),
+				"slice_deadline", p.sliceDeadline(len(chunk)), "error", err)
 			return
 		}
 		sent += uint64(len(chunk))

@@ -418,11 +418,9 @@ func TestDownloadProxyBoundsEachVerifier(t *testing.T) {
 // round-02 N1: a receiver slower than the minimum rate is cut: no delivery,
 // no fault, and its stream ends.
 func TestDownloadProxyCutsASlowReceiver(t *testing.T) {
-	prevBase, prevRate := proxyWriteBase, minProxyBytesPerSecond
-	proxyWriteBase, minProxyBytesPerSecond = 300*time.Millisecond, 1<<40
-	t.Cleanup(func() { proxyWriteBase, minProxyBytesPerSecond = prevBase, prevRate })
 	const size = 48 << 20
 	svc, _, obs, h, clock := proxyRig(t, size, 1<<20)
+	svc.proxy.writeBase, svc.proxy.minRate = 300*time.Millisecond, 1<<40
 	srv := proxyServer(h)
 	defer srv.Close()
 	conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
@@ -544,5 +542,75 @@ func TestDownloadProxyRefusesWhenBusy(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, grantFor(svc, 1000, clock().Add(time.Minute)), nil))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST answered %d", rec.Code)
+	}
+}
+
+// The slice deadline follows the configured rate and base; zero values keep
+// the defaults (256 KiB/s and 10 s: an 8 MiB slice has 42 s).
+func TestDownloadProxySliceDeadlineIsConfigurable(t *testing.T) {
+	st, _ := OpenStore(t.TempDir())
+	t.Cleanup(func() { _ = st.Close() })
+	svc := New(Config{ChainID: "c4-chain", BuilderOperator: builderOp}, &fakeChain{height: 100}, nil, nil, nil, nil, st, nil, nil, nil)
+	if _, err := svc.EnableDownloadProxy(ProxyConfig{PublicBaseURL: "https://proxy.example"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.proxy.sliceDeadline(DefaultProxySliceBytes); got != 42*time.Second {
+		t.Fatalf("default deadline of an 8 MiB slice: %v", got)
+	}
+	if svc.proxy.minRate != DefaultProxyMinBytesPerSecond || svc.proxy.writeBase != DefaultProxyWriteBase || svc.proxy.slice != DefaultProxySliceBytes {
+		t.Fatalf("defaults: rate %d base %v slice %d", svc.proxy.minRate, svc.proxy.writeBase, svc.proxy.slice)
+	}
+	if _, err := svc.EnableDownloadProxy(ProxyConfig{PublicBaseURL: "https://proxy.example", SliceBytes: 1 << 20,
+		MinBytesPerSecond: 16 << 10, WriteBase: 30 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.proxy.sliceDeadline(1 << 20); got != 94*time.Second {
+		t.Fatalf("1 MiB at 16 KiB/s plus 30 s: %v", got)
+	}
+}
+
+// A receiver that reads steadily but slower than the default rate is cut
+// under the defaults and served whole under a lower configured rate (the
+// devnet case: a Verifier across the Pacific read at about 100 KB/s).
+func TestDownloadProxyServesASlowSteadyReceiverAtTheConfiguredRate(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("deliveries are confirmed with SIOCOUTQ (Linux)")
+	}
+	const size = 16 << 20 // well above what the kernel buffers absorb
+	run := func(rate int, base time.Duration) (int, []string) {
+		svc, _, obs, h, clock := proxyRig(t, size, 1<<20)
+		svc.proxy.minRate, svc.proxy.writeBase = rate, base
+		srv := proxyServer(h)
+		defer srv.Close()
+		conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetReadBuffer(64 << 10)
+		}
+		fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: x\r\n\r\n", grantFor(svc, size, clock().Add(time.Minute)))
+		// Read about 2 MiB/s: a slice of 1 MiB takes ~0.5 s.
+		got, buf := 0, make([]byte, 64<<10)
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			n, err := conn.Read(buf)
+			got += n
+			if err != nil {
+				break
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		_, delivered := obs.snapshot()
+		return got, delivered
+	}
+	// A floor far above what the receiver reads (64 MiB/s, 50 ms base) cuts it.
+	if got, delivered := run(64<<20, 50*time.Millisecond); len(delivered) != 0 || got >= size {
+		t.Fatalf("a receiver below the floor was served: %d bytes, delivered %v", got, delivered)
+	}
+	// A floor below what it reads serves it whole and records the delivery.
+	if got, delivered := run(256<<10, 2*time.Second); len(delivered) != 1 || got < size {
+		t.Fatalf("a receiver above the floor was cut: %d of %d bytes, delivered %v", got, size, delivered)
 	}
 }

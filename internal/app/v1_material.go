@@ -34,7 +34,8 @@ func registerV1Material(w *v1Wiring) error {
 		return nil
 	}
 	if pc := w.cfg.V1.Material.DownloadProxy; pc.Enabled() {
-		handler, err := m.svc.EnableDownloadProxy(auditmat.ProxyConfig{PublicBaseURL: pc.PublicBaseURL, MaxConcurrent: pc.MaxConcurrent})
+		handler, err := m.svc.EnableDownloadProxy(auditmat.ProxyConfig{PublicBaseURL: pc.PublicBaseURL, MaxConcurrent: pc.MaxConcurrent,
+			SliceBytes: pc.SliceBytes, MinBytesPerSecond: pc.MinBytesPerSecond, WriteBase: pc.WriteBase, AckTimeout: pc.AckTimeout})
 		if err != nil {
 			return err
 		}
@@ -47,7 +48,8 @@ func registerV1Material(w *v1Wiring) error {
 			w.modules = append(w.modules, plaintextProxyAlarmModule(w))
 		}
 		w.log.Info("audit material download proxy enabled: a report is ruled false only after an observed whole download",
-			"listen", pc.Listen, "public_base_url", pc.PublicBaseURL)
+			"listen", pc.Listen, "public_base_url", pc.PublicBaseURL, "min_bytes_per_second", pc.MinBytesPerSecond,
+			"write_base", pc.WriteBase, "slice_bytes", pc.SliceBytes, "ack_timeout", pc.AckTimeout)
 	} else {
 		w.log.Warn("audit material download proxy off: Verifiers download from presigned storage addresses, so an intact material is never ruled a false report")
 	}
