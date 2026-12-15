@@ -21,6 +21,12 @@ type pricedChain struct {
 	known bool
 }
 
+// noExemptionChain is a node without the V1 protocol fee exemption (I6): it refuses every
+// zero-fee transaction while its price is above 0, so the Builder's fallback pays gas × price.
+func noExemptionChain(c *pricedChain) *feeChain {
+	return &feeChain{pricedChain: c, refuseZero: func(string) bool { return !c.known || c.price == nil || c.price.Sign() > 0 }}
+}
+
 func (c *pricedChain) ChainGasPrice(context.Context, string) (*big.Rat, bool) {
 	return c.price, c.known
 }
@@ -53,10 +59,11 @@ func TestI3BatchReceiptFeeIsGasTimesTheChainPrice(t *testing.T) {
 		{"chain price unknown", "", false, "", "5000"}, // fee_amount, as before
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			chain := &pricedChain{captureChain: &captureChain{acc: chaincli.AccountInfo{AccountNumber: 7, Sequence: 42}}, known: tc.known}
+			priced := &pricedChain{captureChain: &captureChain{acc: chaincli.AccountInfo{AccountNumber: 7, Sequence: 42}}, known: tc.known}
 			if tc.price != "" {
-				chain.price, _ = new(big.Rat).SetString(tc.price)
+				priced.price, _ = new(big.Rat).SetString(tc.price)
 			}
+			chain := noExemptionChain(priced)
 			sub := NewSignedSubmitter(slog.New(slog.NewTextHandler(io.Discard, nil)), chain, chain, sg, sg, config.ChainConfig{
 				ChainID: "trueopen-localnet", GasLimit: 1_000_000, FeeDenom: "uusdc", FeeAmount: "5000", GasPrice: tc.configured,
 			}).(V1ReceiptSubmitter)
@@ -85,9 +92,9 @@ func TestI3SimulatedGasIsNotRaisedToTheConfiguredLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chain := &pricedChain{captureChain: &captureChain{acc: chaincli.AccountInfo{AccountNumber: 7, Sequence: 42},
+	chain := noExemptionChain(&pricedChain{captureChain: &captureChain{acc: chaincli.AccountInfo{AccountNumber: 7, Sequence: 42},
 		judge: func([]string) chaincli.SimResult { return chaincli.SimResult{OK: true, GasEstimate: 50_000} }},
-		price: big.NewRat(1, 100), known: true}
+		price: big.NewRat(1, 100), known: true})
 	sub := NewSignedSubmitter(slog.New(slog.NewTextHandler(io.Discard, nil)), chain, chain, sg, sg, config.ChainConfig{
 		ChainID: "trueopen-localnet", GasLimit: 1_000_000, FeeDenom: "uusdc", FeeAmount: "5000",
 	})

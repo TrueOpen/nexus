@@ -122,6 +122,12 @@ type defaultSubmitter struct {
 	// (v1_submit.go). lockStats accounts both.
 	recordWaiting atomic.Int32
 	lockStats     seqLockCounters
+	// zeroFee makes txFee sign no fee: set by signAndBroadcastFee while it signs a V1 protocol
+	// transaction the chain may exempt (atomic: SimulateShieldBatch reads txFee without seqMu).
+	zeroFee atomic.Bool
+	// feeExempt counts the V1 protocol transactions signed with no fee and those the chain
+	// refused for their fee and that went out again paying (feeFallbacks).
+	feeExempt, feeFallbacks atomic.Uint64
 }
 
 // newDefaultSubmitter is the unsigned skeleton submitter (default of coordinator.New).
@@ -794,7 +800,7 @@ func (s *defaultSubmitter) submitBuiltLocked(ctx context.Context, kind, typeURL 
 		}
 	}
 
-	res, err := s.signAndBroadcast(ctx, kind, typeURL, build, persist)
+	res, err := s.signAndBroadcastFee(ctx, kind, typeURL, build, persist)
 	if err != nil {
 		// Broadcast failure (network/node unreachable): unknown whether the sequence was consumed -> mark dirty.
 		// A failure before the broadcast (signing refused, e.g. a revoked service key, or the
@@ -822,7 +828,7 @@ func (s *defaultSubmitter) submitBuiltLocked(ctx context.Context, kind, typeURL 
 	if err := s.refreshSequence(ctx); err != nil {
 		return res, &SubmissionError{Phase: SubmissionPrepare, Result: res, Err: fmt.Errorf("submit %s: refresh sequence: %w", kind, err)}
 	}
-	res, err = s.signAndBroadcast(ctx, kind, typeURL, build, persist)
+	res, err = s.signAndBroadcastFee(ctx, kind, typeURL, build, persist)
 	if err != nil {
 		if reachedBroadcast(err) {
 			s.seqValid = false
@@ -899,6 +905,47 @@ func (s *defaultSubmitter) txParams() chaincli.TxParams {
 		FeeDenom:      s.chainCfg.FeeDenom,
 		FeeAmount:     s.txFee(s.chainCfg.GasLimit),
 	}
+}
+
+// signAndBroadcastFee is signAndBroadcast with the V1 protocol fee exemption (product decision
+// 2026-12-15): on a chain that charges fees, a Task Builder V1 protocol transaction
+// (chaincli.ProtocolFeeExempt) is signed with no fee. A node that refuses it for its fee
+// (insufficient fee: the chain does not exempt this signer or message, the Builder is past its
+// per-block allowance, or the chain predates the exemption) consumed no sequence; the transaction
+// is signed again at the same sequence with gas × price and sent, and a warning is logged. Any
+// other transaction pays as before. Caller must hold seqMu.
+func (s *defaultSubmitter) signAndBroadcastFee(ctx context.Context, kind, typeURL string, build func(chaincli.TxParams) ([]byte, error), persist func([]byte) error) (chaincli.TxResult, error) {
+	if !chaincli.ProtocolFeeExempt(typeURL) || !s.chargesFee() {
+		return s.signAndBroadcast(ctx, kind, typeURL, build, persist)
+	}
+	s.zeroFee.Store(true)
+	res, err := s.signAndBroadcast(ctx, kind, typeURL, build, persist)
+	s.zeroFee.Store(false)
+	if err != nil || !chaincli.InsufficientFee(res) {
+		if err == nil && res.Code == 0 {
+			s.feeExempt.Add(1)
+		}
+		return res, err
+	}
+	s.feeFallbacks.Add(1)
+	if s.log != nil {
+		s.log.Warn("zero-fee protocol transaction refused for its fee; signing it again with the fee",
+			"kind", kind, "type_url", typeURL, "signer", s.signer.Address(), "sequence", s.sequence,
+			"code", res.Code, "codespace", res.Codespace, "raw_log", res.RawLog)
+	}
+	return s.signAndBroadcast(ctx, kind, typeURL, build, persist)
+}
+
+// chargesFee reports whether a transaction would pay a fee at all (the chain's price, or
+// chain.gas_price, above 0, or the fixed fee_amount while the price was never read).
+func (s *defaultSubmitter) chargesFee() bool {
+	return strings.Trim(strings.TrimSpace(s.txFee(1_000_000)), "0") != ""
+}
+
+// FeeExemptionStats reports how many V1 protocol transactions went out with no fee and how many
+// the chain refused for their fee and were sent again paying.
+func (s *defaultSubmitter) FeeExemptionStats() (exempt, fallbacks uint64) {
+	return s.feeExempt.Load(), s.feeFallbacks.Load()
 }
 
 // signAndBroadcast signs with build at the currently cached sequence, hands the bytes to persist

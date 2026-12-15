@@ -175,8 +175,12 @@ func (s *defaultSubmitter) withGas(p chaincli.TxParams, gasLimit uint64) chaincl
 
 // txFee is the fee of a transaction with gasLimit: gasLimit × max(chain.gas_price, the node's
 // minimum gas price), 0 when that is 0 (I3 item 2: V1 transactions paid the fixed fee_amount on
-// a chain whose price is 0). The node's price is cached by the chain client (a minute).
+// a chain whose price is 0). The node's price is cached by the chain client (a minute). "0" while
+// signAndBroadcastFee signs a V1 protocol transaction the chain may exempt.
 func (s *defaultSubmitter) txFee(gasLimit uint64) string {
+	if s.zeroFee.Load() {
+		return "0"
+	}
 	if pricer, ok := s.chain.(chaincli.ChainGasPricer); ok {
 		price, known := pricer.ChainGasPrice(context.Background(), s.chainCfg.FeeDenom)
 		return s.chainCfg.TxFeeAt(gasLimit, price, known)
