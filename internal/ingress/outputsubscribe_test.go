@@ -487,7 +487,11 @@ func TestOutputPostTerminalReplayGraceAndExpiry(t *testing.T) {
 		t.Fatalf("late replay end = %v", err)
 	}
 	replayElapsed := time.Since(t0)
-	if replayElapsed > 50*time.Millisecond {
+	// The 50 ms budget is a wall-clock property of an uninstrumented build; under the
+	// race detector it is logged and the replay's content checks still run.
+	if replayElapsed > 50*time.Millisecond && raceDetectorOn {
+		t.Logf("post-terminal replay took %v under the race detector (50 ms not enforced)", replayElapsed)
+	} else if replayElapsed > 50*time.Millisecond {
 		t.Fatalf("expected immediate post-terminal replay, took %v", replayElapsed)
 	}
 	t.Logf("Post-terminal SubscribeOutput grace replay completed in %v", replayElapsed)
