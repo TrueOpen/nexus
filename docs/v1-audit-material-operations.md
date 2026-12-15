@@ -12,6 +12,26 @@ unavailable" reports, the download proxy, and manual outages.
   confirm the chain is not V1) the start is refused. A node started on a
   pre-V1 chain without the bus logs the alert `v1_material_without_event_bus`
   every five minutes once the chain switches V1 on: restart it with the bus.
+- `audit_material.data_centers[].presign_endpoint` when Workers cannot reach
+  the S3 `endpoint` nexus itself uses (e.g. `endpoint: http://127.0.0.1:8333`
+  behind a public TLS reverse proxy). Presigned upload (and, without the
+  download proxy, download) addresses then name this public address:
+
+  ```yaml
+  audit_material:
+    data_centers:
+      - id: dc-1
+        endpoint: "http://127.0.0.1:8333"
+        presign_endpoint: "https://s3.example.org"   # public TLS, publicly trusted certificate
+  ```
+
+  SigV4 signs the host, so the reverse proxy must forward the request path
+  and query unchanged and keep the client's `Host` header (nginx:
+  `proxy_pass http://127.0.0.1:8333;` with no URI and
+  `proxy_set_header Host $http_host;`), and accept bodies up to
+  `max_bundle_bytes` (`client_max_body_size 300m;`, preferably with
+  `proxy_request_buffering off;`). Limit it to the audit buckets' `staging/`
+  and `locked/` paths and to `GET`, `HEAD` and `PUT`.
 - `v1.material.download_proxy` (strongly recommended):
 
   ```yaml

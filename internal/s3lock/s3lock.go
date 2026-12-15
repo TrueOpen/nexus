@@ -42,10 +42,17 @@ type Credentials struct {
 
 // Client talks to one data center's S3 gateway.
 type Client struct {
-	// Endpoint is scheme://host[:port] with no path.
+	// Endpoint is scheme://host[:port] with no path: where this process
+	// reaches the gateway.
 	Endpoint string
-	Region   string
-	Bucket   string
+	// PresignEndpoint is scheme://host[:port] with no path that the presigned
+	// addresses (uploads by Workers, downloads by Verifiers) name: the
+	// gateway's public address, typically a TLS reverse proxy that forwards
+	// the path and the Host header unchanged to Endpoint (SigV4 signs the
+	// host). Empty: Endpoint.
+	PresignEndpoint string
+	Region          string
+	Bucket          string
 	// Admin is the storage-admin identity (Write on locked/, Bypass).
 	Admin Credentials
 	// Uploader is the identity presigned uploads are signed with (Write on
@@ -84,12 +91,22 @@ func (c *Client) httpClient() *http.Client {
 	return &http.Client{Timeout: 30 * time.Second}
 }
 
-func (c *Client) host() (string, error) {
-	u, err := url.Parse(c.Endpoint)
+func (c *Client) host() (string, error) { return endpointHost(c.Endpoint) }
+
+func endpointHost(endpoint string) (string, error) {
+	u, err := url.Parse(endpoint)
 	if err != nil || u.Host == "" {
-		return "", fmt.Errorf("s3: bad endpoint %q", c.Endpoint)
+		return "", fmt.Errorf("s3: bad endpoint %q", endpoint)
 	}
 	return u.Host, nil
+}
+
+// presignBase is the endpoint the presigned addresses name.
+func (c *Client) presignBase() string {
+	if c.PresignEndpoint != "" {
+		return c.PresignEndpoint
+	}
+	return c.Endpoint
 }
 
 // uriEncode encodes one path or query component the way SigV4 requires.
@@ -163,7 +180,8 @@ func (c *Client) signature(creds Credentials, method, path, query, headers, sign
 // Presign returns a presigned URL. boundHeaders are signed and must be sent
 // exactly by the caller; extraQuery (e.g. versionId) is signed into the query.
 func (c *Client) Presign(creds Credentials, method, key string, ttl time.Duration, extraQuery, boundHeaders map[string]string) (string, error) {
-	host, err := c.host()
+	base := c.presignBase()
+	host, err := endpointHost(base)
 	if err != nil {
 		return "", err
 	}
@@ -189,7 +207,7 @@ func (c *Client) Presign(creds Credentials, method, key string, ttl time.Duratio
 	query := canonicalQuery(q)
 	path := c.objectPath(key)
 	sig, _ := c.signature(creds, method, path, query, canonHeaders, signed, unsignedPayload, at)
-	return c.Endpoint + path + "?" + query + "&X-Amz-Signature=" + sig, nil
+	return base + path + "?" + query + "&X-Amz-Signature=" + sig, nil
 }
 
 // do sends a header-signed request with the admin identity.
