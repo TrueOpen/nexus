@@ -265,9 +265,10 @@ const heartbeatClockGasReserve = 45_000
 // its simulation on the last committed state does not see: an attestation simulated at about
 // 43,000-45,000 gas can take a path about 115,000-137,000 gas dearer (I5 runs: 76,228 / 182,080
 // used against about 43,200 / 122,800 simulated, then, with an 80,000 reserve, 181,940 and
-// 180,357 used out of gas against about 44,500 simulated). The reserve is the largest gap seen
-// (137,452) plus about 30%.
-const attestMaterialGasReserve = 180_000
+// 180,357 used out of gas against about 44,500 simulated). I5 final Run A then saw a gap of
+// 164,010 (43,094 simulated, 207,105 used; not out of gas at 180,000). The reserve is the
+// largest gap seen (164,010) plus 30%, rounded up (I7).
+const attestMaterialGasReserve = 213_300
 
 // unsimulatedGasReserve is the reserve of kind (see above); 0 for a message whose simulation
 // covers what it does.

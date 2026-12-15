@@ -22,13 +22,13 @@ func TestI5HeartbeatReservesTheClockPath(t *testing.T) {
 		t.Fatalf("heartbeat gas %d does not cover the 78,560 measured", gas)
 	}
 	// An attestation: the Run A ones out of gas are covered.
-	if got := unsimulatedGasReserve("MsgBatchAttestMaterialReceipts"); got != 180_000 {
-		t.Fatalf("attest reserve = %d, want 180000", got)
+	if got := unsimulatedGasReserve("MsgBatchAttestMaterialReceipts"); got != 213_300 {
+		t.Fatalf("attest reserve = %d, want 213300", got)
 	}
-	if attestMaterialGasReserve < 137_452*13/10 {
+	if attestMaterialGasReserve < 164_010*13/10 {
 		t.Fatalf("attest reserve %d below the measured gap + 30%%", attestMaterialGasReserve)
 	}
-	for _, c := range []struct{ sim, used uint64 }{{43_162, 76_228}, {122_841, 182_080}, {44_488, 181_940}, {43_172, 180_357}} {
+	for _, c := range []struct{ sim, used uint64 }{{43_162, 76_228}, {122_841, 182_080}, {44_488, 181_940}, {43_172, 180_357}, {43_094, 207_105}} {
 		if gas := s.gasFromSimulation("MsgBatchAttestMaterialReceipts", chaincli.SimResult{OK: true, GasEstimate: c.sim}); gas < c.used*13/10 {
 			t.Fatalf("attest gas %d for sim %d does not cover %d x 1.3", gas, c.sim, c.used)
 		}
