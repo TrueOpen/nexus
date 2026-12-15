@@ -45,10 +45,19 @@ type AuditMaterialConfig struct {
 // AuditDataCenterConfig is one S3 gateway. Secrets come from environment
 // variables named here, never from the file.
 type AuditDataCenterConfig struct {
-	ID       string `yaml:"id"`
+	ID string `yaml:"id"`
+	// Endpoint is where nexus itself reaches the gateway (e.g.
+	// http://127.0.0.1:8333).
 	Endpoint string `yaml:"endpoint"`
-	Region   string `yaml:"region"`
-	Bucket   string `yaml:"bucket"`
+	// PresignEndpoint is the gateway's public address that the presigned
+	// upload and download addresses name (https://host[:port], no path), for
+	// Workers and Verifiers that cannot reach Endpoint. A reverse proxy there
+	// must forward the path and the Host header unchanged to Endpoint (the
+	// signature covers the host) and accept bodies up to max_bundle_bytes.
+	// Empty: Endpoint.
+	PresignEndpoint string `yaml:"presign_endpoint"`
+	Region          string `yaml:"region"`
+	Bucket          string `yaml:"bucket"`
 	// Each *Env names two variables: <NAME>_ACCESS_KEY and <NAME>_SECRET_KEY.
 	AdminEnv      string `yaml:"admin_env"`
 	UploaderEnv   string `yaml:"uploader_env"`

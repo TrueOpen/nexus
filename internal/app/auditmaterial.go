@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -159,6 +160,20 @@ func c4Credentials(prefix string) (s3lock.Credentials, error) {
 	return s3lock.Credentials{AccessKey: access, SecretKey: secret}, nil
 }
 
+// c4PresignEndpoint checks a data center's presign_endpoint: empty, or
+// http(s)://host[:port] with no path, query or user.
+func c4PresignEndpoint(c config.AuditDataCenterConfig) (string, error) {
+	raw := strings.TrimRight(strings.TrimSpace(c.PresignEndpoint), "/")
+	if raw == "" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.User != nil || u.Fragment != "" {
+		return "", fmt.Errorf("audit_material: data center %s: presign_endpoint %q must be https://host[:port] with no path", c.ID, c.PresignEndpoint)
+	}
+	return raw, nil
+}
+
 func c4DataCenters(cfgs []config.AuditDataCenterConfig) ([]*auditmat.DC, error) {
 	if len(cfgs) == 0 {
 		return nil, errors.New("audit_material: no data_centers")
@@ -177,8 +192,12 @@ func c4DataCenters(cfgs []config.AuditDataCenterConfig) ([]*auditmat.DC, error) 
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, &auditmat.DC{ID: c.ID, S3: &s3lock.Client{Endpoint: strings.TrimRight(c.Endpoint, "/"), Region: c.Region,
-			Bucket: c.Bucket, Admin: admin, Uploader: up, Downloader: down}})
+		presign, err := c4PresignEndpoint(c)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, &auditmat.DC{ID: c.ID, S3: &s3lock.Client{Endpoint: strings.TrimRight(c.Endpoint, "/"), PresignEndpoint: presign,
+			Region: c.Region, Bucket: c.Bucket, Admin: admin, Uploader: up, Downloader: down}})
 	}
 	return out, nil
 }
