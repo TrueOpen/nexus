@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 )
 
 // V1MaterialConfig is package B's section (v1.material).
@@ -42,7 +43,35 @@ type V1DownloadProxyConfig struct {
 	AllowInsecureHTTP bool `yaml:"allow_insecure_http"`
 	// MaxConcurrent bounds the streams in flight (0: 16).
 	MaxConcurrent int `yaml:"max_concurrent"`
+	// MinBytesPerSecond and WriteBase: each slice of the object must be
+	// written to the Verifier within write_base plus the slice size at
+	// min_bytes_per_second, or the stream is cut as the receiver's own failure
+	// (no delivery, not this Task Builder's fault). 0: 262144 (256 KiB/s) and
+	// 10s. Set the rate below the slowest path to the Verifiers this Task
+	// Builder serves, with a margin: a Verifier slower than it can never
+	// download the material.
+	MinBytesPerSecond int           `yaml:"min_bytes_per_second"`
+	WriteBase         time.Duration `yaml:"write_base"`
+	// SliceBytes is the size of one ranged storage read and of the unit the
+	// rate applies to (0: 8 MiB). Smaller slices give a slow receiver a
+	// shorter first deadline to meet.
+	SliceBytes int `yaml:"slice_bytes"`
+	// AckTimeout bounds the wait, after the last byte is written, for the
+	// receiver to acknowledge the whole object (0: 30s). A slow path needs
+	// the time to drain this side's send buffer (up to the kernel's
+	// tcp_wmem maximum) at the path's rate, or no delivery is recorded.
+	AckTimeout time.Duration `yaml:"ack_timeout"`
 }
+
+// Download proxy bounds (v1.material.download_proxy).
+const (
+	minProxyRateFloor  = 1 << 10  // 1 KiB/s
+	maxProxyRate       = 1 << 30  // 1 GiB/s
+	minProxySliceBytes = 64 << 10 // 64 KiB
+	maxProxySliceBytes = 64 << 20 // 64 MiB
+	maxProxyWriteBase  = 10 * time.Minute
+	maxProxyAckTimeout = 30 * time.Minute
+)
 
 // Enabled reports whether the proxy is configured.
 func (c V1DownloadProxyConfig) Enabled() bool {
@@ -94,6 +123,18 @@ func (c V1MaterialConfig) Validate(chainID string) error {
 	}
 	if p.MaxConcurrent < 0 || p.MaxConcurrent > 1024 {
 		return fmt.Errorf("v1.material.download_proxy.max_concurrent must be between 0 and 1024")
+	}
+	if p.MinBytesPerSecond != 0 && (p.MinBytesPerSecond < minProxyRateFloor || p.MinBytesPerSecond > maxProxyRate) {
+		return fmt.Errorf("v1.material.download_proxy.min_bytes_per_second must be 0 (default) or between %d and %d", minProxyRateFloor, maxProxyRate)
+	}
+	if p.WriteBase < 0 || p.WriteBase > maxProxyWriteBase {
+		return fmt.Errorf("v1.material.download_proxy.write_base must be between 0 (default) and %v", maxProxyWriteBase)
+	}
+	if p.SliceBytes != 0 && (p.SliceBytes < minProxySliceBytes || p.SliceBytes > maxProxySliceBytes) {
+		return fmt.Errorf("v1.material.download_proxy.slice_bytes must be 0 (default) or between %d and %d", minProxySliceBytes, maxProxySliceBytes)
+	}
+	if p.AckTimeout < 0 || p.AckTimeout > maxProxyAckTimeout {
+		return fmt.Errorf("v1.material.download_proxy.ack_timeout must be between 0 (default) and %v", maxProxyAckTimeout)
 	}
 	return nil
 }

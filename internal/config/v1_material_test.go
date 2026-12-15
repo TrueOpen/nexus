@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestV1MaterialDownloadProxyValidation(t *testing.T) {
 	ok := []V1DownloadProxyConfig{
@@ -8,6 +11,8 @@ func TestV1MaterialDownloadProxyValidation(t *testing.T) {
 		{Listen: "127.0.0.1:9443", PublicBaseURL: "https://material.example", TLSCertFile: "c.pem", TLSKeyFile: "k.pem"},
 		{Listen: ":9443", PublicBaseURL: "https://material.example:8443/", TLSCertFile: "c.pem", TLSKeyFile: "k.pem", MaxConcurrent: 32},
 		{Listen: "127.0.0.1:9443", PublicBaseURL: "http://127.0.0.1:9443", AllowInsecureHTTP: true},
+		{Listen: "127.0.0.1:9443", PublicBaseURL: "http://127.0.0.1:9443", AllowInsecureHTTP: true,
+			MinBytesPerSecond: 16 << 10, WriteBase: 30 * time.Second, SliceBytes: 1 << 20, AckTimeout: 5 * time.Minute},
 	}
 	for _, c := range ok {
 		if err := (V1MaterialConfig{DownloadProxy: c}).Validate("trueopen-localnet-1"); err != nil {
@@ -27,6 +32,13 @@ func TestV1MaterialDownloadProxyValidation(t *testing.T) {
 		{Listen: "127.0.0.1:9443", PublicBaseURL: "https://material.example/path"},
 		{Listen: "127.0.0.1:9443", PublicBaseURL: "ftp://material.example", AllowInsecureHTTP: true},
 		{Listen: "127.0.0.1:9443", PublicBaseURL: "https://material.example", TLSCertFile: "c.pem", TLSKeyFile: "k.pem", MaxConcurrent: -1},
+		{Listen: "127.0.0.1:9443", PublicBaseURL: "http://127.0.0.1:9443", AllowInsecureHTTP: true, MinBytesPerSecond: 100},
+		{Listen: "127.0.0.1:9443", PublicBaseURL: "http://127.0.0.1:9443", AllowInsecureHTTP: true, MinBytesPerSecond: -1},
+		{Listen: "127.0.0.1:9443", PublicBaseURL: "http://127.0.0.1:9443", AllowInsecureHTTP: true, WriteBase: -time.Second},
+		{Listen: "127.0.0.1:9443", PublicBaseURL: "http://127.0.0.1:9443", AllowInsecureHTTP: true, WriteBase: time.Hour},
+		{Listen: "127.0.0.1:9443", PublicBaseURL: "http://127.0.0.1:9443", AllowInsecureHTTP: true, SliceBytes: 1024},
+		{Listen: "127.0.0.1:9443", PublicBaseURL: "http://127.0.0.1:9443", AllowInsecureHTTP: true, SliceBytes: 1 << 30},
+		{Listen: "127.0.0.1:9443", PublicBaseURL: "http://127.0.0.1:9443", AllowInsecureHTTP: true, AckTimeout: -time.Second},
 	}
 	for _, c := range bad {
 		if err := (V1MaterialConfig{DownloadProxy: c}).Validate("trueopen-localnet-1"); err == nil {

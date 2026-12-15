@@ -23,6 +23,17 @@ unavailable" reports, the download proxy, and manual outages.
         tls_cert_file: /etc/nexus/material/fullchain.pem   # publicly trusted, for material.example.org
         tls_key_file: /etc/nexus/material/privkey.pem
         max_concurrent: 16
+        # Minimum rate a Verifier must read at (defaults shown). Each slice of
+        # slice_bytes must be written within write_base + slice_bytes /
+        # min_bytes_per_second, or the stream is cut as the Verifier's own
+        # failure. Lower the rate below the slowest path to the Verifiers you
+        # serve (e.g. 32768 with slice_bytes 1048576 and write_base 30s for
+        # Verifiers on another continent), and raise ack_timeout so a slow
+        # path can drain the send buffer (tcp_wmem max / rate).
+        min_bytes_per_second: 262144
+        write_base: 10s
+        slice_bytes: 8388608
+        ack_timeout: 30s
   ```
 
   nexus terminates this listener's TLS itself, with a publicly trusted
