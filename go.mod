@@ -8,16 +8,12 @@ replace github.com/bytedance/sonic => github.com/bytedance/sonic v1.15.0
 // gen/trueopen is a standalone contract module that evolves in the same repo and commits as the server.
 replace github.com/TrueOpen/nexus/gen/trueopen => ./gen/trueopen
 
-// local sibling unified off-chain wire checkout (integ/v1-offchain: C5 + C4 + C6/D5);
-// must be pinned to a tagged wire release before merge.
-replace github.com/TrueOpen/wire => ../v1-I2-wire
-
 require (
 	connectrpc.com/connect v1.20.0
 	connectrpc.com/grpcreflect v1.3.0
 	cosmossdk.io/api v0.9.2
 	github.com/TrueOpen/nexus/gen/trueopen v0.0.0-00010101000000-000000000000
-	github.com/TrueOpen/wire v0.6.4-0.20261213162818-159b73f23772
+	github.com/TrueOpen/wire v0.7.0
 	github.com/cockroachdb/pebble v1.1.5
 	github.com/consensys/gnark-crypto v0.18.0
 	github.com/cosmos/btcutil v1.0.5
