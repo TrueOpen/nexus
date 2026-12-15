@@ -256,11 +256,12 @@ const heartbeatClockGasReserve = 45_000
 
 // attestMaterialGasReserve is the reserve of MsgBatchAttestMaterialReceipts (I5). An attestation
 // locks material and its cost follows the panel and clock state of the block it runs in, which
-// its simulation on the last committed state does not see. I5 Run A: three attestations out of
-// gas (simulated at about 43,200 and 122,800 gas: 76,228 and 182,080 used); over the I5 runs an
-// attestation used up to about 100,000 gas beyond its simulation. 80,000 with the margin
-// ((sim + 80,000) x 1.3 + 20,000) leaves at least 1.5 times that gap for any simulation.
-const attestMaterialGasReserve = 80_000
+// its simulation on the last committed state does not see: an attestation simulated at about
+// 43,000-45,000 gas can take a path about 115,000-137,000 gas dearer (I5 runs: 76,228 / 182,080
+// used against about 43,200 / 122,800 simulated, then, with an 80,000 reserve, 181,940 and
+// 180,357 used out of gas against about 44,500 simulated). The reserve is the largest gap seen
+// (137,452) plus about 30%.
+const attestMaterialGasReserve = 180_000
 
 // unsimulatedGasReserve is the reserve of kind (see above); 0 for a message whose simulation
 // covers what it does.
