@@ -202,6 +202,10 @@ type Service struct {
 	// confirming holds the nonces of confirmations in progress; the sweep
 	// leaves their ticket records alone (N6).
 	confirming map[string]bool
+	// confirmingLocked counts the confirmations in progress by the locked
+	// key they copy to: the sweep never drops a locked copy one of them may
+	// be about to record, whatever ticket it swept.
+	confirmingLocked map[string]int
 	// budget bounds the memory of the confirmations in progress (R3).
 	budget *memoryBudget
 	// observer learns the outcome of every authenticated download request
@@ -286,7 +290,7 @@ func New(cfg Config, chain Chain, keys Keys, signer servicekey.Signer, fetcher K
 	}
 	s := &Service{cfg: cfg, chain: chain, keys: keys, signer: signer, fetcher: fetcher, panel: panel, store: store, dcs: dcs,
 		monitor: monitor, log: log, started: cfg.Now(), tickets: map[string]*ticket{}, auditKeys: map[string]*auditmaterial.Key{},
-		dcState: map[string]*dcState{}, confirming: map[string]bool{}, budget: newMemoryBudget(int64(min(cfg.ConfirmMemoryBytes, 1<<62)))}
+		dcState: map[string]*dcState{}, confirming: map[string]bool{}, confirmingLocked: map[string]int{}, budget: newMemoryBudget(int64(min(cfg.ConfirmMemoryBytes, 1<<62)))}
 	if cfg.KeyMirror != nil {
 		loaded, err := cfg.KeyMirror.Load()
 		if err != nil {
@@ -523,14 +527,14 @@ func (s *Service) issue(ctx context.Context, m *nexusv1.AuditUploadTicketRequest
 		return nil, internal("nonce: %v", err)
 	}
 	nonceHex := hex.EncodeToString(nonce)
-	stagingKey := "staging/" + nonceHex + "/" + th + ".tar.zst.enc"
+	stagingKey := stagingKeyOf(s.cfg.BuilderOperator, nonceHex, th)
 	putURL, headers, err := dc.S3.PresignUpload(stagingKey, m.GetBundleSizeBytes(), s.cfg.TicketTTL)
 	if err != nil {
 		return nil, internal("presign: %v", err)
 	}
 	bundleHex := hex.EncodeToString(m.GetBundleCipherSha256())
 	if err := s.store.PutTicket(TicketRecord{Nonce: nonceHex, TaskID: th, DCID: dc.ID, StagingKey: stagingKey, IssuedHeight: s.height(ctx),
-		BundleHash: bundleHex, LockedKey: lockedKeyOf(th, bundleHex)}); err != nil {
+		BundleHash: bundleHex, LockedKey: lockedKeyOf(s.cfg.BuilderOperator, th, bundleHex)}); err != nil {
 		return nil, internal("wal: %v", err)
 	}
 	t := &ticket{nonce: nonceHex, taskHex: th, worker: m.GetWorkerOperatorAddress(), size: m.GetBundleSizeBytes(), isReupload: m.GetIsReupload(),
@@ -604,15 +608,21 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 	now := s.cfg.Now()
 	s.mu.Lock()
 	t, ok := s.tickets[nonceHex]
+	var inFlight string
 	if ok {
 		delete(s.tickets, nonceHex) // one confirmation per ticket
 		s.confirming[nonceHex] = true
+		inFlight = lockedKeyOf(s.cfg.BuilderOperator, t.taskHex, hex.EncodeToString(t.cipherHash[:]))
+		s.confirmingLocked[inFlight]++
 	}
 	s.mu.Unlock()
 	if ok {
 		defer func() {
 			s.mu.Lock()
 			delete(s.confirming, nonceHex)
+			if s.confirmingLocked[inFlight]--; s.confirmingLocked[inFlight] <= 0 {
+				delete(s.confirmingLocked, inFlight)
+			}
 			s.mu.Unlock()
 		}()
 	}
@@ -691,7 +701,7 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 		s.dropStaging(ctx, t)
 		return &nexusv1.AuditUploadConfirmResponseV1{FailedCheckItem: auditmaterial.ItemOuter}, nil
 	}
-	lockedKey := lockedKeyOf(th, bundleHex)
+	lockedKey := lockedKeyOf(s.cfg.BuilderOperator, th, bundleHex)
 	lockedVersion, err := t.dc.S3.LockCopy(ctx, t.stagingKey, stagingVersion, lockedKey, now.Add(s.cfg.LockRetention))
 	if s3lock.IsStatus(err, 412) {
 		// The same ciphertext is already locked (an earlier confirmation of
@@ -713,7 +723,7 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 			}
 		}
 	}()
-	if err := deleteAllVersions(ctx, t.dc.S3, t.stagingKey, false); err != nil {
+	if _, err := deleteAllVersions(ctx, t.dc.S3, t.stagingKey, false); err != nil {
 		s.log.Warn("audit staging object not deleted; the sweep retries", "task", t.taskHex, "error", err)
 	}
 	envelope, err := t.dc.S3.GetVersion(ctx, lockedKey, lockedVersion, t.size)
@@ -857,7 +867,7 @@ func (s *Service) heightAbove(ctx context.Context, floor uint64) (uint64, error)
 
 // dropStaging deletes the staging object of a ticket and its ticket record.
 func (s *Service) dropStaging(ctx context.Context, t *ticket) {
-	if err := deleteAllVersions(ctx, t.dc.S3, t.stagingKey, false); err != nil {
+	if _, err := deleteAllVersions(ctx, t.dc.S3, t.stagingKey, false); err != nil {
 		s.log.Warn("audit staging object not deleted; the sweep retries", "task", t.taskHex, "error", err)
 		return
 	}
@@ -866,9 +876,27 @@ func (s *Service) dropStaging(ctx context.Context, t *ticket) {
 	}
 }
 
+// objectScope is the key segment of a Task Builder's own objects: its
+// operator address. Task Builders that share a bucket then never name the same
+// object, so one Builder's sweep cannot delete a bundle another Builder locked
+// (devnet 2026-12-15: three Builders on one bucket, the Worker's failed
+// uploads left tickets of the same bundle at all three, and the sweep of two
+// of them deleted the copy the third had locked and the chain held).
+func objectScope(builder string) string {
+	if builder == "" {
+		return ""
+	}
+	return builder + "/"
+}
+
+// stagingKeyOf is the object key a ticket's upload is staged under.
+func stagingKeyOf(builder, nonceHex, taskHex string) string {
+	return "staging/" + objectScope(builder) + nonceHex + "/" + taskHex + ".tar.zst.enc"
+}
+
 // lockedKeyOf is the object key a confirmed bundle is locked under.
-func lockedKeyOf(taskHex, bundleHex string) string {
-	return "locked/" + taskHex + "/" + bundleHex + ".tar.zst.enc"
+func lockedKeyOf(builder, taskHex, bundleHex string) string {
+	return "locked/" + objectScope(builder) + taskHex + "/" + bundleHex + ".tar.zst.enc"
 }
 
 // dropLocked deletes a locked version that no record names.
@@ -882,24 +910,26 @@ func (s *Service) dropLocked(ctx context.Context, th, bundleHex string, dc *DC, 
 }
 
 // deleteAllVersions deletes the versions of key one by one (a staging key
-// holds at most one; the loop is bounded).
-func deleteAllVersions(ctx context.Context, c *s3lock.Client, key string, bypass bool) error {
+// holds at most one; the loop is bounded) and returns how many it deleted.
+func deleteAllVersions(ctx context.Context, c *s3lock.Client, key string, bypass bool) (int, error) {
+	deleted := 0
 	for i := 0; i < 4; i++ {
 		version, _, err := c.Head(ctx, key, "")
 		if s3lock.IsStatus(err, 404) {
-			return nil
+			return deleted, nil
 		}
 		if err != nil {
-			return err
+			return deleted, err
 		}
 		if version == "" {
-			return errors.New("s3: head returned no version id")
+			return deleted, errors.New("s3: head returned no version id")
 		}
 		if err := c.DeleteVersion(ctx, key, version, bypass); err != nil && !s3lock.IsStatus(err, 404) {
-			return err
+			return deleted, err
 		}
+		deleted++
 	}
-	return errors.New("s3: versions remain after four deletes")
+	return deleted, errors.New("s3: versions remain after four deletes")
 }
 
 func (s *Service) signReceipt(rec Record, taskID, fp [32]byte) (*taskv1.SignedMaterialReceiptV1, error) {

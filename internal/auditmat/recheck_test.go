@@ -33,7 +33,7 @@ func newRecheckRig(t *testing.T, input, factInput []byte) *recheckRig {
 	task := m.task[:]
 	th := hex.EncodeToString(task)
 	bundleHex := hex.EncodeToString(m.lock.BundleHash)
-	obj := &fakeObjectStore{key: lockedKeyOf(th, bundleHex), version: "v1", body: m.envelope}
+	obj := &fakeObjectStore{key: lockedKeyOf("", th, bundleHex), version: "v1", body: m.envelope}
 	srv := httptest.NewServer(obj)
 	t.Cleanup(srv.Close)
 	view := &taskv1.V1AuditMaterialViewV1{TaskId: task, AuditKnown: true, Sampled: true, MaterialKnown: true,
@@ -47,7 +47,7 @@ func newRecheckRig(t *testing.T, input, factInput []byte) *recheckRig {
 	t.Cleanup(func() { _ = st.Close() })
 	svc := New(Config{ChainID: testChain, BuilderOperator: builderOp}, chain, nil, nil, nil, allowPanel{}, st,
 		[]*DC{{ID: "dc", S3: &s3lock.Client{Endpoint: srv.URL, Region: "r", Bucket: "audit-bucket"}}}, nil, nil)
-	if err := st.PutRecord(Record{TaskID: th, Worker: workerOp, DCID: "dc", LockedKey: lockedKeyOf(th, bundleHex), LockedVersionID: "v1",
+	if err := st.PutRecord(Record{TaskID: th, Worker: workerOp, DCID: "dc", LockedKey: lockedKeyOf("", th, bundleHex), LockedVersionID: "v1",
 		BundleHash: bundleHex, SizeBytes: m.lock.SizeBytes}); err != nil {
 		t.Fatal(err)
 	}
