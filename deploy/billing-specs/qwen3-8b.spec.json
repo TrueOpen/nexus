@@ -1,0 +1,35 @@
+{
+ "_source": {
+  "hf_repo": "Qwen/Qwen3-8B",
+  "hf_commit": "b968826d9c46dd6066d109eabc6255188de91218",
+  "tokenizer_json_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+  "manifest_tokenizer_json_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+  "files_sha256": {
+   "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+   "tokenizer_config.json": "d5d09f07b48c3086c508b30d1c9114bd1189145b74e982a265350c923acd8101",
+   "generation_config.json": "2325da0f15bb848e018c5ae071b7943332e9f871d6b60e2ed22ca97d4cb993d2",
+   "config.json": "f7c4eadfbbf522470667b797a3c89be2524832d2d599797248dc304fff447c30"
+  },
+  "prompt_template_overhead_tokens_basis": "Qwen3-8B: hermes tool template; TOKSPEC synthetic + realgen corpus fit the 64-token default (0 over-bound)."
+ },
+ "profiles": [
+  {
+   "_registration": "registered/1-Qwen:Qwen3-8B (localnet seed)",
+   "model_id": "0xa641d6e4adabb09b61cdff4ff7f15e86780be9a159be302638a5f612ca4e5c63",
+   "profile_version": 1,
+   "tokenizer_json_path": "qwen3-8b.tokenizer.json",
+   "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+   "hf_repo": "Qwen/Qwen3-8B",
+   "hf_revision": "b968826d9c46dd6066d109eabc6255188de91218",
+   "stop_token_ids": [
+    151643,
+    151645
+   ],
+   "prompt_template_overhead_tokens": 64,
+   "rule_version": 1,
+   "reasoning_parser": "qwen3@1",
+   "starts_in_reasoning_block": true,
+   "tool_call_parser": "hermes@1"
+  }
+ ]
+}

@@ -143,9 +143,32 @@ func (c *Coordinator) abandonedTaskStatus(sessionID, taskID string) (types.TaskS
 // key (a retry of the sequence) is what the user reads from then on, and it continues the
 // journal the record held.
 func (c *Coordinator) clearAbandonedRecord(key string) {
+	c.clearAbandonedRecordIf(key, 0, false)
+}
+
+// abandonedRecordGen is the registration number of key's abandoned record, 0 when it has none.
+func (c *Coordinator) abandonedRecordGen(key string) uint64 {
+	c.amu.Lock()
+	defer c.amu.Unlock()
+	if _, ok := c.abandoned[key]; !ok {
+		return 0
+	}
+	return c.abandonedGen[key]
+}
+
+// clearAbandonedRecordIf removes key's abandoned record when it is still the one numbered gen
+// (onlyGen), or whatever it is (!onlyGen). A dispatch that succeeded clears the record it saw
+// before it started: its order runs in the background from there, and a record its own failure
+// wrote in between must stay (D9 round-01 #8).
+func (c *Coordinator) clearAbandonedRecordIf(key string, gen uint64, onlyGen bool) {
 	c.amu.Lock()
 	_, ok := c.abandoned[key]
+	if ok && onlyGen && c.abandonedGen[key] != gen {
+		c.amu.Unlock()
+		return
+	}
 	delete(c.abandoned, key)
+	delete(c.abandonedGen, key)
 	c.amu.Unlock()
 	if !ok {
 		return
@@ -184,6 +207,8 @@ func (c *Coordinator) loadAbandonedTasks() error {
 	c.amu.Lock()
 	for key, at := range loaded {
 		c.abandoned[key] = at
+		c.abandonedNext++
+		c.abandonedGen[key] = c.abandonedNext
 	}
 	c.amu.Unlock()
 	for _, key := range stale {

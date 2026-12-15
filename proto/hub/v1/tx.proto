@@ -48,6 +48,8 @@ service Msg {
   rpc SetModelStatus(MsgSetModelStatus) returns (MsgSetModelStatusResponse);
   // SetProfileStatus applies one governance profile status transition.
   rpc SetProfileStatus(MsgSetProfileStatus) returns (MsgSetProfileStatusResponse);
+  // SetModelAuditConfig sets the V1 protocol audit configuration of one model.
+  rpc SetModelAuditConfig(MsgSetModelAuditConfig) returns (MsgSetModelAuditConfigResponse);
   // StakeService registers a Cortex service or tops up its bond.
   rpc StakeService(MsgStakeService) returns (MsgStakeServiceResponse);
   // BeginServiceUnstake opens one service unbonding entry.
@@ -76,6 +78,17 @@ service Msg {
 
   // FundBuilderCompensation executes the FundBuilderCompensation operation.
   rpc FundBuilderCompensation(MsgFundBuilderCompensation) returns (MsgFundBuilderCompensationResponse);
+  // SetVerifierCapacity sets a Verifier's in-flight verification cap (V1).
+  rpc SetVerifierCapacity(MsgSetVerifierCapacity) returns (MsgSetVerifierCapacityResponse);
+  // SetVerifierServicePause pauses or resumes a Verifier's draws (V1).
+  rpc SetVerifierServicePause(MsgSetVerifierServicePause) returns (MsgSetVerifierServicePauseResponse);
+  // ReactivateVerifier ends a Verifier's automatic suspension (V1).
+  rpc ReactivateVerifier(MsgReactivateVerifier) returns (MsgReactivateVerifierResponse);
+  // SwitchServiceRoleLock sets an operator's one-way role (V1).
+  rpc SwitchServiceRoleLock(MsgSwitchServiceRoleLock) returns (MsgSwitchServiceRoleLockResponse);
+  // WithdrawModelSupport ends one model support declaration at once; the
+  // operator or its current Cortex service address signs it (CHAINFIX1).
+  rpc WithdrawModelSupport(MsgWithdrawModelSupport) returns (MsgWithdrawModelSupportResponse);
 }
 
 // ExecuteTreasurySpendV1 deliberately has NO rpc here: the wire API

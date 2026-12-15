@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/TrueOpen/wire/dispatch"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
@@ -31,10 +32,11 @@ type outputStreamAPI interface {
 // fan-out (dispatcher), the user's local delivery progress (acks, kv NSOutputAck) and the winning dispatch
 // attempts whose header leads every subscription and whose record status gates delivery (attempts).
 type outputStreamRuntime struct {
-	service    outputStreamAPI
-	dispatcher *taskdata.OutputDispatcher
-	acks       kv.Store
-	attempts   AttemptBook
+	service       outputStreamAPI
+	dispatcher    *taskdata.OutputDispatcher
+	acks          kv.Store
+	attempts      AttemptBook
+	tokenObserver func(ctx context.Context, sessionID, taskID string, tokens uint64, final bool)
 }
 
 func withOutputStream(runtime *outputStreamRuntime) serviceOption {
@@ -46,6 +48,18 @@ func WithOutputStream(service *taskdata.Service, dispatcher *taskdata.OutputDisp
 	return func(s *Server) {
 		if service != nil && dispatcher != nil && acks != nil && attempts != nil {
 			s.outputStream = &outputStreamRuntime{service: service, dispatcher: dispatcher, acks: acks, attempts: attempts}
+		}
+	}
+}
+
+// WithOutputTokenObserver registers an optional observer notified of cumulative generated token
+// progress on streamed OutputChunkV1 frames so in-memory quota reservations ratchet upward in real
+// time for long outputs.
+func WithOutputTokenObserver(fn func(ctx context.Context, sessionID, taskID string, tokens uint64, final bool)) Option {
+	return func(s *Server) {
+		s.outputTokenObserver = fn
+		if s.outputStream != nil {
+			s.outputStream.tokenObserver = fn
 		}
 	}
 }
@@ -108,6 +122,13 @@ func (s *service) UploadTaskOutputStream(
 		return mapTaskDataError(err)
 	}
 	defer session.Close()
+	if s.billingCheck != nil && s.billingCheck.Enabled() {
+		if rawSpec := stream.RequestHeader().Get(dispatch.BillingSegmentSpecHeader); rawSpec != "" {
+			if segSpec, specErr := dispatch.DecodeSegmentParserSpecHeader(rawSpec); specErr == nil {
+				s.billingCheck.ObserveOutputStreamSpec(key.SessionID, key.TaskID, segSpec)
+			}
+		}
+	}
 	if err := stream.Send(&nexusv1.UploadTaskOutputStreamResponse{Reply: &nexusv1.UploadTaskOutputStreamResponse_Progress{Progress: progressToPB(progress)}}); err != nil {
 		return err
 	}
@@ -126,7 +147,13 @@ func (s *service) UploadTaskOutputStream(
 			if _, err := session.Append(ctx, chunk); err != nil {
 				return mapTaskDataError(err)
 			}
+			if s.outputStream.tokenObserver != nil && chunk.CumulativeGeneratedTokens > 0 {
+				s.outputStream.tokenObserver(ctx, key.SessionID, key.TaskID, chunk.CumulativeGeneratedTokens, false)
+			}
 			s.metrics.OutputFrame(key.TaskID)
+			if s.billingCheck != nil {
+				s.billingCheck.ObserveOutputChunk(key.SessionID, key.TaskID, chunk.Seq, chunk.Text)
+			}
 			s.outputStream.dispatcher.Publish(key, taskdata.OutputFrame{Chunk: &chunk})
 		case *nexusv1.UploadTaskOutputStreamRequest_Fin:
 			fin := taskdata.OutputFin{
@@ -137,6 +164,9 @@ func (s *service) UploadTaskOutputStream(
 			metadata, err := session.Finish(ctx, fin)
 			if err != nil {
 				return mapTaskDataError(err)
+			}
+			if s.billingCheck != nil {
+				s.billingCheck.ObserveOutputFin(key.SessionID, key.TaskID)
 			}
 			s.outputStream.dispatcher.Publish(key, taskdata.OutputFrame{Fin: &fin})
 			// Fin only means this stream is fully persisted, not that the whole Task Result is READY:

@@ -23,6 +23,7 @@
 package dispatcher
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -35,11 +36,13 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
+	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/attempt"
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/dispatchdraw"
 	"github.com/TrueOpen/nexus/internal/dispatchevidence"
+	"github.com/TrueOpen/nexus/internal/dispatchstream"
 	"github.com/TrueOpen/nexus/internal/handraise"
 	"github.com/TrueOpen/nexus/internal/inflight"
 	"github.com/TrueOpen/nexus/internal/kv"
@@ -126,6 +129,21 @@ type Streams interface {
 	RTT(operator string) (time.Duration, bool)
 }
 
+// InlineStreams is the part of the stream hub that negotiates inline offer input
+// (dispatchstream.Hub implements it). A Streams without it never gets inline input.
+type InlineStreams interface {
+	// InlineInputMax is the largest DispatchOfferV1.inline_input operator's current stream
+	// declared it decodes; 0 when it declared none (a Cortex built before the field).
+	InlineInputMax(operator string) uint64
+	// ReserveInline reserves n bytes of the operator's and the hub's inline backlog bounds for an
+	// offer about to be sent; false sends the offer without inline input. SendBatch takes the
+	// reservation over; ReleaseInline gives back one that was not sent.
+	ReserveInline(operator string, n int) bool
+	ReleaseInline(operator string, n int)
+}
+
+var _ InlineStreams = (*dispatchstream.Hub)(nil)
+
 // Quota is the Worker quota ledger (workerquota.Ledger).
 type Quota interface {
 	// Admit decides whether the order may be offered to operator and, if so, holds value for it.
@@ -162,6 +180,20 @@ type LiabilityFilter interface {
 // Pricing reads PricingProfile.verify_ratio_bps of a Profile version.
 type Pricing interface {
 	VerifyRatioBps(ctx context.Context, modelID []byte, profileVersion uint32) (uint32, error)
+}
+
+// TokenEstimator estimates reasonable output token counts for in-memory Worker quota pre-reservation
+// and records actual output token completions for adaptive rolling estimation.
+type TokenEstimator interface {
+	EstimateOutputTokens(modelID string, profileVersion uint32, taskType sharedv1.TaskType, maxOutputTokens uint64) uint64
+	ObserveCompletion(modelID string, profileVersion uint32, taskType sharedv1.TaskType, actualTokens uint64)
+}
+
+// BillingDemoter queries per-(model, worker) V1 C6 §3.3 billing-anomaly priority tiers
+// (10000 = 1.0x normal, 5000 = 0.5x mild demotion, 1000 = 0.1x heavy demotion, 0 / paused = 0.0x paused).
+// Consulted only when Config.Dispatch.BillingDemotion.Enabled is true and BillingDemoter is non-nil.
+type BillingDemoter interface {
+	WorkerBillingPriority(modelID, worker string, height uint64) (multiplierBps uint32, paused bool)
 }
 
 // Handraises is the standing handraise registry.
@@ -331,6 +363,12 @@ type Config struct {
 	// Liability filters candidates before offering tickets under stakeless admission based on live
 	// ServiceBond available bond (bonded) or CortexNode in-flight duty count (unbonded). nil checks nothing.
 	Liability LiabilityFilter
+	// Estimator, when set, sizes in-memory Worker quota pre-reservations by reasonable estimated
+	// output tokens instead of full max_output_tokens, and reconciles on completion.
+	Estimator TokenEstimator
+	// BillingDemoter optionally applies C6 §3.3 off-chain Worker billing-anomaly priority demotion
+	// and dispatch pause when Dispatch.BillingDemotion.Enabled is true; nil or disabled does nothing.
+	BillingDemoter BillingDemoter
 	// Metrics takes the stage timings, skips and Worker outcomes of the walk; nil keeps none.
 	Metrics *opsmetrics.Registry
 	// Draining reports the operator's drain: no new order is taken and no ticket issued,
@@ -340,6 +378,9 @@ type Config struct {
 	Draining func() bool
 	// Clock is nil for the system clock.
 	Clock Clock
+	// AffinitySalt optionally pins the 256-bit HMAC salt K_nexus for prefix cache affinity routing
+	// (e.g. deterministic unit tests); when all-zero, a fresh cryptographic salt is generated.
+	AffinitySalt [32]byte
 	// Background runs order work off the caller's goroutine; nil runs it on a new goroutine.
 	Background func(func())
 	Log        *slog.Logger
@@ -352,6 +393,18 @@ type Dispatcher struct {
 	clock  Clock
 	params atomic.Pointer[Params]
 	slots  slotBook
+	// v1Pause is the V1 (model, environment class) dispatch pause gate (v1_pause.go); nil: none.
+	v1Pause v1PauseSlot
+	// offers bounds the offers out to one Worker at a time (dispatch.max_offers_out_per_worker).
+	offers *offerGate
+
+	affinityMu      sync.Mutex
+	affinitySalt    [32]byte
+	affinityRouters map[dispatchdraw.Profile]*profileAffinityRouter
+
+	quotaTasksMu   sync.Mutex
+	quotaTasks     map[string]*trackedQuotaTask
+	quotaTaskOrder *list.List
 
 	mu      sync.Mutex
 	stopped bool
@@ -396,7 +449,10 @@ type order struct {
 	ticketAt time.Time
 	// eshWaitSince is when the order started waiting for the head to reach its
 	// earliest_submit_height minus one (zero while it does not wait).
-	eshWaitSince time.Time
+	eshWaitSince   time.Time
+	affinityAnchor *orderAffinityAnchor
+	// lateRevoked holds the tickets whose late accept was answered with a DispatchRevokeV1.
+	lateRevoked map[string]bool
 }
 
 func (o *order) key() string { return stateKey(o.st.SessionID, o.st.Sequence) }
@@ -424,6 +480,17 @@ func New(cfg Config, params Params) (*Dispatcher, error) {
 		d.clock = systemClock{}
 	}
 	d.slots.used = map[string]slotUse{}
+	if obs, ok := cfg.Handraises.(interface {
+		Observe(func(string, *taskv1.StandingHandraiseV1))
+	}); ok {
+		obs.Observe(d.observeHandraise)
+	}
+	d.offers = newOfferGate(cfg.Dispatch.OffersOutPerWorker(), cfg.Dispatch.OfferGateWait())
+	d.quotaTasks = map[string]*trackedQuotaTask{}
+	d.quotaTaskOrder = list.New()
+	if err := d.initAffinity(); err != nil {
+		return nil, err
+	}
 	d.SetParams(params)
 	return d, nil
 }
@@ -457,6 +524,40 @@ func (d *Dispatcher) Stop(context.Context) error {
 	}
 	d.wg.Wait()
 	return nil
+}
+
+// observeHandraise switches operator's slot book to h as it arrives (D9 round-02): the tickets
+// unanswered at this point in the operator's stream are the ones h may not count.
+func (d *Dispatcher) observeHandraise(operator string, h *taskv1.StandingHandraiseV1) {
+	d.slots.observe(operator, h, d.clock.Now())
+}
+
+// errOfferDeferred is issue's answer for an order whose candidate already has
+// dispatch.max_offers_out_per_worker offers out: no ticket was stamped, and the order waits.
+var errOfferDeferred = errors.New("the Worker has the most offers out it is given; the order waits for one of them to be answered")
+
+// releaseOffer ends the count of the offer ticket to operator in the offer gate and kicks the
+// orders that waited for it.
+func (d *Dispatcher) releaseOffer(operator string, ticket []byte) {
+	if len(ticket) != 32 {
+		return
+	}
+	d.kickAll(d.offers.release(operator, [32]byte(ticket), d.clock.Now()))
+}
+
+// releasePendingOffer ends the gate's count of the order's ticket out, when it has one that was
+// sent: the ticket ends without an answer (voided, or the order failed). Caller holds o.mu.
+func (d *Dispatcher) releasePendingOffer(o *order) {
+	if a := o.st.pending(); a != nil && a.Sent {
+		d.releaseOffer(a.Operator, a.Hash)
+	}
+}
+
+// kickAll kicks each order of keys.
+func (d *Dispatcher) kickAll(keys []string) {
+	for _, key := range keys {
+		d.kick(key)
+	}
 }
 
 // kick runs one step of the order in the background.
@@ -506,6 +607,7 @@ func (d *Dispatcher) register(o *order) {
 			d.tickets[string(a.Hash)] = o
 		}
 	}
+	d.trackQuotaTask(o)
 }
 
 func (d *Dispatcher) indexTicket(o *order, hash [32]byte) {
@@ -515,6 +617,7 @@ func (d *Dispatcher) indexTicket(o *order, hash [32]byte) {
 }
 
 func (d *Dispatcher) forget(o *order) {
+	d.kickAll(d.offers.forget(o.key(), d.clock.Now()))
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.orders[o.key()] == o {
@@ -599,6 +702,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, o types.Order) error {
 		d.mu.Lock()
 		d.byTask[o.TaskID] = existing
 		d.mu.Unlock()
+		d.trackQuotaTask(existing)
 	} else {
 		st := &orderState{
 			SessionID: o.SessionID, Sequence: o.OrderSequence, TaskID: o.TaskID, TaskHash: o.TaskHash,
@@ -902,6 +1006,7 @@ func (d *Dispatcher) Suspend(ctx context.Context, sessionID string, from uint64,
 			}
 		default:
 			if a := st.pending(); a != nil {
+				d.releasePendingOffer(o)
 				a.Outcome = outcomeVoided
 			}
 			out = d.fail(o, reason)

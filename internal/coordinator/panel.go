@@ -775,7 +775,7 @@ func (c *Coordinator) TaskParticipant(sessionID, taskID, operator string) bool {
 		return true
 	}
 	for _, round := range fsm.panelRounds {
-		if round.Drawn() && round.Member(operator) {
+		if round.Drawn() && round.ClosedHeight == 0 && round.Member(operator) {
 			return true
 		}
 	}

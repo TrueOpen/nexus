@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TrueOpen/nexus/internal/attempt"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/lorastore"
@@ -42,12 +43,6 @@ type fakeRefs map[string][]lorastore.Ref
 
 func (f fakeRefs) Refs(sha string) ([]lorastore.Ref, error) {
 	return f[sha], nil
-}
-
-type fakePreDispatch map[string]string // taskID -> winner worker
-
-func (f fakePreDispatch) HasActivePreDispatchTicket(taskIDHex string, workerOperator string) bool {
-	return f[taskIDHex] == workerOperator
 }
 
 type fakePanelQuerier map[string]chaincli.AnchorPanel
@@ -82,15 +77,15 @@ func TestLoraDownloadAuth(t *testing.T) {
 		},
 	}
 	parts := loraParticipantSource{
-		preDispatch: fakePreDispatch{taskID: "trueopen1winnerworker"},
-		panels:      panels,
+		attempts: fakeAttempts{taskID: {SessionID: "sess-1", Worker: "trueopen1winnerworker", Status: attempt.Pending}},
+		panels:   panels,
 	}
 
-	// 1. WinnerWorker holding live PreDispatchTicket is admitted!
+	// 1. WinnerWorker holding live Dispatch Attempt is admitted!
 	verifier := &fakeLoraVerifier{requester: "trueopen1winnerworker", registration: reg}
 	auth := loraDownloadAuth{verifier: verifier, refs: refs, participants: parts}
 	if who, err := auth.AuthorizeDownload(httpReq, req, lorastore.Meta{Checked: []string{reg}}); err != nil || who != "trueopen1winnerworker" {
-		t.Fatalf("PreDispatchTicket WinnerWorker rejected: %q %v", who, err)
+		t.Fatalf("Dispatch Attempt WinnerWorker rejected: %q %v", who, err)
 	}
 	if verifier.gotMethod != lorastore.RPCMethodGetLoraFile {
 		t.Fatalf("verified against %q", verifier.gotMethod)

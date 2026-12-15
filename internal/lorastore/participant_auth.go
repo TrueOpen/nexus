@@ -158,17 +158,18 @@ func SigningDigestForRequestAuth(auth RequestAuthJSON) [32]byte {
 	)
 }
 
-// StrictTaskParticipantAuthorizer enforces ADR-0047 v4.0 Least-Privilege Capability Auth for private
+// StrictTaskParticipantAuthorizer enforces Least-Privilege Capability Auth for private
 // MediaCAS assets (/v1/loras/{sha256}, /v1/cas/{kind}/{sha256}, /cas/{kind}/{sha256}).
 //
-// Broad ModelSupport-based read access is COMPLETELY ABOLISHED: even a registered, staked miner
-// supporting the exact model receives 403 Forbidden unless verified as:
-//  1. The task's WinnerWorker holding a live PreDispatchTicket or DispatchTicket, OR
-//  2. One of the 3 Verifiers drawn on-chain at H+2 for an active task referencing the asset SHA-256.
+// Broad ModelSupport-based read access and fast-track PreDispatchTicket admission (N-S4) are
+// COMPLETELY ABOLISHED: even a registered, staked miner supporting the exact model receives
+// 403 Forbidden unless verified as:
+//  1. The task's WinnerWorker holding a live DispatchTicket / winning attempt or on-chain Winner, OR
+//  2. One of the active unclosed Verifiers drawn on-chain for an active task referencing the asset SHA-256.
 type StrictTaskParticipantAuthorizer struct {
 	Store              *Store
 	Verifier           ServiceSignatureVerifier
-	PreDispatchTickets PreDispatchTicketChecker
+	PreDispatchTickets PreDispatchTicketChecker // Deprecated (N-S4): ignored; PreDispatchTicket never authorizes CAS downloads.
 	DispatchTickets    DispatchTicketChecker
 	Panel              HPlus2PanelChecker
 	Bech32Prefix       string
@@ -197,31 +198,21 @@ func (a *StrictTaskParticipantAuthorizer) AuthorizeDownload(r *http.Request, req
 		return "", err
 	}
 
-	regHash, err := a.Verifier.ExpectedRegistrationHash(ctx, req.ModelID, req.ProfileVersion)
-	if err != nil {
-		return "", err
-	}
-	normReg, err := NormalizeRegistration(regHash)
-	if err != nil || ((EffectiveKind(meta) == AssetKindLoRA || len(meta.Checked) > 0) && !slices.Contains(meta.Checked, normReg)) {
-		return "", fmt.Errorf("asset was not checked against registration of %s@%d", req.ModelID, req.ProfileVersion)
-	}
-
 	refs, err := a.Store.Refs(req.SHA256)
 	if err != nil {
-		return "", err
+		return "", ErrNotTaskParticipant
 	}
 	refs = filterRefsByHeaders(r, refs)
 	if len(refs) == 0 {
 		return "", ErrNotTaskParticipant
 	}
 
+	participant := false
 	for i := len(refs) - 1; i >= 0; i-- {
 		ref := refs[i]
-		if a.PreDispatchTickets != nil && a.PreDispatchTickets.HasActivePreDispatchTicket(ref.TaskID, requester) {
-			return requester, nil
-		}
 		if a.DispatchTickets != nil && a.DispatchTickets.IsWinningDispatchWorker(ref.SessionID, ref.TaskID, requester) {
-			return requester, nil
+			participant = true
+			break
 		}
 		if a.Panel != nil {
 			ok, pErr := a.Panel.IsTaskParticipant(ctx, ref.SessionID, ref.TaskID, requester)
@@ -229,12 +220,28 @@ func (a *StrictTaskParticipantAuthorizer) AuthorizeDownload(r *http.Request, req
 				return "", pErr
 			}
 			if ok {
-				return requester, nil
+				participant = true
+				break
 			}
 		}
 	}
+	if !participant {
+		return "", ErrNotTaskParticipant
+	}
 
-	return "", ErrNotTaskParticipant
+	// Only after participant identity is verified do we validate profile registration (unless wrong kind route, which 404s in getKind).
+	if req.Kind == "" || EffectiveKind(meta) == req.Kind {
+		regHash, err := a.Verifier.ExpectedRegistrationHash(ctx, req.ModelID, req.ProfileVersion)
+		if err != nil {
+			return "", err
+		}
+		normReg, err := NormalizeRegistration(regHash)
+		if err != nil || ((EffectiveKind(meta) == AssetKindLoRA || len(meta.Checked) > 0) && !slices.Contains(meta.Checked, normReg)) {
+			return "", fmt.Errorf("asset was not checked against registration of %s@%d", req.ModelID, req.ProfileVersion)
+		}
+	}
+
+	return requester, nil
 }
 
 func (a *StrictTaskParticipantAuthorizer) authorizeCASParticipant(ctx context.Context, r *http.Request, req DownloadRequest) (string, error) {
@@ -272,9 +279,6 @@ func (a *StrictTaskParticipantAuthorizer) authorizeCASParticipant(ctx context.Co
 		}
 		switch req.CASAuth.Role {
 		case dispatch.CASRoleWinnerWorker:
-			if a.PreDispatchTickets != nil && a.PreDispatchTickets.HasActivePreDispatchTicket(ref.TaskID, requester) {
-				return requester, nil
-			}
 			if a.DispatchTickets != nil && (a.DispatchTickets.IsWinningDispatchWorker(ref.SessionID, ref.TaskID, requester) ||
 				(ref.SessionID == "*" && a.DispatchTickets.IsWinningDispatchWorker("", ref.TaskID, requester))) {
 				return requester, nil

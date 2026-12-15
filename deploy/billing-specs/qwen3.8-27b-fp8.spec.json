@@ -1,0 +1,72 @@
+{
+ "_source": {
+  "hf_repo": "Qwen/Qwen3.8-27B-FP8",
+  "hf_commit": "017b9c7af6b5689d5dd426a76e0bc077eb5ca20a",
+  "tokenizer_json_sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+  "manifest_tokenizer_json_sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+  "files_sha256": {
+   "tokenizer.json": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+   "tokenizer_config.json": "b11349aafa7cdc6a320767cf7ceb29ed82f7eda5d65e8e0819e76f0ce947bf27",
+   "chat_template.jinja": "c3cf9e34abf4f9e36c2d72165aa9c132d3e2a725b6c2586aaa3a8af9d7a81041",
+   "generation_config.json": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e",
+   "config.json": "74227dd615bf1ea975aa676bdf355a0379858c12f394b5365cd9dfa5fc2c70bc"
+  },
+  "prompt_template_overhead_tokens_basis": "Qwen3.8: TOKSPEC 2026-12-14 measured up to 136 tokens over the payload bytes (one minimal tool; the template also inserts a ~45-token reasoning-effort system prompt); lead decision >= 160."
+ },
+ "profiles": [
+  {
+   "_registration": "testnet/registered/1-Qwen:Qwen3.8-27B-FP8 (testnet genesis seed)",
+   "model_id": "0x758471e7e23e405a73560fa9e859d5b9f96bb0c3fe8877d904e4abff24e12e12",
+   "profile_version": 1,
+   "tokenizer_json_path": "qwen3.8-27b-fp8.tokenizer.json",
+   "tokenizer_sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+   "hf_repo": "Qwen/Qwen3.8-27B-FP8",
+   "hf_revision": "017b9c7af6b5689d5dd426a76e0bc077eb5ca20a",
+   "stop_token_ids": [
+    248044,
+    248046
+   ],
+   "prompt_template_overhead_tokens": 160,
+   "rule_version": 1,
+   "reasoning_parser": "qwen3@1",
+   "starts_in_reasoning_block": true,
+   "tool_call_parser": "qwen3_coder@1"
+  },
+  {
+   "_registration": "registered/2-Qwen:Qwen3.8-27B-FP8",
+   "model_id": "0xf5977e825943568850ccc6ae6ef62ae52da04531eb05b7ba86feea4977cc99e1",
+   "profile_version": 2,
+   "tokenizer_json_path": "qwen3.8-27b-fp8.tokenizer.json",
+   "tokenizer_sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+   "hf_repo": "Qwen/Qwen3.8-27B-FP8",
+   "hf_revision": "017b9c7af6b5689d5dd426a76e0bc077eb5ca20a",
+   "stop_token_ids": [
+    248044,
+    248046
+   ],
+   "prompt_template_overhead_tokens": 160,
+   "rule_version": 1,
+   "reasoning_parser": "qwen3@1",
+   "starts_in_reasoning_block": true,
+   "tool_call_parser": "qwen3_coder@1"
+  },
+  {
+   "_registration": "testnet/registered/2-huihui-ai:Huihui-Qwen3.8-27B-abliterated-FP8",
+   "model_id": "0xc5bc2c539fcee13d6050a807b8b15cc75a8109e6cde99dd1dba7ab0bf178c8ea",
+   "profile_version": 2,
+   "tokenizer_json_path": "qwen3.8-27b-fp8.tokenizer.json",
+   "tokenizer_sha256": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+   "hf_repo": "Qwen/Qwen3.8-27B-FP8",
+   "hf_revision": "017b9c7af6b5689d5dd426a76e0bc077eb5ca20a",
+   "stop_token_ids": [
+    248044,
+    248046
+   ],
+   "prompt_template_overhead_tokens": 160,
+   "rule_version": 1,
+   "reasoning_parser": "qwen3@1",
+   "starts_in_reasoning_block": true,
+   "tool_call_parser": "qwen3_coder@1"
+  }
+ ]
+}

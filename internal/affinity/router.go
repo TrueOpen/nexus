@@ -69,6 +69,7 @@ type WorkerSnapshot struct {
 	CapacityTokens uint64
 	QueueDepth     uint32
 	WarmLoRAHit    bool
+	Healthy        bool
 }
 
 // LoadRatio returns inflight_tokens / capacity (lower is less loaded).
@@ -118,6 +119,7 @@ func (w *workerState) snapshot(loras []LoRAItem) WorkerSnapshot {
 		CapacityTokens: capTok,
 		QueueDepth:     w.queueDepth.Load(),
 		WarmLoRAHit:    warmHit,
+		Healthy:        w.healthy.Load(),
 	}
 }
 
@@ -203,6 +205,7 @@ type RouterConfig struct {
 // TextRouteRequest carries routing attributes for /v1/chat/completions and /v1/responses.
 type TextRouteRequest struct {
 	TenantID           string
+	AnchorScope        string    // optional scope for Level-2 k2 session anchors; defaults to TenantID when empty
 	Model              string
 	SystemPrompt       []byte
 	SystemPromptHash   *[32]byte // optional pre-hashed H(system_prompt)
@@ -495,6 +498,22 @@ func (r *Router) AcquireLoad(workerID string, estTokens uint64) func() {
 	}
 }
 
+// BindTextSessionAnchor updates the Level-2 multi-turn session anchor for (tenantID,
+// conversationID, rootResponseID) to workerID (for example, when formal dispatch lands on a
+// failover candidate within the replica set).
+func (r *Router) BindTextSessionAnchor(tenantID, conversationID, rootResponseID, workerID string) {
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		return
+	}
+	k2, ok := TextSessionKey(r.salt, tenantID, conversationID, rootResponseID)
+	if !ok {
+		return
+	}
+	shardIdx := int(k2[0]) % sessionAnchorShardCount
+	r.anchors[shardIdx].put(k2, workerID)
+}
+
 // BlacklistWorker immediately quarantines a worker (e.g., triggered by BlindShadowCanary).
 func (r *Router) BlacklistWorker(workerID, reason string) {
 	workerID = strings.TrimSpace(workerID)
@@ -519,6 +538,17 @@ func (r *Router) IsBlacklisted(workerID string) (bool, string) {
 	reason, ok := r.blacklist[strings.TrimSpace(workerID)]
 	r.blacklistMu.RUnlock()
 	return ok, reason
+}
+
+// AllWorkers returns snapshots of every registered worker in deterministic order regardless of
+// current Healthy or Blacklist state so background health probers can detect recovery (N-P1).
+func (r *Router) AllWorkers() []WorkerSnapshot {
+	snap := r.topo.Load()
+	out := make([]WorkerSnapshot, len(snap.ordered))
+	for i, w := range snap.ordered {
+		out[i] = w.snapshot(nil)
+	}
+	return out
 }
 
 func (r *Router) isEligible(w *workerState, model, reqEnvClass string) bool {
@@ -711,7 +741,11 @@ func (r *Router) RouteText(req TextRouteRequest) (RouteDecision, error) {
 		candidates[i] = w.snapshot(nil)
 	}
 
-	k2, hasK2 := TextSessionKey(r.salt, req.ConversationID, req.RootResponseID)
+	anchorScope := strings.TrimSpace(req.AnchorScope)
+	if anchorScope == "" {
+		anchorScope = strings.TrimSpace(req.TenantID)
+	}
+	k2, hasK2 := TextSessionKey(r.salt, anchorScope, req.ConversationID, req.RootResponseID)
 	shardIdx := int(k2[0]) % sessionAnchorShardCount
 
 	// Level-2 session/response chain anchor check: anchor to historical node if within queue threshold.

@@ -334,3 +334,56 @@ func TestReceiptBeforeTheBookHoldsTheAttemptIsRetryable(t *testing.T) {
 		t.Fatal("receipt staged")
 	}
 }
+
+// A pre-record staged receipt notifies outputTokenObserver only with final=false (ratchet-only, no
+// rolling estimator sample); final=true fires only after the task is recorded on chain, and never
+// fires if the record is rejected on chain.
+func TestStagedReceiptDoesNotFeedFinalTokenObserverUntilRecorded(t *testing.T) {
+	type obsCall struct {
+		tokens uint64
+		final  bool
+	}
+	f := newStagingFixture(t)
+	f.receipt.GeneratedTokenCount = 12
+	workerService, _ := signer.NewFromHex(testKeyHex, "trueopen")
+	f.sign(t, workerService)
+
+	var calls []obsCall
+	f.c.SetOutputTokenObserver(func(_ context.Context, _, _ string, tokens uint64, final bool) {
+		calls = append(calls, obsCall{tokens: tokens, final: final})
+	})
+
+	if err := f.c.OnInferReceipt(context.Background(), f.receipt); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 1 || calls[0].final || calls[0].tokens != 12 {
+		t.Fatalf("staged pre-record receipt observer calls = %+v, want [{tokens:12 final:false}]", calls)
+	}
+
+	// Rejected record drops the staged receipt without ever emitting final=true.
+	fRej := newStagingFixture(t)
+	fRej.receipt.GeneratedTokenCount = 5
+	fRej.sign(t, workerService)
+	var rejCalls []obsCall
+	fRej.c.SetOutputTokenObserver(func(_ context.Context, _, _ string, tokens uint64, final bool) {
+		rejCalls = append(rejCalls, obsCall{tokens: tokens, final: final})
+	})
+	if err := fRej.c.OnInferReceipt(context.Background(), fRej.receipt); err != nil {
+		t.Fatal(err)
+	}
+	fRej.book.Rejected(fRej.task, fRej.ticket)
+	fRej.c.RecordRejected(fRej.session, fRej.task, fRej.ticket, taskv1.DispatchRejectCodeV1_DISPATCH_REJECT_CODE_V1_SESSION_BALANCE_INSUFFICIENT)
+	for _, c := range rejCalls {
+		if c.final {
+			t.Fatalf("rejected task emitted final=true observer call: %+v", rejCalls)
+		}
+	}
+
+	// Recorded task replays the staged receipt and emits final=true exactly once.
+	f.book.Recorded(f.task, f.ticket)
+	fsm, _ := f.c.getFSM(f.session, f.task)
+	f.c.applyAuthoritativeTask(fsm, chaincli.OnChainTask{SessionID: f.session, TaskID: f.task, State: types.Assigned, Winner: f.worker}, 101)
+	if len(calls) != 2 || !calls[1].final || calls[1].tokens != 12 {
+		t.Fatalf("after record promotion observer calls = %+v, want final=true on 2nd call", calls)
+	}
+}

@@ -3,6 +3,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"fmt"
 	"math"
 	"math/big"
@@ -13,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/TrueOpen/wire/dispatch"
 )
 
 type Config struct {
@@ -36,6 +39,80 @@ type Config struct {
 	Microbatch     MicrobatchConfig     `yaml:"microbatch"`
 	Aggregator     AggregatorConfig     `yaml:"aggregator"`
 	Canary         CanaryConfig         `yaml:"canary"`
+	BillingCheck   BillingCheckConfig   `yaml:"billing_check"`
+	InlineMedia    InlineMediaConfig    `yaml:"inline_media"`
+	Probe          ProbeConfig          `yaml:"probe"`
+	// V1 holds the V1 off-chain wiring: the event bus and the per-package sections (config/v1*.go).
+	V1 V1Config `yaml:"v1"`
+	// AuditMaterial is the V1 audit material plane and heartbeat (C4); both
+	// switches default to off.
+	AuditMaterial AuditMaterialConfig `yaml:"audit_material"`
+}
+
+// BillingCheckConfig controls Nexus's async off-chain token/audio billing verification
+// and zero-chain-wait verified usage endpoint (dev/D5/TASK.md:10-13, dev/C6/DESIGN.md §2.1-2.3).
+// Disabled (false) by default so baseline behavior is 100% preserved unless opted in.
+type BillingCheckConfig struct {
+	Enabled                   bool   `yaml:"enabled"`
+	Workers                   int    `yaml:"workers"`
+	QueueSize                 int    `yaml:"queue_size"`
+	AudioDurationToleranceBps uint64 `yaml:"audio_duration_tolerance_bps"`
+	// PromptTemplateOverheadTokens is the Builder-wide chat-template allowance of the prompt-token
+	// upper bound (0: dispatch.DefaultPromptTemplateOverheadTokens, 64). A profile spec's
+	// prompt_template_overhead_tokens applies when larger: the allowance used is the larger of the
+	// two, so raising this value widens the bound of every profile, including the ones whose spec
+	// sets a smaller value (deploy/billing-specs/README.md).
+	PromptTemplateOverheadTokens uint64 `yaml:"prompt_template_overhead_tokens"`
+	SpecDir                      string `yaml:"spec_dir"`
+	// HFHubCache is a Hugging Face hub cache directory (<hub>/models--<owner>--<name>/snapshots/
+	// <revision>/). A spec profile that pins its tokenizer by sha256 and names hf_repo +
+	// hf_revision is also looked up there when the file is not in spec_dir; the sha256 is checked
+	// either way. Empty: spec_dir only.
+	HFHubCache        string `yaml:"hf_hub_cache"`
+	AudioStoreBaseURL string `yaml:"audio_store_base_url"`
+}
+
+// Validate checks BillingCheckConfig limits (audio tolerance 0=default or 10..2000 bps per C6/D5).
+func (c BillingCheckConfig) Validate() error {
+	if c.Workers < 0 || c.QueueSize < 0 {
+		return fmt.Errorf("billing_check workers and queue_size must not be negative")
+	}
+	if c.AudioDurationToleranceBps != 0 &&
+		(c.AudioDurationToleranceBps < dispatch.MinAudioDurationToleranceBps ||
+			c.AudioDurationToleranceBps > dispatch.MaxAudioDurationToleranceBps) {
+		return fmt.Errorf(
+			"billing_check audio_duration_tolerance_bps %d must be 0 (default) or within [%d, %d]",
+			c.AudioDurationToleranceBps,
+			dispatch.MinAudioDurationToleranceBps,
+			dispatch.MaxAudioDurationToleranceBps,
+		)
+	}
+	if rawURL := strings.TrimSpace(c.AudioStoreBaseURL); rawURL != "" {
+		parsed, err := url.Parse(rawURL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return fmt.Errorf("billing_check audio_store_base_url %q must be an http(s) URL", rawURL)
+		}
+	}
+	return nil
+}
+
+// InlineMediaConfig controls zero-chain-wait direct streaming of small multimedia
+// outputs (<= MaxOutputBytes) with on-the-fly SHA-256 verification (dev/D5/TASK.md:13-14).
+// MaxOutputBytes defaults to 0 (off); 2097152 (2 MiB) is recommended when enabled.
+type InlineMediaConfig struct {
+	MaxOutputBytes uint64        `yaml:"max_output_bytes"`
+	RetentionTTL   time.Duration `yaml:"retention_ttl"`
+}
+
+// Validate checks InlineMediaConfig limits.
+func (c InlineMediaConfig) Validate() error {
+	if c.MaxOutputBytes > dispatch.MaxInlineOutputBytes {
+		return fmt.Errorf("inline_media.max_output_bytes %d must not exceed %d; 0 disables inline media", c.MaxOutputBytes, dispatch.MaxInlineOutputBytes)
+	}
+	if c.RetentionTTL < 0 {
+		return fmt.Errorf("inline_media.retention_ttl must not be negative")
+	}
+	return nil
 }
 
 // DiffusionConfig covers diffusion order handling that is local to this Builder.
@@ -50,6 +127,15 @@ type DiffusionConfig struct {
 type LoraStoreConfig struct {
 	Dir             string `yaml:"dir"`
 	UploadTokenFile string `yaml:"upload_token_file"`
+	MasterKeyHex    string `yaml:"master_key_hex"`
+	MasterKeyFile   string `yaml:"master_key_file"`
+	// AllowedHosts optionally restricts the HTTP Host values accepted for CASAuthV2 targetHost
+	// signatures (e.g. ["builder.example:8080"]). When empty, hosts from identity.public_endpoint
+	// and identity.service_endpoints are used if configured (R3-NW-02).
+	AllowedHosts []string `yaml:"allowed_hosts"`
+	// DisableCASAuthV1 rejects legacy target-unbound CASAuthV1 download headers when true (default
+	// false for rolling-upgrade compatibility with older Cortex nodes, R3-NW-02 / NX-S5).
+	DisableCASAuthV1 bool `yaml:"disable_cas_auth_v1"`
 	// Limits on transfers and on what one uploader may hold; zero takes the lorastore defaults.
 	MaxConcurrentUploads     int `yaml:"max_concurrent_uploads"`
 	MaxConcurrentDownloads   int `yaml:"max_concurrent_downloads"`
@@ -85,6 +171,28 @@ func (c LoraStoreConfig) Validate() error {
 	if c.Dir == "" && c.UploadTokenFile != "" {
 		return fmt.Errorf("diffusion.lora_store.upload_token_file needs diffusion.lora_store.dir")
 	}
+	if strings.TrimSpace(c.MasterKeyHex) != "" && strings.TrimSpace(c.MasterKeyFile) != "" {
+		return fmt.Errorf("diffusion.lora_store: master_key_hex and master_key_file must not be set together")
+	}
+	if rawHex := strings.TrimSpace(c.MasterKeyHex); rawHex != "" {
+		if _, err := parseCASMasterKeyHex(rawHex); err != nil {
+			return fmt.Errorf("diffusion.lora_store.master_key_hex: %w", err)
+		}
+	}
+	for i, rawHost := range c.AllowedHosts {
+		trimmed := strings.TrimSpace(rawHost)
+		if trimmed == "" {
+			return fmt.Errorf("diffusion.lora_store.allowed_hosts[%d] must not be empty", i)
+		}
+		if strings.Contains(trimmed, "://") {
+			parsed, err := url.Parse(trimmed)
+			if err != nil || parsed.Host == "" {
+				return fmt.Errorf("diffusion.lora_store.allowed_hosts[%d] %q: invalid URL host", i, rawHost)
+			}
+		} else if strings.ContainsAny(trimmed, "/?# \t\r\n") {
+			return fmt.Errorf("diffusion.lora_store.allowed_hosts[%d] %q must be host or host:port", i, rawHost)
+		}
+	}
 	if c.MaxConcurrentUploads < 0 || c.MaxConcurrentDownloads < 0 || c.MaxDownloadsPerRequester < 0 || c.UploaderMaxBytes < 0 ||
 		c.UploaderMaxFiles < 0 || c.UploadsPerUploaderPerHour < 0 || c.MinTransferBytesPerSecond < 0 || c.MinDownloadBytesPerSecond < 0 ||
 		c.OrphanTTL < 0 || c.GCInterval < 0 {
@@ -94,6 +202,49 @@ func (c LoraStoreConfig) Validate() error {
 		return fmt.Errorf("diffusion.lora_store.reserved_downloads %d is above max_concurrent_downloads %d", c.ReservedDownloads, c.MaxConcurrentDownloads)
 	}
 	return nil
+}
+
+func parseCASMasterKeyHex(raw string) ([]byte, error) {
+	clean := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(raw), "0x"), "0X")
+	if len(clean) != 64 {
+		return nil, fmt.Errorf("must be 64 hex characters (32 bytes), got length %d", len(clean))
+	}
+	key, err := hex.DecodeString(clean)
+	if err != nil || len(key) != 32 {
+		return nil, fmt.Errorf("invalid 32-byte hex key")
+	}
+	allZero := true
+	for _, b := range key {
+		if b != 0 {
+			allZero = false
+			break
+		}
+	}
+	if allZero {
+		return nil, fmt.Errorf("master key must not be all zeros")
+	}
+	return key, nil
+}
+
+// ResolveMasterKey returns the configured 32-byte MediaCAS DEK-wrapping master key, or (nil, nil)
+// when unset (non-production mode persists and reloads <dir>/.master.key with mode 0600).
+func (c LoraStoreConfig) ResolveMasterKey() ([]byte, error) {
+	inlineHex := strings.TrimSpace(c.MasterKeyHex)
+	keyFile := strings.TrimSpace(c.MasterKeyFile)
+	if inlineHex != "" && keyFile != "" {
+		return nil, fmt.Errorf("diffusion.lora_store: master_key_hex and master_key_file must not be set together")
+	}
+	if keyFile != "" {
+		b, err := os.ReadFile(keyFile)
+		if err != nil {
+			return nil, fmt.Errorf("read diffusion.lora_store.master_key_file: %w", err)
+		}
+		return parseCASMasterKeyHex(string(b))
+	}
+	if inlineHex != "" {
+		return parseCASMasterKeyHex(inlineHex)
+	}
+	return nil, nil
 }
 
 // UploadToken reads the upload token ("" when no token file is set).
@@ -172,6 +323,60 @@ type OutputStreamConfig struct {
 	MaxAttachmentBytes uint64 `yaml:"max_attachment_bytes"`
 	// SubscriberBufferFrames is the buffered frame count per subscriber; subscribers that fall behind are disconnected.
 	SubscriberBufferFrames uint32 `yaml:"subscriber_buffer_frames"`
+	// MaxStreamBytes bounds the OUTPUT text one streamed upload may write, and is what an open
+	// stream reserves against spool_reservation_bytes. 0 takes max_blob_bytes (the bound before this
+	// setting existed). Output streams carry text only (media outputs are whole-object uploads), so
+	// the default is DefaultOutputStreamMaxBytes rather than the 1 GiB object bound, which let only
+	// four streams be open at once against the default 4 GiB spool.
+	MaxStreamBytes uint64 `yaml:"max_stream_bytes"`
+	// MaxBytesPerToken is the most bytes one generated token may add to a text output, used with
+	// the chain's generation.max_output_tokens to check at startup that MaxStreamBytes can hold
+	// the largest output an order may ask for (CheckStreamBound). 0 takes DefaultMaxBytesPerToken.
+	MaxBytesPerToken uint64 `yaml:"max_bytes_per_token"`
+}
+
+// DefaultMaxBytesPerToken is the default task_data.output_stream.max_bytes_per_token. A token
+// is a run of bytes of a byte-level BPE vocabulary; 128 bytes covers the long whitespace and
+// repeated-punctuation tokens of the vocabularies seen so far with room to spare. It is a stated
+// assumption, not a value read from the registered models: raise it for a model with longer tokens.
+const DefaultMaxBytesPerToken = 128
+
+// CheckStreamBound refuses an output stream bound that cannot hold the largest output an order
+// may ask for: maxOutputTokens (the chain's generation.max_output_tokens) times the bytes per
+// token. Without the check an honest Worker could finish an order whose output then cannot be
+// delivered (the stream refuses the frames past the bound), and get no Fin and no receipt.
+func (c OutputStreamConfig) CheckStreamBound(maxBlob, maxOutputTokens uint64) error {
+	if maxOutputTokens == 0 {
+		return nil
+	}
+	perToken := c.MaxBytesPerToken
+	if perToken == 0 {
+		perToken = DefaultMaxBytesPerToken
+	}
+	need := maxOutputTokens * perToken
+	if maxOutputTokens > 0 && need/maxOutputTokens != perToken {
+		need = ^uint64(0)
+	}
+	if bound := c.EffectiveMaxStreamBytes(maxBlob); bound < need {
+		return fmt.Errorf("task_data.output_stream: the stream bound %d bytes (max_stream_bytes, at most max_blob_bytes %d) "+
+			"cannot hold the largest output the chain allows: generation.max_output_tokens %d x max_bytes_per_token %d = %d bytes; "+
+			"raise task_data.output_stream.max_stream_bytes (and max_blob_bytes if needed)", bound, maxBlob, maxOutputTokens, perToken, need)
+	}
+	return nil
+}
+
+// DefaultOutputStreamMaxBytes is the default task_data.output_stream.max_stream_bytes: 32 MiB. A
+// text order's output is its generated tokens' bytes; at the chain's largest output bound
+// (131072 tokens) and a generous 128 bytes per token that is 16 MiB, so 32 MiB keeps twice that
+// headroom while 128 streams fit in the default 4 GiB spool.
+const DefaultOutputStreamMaxBytes = 32 << 20
+
+// EffectiveMaxStreamBytes is MaxStreamBytes, or maxBlob when it is 0 or above it.
+func (c OutputStreamConfig) EffectiveMaxStreamBytes(maxBlob uint64) uint64 {
+	if c.MaxStreamBytes == 0 || c.MaxStreamBytes > maxBlob {
+		return maxBlob
+	}
+	return c.MaxStreamBytes
 }
 
 func (c OutputStreamConfig) Validate(chunkSize uint64) error {
@@ -308,9 +513,22 @@ type LogConfig struct {
 }
 
 type IngressConfig struct {
-	ListenAddr  string   `yaml:"listen_addr"`  // public :8080 (Connect: gRPC + gRPC-Web + HTTP/JSON + /healthz)
-	APIKeys     []string `yaml:"api_keys"`     // list of valid api-keys; empty = no check
-	IPWhitelist []string `yaml:"ip_whitelist"` // allowed IPs / CIDRs; empty = unrestricted
+	ListenAddr string `yaml:"listen_addr"` // public :8080 (Connect: gRPC + gRPC-Web + HTTP/JSON + /healthz)
+	// APIKeys gates client/gateway SDK IngressAPI procedures (OpenTask, SubscribeOutput, ResumeOutput,
+	// AckOutput, GetTaskStatus, GetTaskEvents, PrepareChallenge, and user-authenticated task data /
+	// roster reads) via X-API-Key. Empty = disabled. Public explorer reads (ListNodeInventories,
+	// GetNodeInventory), Worker/Verifier Cortex service-key IngressAPI procedures (DispatchStream,
+	// FetchTaskData, UploadTaskResultObject, UploadTaskOutputStream, FinalizeTaskResult,
+	// FinalizeVerifierEvidence, SubmitInferReceipt, SubmitVerifyCommit, SubmitVerifyResult,
+	// SubmitModelSupportConfirmation, ReportNodeInventory, and Cortex-authenticated GetTaskDataMetadata /
+	// GetDispatchRoster), BuilderSyncService, ShieldRelayService, and HTTP routes (/v1/loras, /v1/cas,
+	// /v1/fast-track) use their own protocol auth and are exempt from APIKeys (R3-NW-05).
+	APIKeys []string `yaml:"api_keys"`
+	// IPWhitelist restricts peer source IPs/CIDRs across all non-public IngressAPI RPCs (both client/SDK
+	// AND Worker/Verifier Cortex RPCs; if non-empty, include all Cortex Worker/Verifier IPs/CIDRs as well
+	// as gateway/SDK IPs). Empty = unrestricted. Public inventory reads, BuilderSyncService, and
+	// ShieldRelayService remain exempt (R3-NW-05).
+	IPWhitelist []string `yaml:"ip_whitelist"`
 	// RequireSDKEnvelope true = every SDK request must carry a valid SDKRequestEnvelopeV2 (production);
 	// false = lenient (devnet): if one is present it must verify, if absent the request passes.
 	RequireSDKEnvelope bool `yaml:"require_sdk_envelope"`
@@ -539,6 +757,14 @@ func (c Config) ValidateSecurity() error {
 	if !c.Ingress.TLS.Enabled {
 		problems = append(problems, "ingress.tls.enabled must be true in production")
 	}
+	if c.FastTrack.Enabled && c.FastTrack.AllowAnonymousDevOnly {
+		problems = append(problems, "fast_track.allow_anonymous_dev_only is not allowed in production")
+	}
+	if strings.TrimSpace(c.Diffusion.LoraStore.Dir) != "" &&
+		strings.TrimSpace(c.Diffusion.LoraStore.MasterKeyHex) == "" &&
+		strings.TrimSpace(c.Diffusion.LoraStore.MasterKeyFile) == "" {
+		problems = append(problems, "diffusion.lora_store requires master_key_hex (NEXUS_CAS_MASTER_KEY) or master_key_file in production")
+	}
 	if len(problems) == 0 {
 		return nil
 	}
@@ -570,15 +796,19 @@ func requireTLSUnlessLoopback(field, addr string) error {
 type ChainConfig struct {
 	GRPCAddr string `yaml:"grpc_addr"` // local node gRPC :9090
 	ChainID  string `yaml:"chain_id"`
+	// CometRPC is the CometBFT RPC endpoint (e.g. http://127.0.0.1:26657) the V1 event bus reads
+	// block_results from (package v1events). Empty leaves the bus off; v1.events.enabled needs it.
+	CometRPC string `yaml:"comet_rpc"`
 
 	// Transaction envelope parameters (used when signing and broadcasting).
 	GasLimit  uint64 `yaml:"gas_limit"`  // gas limit per Tx (fixed value until gas estimation is wired in)
 	FeeDenom  string `yaml:"fee_denom"`  // fee denom; empty = no fee (zero-fee devnet)
 	FeeAmount string `yaml:"fee_amount"` // fee amount (big integer as string)
-	// GasPrice, a decimal amount of fee_denom per unit of gas (e.g. "0.025"), makes every
-	// transaction pay gas_limit × gas_price (rounded up) instead of fee_amount, so a transaction
-	// sent with more gas (a record after an out-of-gas) still meets the chain's
-	// minimum-gas-prices. Empty or 0 keeps the fixed fee_amount.
+	// GasPrice, a decimal amount of fee_denom per unit of gas (e.g. "0.025"), is the least price a
+	// transaction pays. Every transaction pays its gas limit × max(gas_price, the node's
+	// minimum-gas-prices read from cosmos.base.node.v1beta1.Service/Config), rounded up; at a
+	// price of 0 it pays nothing (I3 item 2). fee_amount is paid only while the node's price has
+	// never been read and gas_price is empty or 0.
 	GasPrice string `yaml:"gas_price"`
 
 	// DeadlineSweep decides whether this Builder actively submits MsgSweepDeadline.
@@ -656,11 +886,26 @@ func (c ChainConfig) ValidateFee() error {
 	return nil
 }
 
-// TxFee is the fee amount, in fee_denom, of a transaction with gasLimit: gasLimit × gas_price
-// rounded up while gas_price is set and positive, fee_amount otherwise.
+// TxFee is the fee amount, in fee_denom, of a transaction with gasLimit when the chain's price is
+// not known: gasLimit × gas_price rounded up while gas_price is set and positive, fee_amount
+// otherwise. See TxFeeAt.
 func (c ChainConfig) TxFee(gasLimit uint64) string {
+	return c.TxFeeAt(gasLimit, nil, false)
+}
+
+// TxFeeAt is the fee amount, in fee_denom, of a transaction with gasLimit given the chain's
+// minimum gas price (chainKnown false when it has not been read): gasLimit × max(gas_price,
+// chainPrice) rounded up; "0" when the chain's price is known and neither is above 0 (I3 item 2:
+// a chain whose price is 0 is paid nothing); fee_amount when neither price is known.
+func (c ChainConfig) TxFeeAt(gasLimit uint64, chainPrice *big.Rat, chainKnown bool) string {
 	price := c.gasPrice()
+	if chainKnown && chainPrice != nil && chainPrice.Sign() > 0 && (price == nil || chainPrice.Cmp(price) > 0) {
+		price = chainPrice
+	}
 	if price == nil {
+		if chainKnown {
+			return "0"
+		}
 		return c.FeeAmount
 	}
 	fee := new(big.Rat).Mul(new(big.Rat).SetUint64(gasLimit), price)
@@ -832,7 +1077,7 @@ func defaults() Config {
 			SweepInterval:              time.Minute,
 			TombstoneRetentionBlocks:   120960,
 			OutputStream: OutputStreamConfig{
-				Enabled: true, MaxAttachmentBytes: 65536, SubscriberBufferFrames: 256,
+				Enabled: true, MaxAttachmentBytes: 65536, SubscriberBufferFrames: 256, MaxStreamBytes: DefaultOutputStreamMaxBytes,
 			},
 		},
 		Chain: ChainConfig{
@@ -883,6 +1128,7 @@ func applyEnv(cfg *Config) {
 	cfg.TaskData.ChunkSizeBytes = envUint64("NEXUS_TASK_DATA_CHUNK_SIZE_BYTES", cfg.TaskData.ChunkSizeBytes)
 	cfg.TaskData.MaxRangeBytes = envUint64("NEXUS_TASK_DATA_MAX_RANGE_BYTES", cfg.TaskData.MaxRangeBytes)
 	cfg.TaskData.MaxBlobBytes = envUint64("NEXUS_TASK_DATA_MAX_BLOB_BYTES", cfg.TaskData.MaxBlobBytes)
+	cfg.TaskData.OutputStream.MaxStreamBytes = envUint64("NEXUS_TASK_DATA_OUTPUT_STREAM_MAX_STREAM_BYTES", cfg.TaskData.OutputStream.MaxStreamBytes)
 	cfg.TaskData.SpoolReservationBytes = envUint64("NEXUS_TASK_DATA_SPOOL_RESERVATION_BYTES", cfg.TaskData.SpoolReservationBytes)
 	cfg.TaskData.DiskAcceptWatermarkPercent = envUint32("NEXUS_TASK_DATA_DISK_ACCEPT_WATERMARK_PERCENT", cfg.TaskData.DiskAcceptWatermarkPercent)
 	cfg.TaskData.RequestTTLBlocks = envUint64("NEXUS_TASK_DATA_REQUEST_TTL_BLOCKS", cfg.TaskData.RequestTTLBlocks)
@@ -895,12 +1141,28 @@ func applyEnv(cfg *Config) {
 	cfg.TaskData.OutputStream.MinFrameBytes = envUint64("NEXUS_TASK_DATA_OUTPUT_STREAM_MIN_FRAME_BYTES", cfg.TaskData.OutputStream.MinFrameBytes)
 	cfg.TaskData.OutputStream.MaxAttachmentBytes = envUint64("NEXUS_TASK_DATA_OUTPUT_STREAM_MAX_ATTACHMENT_BYTES", cfg.TaskData.OutputStream.MaxAttachmentBytes)
 	cfg.TaskData.OutputStream.SubscriberBufferFrames = envUint32("NEXUS_TASK_DATA_OUTPUT_STREAM_SUBSCRIBER_BUFFER_FRAMES", cfg.TaskData.OutputStream.SubscriberBufferFrames)
+	cfg.Diffusion.LoraStore.MasterKeyHex = env("NEXUS_CAS_MASTER_KEY", env("NEXUS_CAS_MASTER_KEY_HEX", cfg.Diffusion.LoraStore.MasterKeyHex))
+	cfg.Diffusion.LoraStore.MasterKeyFile = env("NEXUS_CAS_MASTER_KEY_FILE", cfg.Diffusion.LoraStore.MasterKeyFile)
+	if value, ok := nonEmptyEnv("NEXUS_CAS_ALLOWED_HOSTS"); ok {
+		cfg.Diffusion.LoraStore.AllowedHosts = splitNonEmpty(value)
+	}
+	cfg.Diffusion.LoraStore.DisableCASAuthV1 = envBool("NEXUS_CAS_DISABLE_AUTH_V1", cfg.Diffusion.LoraStore.DisableCASAuthV1)
 	applyDispatchEnv(&cfg.Dispatch)
 	applySupportRelayEnv(&cfg.SupportRelay)
 	applyShieldRelayEnv(&cfg.ShieldRelay)
 	applyNodeInventoryEnv(&cfg.NodeInventory)
 	applyFastTrackEnv(&cfg.FastTrack)
 	applyADR0047Env(cfg)
+	cfg.BillingCheck.Enabled = envBool("NEXUS_BILLING_CHECK_ENABLED", cfg.BillingCheck.Enabled)
+	cfg.BillingCheck.Workers = envInt("NEXUS_BILLING_CHECK_WORKERS", cfg.BillingCheck.Workers)
+	cfg.BillingCheck.QueueSize = envInt("NEXUS_BILLING_CHECK_QUEUE_SIZE", cfg.BillingCheck.QueueSize)
+	cfg.BillingCheck.AudioDurationToleranceBps = envUint64("NEXUS_BILLING_AUDIO_DURATION_TOLERANCE_BPS", cfg.BillingCheck.AudioDurationToleranceBps)
+	cfg.BillingCheck.PromptTemplateOverheadTokens = envUint64("NEXUS_BILLING_PROMPT_TEMPLATE_OVERHEAD_TOKENS", cfg.BillingCheck.PromptTemplateOverheadTokens)
+	cfg.BillingCheck.SpecDir = env("NEXUS_BILLING_SPEC_DIR", cfg.BillingCheck.SpecDir)
+	cfg.BillingCheck.HFHubCache = env("NEXUS_BILLING_HF_HUB_CACHE", cfg.BillingCheck.HFHubCache)
+	cfg.BillingCheck.AudioStoreBaseURL = env("NEXUS_BILLING_AUDIO_STORE_BASE_URL", cfg.BillingCheck.AudioStoreBaseURL)
+	cfg.InlineMedia.MaxOutputBytes = envUint64("NEXUS_INLINE_OUTPUT_MAX_BYTES", cfg.InlineMedia.MaxOutputBytes)
+	cfg.InlineMedia.RetentionTTL = envDuration("NEXUS_INLINE_MEDIA_RETENTION_TTL", cfg.InlineMedia.RetentionTTL)
 	if value, ok := nonEmptyEnv("NEXUS_API_KEYS"); ok {
 		cfg.Ingress.APIKeys = splitNonEmpty(value)
 	}

@@ -21,10 +21,36 @@ import (
 // the read limit per stream.
 const receiveQueue = 32
 
+// arrivedFrame is a received frame with the time the receive goroutine took it off the stream.
+type arrivedFrame struct {
+	frame *nexusv1.DispatchStreamFrameV1
+	at    time.Time
+	// counted: the frame is in its session's uplink backlog (it arrived after the binding).
+	counted *session
+}
+
+type arrivalKey struct{}
+
+// WithArrival records on ctx when the uplink frame being handled arrived on the stream.
+func WithArrival(ctx context.Context, at time.Time) context.Context {
+	return context.WithValue(ctx, arrivalKey{}, at)
+}
+
+// ArrivedAt is when the uplink frame being handled arrived (WithArrival); ok is false outside
+// a frame handler. A handler that judges a deadline ("did the answer reach this Builder in
+// time") must use this rather than the time it got round to the frame: frames of one stream are
+// handled one at a time, and under a burst an answer can wait behind others' synced writes.
+func ArrivedAt(ctx context.Context) (time.Time, bool) {
+	at, ok := ctx.Value(arrivalKey{}).(time.Time)
+	return at, ok
+}
+
 // session is one bound stream. queue, wake, nextCursor and srtt are guarded by Hub.mu; lastUplink
 // belongs to the Serve goroutine. The keepalive state is guarded by keepaliveMu, taken before
 // Hub.mu: the Serve goroutine probes and the receive goroutine takes the answers.
 type session struct {
+	// backlog counts the uplink frames received on this binding and not yet handled.
+	backlog     atomic.Int64
 	operator    string
 	streamNonce []byte
 	// bindingNonce is the authorization nonce of the CORTEX key that authenticated the binding.
@@ -32,6 +58,9 @@ type session struct {
 	stream       FrameStream
 	// boundAt is when the binding was accepted and the stream became the operator's.
 	boundAt time.Time
+	// inlineMax is the largest DispatchOfferV1.inline_input the Cortex declared it takes when it
+	// opened this stream; 0 when it declared none (InlineInputDeclarer).
+	inlineMax uint64
 
 	done    chan struct{}
 	endOnce sync.Once
@@ -117,7 +146,7 @@ func (h *Hub) Serve(ctx context.Context, stream FrameStream) (err error) {
 	// The receive goroutine answers keepalives itself, so a round trip is timed when the frame
 	// arrives, however long the loop below spends on an uplink message (a standing handraise reads
 	// the chain). Other frames queue in order for the loop; a full queue stops receiving.
-	frames := make(chan *nexusv1.DispatchStreamFrameV1, receiveQueue)
+	frames := make(chan arrivedFrame, receiveQueue)
 	recvErr := make(chan error, 1)
 	var bound atomic.Pointer[session]
 	go func() {
@@ -130,9 +159,17 @@ func (h *Hub) Serve(ctx context.Context, stream FrameStream) (err error) {
 			if s := bound.Load(); s != nil && h.receiveKeepalive(s, frame) {
 				continue
 			}
+			f := arrivedFrame{frame: frame, at: h.now()}
+			if s := bound.Load(); s != nil {
+				s.backlog.Add(1)
+				f.counted = s
+			}
 			select {
-			case frames <- frame:
+			case frames <- f:
 			case <-ctx.Done():
+				if f.counted != nil {
+					f.counted.backlog.Add(-1)
+				}
 				return
 			}
 		}
@@ -141,7 +178,8 @@ func (h *Hub) Serve(ctx context.Context, stream FrameStream) (err error) {
 	var first *nexusv1.DispatchStreamFrameV1
 	bindTimer := time.NewTimer(h.cfg.BindTimeout)
 	select {
-	case first = <-frames:
+	case f := <-frames:
+		first = f.frame
 		bindTimer.Stop()
 	case err := <-recvErr:
 		bindTimer.Stop()
@@ -176,8 +214,12 @@ func (h *Hub) Serve(ctx context.Context, stream FrameStream) (err error) {
 	defer stopTicks()
 	for {
 		select {
-		case frame := <-frames:
-			if err := h.handleFrame(ctx, s, frame); err != nil {
+		case f := <-frames:
+			err := h.handleFrame(WithArrival(ctx, f.at), s, f.frame)
+			if f.counted != nil {
+				f.counted.backlog.Add(-1)
+			}
+			if err != nil {
 				s.end(err)
 				return err
 			}
@@ -223,6 +265,9 @@ func (h *Hub) bind(binding *nexusv1.DispatchStreamBindingV1, stream FrameStream)
 	}
 	s := newSession(operator, binding.GetStreamNonce(), binding.GetServiceAuthorizationNonce(), stream)
 	s.boundAt = h.now()
+	if declared, ok := stream.(InlineInputDeclarer); ok {
+		s.inlineMax = declared.InlineInputMaxBytes()
+	}
 	old := h.sessions[operator]
 	h.sessions[operator] = s
 	err := h.replayLocked(s)
@@ -239,7 +284,7 @@ func (h *Hub) bind(binding *nexusv1.DispatchStreamBindingV1, stream FrameStream)
 		}
 		return nil, err
 	}
-	h.log.Info("cortex dispatch stream bound", "operator", operator, "replaced", old != nil)
+	h.log.Info("cortex dispatch stream bound", "operator", operator, "replaced", old != nil, "inline_input_max_bytes", s.inlineMax)
 	h.notify(operator, true)
 	return s, nil
 }

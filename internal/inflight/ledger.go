@@ -22,6 +22,7 @@ import (
 	"sync"
 
 	"github.com/TrueOpen/nexus/internal/kv"
+	"github.com/TrueOpen/nexus/internal/quotaest"
 )
 
 // State is the local state of one in-flight order.
@@ -64,6 +65,16 @@ type Entry struct {
 	TaskHash string `json:"task_hash"`
 	// MaxFee is the order's max_fee in atomic units: what the chain freezes when it admits it.
 	MaxFee uint64 `json:"max_fee"`
+	// FeeEstimated is true when Nexus pre-reserved an estimated fee in memory for DISPATCHING /
+	// ACCEPTED admission checks instead of locking full MaxFee.
+	FeeEstimated bool `json:"fee_estimated,omitempty"`
+	// ReservedFee is the in-memory pre-reserved fee while State is DISPATCHING or ACCEPTED (bounded
+	// by MaxFee). Once State becomes RECORDED, inFlight counts full MaxFee to match the chain's
+	// FrozenTotal until SessionCache refreshes past this sequence.
+	ReservedFee     uint64 `json:"reserved_fee,omitempty"`
+	ReservedTokens  uint64 `json:"reserved_tokens,omitempty"`
+	MaxOutputTokens uint64 `json:"max_output_tokens,omitempty"`
+	TxFeeReserve    uint64 `json:"tx_fee_reserve,omitempty"`
 	// SessionKey is true when the session's registered key signed the order, so admitting it adds
 	// MaxFee to the key's spent amount.
 	SessionKey bool `json:"session_key"`
@@ -110,6 +121,16 @@ type inFlightSum struct {
 	sessionKeyMaxFee *big.Int // in-flight orders the registered key signed
 }
 
+// effectiveReservedFee returns the fee counted against in-memory session balance and session-key
+// spend cap while this entry is in flight: ReservedFee during DISPATCHING / ACCEPTED when
+// FeeEstimated is set, and full MaxFee once RECORDED on chain (matching FrozenTotal until pruned).
+func (e *Entry) effectiveReservedFee() uint64 {
+	if e.State == StateRecorded || !e.FeeEstimated || e.ReservedFee > e.MaxFee {
+		return e.MaxFee
+	}
+	return e.ReservedFee
+}
+
 // inFlight sums the live orders at or above next, the chain's next expected sequence as the
 // caller's session state has it: orders below it are already in that state's frozen amounts.
 func (s *sessionLedger) inFlight(next uint64) inFlightSum {
@@ -120,7 +141,7 @@ func (s *sessionLedger) inFlight(next uint64) inFlightSum {
 			continue
 		}
 		sum.count++
-		fee.SetUint64(e.MaxFee)
+		fee.SetUint64(e.effectiveReservedFee())
 		sum.maxFee.Add(sum.maxFee, &fee)
 		if e.SessionKey {
 			sum.sessionKeyMaxFee.Add(sum.sessionKeyMaxFee, &fee)
@@ -324,6 +345,81 @@ func (l *Ledger) MarkRecorded(sessionID string, seq uint64) error {
 // order for the sequence is a retry, not a replacement.
 func (l *Ledger) MarkFailed(sessionID string, seq uint64) error {
 	return l.setState(sessionID, seq, StateFailed)
+}
+
+// StreamReconcileTokenStep is the token delta step used to coalesce mid-stream reservation upward
+// ratchets so 1-byte streaming frames do not serialize and write KV on every token.
+const StreamReconcileTokenStep uint64 = 128
+
+// ObserveStreamTokens ratchets an in-flight order's pre-reserved token count and fee upward in
+// StreamReconcileTokenStep increments (or when reaching MaxOutputTokens) when streaming OutputChunk
+// cumulative_generated_tokens exceeds the initial pre-reservation estimate. It never lowers an
+// active reservation mid-stream.
+func (l *Ledger) ObserveStreamTokens(sessionID, taskID string, cumulativeTokens uint64) {
+	if sessionID == "" || taskID == "" || cumulativeTokens == 0 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := l.sessions[sessionID]
+	if s == nil {
+		return
+	}
+	for _, e := range s.orders {
+		if e == nil || e.TaskID != taskID {
+			continue
+		}
+		if (e.State != StateDispatching && e.State != StateAccepted) || !e.FeeEstimated || e.MaxOutputTokens == 0 {
+			return
+		}
+		clamped := min(cumulativeTokens, e.MaxOutputTokens)
+		if clamped <= e.ReservedTokens {
+			return
+		}
+		if clamped < e.MaxOutputTokens && clamped-e.ReservedTokens < StreamReconcileTokenStep {
+			return
+		}
+		nextFee := quotaest.EstimateFee(e.MaxFee, e.TxFeeReserve, e.MaxOutputTokens, clamped)
+		updated := *e
+		updated.ReservedTokens = clamped
+		if nextFee > updated.ReservedFee {
+			updated.ReservedFee = nextFee
+		}
+		_ = l.putWithLocked(sessionID, updated, func(ops ...kv.WriteOp) error { return kv.WriteDeferred(l.store, ops...) })
+		return
+	}
+}
+
+// ReconcileOrderTokens reconciles an in-flight order's pre-reserved fee (upward or downward) to the
+// actual generated token count reported by the Worker's signed InferReceipt.
+func (l *Ledger) ReconcileOrderTokens(sessionID, taskID string, finalTokens uint64) {
+	if sessionID == "" || taskID == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := l.sessions[sessionID]
+	if s == nil {
+		return
+	}
+	for _, e := range s.orders {
+		if e == nil || e.TaskID != taskID {
+			continue
+		}
+		if !e.State.live() || !e.FeeEstimated || e.MaxOutputTokens == 0 {
+			return
+		}
+		clamped := min(finalTokens, e.MaxOutputTokens)
+		actualFee := quotaest.EstimateFee(e.MaxFee, e.TxFeeReserve, e.MaxOutputTokens, clamped)
+		if e.ReservedTokens == clamped && e.ReservedFee == actualFee {
+			return
+		}
+		updated := *e
+		updated.ReservedTokens = clamped
+		updated.ReservedFee = actualFee
+		_ = l.putWithLocked(sessionID, updated, func(ops ...kv.WriteOp) error { return kv.WriteDeferred(l.store, ops...) })
+		return
+	}
 }
 
 // Reservation is an order Prechecker.Reserve entered in the ledger as DISPATCHING. Release undoes
@@ -603,6 +699,28 @@ func (l *Ledger) dropIfEmptyLocked(sessionID string) {
 	if s := l.sessions[sessionID]; s != nil && len(s.orders) == 0 && s.meta.empty() {
 		delete(l.sessions, sessionID)
 	}
+}
+
+// UnrecordedBefore returns the sorted sequence numbers below seq of orders in sessionID that are
+// still actively dispatching or accepted (not yet recorded on chain).
+func (l *Ledger) UnrecordedBefore(sessionID string, seq uint64) []uint64 {
+	if l == nil || sessionID == "" || seq == 0 {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	s := l.sessions[sessionID]
+	if s == nil {
+		return nil
+	}
+	var out []uint64
+	for q, e := range s.orders {
+		if q < seq && e != nil && (e.State == StateDispatching || e.State == StateAccepted) {
+			out = append(out, q)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
 }
 
 // Get returns one order of the session.

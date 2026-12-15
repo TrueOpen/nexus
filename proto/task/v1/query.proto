@@ -8,6 +8,8 @@ import "task/v1/query_dispatch.proto";
 import "task/v1/query_session.proto";
 import "task/v1/query_settlement_build.proto";
 import "task/v1/query_task.proto";
+import "task/v1/query_v1_material.proto";
+import "task/v1/v1_audit.proto";
 
 option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
 
@@ -37,6 +39,9 @@ service Query {
   rpc TaskBuilders(QueryTaskBuildersRequest) returns (QueryTaskBuildersResponse);
   // InferReceipt returns one task's accepted inference receipt.
   rpc InferReceipt(QueryInferReceiptRequest) returns (QueryInferReceiptResponse);
+  // TaskBillingAttestation returns the public V1 billing check attestation of
+  // one task without exposing any audit draw trigger reason (C6 / R3-N3).
+  rpc TaskBillingAttestation(QueryTaskBillingAttestationRequest) returns (QueryTaskBillingAttestationResponse);
   // AnchorAudit returns the anchor commitment audit record of one task (ADR-0040).
   rpc AnchorAudit(QueryAnchorAuditRequest) returns (QueryAnchorAuditResponse);
   // AnchorVotes returns the validator votes and tally of one task's anchor audit (ADR-0040 v4).
@@ -124,6 +129,38 @@ service Query {
 
   // DispatchCompensationClaimsByBuilder pages claims pending that Builder's rebuttal.
   rpc DispatchCompensationClaimsByBuilder(QueryDispatchCompensationClaimsByBuilderRequest) returns (QueryDispatchCompensationClaimsByBuilderResponse);
+
+  // V1AuditMaterial returns the material view of one task's V1 audit (C4).
+  rpc V1AuditMaterial(QueryV1AuditMaterialRequest) returns (QueryV1AuditMaterialResponse);
+
+  // V1DrawHeightSeed returns the V1 audit draw seed of one anchor height (C4).
+  rpc V1DrawHeightSeed(QueryV1DrawHeightSeedRequest) returns (QueryV1DrawHeightSeedResponse);
+
+  // V1OutageClock returns the global V1 outage clock (C4).
+  rpc V1OutageClock(QueryV1OutageClockRequest) returns (QueryV1OutageClockResponse);
+
+  // V1MaterialHolderStats returns a holding Task Builder's false-report
+  // rulings and unruled material reports (wiring package B).
+  rpc V1MaterialHolderStats(QueryV1MaterialHolderStatsRequest) returns (QueryV1MaterialHolderStatsResponse);
+
+  // OperatorEnvClass returns the environment class an operator declared and,
+  // for a given model, whether the model allows it (CHAINFIX1).
+  rpc OperatorEnvClass(QueryOperatorEnvClassRequest) returns (QueryOperatorEnvClassResponse);
+
+  // V1DispatchPauses lists the V1 dispatch pauses in force (CHAINFIX1).
+  rpc V1DispatchPauses(QueryV1DispatchPausesRequest) returns (QueryV1DispatchPausesResponse);
+
+  // V1VerifierTasks lists the V1 tasks not concluded that a Verifier is bound
+  // to: seats, standing substitutions and, for a reference Verifier, the
+  // covered tasks with the reference group (CHAINFIX1).
+  rpc V1VerifierTasks(QueryV1VerifierTasksRequest) returns (QueryV1VerifierTasksResponse);
+
+  // V1PanelVote returns one V1 panel seat row (CHAINFIX1).
+  rpc V1PanelVote(QueryV1PanelVoteRequest) returns (QueryV1PanelVoteResponse);
+
+  // V1TaskBillingInputs returns the order's attested input token count and
+  // work units (CHAINFIX1).
+  rpc V1TaskBillingInputs(QueryV1TaskBillingInputsRequest) returns (QueryV1TaskBillingInputsResponse);
 }
 
 // Fresh Phase 0 has no settlement preview, challenge-id, proof, opening, or

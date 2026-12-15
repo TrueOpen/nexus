@@ -57,6 +57,9 @@ type attemptState struct {
 	// InputReads counts the offer-stage reads of the order's input served to the Worker while
 	// the ticket was out (at most maxOfferInputReads).
 	InputReads uint32 `json:"input_reads,omitempty"`
+	// InlineInput records that the order's input bytes were pushed inline in DispatchOfferV1. A
+	// late accept of such a ticket is answered with a revoke (lateAcceptRevoke).
+	InlineInput bool `json:"inline_input,omitempty"`
 	// Outcome is UNSPECIFIED while the ticket is out.
 	Outcome taskv1.DispatchAttemptOutcomeV1 `json:"outcome"`
 	// Reject is the signed DispatchRejectV1 of a REJECTED attempt as received, RejectDigest its
@@ -223,7 +226,7 @@ func (s *orderState) winner() *attemptState {
 // order quota left) is counted under that rule, and named only when there is one: waiting for the
 // member to come back does not help such an order.
 func (s *orderState) skipSummary() string {
-	var timedOut, unreachable, rejected, paused, bondFloor, bondMultiple, bondUnknown, quota int
+	var timedOut, unreachable, rejected, paused, bondFloor, bondMultiple, bondUnknown, quota, gateWaits int
 	for i := range s.Rounds {
 		for j := range s.Rounds[i].Attempts {
 			switch a := &s.Rounds[i].Attempts[j]; {
@@ -242,6 +245,8 @@ func (s *orderState) skipSummary() string {
 				bondUnknown++
 			case a.Skip == opsmetrics.SkipWorkerQuota:
 				quota++
+			case a.Skip == opsmetrics.SkipOfferGateWait:
+				gateWaits++
 			default:
 				unreachable++
 			}
@@ -251,7 +256,7 @@ func (s *orderState) skipSummary() string {
 	for _, rule := range []struct {
 		count int
 		name  string
-	}{{paused, "paused on chain"}, {bondFloor, "below the Worker bond floor"}, {bondMultiple, "with a bond below the order's value multiple"}, {bondUnknown, "with a bond the chain did not answer"}, {quota, "without order quota"}} {
+	}{{paused, "paused on chain"}, {bondFloor, "below the Worker bond floor"}, {bondMultiple, "with a bond below the order's value multiple"}, {bondUnknown, "with a bond the chain did not answer"}, {quota, "without order quota"}, {gateWaits, "busy past the offer gate wait"}} {
 		if rule.count != 0 {
 			summary += fmt.Sprintf(", %d %s", rule.count, rule.name)
 		}

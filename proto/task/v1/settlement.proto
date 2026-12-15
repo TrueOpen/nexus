@@ -91,6 +91,13 @@ enum TaskReimbursementKindV1 {
   // Gas for a verify result, single or batched.
   // TASK_REIMBURSEMENT_KIND_V1_VERIFY_RESULT identifies the corresponding protocol value.
   TASK_REIMBURSEMENT_KIND_V1_VERIFY_RESULT = 6;
+  // Gas for a Worker's self-rescue material receipt (V1, C4); recorded only
+  // when the receipt changed the material lock (never for a NOOP).
+  TASK_REIMBURSEMENT_KIND_V1_MATERIAL_SELF_RESCUE = 8;
+  // Gas for a Task Builder's material receipt item of
+  // MsgBatchAttestMaterialReceipts (V1, C4; CHAINFIX1), by item index;
+  // recorded only when the item changed the material lock.
+  TASK_REIMBURSEMENT_KIND_V1_MATERIAL_ATTEST = 9;
 }
 
 // ConsensusClusterMemberV1 is one accepted result in the unique threshold

@@ -44,6 +44,8 @@ func newFakeBackend() *fakeBackend {
 			SchemaVersion: 1,
 			ShieldPaused:  false,
 			ShieldDenominations: []*sharedv1.Amount{
+				{AtomicUnits: "100000"},
+				{AtomicUnits: "500000"},
 				{AtomicUnits: "1000000"},
 			},
 			ShieldRelayFeeMax:     &sharedv1.Amount{AtomicUnits: "100000"},
@@ -376,5 +378,122 @@ func TestGRPCOnlyMiddlewareStrictNativeGRPC(t *testing.T) {
 	}
 	if called != 3 {
 		t.Fatalf("expected 3 accepted calls, got %d", called)
+	}
+}
+
+func TestR2Node02ShieldRelayPolicyQuotesQuantizedFeeFloor(t *testing.T) {
+	relayer := "trueopen1relayerquantized"
+	backend := newFakeBackend() // min_denomination = 100,000 -> step = 100,000 / 200 = 500
+
+	for _, tc := range []struct {
+		minCfg  uint64
+		maxCfg  uint64
+		wantMin string
+		wantMax string
+	}{
+		{750, 2000, "1000", "2000"},
+		{1234, 0, "1500", "1500"},
+		{1000, 5000, "1000", "5000"},
+	} {
+		svc := New(nil, Config{
+			Enabled:                  true,
+			RelayerAddress:           relayer,
+			MinRelayFee:              tc.minCfg,
+			MaxRelayFee:              tc.maxCfg,
+			SupportedCircuitVersions: []uint32{1},
+			GasLimit:                 500_000,
+			MaxConcurrent:            4,
+			RequestsPerSecond:        10,
+			Burst:                    10,
+		}, backend)
+		pol, err := svc.GetShieldRelayPolicy(context.Background(), connect.NewRequest(&nexusv1.GetShieldRelayPolicyRequest{}))
+		if err != nil {
+			t.Fatalf("GetShieldRelayPolicy(%d,%d): %v", tc.minCfg, tc.maxCfg, err)
+		}
+		if gotMin, gotMax := pol.Msg.GetMinRelayFee().GetAtomicUnits(), pol.Msg.GetMaxRelayFee().GetAtomicUnits(); gotMin != tc.wantMin || gotMax != tc.wantMax {
+			t.Fatalf("GetShieldRelayPolicy(%d,%d) quoted [%s, %s], want [%s, %s] (R2-node-02)",
+				tc.minCfg, tc.maxCfg, gotMin, gotMax, tc.wantMin, tc.wantMax)
+		}
+	}
+
+	// Governance-adjusted min_denomination = 1,000,000 -> dynamic step = 5,000.
+	govBackend := newFakeBackend()
+	govBackend.params.ShieldDenominations = []*sharedv1.Amount{{AtomicUnits: "1000000"}}
+	govSvc := New(nil, Config{
+		Enabled:                  true,
+		RelayerAddress:           relayer,
+		MinRelayFee:              1200,
+		MaxRelayFee:              20000,
+		SupportedCircuitVersions: []uint32{1},
+		GasLimit:                 500_000,
+		MaxConcurrent:            4,
+		RequestsPerSecond:        10,
+		Burst:                    10,
+	}, govBackend)
+	govPol, err := govSvc.GetShieldRelayPolicy(context.Background(), connect.NewRequest(&nexusv1.GetShieldRelayPolicyRequest{}))
+	if err != nil {
+		t.Fatalf("GetShieldRelayPolicy(gov): %v", err)
+	}
+	if got := govPol.Msg.GetMinRelayFee().GetAtomicUnits(); got != "5000" {
+		t.Fatalf("GetShieldRelayPolicy(gov min_denom=1_000_000) quoted %s, want 5000", got)
+	}
+
+	// Round-03 cross-repo check: when MinRelayFee=1234 and MaxRelayFee=0 (defaulting MaxRelayFee to
+	// MinRelayFee=1234 while GetShieldRelayPolicy quotes quantized 1500), RelayWithdrawShield MUST
+	// accept the quoted 1500 fee (and reject 1501)!
+	quantBackend := newFakeBackend()
+	quantBackend.submitData = mustTxMsgData(t, "/shield.v1.MsgWithdrawShieldResponse", &shieldv1.MsgWithdrawShieldResponse{
+		NewRoot: bytes.Repeat([]byte{0x22}, 32),
+	})
+	quantSvc := New(nil, Config{
+		Enabled:                  true,
+		RelayerAddress:           relayer,
+		MinRelayFee:              1234,
+		MaxRelayFee:              0,
+		SupportedCircuitVersions: []uint32{1, 4},
+		GasLimit:                 500_000,
+		MaxConcurrent:            4,
+		RequestsPerSecond:        10,
+		Burst:                    10,
+		WaitConfirm:              true,
+	}, quantBackend)
+	root := bytes.Repeat([]byte{0x11}, 32)
+	proof := bytes.Repeat([]byte{0x80}, 128)
+	change := bytes.Repeat([]byte{0x05}, 32) // non-zero change -> non-dust-sweep ceiling check!
+
+	acceptResp, err := quantSvc.RelayWithdrawShield(context.Background(), connect.NewRequest(&nexusv1.RelayWithdrawShieldRequest{
+		Msg: &shieldv1.MsgWithdrawShield{
+			SignerAddress:    relayer,
+			RecipientAddress: "trueopen1recipient",
+			CircuitVersion:   4,
+			Proof:            proof,
+			MerkleRoot:       root,
+			Nullifiers:       [][]byte{bytes.Repeat([]byte{0x07}, 32)},
+			ChangeCommitment: change,
+			WithdrawAmount:   &sharedv1.Amount{AtomicUnits: "1000000"},
+			RelayFee:         &sharedv1.Amount{AtomicUnits: "1500"},
+		},
+	}))
+	if err != nil || acceptResp.Msg.GetRelayStatus() != nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_COMMITTED {
+		t.Fatalf("quoted quantized relay_fee=1500 (with MinRelayFee=1234, MaxRelayFee=0) rejected: status=%v reason=%q err=%v",
+			acceptResp.Msg.GetRelayStatus(), acceptResp.Msg.GetReason(), err)
+	}
+
+	rejectResp, err := quantSvc.RelayWithdrawShield(context.Background(), connect.NewRequest(&nexusv1.RelayWithdrawShieldRequest{
+		Msg: &shieldv1.MsgWithdrawShield{
+			SignerAddress:    relayer,
+			RecipientAddress: "trueopen1recipient",
+			CircuitVersion:   4,
+			Proof:            proof,
+			MerkleRoot:       root,
+			Nullifiers:       [][]byte{bytes.Repeat([]byte{0x08}, 32)},
+			ChangeCommitment: change,
+			WithdrawAmount:   &sharedv1.Amount{AtomicUnits: "1000000"},
+			RelayFee:         &sharedv1.Amount{AtomicUnits: "1501"},
+		},
+	}))
+	if err != nil || rejectResp.Msg.GetRelayStatus() != nexusv1.ShieldRelayStatusV1_SHIELD_RELAY_STATUS_V1_REJECTED_PRECHECK {
+		t.Fatalf("relay_fee=1501 above quantized ceiling 1500 should reject, got status=%v reason=%q err=%v",
+			rejectResp.Msg.GetRelayStatus(), rejectResp.Msg.GetReason(), err)
 	}
 }

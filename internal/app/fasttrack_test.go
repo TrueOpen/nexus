@@ -190,10 +190,25 @@ func TestFastTrackMountedOnTLSAndPlainIngressWithGracefulDrain(t *testing.T) {
 		t.Fatalf("expected immediate first SSE line over TLS ingress, got %q (err=%v)", line, err)
 	}
 
-	// Check /v1/fast-track/stats mid-stream.
-	statsResp, err := httpsClient.Get(baseURL + "/v1/fast-track/stats")
+	// Unauthenticated GET /v1/fast-track/stats MUST return 401 Unauthorized (N-S6)!
+	unauthStatsResp, err := httpsClient.Get(baseURL + "/v1/fast-track/stats")
 	if err != nil {
 		t.Fatal(err)
+	}
+	_ = unauthStatsResp.Body.Close()
+	if unauthStatsResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /v1/fast-track/stats = %d, want 401 (N-S6)", unauthStatsResp.StatusCode)
+	}
+
+	// Authenticated GET /v1/fast-track/stats succeeds mid-stream.
+	statsReq, _ := http.NewRequest(http.MethodGet, baseURL+"/v1/fast-track/stats", nil)
+	statsReq.Header.Set("Authorization", "Bearer ingress-fasttrack-bearer")
+	statsResp, err := httpsClient.Do(statsReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if statsResp.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated GET /v1/fast-track/stats = %d, want 200", statsResp.StatusCode)
 	}
 	var st fasttrack.Stats
 	_ = json.NewDecoder(statsResp.Body).Decode(&st)

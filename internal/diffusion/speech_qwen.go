@@ -40,6 +40,8 @@ const (
 	RequestRefTextTooLong        = "ref_text_too_long"
 	RequestRefFramesOutOfRange   = "ref_frames_out_of_range"
 	RequestRefCodesOutOfRange    = "ref_codes_out_of_range"
+	RequestVoiceUnavailable      = "voice_unavailable"
+	RequestCASOwnerMismatch      = "cas_owner_mismatch"
 )
 
 // RequestVoicePromptMalformed is the input code of a voice_prompt that is not one of the two shapes.
@@ -435,6 +437,49 @@ func (e Entry) checkQwenRequest(input SpeechInput) (uint64, error) {
 		}
 	}
 	return SpeechTextUnits(input.Text), nil
+}
+
+// ParseVoicePromptJSON parses and validates a standalone canonical voice_prompt JSON object
+// ({mode: "icl", spk_emb, ref_codes, ref_text} or {mode: "xvec", spk_emb}) stored in MediaCAS
+// so CheckVoicePrompt can enforce CPU structural invariants before order dispatch (NX-S2).
+func ParseVoicePromptJSON(raw []byte) (VoicePrompt, error) {
+	fail := func(code, detail string) (VoicePrompt, error) {
+		return VoicePrompt{}, &RequestError{Code: code, Detail: detail}
+	}
+	if !utf8.Valid(raw) {
+		return fail(RequestVoicePromptMalformed, "voice prompt bytes are not valid UTF-8")
+	}
+	p := jsonParser{src: raw}
+	val, err := p.parseValue()
+	if err != nil {
+		return fail(RequestVoicePromptMalformed, err.Error())
+	}
+	p.skipWS()
+	if p.pos != len(p.src) {
+		return fail(RequestVoicePromptMalformed, "trailing data after voice prompt JSON")
+	}
+	vp, ok := val.(*jsonObject)
+	if !ok || duplicateAtAnyDepth(vp) {
+		return fail(RequestVoicePromptMalformed, "voice prompt must be a JSON object without duplicate keys")
+	}
+	prompt := make(map[string]string, len(vp.members))
+	for _, m := range vp.members {
+		str, isStr := m.val.(jsonString)
+		if !isStr || m.keyBadSurrogate || str.badSurrogate {
+			return fail(RequestVoicePromptMalformed, "every voice_prompt member must be a valid UTF-8 string")
+		}
+		prompt[m.key] = str.value
+	}
+	if refText, hasRef := prompt["ref_text"]; hasRef {
+		if hasControlCharacter(refText) || strings.Contains(refText, "<|") || strings.Contains(refText, "|>") {
+			return fail(RequestVoicePromptMalformed, "ref_text contains control character or reserved sequence")
+		}
+	}
+	parsed, err := parseVoicePrompt(prompt)
+	if err != nil {
+		return VoicePrompt{}, err
+	}
+	return parsed, nil
 }
 
 // CheckVoicePrompt is the CPU structural check of a parsed voice profile against its entry, before

@@ -26,11 +26,19 @@ func TestTaskParticipant(t *testing.T) {
 	fsm, _ := c.getFSM(session, task)
 	fsm.mu.Lock()
 	fsm.panelRounds = map[uint32]chaincli.AnchorPanelRound{
+		1: {AssignmentHeight: 150, ClosedHeight: 190, Members: []string{"trueopen1closedround"}},
 		2: {AssignmentHeight: 200, Members: []string{"trueopen1member"}},
 		3: {Members: []string{"trueopen1undrawn"}},
 	}
 	fsm.mu.Unlock()
-	for operator, want := range map[string]bool{winner: true, "trueopen1member": true, "trueopen1undrawn": false, "trueopen1other": false, "": false} {
+	for operator, want := range map[string]bool{
+		winner:                true,
+		"trueopen1member":      true,
+		"trueopen1closedround": false,
+		"trueopen1undrawn":     false,
+		"trueopen1other":       false,
+		"":                     false,
+	} {
 		if got := c.TaskParticipant(session, task, operator); got != want {
 			t.Fatalf("%q: participant %v, want %v", operator, got, want)
 		}

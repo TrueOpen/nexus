@@ -1,0 +1,35 @@
+{
+ "_source": {
+  "hf_repo": "RedHatAI/Qwen3.5-4B-FP8-dynamic",
+  "hf_commit": "397b7ba47a99b3221ebfc0cfc5a279118cb733ad",
+  "tokenizer_json_sha256": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+  "manifest_tokenizer_json_sha256": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+  "files_sha256": {
+   "tokenizer.json": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+   "tokenizer_config.json": "a4f52c2103a685c3d9f3022b3954246fbab865abd709ac69d8b8a98f79580564",
+   "chat_template.jinja": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+   "generation_config.json": "265579a8b4ae793b451baf40b93fbb5e8c19a197899ad36c787f838ca8303254",
+   "config.json": "adb21629f2577f579147b5d1fe3c2a90c7495c02bef2d9a1637fdc007731c4a8"
+  },
+  "prompt_template_overhead_tokens_basis": "Qwen3.5: TOKSPEC 2026-12-14 measured up to 98 tokens over the payload bytes (one minimal tool); lead decision >= 120."
+ },
+ "profiles": [
+  {
+   "_registration": "testnet/registered/3-RedHatAI:Qwen3.5-4B-FP8-dynamic",
+   "model_id": "0x7fbc9b67c8e9e22966296820257c1256dd03695be0fcf3c8623ba5d31590bc45",
+   "profile_version": 1,
+   "tokenizer_json_path": "qwen3.5-4b-fp8-dynamic.tokenizer.json",
+   "tokenizer_sha256": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+   "hf_repo": "RedHatAI/Qwen3.5-4B-FP8-dynamic",
+   "hf_revision": "397b7ba47a99b3221ebfc0cfc5a279118cb733ad",
+   "stop_token_ids": [
+    248044
+   ],
+   "prompt_template_overhead_tokens": 120,
+   "rule_version": 1,
+   "reasoning_parser": "qwen3@1",
+   "starts_in_reasoning_block": true,
+   "tool_call_parser": "qwen3_coder@1"
+  }
+ ]
+}

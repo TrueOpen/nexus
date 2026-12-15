@@ -10,6 +10,7 @@ package chaincli
 
 import (
 	"fmt"
+	"strings"
 
 	"golang.org/x/crypto/sha3"
 	"google.golang.org/protobuf/proto"
@@ -43,6 +44,9 @@ func keccak256(data []byte) [32]byte {
 // no Worker reveal Msg and no public Challenge Msg.
 const (
 	TypeURLMsgSubmitInferReceipt       = "/task.v1.MsgSubmitInferReceipt"
+	// V1 protocol (C1): the Task Builder's receipt batch and its slow-receipt billing check.
+	TypeURLMsgBatchSubmitInferReceipts = "/task.v1.MsgBatchSubmitInferReceipts"
+	TypeURLMsgAttestSlowReceipts       = "/task.v1.MsgAttestSlowReceipts"
 	TypeURLMsgSubmitVerifierHandraises = "/task.v1.MsgSubmitVerifierHandraises"
 	TypeURLMsgSubmitVerifyCommit       = "/task.v1.MsgSubmitVerifyCommit"
 	TypeURLMsgBatchSubmitVerifyCommit  = "/task.v1.MsgBatchSubmitVerifyCommit"
@@ -121,7 +125,7 @@ func BuildSignedTx(s TxSigner, p TxParams, msgs ...*anypb.Any) ([]byte, error) {
 		return nil, err
 	}
 	fee := &txv1beta1.Fee{GasLimit: p.GasLimit}
-	if p.FeeDenom != "" {
+	if p.FeeDenom != "" && !zeroFeeAmount(p.FeeAmount) {
 		fee.Amount = []*basev1beta1.Coin{{Denom: p.FeeDenom, Amount: p.FeeAmount}}
 	}
 	authInfoBytes, err := proto.Marshal(&txv1beta1.AuthInfo{
@@ -161,4 +165,23 @@ func BuildSignedTx(s TxSigner, p TxParams, msgs ...*anypb.Any) ([]byte, error) {
 		return nil, fmt.Errorf("txbuild: marshal tx raw: %w", err)
 	}
 	return raw, nil
+}
+
+// TxGasLimit is the gas limit a signed transaction (TxRaw bytes) was signed with.
+func TxGasLimit(raw []byte) (uint64, error) {
+	var tx txv1beta1.TxRaw
+	if err := proto.Unmarshal(raw, &tx); err != nil {
+		return 0, fmt.Errorf("tx gas limit: decode: %w", err)
+	}
+	var auth txv1beta1.AuthInfo
+	if err := proto.Unmarshal(tx.GetAuthInfoBytes(), &auth); err != nil {
+		return 0, fmt.Errorf("tx gas limit: decode auth info: %w", err)
+	}
+	return auth.GetFee().GetGasLimit(), nil
+}
+
+// zeroFeeAmount reports a fee of 0 ("", "0", "00"): such a transaction carries no fee coin, as the
+// chain refuses a zero-amount coin and a price of 0 asks for nothing (I3 item 2).
+func zeroFeeAmount(amount string) bool {
+	return strings.Trim(strings.TrimSpace(amount), "0") == ""
 }

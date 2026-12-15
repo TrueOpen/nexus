@@ -497,6 +497,7 @@ func (c *Coordinator) recoverTasks(ctx context.Context) error {
 			order = types.Order{SessionID: sn.SessionID, TaskID: sn.TaskID, ModelID: sn.ModelID, PayloadCID: sn.PayloadCID, User: sn.User}
 		}
 		fsm := c.newFSM(order)
+		c.clearAbandonedRecord(key)
 		fsm.restoreFrom(sn)
 		freshTaskFacts := false
 

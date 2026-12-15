@@ -31,6 +31,17 @@ type Config struct {
 	// TombstoneRetentionBlocks is how long a tombstone outlives max(deletion height, retention
 	// height) before Sweep reclaims it, in blocks. 0 keeps tombstones forever.
 	TombstoneRetentionBlocks uint64
+	// MaxOutputStreamBytes bounds one streamed OUTPUT upload and is what an open stream reserves;
+	// 0 (or a value above MaxBlobBytes) takes MaxBlobBytes.
+	MaxOutputStreamBytes uint64
+}
+
+// outputStreamLimit is the most OUTPUT text one stream may write (and reserves while open).
+func (c Config) outputStreamLimit() uint64 {
+	if c.MaxOutputStreamBytes == 0 || c.MaxOutputStreamBytes > c.MaxBlobBytes {
+		return c.MaxBlobBytes
+	}
+	return c.MaxOutputStreamBytes
 }
 
 func (c Config) validate() error {
@@ -71,6 +82,9 @@ type UploadHeader struct {
 	// .transcript.json and verifies its canonical 6-key structure and segments count before commit.
 	// Set by the Service after authorization, never taken from the uploader.
 	TranscribeValidChunks []uint64 `json:",omitempty"`
+	// TranscribeExpectedInput, when non-nil, binds .transcript.json audio_sha256, language, and task
+	// to the task's stored order input (NX-F3). Set by the Service after authorization.
+	TranscribeExpectedInput *diffusion.TranscribeInput `json:",omitempty"`
 }
 
 type Option func(*Store)
@@ -385,7 +399,7 @@ func (u *Upload) prepare(_ context.Context, deferMetadata bool) (Metadata, error
 		manifest = parsed
 	}
 	if len(u.header.TranscribeValidChunks) > 0 {
-		if err := diffusion.VerifyTranscriptJSON(u.transcriptBody, u.header.TranscribeValidChunks); err != nil {
+		if err := diffusion.VerifyTranscriptJSONForOrder(u.transcriptBody, u.header.TranscribeValidChunks, u.header.TranscribeExpectedInput); err != nil {
 			u.abortLocked()
 			return Metadata{}, fmt.Errorf("%w: %v", ErrMalformed, err)
 		}
@@ -853,6 +867,77 @@ func (s *Store) OpenStored(_ context.Context, key ObjectKey) (io.ReadCloser, err
 		return nil, fmt.Errorf("%w: open blob: %v", ErrStorage, err)
 	}
 	return file, nil
+}
+
+// OpenStoredRange is OpenRange for a Builder's own checks of an object it has just stored: a STORED
+// object (committed, not yet READY) is read too. The D5 audio duration scan runs right after
+// CommitDiffusionUpload, before the object turns READY, and OpenRange (a serving path, READY only)
+// refused it, so every TTS fell back to RULE_UNCOVERED (package A round 1, real-chain case 7).
+func (s *Store) OpenStoredRange(_ context.Context, key ObjectKey, offset, length uint64) (io.ReadCloser, error) {
+	s.maintenance.RLock()
+	defer s.maintenance.RUnlock()
+	encoded := objectKeyString(key)
+	if _, found, err := s.tombstoneRecord(encoded); err != nil {
+		return nil, err
+	} else if found {
+		return nil, ErrNotFound
+	}
+	record, found, err := s.metadataRecord(encoded)
+	if err != nil {
+		return nil, err
+	}
+	if !found || (record.Metadata.State != StateStored && record.Metadata.State != StateReady) {
+		return nil, ErrNotFound
+	}
+	if offset >= record.Metadata.SizeBytes {
+		return nil, ErrRangeInvalid
+	}
+	if length == 0 {
+		length = record.Metadata.SizeBytes - offset
+	}
+	if length == 0 || length > s.cfg.MaxRangeBytes || length > record.Metadata.SizeBytes-offset {
+		return nil, ErrRangeInvalid
+	}
+	file, err := os.Open(s.blobPath(record.BlobHash))
+	if err != nil {
+		return nil, fmt.Errorf("%w: open blob: %v", ErrStorage, err)
+	}
+	return &sectionReadCloser{Reader: io.NewSectionReader(file, int64(offset), int64(length)), closer: file}, nil
+}
+
+// OpenPreparedInput opens the INPUT object of key once its bytes are prepared: PrepareInput has
+// synced the blob and checked its hash, even if MarkInputReady has not run yet. OpenTask hands the
+// order to the dispatcher (OnOrder) before it marks the input READY, so a walk that reaches its
+// first offer quickly finds no INPUT index yet (ResolveObject: ErrNotFound) for an input that is
+// already complete on disk; this is what that walk reads instead. Only INPUT is served, and a
+// tombstoned or quarantined object is not.
+func (s *Store) OpenPreparedInput(_ context.Context, key ObjectKey) (io.ReadCloser, uint64, error) {
+	if key.Kind != ObjectKindInput {
+		return nil, 0, fmt.Errorf("%w: prepared open is for INPUT only", ErrMalformed)
+	}
+	s.maintenance.RLock()
+	defer s.maintenance.RUnlock()
+	encoded := objectKeyString(key)
+	if _, found, err := s.tombstoneRecord(encoded); err != nil {
+		return nil, 0, err
+	} else if found {
+		return nil, 0, ErrNotFound
+	}
+	record, found, err := s.metadataRecord(encoded)
+	if err != nil {
+		return nil, 0, err
+	}
+	switch {
+	case !found:
+		return nil, 0, ErrNotFound
+	case record.Metadata.State != StatePrepared && record.Metadata.State != StateStored && record.Metadata.State != StateReady:
+		return nil, 0, ErrNotFound
+	}
+	file, err := os.Open(s.blobPath(record.BlobHash))
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: open blob: %v", ErrStorage, err)
+	}
+	return file, record.Metadata.SizeBytes, nil
 }
 
 type sectionReadCloser struct {

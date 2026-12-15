@@ -1110,9 +1110,19 @@ func (x *HandraiseRootNoticeV1) GetProof() *v1.HandraiseInclusionProofV1 {
 
 // DispatchOfferV1 defines the canonical DispatchOfferV1 fields.
 type DispatchOfferV1 struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Ticket        *v1.DispatchTicketV1   `protobuf:"bytes,1,opt,name=ticket,proto3" json:"ticket,omitempty"`
-	SignedOrder   *v1.SignedOrderV2      `protobuf:"bytes,2,opt,name=signed_order,json=signedOrder,proto3" json:"signed_order,omitempty"`
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Ticket      *v1.DispatchTicketV1   `protobuf:"bytes,1,opt,name=ticket,proto3" json:"ticket,omitempty"`
+	SignedOrder *v1.SignedOrderV2      `protobuf:"bytes,2,opt,name=signed_order,json=signedOrder,proto3" json:"signed_order,omitempty"`
+	// Optional order input, sent with the offer so that a text order starts
+	// without a separate input read. Empty unless the receiving Cortex declared
+	// the capability on this stream (request header
+	// Trueopen-Dispatch-Inline-Input-Max-Bytes, see PHASE1_CONTRACT "Inline
+	// offer input"): a strict decoder built before this field refuses the whole
+	// offer. At most 524288 bytes and never above the declared count; only for
+	// TEXT_GENERATION and CHAT orders. The Worker checks the length against
+	// signed_order.order.input_size_bytes and SHA-256 against ticket.input_hash
+	// before it answers. Not part of any signing preimage.
+	InlineInput   []byte `protobuf:"bytes,3,opt,name=inline_input,json=inlineInput,proto3" json:"inline_input,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1157,6 +1167,13 @@ func (x *DispatchOfferV1) GetTicket() *v1.DispatchTicketV1 {
 func (x *DispatchOfferV1) GetSignedOrder() *v1.SignedOrderV2 {
 	if x != nil {
 		return x.SignedOrder
+	}
+	return nil
+}
+
+func (x *DispatchOfferV1) GetInlineInput() []byte {
+	if x != nil {
+		return x.InlineInput
 	}
 	return nil
 }
@@ -2220,10 +2237,11 @@ const file_nexus_v1_dispatch_proto_rawDesc = "" +
 	"\abinding\x18\v \x01(\v2!.nexus.v1.BuilderMessageBindingV1R\abinding\"\x85\x01\n" +
 	"\x15HandraiseRootNoticeV1\x122\n" +
 	"\x04root\x18\x01 \x01(\v2\x1e.task.v1.SignedHandraiseRootV1R\x04root\x128\n" +
-	"\x05proof\x18\x02 \x01(\v2\".task.v1.HandraiseInclusionProofV1R\x05proof\"\x7f\n" +
+	"\x05proof\x18\x02 \x01(\v2\".task.v1.HandraiseInclusionProofV1R\x05proof\"\xc1\x01\n" +
 	"\x0fDispatchOfferV1\x121\n" +
 	"\x06ticket\x18\x01 \x01(\v2\x19.task.v1.DispatchTicketV1R\x06ticket\x129\n" +
-	"\fsigned_order\x18\x02 \x01(\v2\x16.task.v1.SignedOrderV2R\vsignedOrder\"\xe6\x02\n" +
+	"\fsigned_order\x18\x02 \x01(\v2\x16.task.v1.SignedOrderV2R\vsignedOrder\x12!\n" +
+	"\finline_input\x18\x03 \x01(\fR\vinlineInputJ\x04\b\x04\x10\x05R\x17inline_input_media_type\"\xe6\x02\n" +
 	"\x16DispatchResultHeaderV1\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12>\n" +
 	"\rwinner_ticket\x18\x02 \x01(\v2\x19.task.v1.DispatchTicketV1R\fwinnerTicket\x121\n" +

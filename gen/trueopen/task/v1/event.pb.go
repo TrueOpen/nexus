@@ -3104,11 +3104,1194 @@ func (x *EventAnchorPositionsDrawn) GetProofDeadlineHeight() uint64 {
 	return 0
 }
 
+// EventAutoInfraOutageTriggered is emitted when Task Builder silence pauses the outage clock.
+type EventAutoInfraOutageTriggered struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Height              uint64                 `protobuf:"varint,1,opt,name=height,proto3" json:"height,omitempty"`
+	LastBuilderTxHeight uint64                 `protobuf:"varint,2,opt,name=last_builder_tx_height,json=lastBuilderTxHeight,proto3" json:"last_builder_tx_height,omitempty"`
+	SilentBlocks        uint64                 `protobuf:"varint,3,opt,name=silent_blocks,json=silentBlocks,proto3" json:"silent_blocks,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *EventAutoInfraOutageTriggered) Reset() {
+	*x = EventAutoInfraOutageTriggered{}
+	mi := &file_task_v1_event_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventAutoInfraOutageTriggered) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventAutoInfraOutageTriggered) ProtoMessage() {}
+
+func (x *EventAutoInfraOutageTriggered) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventAutoInfraOutageTriggered.ProtoReflect.Descriptor instead.
+func (*EventAutoInfraOutageTriggered) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *EventAutoInfraOutageTriggered) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *EventAutoInfraOutageTriggered) GetLastBuilderTxHeight() uint64 {
+	if x != nil {
+		return x.LastBuilderTxHeight
+	}
+	return 0
+}
+
+func (x *EventAutoInfraOutageTriggered) GetSilentBlocks() uint64 {
+	if x != nil {
+		return x.SilentBlocks
+	}
+	return 0
+}
+
+// EventAutoInfraOutageCleared is emitted when a Task Builder transaction ends an automatic pause.
+type EventAutoInfraOutageCleared struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Height        uint64                 `protobuf:"varint,1,opt,name=height,proto3" json:"height,omitempty"`
+	PausedBlocks  uint64                 `protobuf:"varint,2,opt,name=paused_blocks,json=pausedBlocks,proto3" json:"paused_blocks,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EventAutoInfraOutageCleared) Reset() {
+	*x = EventAutoInfraOutageCleared{}
+	mi := &file_task_v1_event_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventAutoInfraOutageCleared) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventAutoInfraOutageCleared) ProtoMessage() {}
+
+func (x *EventAutoInfraOutageCleared) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventAutoInfraOutageCleared.ProtoReflect.Descriptor instead.
+func (*EventAutoInfraOutageCleared) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *EventAutoInfraOutageCleared) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *EventAutoInfraOutageCleared) GetPausedBlocks() uint64 {
+	if x != nil {
+		return x.PausedBlocks
+	}
+	return 0
+}
+
+// EventManualInfraOutageUpdated is emitted for every accepted MsgSetInfraOutage.
+type EventManualInfraOutageUpdated struct {
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	Height                 uint64                 `protobuf:"varint,1,opt,name=height,proto3" json:"height,omitempty"`
+	Active                 bool                   `protobuf:"varint,2,opt,name=active,proto3" json:"active,omitempty"`
+	ExpiresHeight          uint64                 `protobuf:"varint,3,opt,name=expires_height,json=expiresHeight,proto3" json:"expires_height,omitempty"`
+	RetroactiveFromHeight  uint64                 `protobuf:"varint,4,opt,name=retroactive_from_height,json=retroactiveFromHeight,proto3" json:"retroactive_from_height,omitempty"`
+	RetroactiveBlocksAdded uint64                 `protobuf:"varint,5,opt,name=retroactive_blocks_added,json=retroactiveBlocksAdded,proto3" json:"retroactive_blocks_added,omitempty"`
+	Submitter              string                 `protobuf:"bytes,6,opt,name=submitter,proto3" json:"submitter,omitempty"`
+	Reason                 string                 `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
+	// Operator address of the declaring Task Builder, or the x/gov authority.
+	// expires_height and the retroactive fields are this declarer's row; a
+	// lift by x/gov lifts every row.
+	Declarer string `protobuf:"bytes,8,opt,name=declarer,proto3" json:"declarer,omitempty"`
+	// Declaration rows in force after the change.
+	InForceDeclarations uint32 `protobuf:"varint,9,opt,name=in_force_declarations,json=inForceDeclarations,proto3" json:"in_force_declarations,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *EventManualInfraOutageUpdated) Reset() {
+	*x = EventManualInfraOutageUpdated{}
+	mi := &file_task_v1_event_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventManualInfraOutageUpdated) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventManualInfraOutageUpdated) ProtoMessage() {}
+
+func (x *EventManualInfraOutageUpdated) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventManualInfraOutageUpdated.ProtoReflect.Descriptor instead.
+func (*EventManualInfraOutageUpdated) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *EventManualInfraOutageUpdated) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *EventManualInfraOutageUpdated) GetActive() bool {
+	if x != nil {
+		return x.Active
+	}
+	return false
+}
+
+func (x *EventManualInfraOutageUpdated) GetExpiresHeight() uint64 {
+	if x != nil {
+		return x.ExpiresHeight
+	}
+	return 0
+}
+
+func (x *EventManualInfraOutageUpdated) GetRetroactiveFromHeight() uint64 {
+	if x != nil {
+		return x.RetroactiveFromHeight
+	}
+	return 0
+}
+
+func (x *EventManualInfraOutageUpdated) GetRetroactiveBlocksAdded() uint64 {
+	if x != nil {
+		return x.RetroactiveBlocksAdded
+	}
+	return 0
+}
+
+func (x *EventManualInfraOutageUpdated) GetSubmitter() string {
+	if x != nil {
+		return x.Submitter
+	}
+	return ""
+}
+
+func (x *EventManualInfraOutageUpdated) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *EventManualInfraOutageUpdated) GetDeclarer() string {
+	if x != nil {
+		return x.Declarer
+	}
+	return ""
+}
+
+func (x *EventManualInfraOutageUpdated) GetInForceDeclarations() uint32 {
+	if x != nil {
+		return x.InForceDeclarations
+	}
+	return 0
+}
+
+// EventManualInfraOutageExpired is emitted when a declared outage reaches its expiry.
+type EventManualInfraOutageExpired struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Height uint64                 `protobuf:"varint,1,opt,name=height,proto3" json:"height,omitempty"`
+	// The declarer whose row expired.
+	Declarer string `protobuf:"bytes,2,opt,name=declarer,proto3" json:"declarer,omitempty"`
+	// The row was removed before its expiry to make room for a declaration of
+	// an active Task Builder: its declarer is no longer in the active
+	// BuilderSet.
+	Evicted       bool `protobuf:"varint,3,opt,name=evicted,proto3" json:"evicted,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EventManualInfraOutageExpired) Reset() {
+	*x = EventManualInfraOutageExpired{}
+	mi := &file_task_v1_event_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventManualInfraOutageExpired) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventManualInfraOutageExpired) ProtoMessage() {}
+
+func (x *EventManualInfraOutageExpired) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventManualInfraOutageExpired.ProtoReflect.Descriptor instead.
+func (*EventManualInfraOutageExpired) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *EventManualInfraOutageExpired) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *EventManualInfraOutageExpired) GetDeclarer() string {
+	if x != nil {
+		return x.Declarer
+	}
+	return ""
+}
+
+func (x *EventManualInfraOutageExpired) GetEvicted() bool {
+	if x != nil {
+		return x.Evicted
+	}
+	return false
+}
+
+// EventAuditDrawBeaconDegraded is emitted when a draw height's seed could not
+// be built from two distinct proposer beacons. mode is SINGLE_VERIFIED_BEACON
+// or NO_VERIFIED_BEACON_FORCED_AUDIT.
+type EventAuditDrawBeaconDegraded struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AnchorHeight  uint64                 `protobuf:"varint,1,opt,name=anchor_height,json=anchorHeight,proto3" json:"anchor_height,omitempty"`
+	Mode          string                 `protobuf:"bytes,2,opt,name=mode,proto3" json:"mode,omitempty"`
+	PendingCount  uint64                 `protobuf:"varint,3,opt,name=pending_count,json=pendingCount,proto3" json:"pending_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EventAuditDrawBeaconDegraded) Reset() {
+	*x = EventAuditDrawBeaconDegraded{}
+	mi := &file_task_v1_event_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventAuditDrawBeaconDegraded) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventAuditDrawBeaconDegraded) ProtoMessage() {}
+
+func (x *EventAuditDrawBeaconDegraded) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventAuditDrawBeaconDegraded.ProtoReflect.Descriptor instead.
+func (*EventAuditDrawBeaconDegraded) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *EventAuditDrawBeaconDegraded) GetAnchorHeight() uint64 {
+	if x != nil {
+		return x.AnchorHeight
+	}
+	return 0
+}
+
+func (x *EventAuditDrawBeaconDegraded) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *EventAuditDrawBeaconDegraded) GetPendingCount() uint64 {
+	if x != nil {
+		return x.PendingCount
+	}
+	return 0
+}
+
+// EventTaskUnselectedSettled is emitted when the draw does not select a task.
+type EventTaskUnselectedSettled struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	TaskId         []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Worker         string                 `protobuf:"bytes,2,opt,name=worker,proto3" json:"worker,omitempty"`
+	DispatchPeriod uint64                 `protobuf:"varint,3,opt,name=dispatch_period,json=dispatchPeriod,proto3" json:"dispatch_period,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *EventTaskUnselectedSettled) Reset() {
+	*x = EventTaskUnselectedSettled{}
+	mi := &file_task_v1_event_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventTaskUnselectedSettled) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventTaskUnselectedSettled) ProtoMessage() {}
+
+func (x *EventTaskUnselectedSettled) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventTaskUnselectedSettled.ProtoReflect.Descriptor instead.
+func (*EventTaskUnselectedSettled) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *EventTaskUnselectedSettled) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *EventTaskUnselectedSettled) GetWorker() string {
+	if x != nil {
+		return x.Worker
+	}
+	return ""
+}
+
+func (x *EventTaskUnselectedSettled) GetDispatchPeriod() uint64 {
+	if x != nil {
+		return x.DispatchPeriod
+	}
+	return 0
+}
+
+// EventTaskSampledForAudit is emitted when a task is to be audited. It is the
+// same for every reason a task can be audited for: the reason (random draw,
+// probe order, operator forced audit, pending billing, escalation) and the
+// rate are kept in chain state for settlement and never appear in an event.
+type EventTaskSampledForAudit struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	TaskId               []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Worker               string                 `protobuf:"bytes,2,opt,name=worker,proto3" json:"worker,omitempty"`
+	UploadDeadlineHeight uint64                 `protobuf:"varint,3,opt,name=upload_deadline_height,json=uploadDeadlineHeight,proto3" json:"upload_deadline_height,omitempty"`
+	DispatchPeriod       uint64                 `protobuf:"varint,4,opt,name=dispatch_period,json=dispatchPeriod,proto3" json:"dispatch_period,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *EventTaskSampledForAudit) Reset() {
+	*x = EventTaskSampledForAudit{}
+	mi := &file_task_v1_event_proto_msgTypes[33]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventTaskSampledForAudit) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventTaskSampledForAudit) ProtoMessage() {}
+
+func (x *EventTaskSampledForAudit) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[33]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventTaskSampledForAudit.ProtoReflect.Descriptor instead.
+func (*EventTaskSampledForAudit) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{33}
+}
+
+func (x *EventTaskSampledForAudit) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *EventTaskSampledForAudit) GetWorker() string {
+	if x != nil {
+		return x.Worker
+	}
+	return ""
+}
+
+func (x *EventTaskSampledForAudit) GetUploadDeadlineHeight() uint64 {
+	if x != nil {
+		return x.UploadDeadlineHeight
+	}
+	return 0
+}
+
+func (x *EventTaskSampledForAudit) GetDispatchPeriod() uint64 {
+	if x != nil {
+		return x.DispatchPeriod
+	}
+	return 0
+}
+
+// EventTaskAuditConcluded is emitted when a task's audit conclusion is
+// applied. It does not say why the task was audited.
+type EventTaskAuditConcluded struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TaskId        []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Worker        string                 `protobuf:"bytes,2,opt,name=worker,proto3" json:"worker,omitempty"`
+	Conclusion    AuditConclusionV1      `protobuf:"varint,3,opt,name=conclusion,proto3,enum=task.v1.AuditConclusionV1" json:"conclusion,omitempty"`
+	SettledUnits  uint64                 `protobuf:"varint,4,opt,name=settled_units,json=settledUnits,proto3" json:"settled_units,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EventTaskAuditConcluded) Reset() {
+	*x = EventTaskAuditConcluded{}
+	mi := &file_task_v1_event_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventTaskAuditConcluded) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventTaskAuditConcluded) ProtoMessage() {}
+
+func (x *EventTaskAuditConcluded) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventTaskAuditConcluded.ProtoReflect.Descriptor instead.
+func (*EventTaskAuditConcluded) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *EventTaskAuditConcluded) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *EventTaskAuditConcluded) GetWorker() string {
+	if x != nil {
+		return x.Worker
+	}
+	return ""
+}
+
+func (x *EventTaskAuditConcluded) GetConclusion() AuditConclusionV1 {
+	if x != nil {
+		return x.Conclusion
+	}
+	return AuditConclusionV1_AUDIT_CONCLUSION_V1_UNSPECIFIED
+}
+
+func (x *EventTaskAuditConcluded) GetSettledUnits() uint64 {
+	if x != nil {
+		return x.SettledUnits
+	}
+	return 0
+}
+
+// EventAuditPoolFunded is emitted when a settlement pays into the audit pool.
+type EventAuditPoolFunded struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	TaskId          []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	VerifyShare     *v1.Amount             `protobuf:"bytes,2,opt,name=verify_share,json=verifyShare,proto3" json:"verify_share,omitempty"`
+	NetworkFeeShare *v1.Amount             `protobuf:"bytes,3,opt,name=network_fee_share,json=networkFeeShare,proto3" json:"network_fee_share,omitempty"`
+	PoolBalance     *v1.Amount             `protobuf:"bytes,4,opt,name=pool_balance,json=poolBalance,proto3" json:"pool_balance,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *EventAuditPoolFunded) Reset() {
+	*x = EventAuditPoolFunded{}
+	mi := &file_task_v1_event_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventAuditPoolFunded) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventAuditPoolFunded) ProtoMessage() {}
+
+func (x *EventAuditPoolFunded) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventAuditPoolFunded.ProtoReflect.Descriptor instead.
+func (*EventAuditPoolFunded) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *EventAuditPoolFunded) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *EventAuditPoolFunded) GetVerifyShare() *v1.Amount {
+	if x != nil {
+		return x.VerifyShare
+	}
+	return nil
+}
+
+func (x *EventAuditPoolFunded) GetNetworkFeeShare() *v1.Amount {
+	if x != nil {
+		return x.NetworkFeeShare
+	}
+	return nil
+}
+
+func (x *EventAuditPoolFunded) GetPoolBalance() *v1.Amount {
+	if x != nil {
+		return x.PoolBalance
+	}
+	return nil
+}
+
+// EventAuditPoolAutoReplenished is emitted when the Treasury tops the audit pool up.
+type EventAuditPoolAutoReplenished struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Height        uint64                 `protobuf:"varint,1,opt,name=height,proto3" json:"height,omitempty"`
+	Amount        *v1.Amount             `protobuf:"bytes,2,opt,name=amount,proto3" json:"amount,omitempty"`
+	PoolBalance   *v1.Amount             `protobuf:"bytes,3,opt,name=pool_balance,json=poolBalance,proto3" json:"pool_balance,omitempty"`
+	ArrearsTotal  *v1.Amount             `protobuf:"bytes,4,opt,name=arrears_total,json=arrearsTotal,proto3" json:"arrears_total,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EventAuditPoolAutoReplenished) Reset() {
+	*x = EventAuditPoolAutoReplenished{}
+	mi := &file_task_v1_event_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventAuditPoolAutoReplenished) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventAuditPoolAutoReplenished) ProtoMessage() {}
+
+func (x *EventAuditPoolAutoReplenished) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventAuditPoolAutoReplenished.ProtoReflect.Descriptor instead.
+func (*EventAuditPoolAutoReplenished) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *EventAuditPoolAutoReplenished) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *EventAuditPoolAutoReplenished) GetAmount() *v1.Amount {
+	if x != nil {
+		return x.Amount
+	}
+	return nil
+}
+
+func (x *EventAuditPoolAutoReplenished) GetPoolBalance() *v1.Amount {
+	if x != nil {
+		return x.PoolBalance
+	}
+	return nil
+}
+
+func (x *EventAuditPoolAutoReplenished) GetArrearsTotal() *v1.Amount {
+	if x != nil {
+		return x.ArrearsTotal
+	}
+	return nil
+}
+
+// EventVerifierFeePaid is emitted when the audit pool pays one verification fee.
+type EventVerifierFeePaid struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	TaskId      []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Verifier    string                 `protobuf:"bytes,2,opt,name=verifier,proto3" json:"verifier,omitempty"`
+	Beneficiary string                 `protobuf:"bytes,3,opt,name=beneficiary,proto3" json:"beneficiary,omitempty"`
+	Net         *v1.Amount             `protobuf:"bytes,4,opt,name=net,proto3" json:"net,omitempty"`
+	Maintenance *v1.Amount             `protobuf:"bytes,5,opt,name=maintenance,proto3" json:"maintenance,omitempty"`
+	// Zero when paid at once; the arrears sequence when paid late.
+	ArrearsSeq    uint64 `protobuf:"varint,6,opt,name=arrears_seq,json=arrearsSeq,proto3" json:"arrears_seq,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EventVerifierFeePaid) Reset() {
+	*x = EventVerifierFeePaid{}
+	mi := &file_task_v1_event_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventVerifierFeePaid) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventVerifierFeePaid) ProtoMessage() {}
+
+func (x *EventVerifierFeePaid) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventVerifierFeePaid.ProtoReflect.Descriptor instead.
+func (*EventVerifierFeePaid) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *EventVerifierFeePaid) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *EventVerifierFeePaid) GetVerifier() string {
+	if x != nil {
+		return x.Verifier
+	}
+	return ""
+}
+
+func (x *EventVerifierFeePaid) GetBeneficiary() string {
+	if x != nil {
+		return x.Beneficiary
+	}
+	return ""
+}
+
+func (x *EventVerifierFeePaid) GetNet() *v1.Amount {
+	if x != nil {
+		return x.Net
+	}
+	return nil
+}
+
+func (x *EventVerifierFeePaid) GetMaintenance() *v1.Amount {
+	if x != nil {
+		return x.Maintenance
+	}
+	return nil
+}
+
+func (x *EventVerifierFeePaid) GetArrearsSeq() uint64 {
+	if x != nil {
+		return x.ArrearsSeq
+	}
+	return 0
+}
+
+// EventVerifierArrearsRecorded is emitted when the audit pool cannot pay a fee that fell due.
+type EventVerifierArrearsRecorded struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Seq           uint64                 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`
+	TaskId        []byte                 `protobuf:"bytes,2,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Verifier      string                 `protobuf:"bytes,3,opt,name=verifier,proto3" json:"verifier,omitempty"`
+	NetDue        *v1.Amount             `protobuf:"bytes,4,opt,name=net_due,json=netDue,proto3" json:"net_due,omitempty"`
+	MaintDue      *v1.Amount             `protobuf:"bytes,5,opt,name=maint_due,json=maintDue,proto3" json:"maint_due,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EventVerifierArrearsRecorded) Reset() {
+	*x = EventVerifierArrearsRecorded{}
+	mi := &file_task_v1_event_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventVerifierArrearsRecorded) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventVerifierArrearsRecorded) ProtoMessage() {}
+
+func (x *EventVerifierArrearsRecorded) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventVerifierArrearsRecorded.ProtoReflect.Descriptor instead.
+func (*EventVerifierArrearsRecorded) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *EventVerifierArrearsRecorded) GetSeq() uint64 {
+	if x != nil {
+		return x.Seq
+	}
+	return 0
+}
+
+func (x *EventVerifierArrearsRecorded) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *EventVerifierArrearsRecorded) GetVerifier() string {
+	if x != nil {
+		return x.Verifier
+	}
+	return ""
+}
+
+func (x *EventVerifierArrearsRecorded) GetNetDue() *v1.Amount {
+	if x != nil {
+		return x.NetDue
+	}
+	return nil
+}
+
+func (x *EventVerifierArrearsRecorded) GetMaintDue() *v1.Amount {
+	if x != nil {
+		return x.MaintDue
+	}
+	return nil
+}
+
+// EventBillingHoldExpiredRefunded is emitted when a settlement held for a
+// missing Task Builder billing check is refunded to the user in full.
+type EventBillingHoldExpiredRefunded struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	TaskId           []byte                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Worker           string                 `protobuf:"bytes,2,opt,name=worker,proto3" json:"worker,omitempty"`
+	HoldExpireHeight uint64                 `protobuf:"varint,3,opt,name=hold_expire_height,json=holdExpireHeight,proto3" json:"hold_expire_height,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *EventBillingHoldExpiredRefunded) Reset() {
+	*x = EventBillingHoldExpiredRefunded{}
+	mi := &file_task_v1_event_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventBillingHoldExpiredRefunded) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventBillingHoldExpiredRefunded) ProtoMessage() {}
+
+func (x *EventBillingHoldExpiredRefunded) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventBillingHoldExpiredRefunded.ProtoReflect.Descriptor instead.
+func (*EventBillingHoldExpiredRefunded) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *EventBillingHoldExpiredRefunded) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *EventBillingHoldExpiredRefunded) GetWorker() string {
+	if x != nil {
+		return x.Worker
+	}
+	return ""
+}
+
+func (x *EventBillingHoldExpiredRefunded) GetHoldExpireHeight() uint64 {
+	if x != nil {
+		return x.HoldExpireHeight
+	}
+	return 0
+}
+
+// EventV1QueueItemQuarantined is emitted when an item of a V1 block queue is
+// moved to quarantine after failing in too many blocks. It is sent back to its
+// queue at retry_height, or earlier by MsgRetryV1Quarantined.
+type EventV1QueueItemQuarantined struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Queue           V1QueueKindV1          `protobuf:"varint,1,opt,name=queue,proto3,enum=task.v1.V1QueueKindV1" json:"queue,omitempty"`
+	TaskId          []byte                 `protobuf:"bytes,2,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	ArrearsSeq      uint64                 `protobuf:"varint,3,opt,name=arrears_seq,json=arrearsSeq,proto3" json:"arrears_seq,omitempty"`
+	Failures        uint32                 `protobuf:"varint,4,opt,name=failures,proto3" json:"failures,omitempty"`
+	Height          uint64                 `protobuf:"varint,5,opt,name=height,proto3" json:"height,omitempty"`
+	RetryHeight     uint64                 `protobuf:"varint,6,opt,name=retry_height,json=retryHeight,proto3" json:"retry_height,omitempty"`
+	QuarantineCount uint32                 `protobuf:"varint,7,opt,name=quarantine_count,json=quarantineCount,proto3" json:"quarantine_count,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *EventV1QueueItemQuarantined) Reset() {
+	*x = EventV1QueueItemQuarantined{}
+	mi := &file_task_v1_event_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventV1QueueItemQuarantined) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventV1QueueItemQuarantined) ProtoMessage() {}
+
+func (x *EventV1QueueItemQuarantined) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventV1QueueItemQuarantined.ProtoReflect.Descriptor instead.
+func (*EventV1QueueItemQuarantined) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *EventV1QueueItemQuarantined) GetQueue() V1QueueKindV1 {
+	if x != nil {
+		return x.Queue
+	}
+	return V1QueueKindV1_V1_QUEUE_KIND_V1_UNSPECIFIED
+}
+
+func (x *EventV1QueueItemQuarantined) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *EventV1QueueItemQuarantined) GetArrearsSeq() uint64 {
+	if x != nil {
+		return x.ArrearsSeq
+	}
+	return 0
+}
+
+func (x *EventV1QueueItemQuarantined) GetFailures() uint32 {
+	if x != nil {
+		return x.Failures
+	}
+	return 0
+}
+
+func (x *EventV1QueueItemQuarantined) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *EventV1QueueItemQuarantined) GetRetryHeight() uint64 {
+	if x != nil {
+		return x.RetryHeight
+	}
+	return 0
+}
+
+func (x *EventV1QueueItemQuarantined) GetQuarantineCount() uint32 {
+	if x != nil {
+		return x.QuarantineCount
+	}
+	return 0
+}
+
+// EventV1QuarantineRetried is emitted when a quarantined item is sent back to
+// its queue: by governance, or automatically when its wait is over.
+type EventV1QuarantineRetried struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Queue         V1QueueKindV1          `protobuf:"varint,1,opt,name=queue,proto3,enum=task.v1.V1QueueKindV1" json:"queue,omitempty"`
+	TaskId        []byte                 `protobuf:"bytes,2,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	ArrearsSeq    uint64                 `protobuf:"varint,3,opt,name=arrears_seq,json=arrearsSeq,proto3" json:"arrears_seq,omitempty"`
+	Height        uint64                 `protobuf:"varint,4,opt,name=height,proto3" json:"height,omitempty"`
+	Automatic     bool                   `protobuf:"varint,5,opt,name=automatic,proto3" json:"automatic,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EventV1QuarantineRetried) Reset() {
+	*x = EventV1QuarantineRetried{}
+	mi := &file_task_v1_event_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventV1QuarantineRetried) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventV1QuarantineRetried) ProtoMessage() {}
+
+func (x *EventV1QuarantineRetried) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventV1QuarantineRetried.ProtoReflect.Descriptor instead.
+func (*EventV1QuarantineRetried) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *EventV1QuarantineRetried) GetQueue() V1QueueKindV1 {
+	if x != nil {
+		return x.Queue
+	}
+	return V1QueueKindV1_V1_QUEUE_KIND_V1_UNSPECIFIED
+}
+
+func (x *EventV1QuarantineRetried) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *EventV1QuarantineRetried) GetArrearsSeq() uint64 {
+	if x != nil {
+		return x.ArrearsSeq
+	}
+	return 0
+}
+
+func (x *EventV1QuarantineRetried) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *EventV1QuarantineRetried) GetAutomatic() bool {
+	if x != nil {
+		return x.Automatic
+	}
+	return false
+}
+
+// EventV1QuarantinedTaskClosed is emitted when a task that has kept failing in
+// quarantine for its whole lifecycle is closed. The user is refunded in full
+// and the Worker is paid nothing for the task, without a fault. refunded is
+// false when even the refund could not be settled: the task is then only
+// taken out of its Worker batch, so that the rest of the batch is paid.
+type EventV1QuarantinedTaskClosed struct {
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	Queue                  V1QueueKindV1          `protobuf:"varint,1,opt,name=queue,proto3,enum=task.v1.V1QueueKindV1" json:"queue,omitempty"`
+	TaskId                 []byte                 `protobuf:"bytes,2,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	Worker                 string                 `protobuf:"bytes,3,opt,name=worker,proto3" json:"worker,omitempty"`
+	FirstQuarantinedHeight uint64                 `protobuf:"varint,4,opt,name=first_quarantined_height,json=firstQuarantinedHeight,proto3" json:"first_quarantined_height,omitempty"`
+	Height                 uint64                 `protobuf:"varint,5,opt,name=height,proto3" json:"height,omitempty"`
+	Refunded               bool                   `protobuf:"varint,6,opt,name=refunded,proto3" json:"refunded,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *EventV1QuarantinedTaskClosed) Reset() {
+	*x = EventV1QuarantinedTaskClosed{}
+	mi := &file_task_v1_event_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EventV1QuarantinedTaskClosed) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EventV1QuarantinedTaskClosed) ProtoMessage() {}
+
+func (x *EventV1QuarantinedTaskClosed) ProtoReflect() protoreflect.Message {
+	mi := &file_task_v1_event_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EventV1QuarantinedTaskClosed.ProtoReflect.Descriptor instead.
+func (*EventV1QuarantinedTaskClosed) Descriptor() ([]byte, []int) {
+	return file_task_v1_event_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *EventV1QuarantinedTaskClosed) GetQueue() V1QueueKindV1 {
+	if x != nil {
+		return x.Queue
+	}
+	return V1QueueKindV1_V1_QUEUE_KIND_V1_UNSPECIFIED
+}
+
+func (x *EventV1QuarantinedTaskClosed) GetTaskId() []byte {
+	if x != nil {
+		return x.TaskId
+	}
+	return nil
+}
+
+func (x *EventV1QuarantinedTaskClosed) GetWorker() string {
+	if x != nil {
+		return x.Worker
+	}
+	return ""
+}
+
+func (x *EventV1QuarantinedTaskClosed) GetFirstQuarantinedHeight() uint64 {
+	if x != nil {
+		return x.FirstQuarantinedHeight
+	}
+	return 0
+}
+
+func (x *EventV1QuarantinedTaskClosed) GetHeight() uint64 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+func (x *EventV1QuarantinedTaskClosed) GetRefunded() bool {
+	if x != nil {
+		return x.Refunded
+	}
+	return false
+}
+
 var File_task_v1_event_proto protoreflect.FileDescriptor
 
 const file_task_v1_event_proto_rawDesc = "" +
 	"\n" +
-	"\x13task/v1/event.proto\x12\atask.v1\x1a\x16shared/v1/amount.proto\x1a\x16shared/v1/common.proto\x1a\x1fshared/v1/round_economics.proto\x1a\x14task/v1/anchor.proto\x1a\x18task/v1/assignment.proto\x1a\x16task/v1/deadline.proto\x1a\x1ctask/v1/dispatch_event.proto\x1a\x15task/v1/session.proto\x1a\x18task/v1/settlement.proto\x1a\x1ctask/v1/value_evidence.proto\"\xb6\x02\n" +
+	"\x13task/v1/event.proto\x12\atask.v1\x1a\x16shared/v1/amount.proto\x1a\x16shared/v1/common.proto\x1a\x1fshared/v1/round_economics.proto\x1a\x14task/v1/anchor.proto\x1a\x18task/v1/assignment.proto\x1a\x16task/v1/deadline.proto\x1a\x1ctask/v1/dispatch_event.proto\x1a\x15task/v1/session.proto\x1a\x18task/v1/settlement.proto\x1a\x16task/v1/v1_audit.proto\x1a\x1ctask/v1/value_evidence.proto\"\xb6\x02\n" +
 	"\x13EventSessionCreated\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\fR\tsessionId\x12\x14\n" +
@@ -3373,7 +4556,99 @@ const file_task_v1_event_proto_rawDesc = "" +
 	"\tpositions\x18\x02 \x03(\x04R\tpositions\x12=\n" +
 	"\x1bposition_beacon_last_height\x18\x03 \x01(\x04R\x18positionBeaconLastHeight\x126\n" +
 	"\x17opening_deadline_height\x18\x04 \x01(\x04R\x15openingDeadlineHeight\x122\n" +
-	"\x15proof_deadline_height\x18\x05 \x01(\x04R\x13proofDeadlineHeight*\x8a\x01\n" +
+	"\x15proof_deadline_height\x18\x05 \x01(\x04R\x13proofDeadlineHeight\"\x91\x01\n" +
+	"\x1dEventAutoInfraOutageTriggered\x12\x16\n" +
+	"\x06height\x18\x01 \x01(\x04R\x06height\x123\n" +
+	"\x16last_builder_tx_height\x18\x02 \x01(\x04R\x13lastBuilderTxHeight\x12#\n" +
+	"\rsilent_blocks\x18\x03 \x01(\x04R\fsilentBlocks\"Z\n" +
+	"\x1bEventAutoInfraOutageCleared\x12\x16\n" +
+	"\x06height\x18\x01 \x01(\x04R\x06height\x12#\n" +
+	"\rpaused_blocks\x18\x02 \x01(\x04R\fpausedBlocks\"\xee\x02\n" +
+	"\x1dEventManualInfraOutageUpdated\x12\x16\n" +
+	"\x06height\x18\x01 \x01(\x04R\x06height\x12\x16\n" +
+	"\x06active\x18\x02 \x01(\bR\x06active\x12%\n" +
+	"\x0eexpires_height\x18\x03 \x01(\x04R\rexpiresHeight\x126\n" +
+	"\x17retroactive_from_height\x18\x04 \x01(\x04R\x15retroactiveFromHeight\x128\n" +
+	"\x18retroactive_blocks_added\x18\x05 \x01(\x04R\x16retroactiveBlocksAdded\x12\x1c\n" +
+	"\tsubmitter\x18\x06 \x01(\tR\tsubmitter\x12\x16\n" +
+	"\x06reason\x18\a \x01(\tR\x06reason\x12\x1a\n" +
+	"\bdeclarer\x18\b \x01(\tR\bdeclarer\x122\n" +
+	"\x15in_force_declarations\x18\t \x01(\rR\x13inForceDeclarations\"m\n" +
+	"\x1dEventManualInfraOutageExpired\x12\x16\n" +
+	"\x06height\x18\x01 \x01(\x04R\x06height\x12\x1a\n" +
+	"\bdeclarer\x18\x02 \x01(\tR\bdeclarer\x12\x18\n" +
+	"\aevicted\x18\x03 \x01(\bR\aevicted\"|\n" +
+	"\x1cEventAuditDrawBeaconDegraded\x12#\n" +
+	"\ranchor_height\x18\x01 \x01(\x04R\fanchorHeight\x12\x12\n" +
+	"\x04mode\x18\x02 \x01(\tR\x04mode\x12#\n" +
+	"\rpending_count\x18\x03 \x01(\x04R\fpendingCount\"v\n" +
+	"\x1aEventTaskUnselectedSettled\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x16\n" +
+	"\x06worker\x18\x02 \x01(\tR\x06worker\x12'\n" +
+	"\x0fdispatch_period\x18\x03 \x01(\x04R\x0edispatchPeriod\"\xaa\x01\n" +
+	"\x18EventTaskSampledForAudit\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x16\n" +
+	"\x06worker\x18\x02 \x01(\tR\x06worker\x124\n" +
+	"\x16upload_deadline_height\x18\x03 \x01(\x04R\x14uploadDeadlineHeight\x12'\n" +
+	"\x0fdispatch_period\x18\x04 \x01(\x04R\x0edispatchPeriod\"\xab\x01\n" +
+	"\x17EventTaskAuditConcluded\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x16\n" +
+	"\x06worker\x18\x02 \x01(\tR\x06worker\x12:\n" +
+	"\n" +
+	"conclusion\x18\x03 \x01(\x0e2\x1a.task.v1.AuditConclusionV1R\n" +
+	"conclusion\x12#\n" +
+	"\rsettled_units\x18\x04 \x01(\x04R\fsettledUnits\"\xda\x01\n" +
+	"\x14EventAuditPoolFunded\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x124\n" +
+	"\fverify_share\x18\x02 \x01(\v2\x11.shared.v1.AmountR\vverifyShare\x12=\n" +
+	"\x11network_fee_share\x18\x03 \x01(\v2\x11.shared.v1.AmountR\x0fnetworkFeeShare\x124\n" +
+	"\fpool_balance\x18\x04 \x01(\v2\x11.shared.v1.AmountR\vpoolBalance\"\xd0\x01\n" +
+	"\x1dEventAuditPoolAutoReplenished\x12\x16\n" +
+	"\x06height\x18\x01 \x01(\x04R\x06height\x12)\n" +
+	"\x06amount\x18\x02 \x01(\v2\x11.shared.v1.AmountR\x06amount\x124\n" +
+	"\fpool_balance\x18\x03 \x01(\v2\x11.shared.v1.AmountR\vpoolBalance\x126\n" +
+	"\rarrears_total\x18\x04 \x01(\v2\x11.shared.v1.AmountR\farrearsTotal\"\xe8\x01\n" +
+	"\x14EventVerifierFeePaid\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x1a\n" +
+	"\bverifier\x18\x02 \x01(\tR\bverifier\x12 \n" +
+	"\vbeneficiary\x18\x03 \x01(\tR\vbeneficiary\x12#\n" +
+	"\x03net\x18\x04 \x01(\v2\x11.shared.v1.AmountR\x03net\x123\n" +
+	"\vmaintenance\x18\x05 \x01(\v2\x11.shared.v1.AmountR\vmaintenance\x12\x1f\n" +
+	"\varrears_seq\x18\x06 \x01(\x04R\n" +
+	"arrearsSeq\"\xc1\x01\n" +
+	"\x1cEventVerifierArrearsRecorded\x12\x10\n" +
+	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12\x17\n" +
+	"\atask_id\x18\x02 \x01(\fR\x06taskId\x12\x1a\n" +
+	"\bverifier\x18\x03 \x01(\tR\bverifier\x12*\n" +
+	"\anet_due\x18\x04 \x01(\v2\x11.shared.v1.AmountR\x06netDue\x12.\n" +
+	"\tmaint_due\x18\x05 \x01(\v2\x11.shared.v1.AmountR\bmaintDue\"\x80\x01\n" +
+	"\x1fEventBillingHoldExpiredRefunded\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\fR\x06taskId\x12\x16\n" +
+	"\x06worker\x18\x02 \x01(\tR\x06worker\x12,\n" +
+	"\x12hold_expire_height\x18\x03 \x01(\x04R\x10holdExpireHeight\"\x87\x02\n" +
+	"\x1bEventV1QueueItemQuarantined\x12,\n" +
+	"\x05queue\x18\x01 \x01(\x0e2\x16.task.v1.V1QueueKindV1R\x05queue\x12\x17\n" +
+	"\atask_id\x18\x02 \x01(\fR\x06taskId\x12\x1f\n" +
+	"\varrears_seq\x18\x03 \x01(\x04R\n" +
+	"arrearsSeq\x12\x1a\n" +
+	"\bfailures\x18\x04 \x01(\rR\bfailures\x12\x16\n" +
+	"\x06height\x18\x05 \x01(\x04R\x06height\x12!\n" +
+	"\fretry_height\x18\x06 \x01(\x04R\vretryHeight\x12)\n" +
+	"\x10quarantine_count\x18\a \x01(\rR\x0fquarantineCount\"\xb8\x01\n" +
+	"\x18EventV1QuarantineRetried\x12,\n" +
+	"\x05queue\x18\x01 \x01(\x0e2\x16.task.v1.V1QueueKindV1R\x05queue\x12\x17\n" +
+	"\atask_id\x18\x02 \x01(\fR\x06taskId\x12\x1f\n" +
+	"\varrears_seq\x18\x03 \x01(\x04R\n" +
+	"arrearsSeq\x12\x16\n" +
+	"\x06height\x18\x04 \x01(\x04R\x06height\x12\x1c\n" +
+	"\tautomatic\x18\x05 \x01(\bR\tautomatic\"\xeb\x01\n" +
+	"\x1cEventV1QuarantinedTaskClosed\x12,\n" +
+	"\x05queue\x18\x01 \x01(\x0e2\x16.task.v1.V1QueueKindV1R\x05queue\x12\x17\n" +
+	"\atask_id\x18\x02 \x01(\fR\x06taskId\x12\x16\n" +
+	"\x06worker\x18\x03 \x01(\tR\x06worker\x128\n" +
+	"\x18first_quarantined_height\x18\x04 \x01(\x04R\x16firstQuarantinedHeight\x12\x16\n" +
+	"\x06height\x18\x05 \x01(\x04R\x06height\x12\x1a\n" +
+	"\brefunded\x18\x06 \x01(\bR\brefunded*\x8a\x01\n" +
 	"\x12RevealPhaseTrigger\x12$\n" +
 	" REVEAL_PHASE_TRIGGER_UNSPECIFIED\x10\x00\x12$\n" +
 	" REVEAL_PHASE_TRIGGER_ALL_COMMITS\x10\x01\x12(\n" +
@@ -3392,7 +4667,7 @@ func file_task_v1_event_proto_rawDescGZIP() []byte {
 }
 
 var file_task_v1_event_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_task_v1_event_proto_msgTypes = make([]protoimpl.MessageInfo, 27)
+var file_task_v1_event_proto_msgTypes = make([]protoimpl.MessageInfo, 43)
 var file_task_v1_event_proto_goTypes = []any{
 	(RevealPhaseTrigger)(0),                    // 0: task.v1.RevealPhaseTrigger
 	(*EventSessionCreated)(nil),                // 1: task.v1.EventSessionCreated
@@ -3422,59 +4697,77 @@ var file_task_v1_event_proto_goTypes = []any{
 	(*EventAnchorAuditSelected)(nil),           // 25: task.v1.EventAnchorAuditSelected
 	(*EventAnchorCommitmentListRecorded)(nil),  // 26: task.v1.EventAnchorCommitmentListRecorded
 	(*EventAnchorPositionsDrawn)(nil),          // 27: task.v1.EventAnchorPositionsDrawn
-	(*SessionFunderV1)(nil),                    // 28: task.v1.SessionFunderV1
-	(*SessionRefundTargetV1)(nil),              // 29: task.v1.SessionRefundTargetV1
-	(*v1.Amount)(nil),                          // 30: shared.v1.Amount
-	(TaskFailureClass)(0),                      // 31: task.v1.TaskFailureClass
-	(v1.FailureClassificationSource)(0),        // 32: shared.v1.FailureClassificationSource
-	(TaskVerdict)(0),                           // 33: task.v1.TaskVerdict
-	(*SettlementItemV1)(nil),                   // 34: task.v1.SettlementItemV1
-	(DeadlineKindV1)(0),                        // 35: task.v1.DeadlineKindV1
-	(DeadlineTransitionCode)(0),                // 36: task.v1.DeadlineTransitionCode
-	(v1.RoundOutcomeV1)(0),                     // 37: shared.v1.RoundOutcomeV1
-	(TaskReimbursementKindV1)(0),               // 38: task.v1.TaskReimbursementKindV1
-	(*EventVerifierValueEvidenceAccepted)(nil), // 39: task.v1.EventVerifierValueEvidenceAccepted
-	(*EventDispatchRecorded)(nil),              // 40: task.v1.EventDispatchRecorded
-	(*EventSessionBuilderBound)(nil),           // 41: task.v1.EventSessionBuilderBound
-	(*EventSessionTakeoverRegistered)(nil),     // 42: task.v1.EventSessionTakeoverRegistered
-	(*EventSessionTakeoverVoided)(nil),         // 43: task.v1.EventSessionTakeoverVoided
-	(*EventDispatchCompensationClaimed)(nil),   // 44: task.v1.EventDispatchCompensationClaimed
-	(*EventDispatchCompensationPaid)(nil),      // 45: task.v1.EventDispatchCompensationPaid
-	(*EventDispatchCompensationRebutted)(nil),  // 46: task.v1.EventDispatchCompensationRebutted
-	(*EventDispatchChallengeOpened)(nil),       // 47: task.v1.EventDispatchChallengeOpened
-	(*EventDispatchChallengeResolved)(nil),     // 48: task.v1.EventDispatchChallengeResolved
-	(*EventBuilderDispatchFaultRecorded)(nil),  // 49: task.v1.EventBuilderDispatchFaultRecorded
-	(*EventSessionDeposited)(nil),              // 50: task.v1.EventSessionDeposited
-	(*EventSessionWithdrawRequested)(nil),      // 51: task.v1.EventSessionWithdrawRequested
-	(*EventSessionWithdrawEffective)(nil),      // 52: task.v1.EventSessionWithdrawEffective
-	(*EventSessionKeyChangeRequested)(nil),     // 53: task.v1.EventSessionKeyChangeRequested
-	(*EventOrderCancelRequested)(nil),          // 54: task.v1.EventOrderCancelRequested
-	(AnchorVerdictV1)(0),                       // 55: task.v1.AnchorVerdictV1
-	(AnchorResultSourceV1)(0),                  // 56: task.v1.AnchorResultSourceV1
+	(*EventAutoInfraOutageTriggered)(nil),      // 28: task.v1.EventAutoInfraOutageTriggered
+	(*EventAutoInfraOutageCleared)(nil),        // 29: task.v1.EventAutoInfraOutageCleared
+	(*EventManualInfraOutageUpdated)(nil),      // 30: task.v1.EventManualInfraOutageUpdated
+	(*EventManualInfraOutageExpired)(nil),      // 31: task.v1.EventManualInfraOutageExpired
+	(*EventAuditDrawBeaconDegraded)(nil),       // 32: task.v1.EventAuditDrawBeaconDegraded
+	(*EventTaskUnselectedSettled)(nil),         // 33: task.v1.EventTaskUnselectedSettled
+	(*EventTaskSampledForAudit)(nil),           // 34: task.v1.EventTaskSampledForAudit
+	(*EventTaskAuditConcluded)(nil),            // 35: task.v1.EventTaskAuditConcluded
+	(*EventAuditPoolFunded)(nil),               // 36: task.v1.EventAuditPoolFunded
+	(*EventAuditPoolAutoReplenished)(nil),      // 37: task.v1.EventAuditPoolAutoReplenished
+	(*EventVerifierFeePaid)(nil),               // 38: task.v1.EventVerifierFeePaid
+	(*EventVerifierArrearsRecorded)(nil),       // 39: task.v1.EventVerifierArrearsRecorded
+	(*EventBillingHoldExpiredRefunded)(nil),    // 40: task.v1.EventBillingHoldExpiredRefunded
+	(*EventV1QueueItemQuarantined)(nil),        // 41: task.v1.EventV1QueueItemQuarantined
+	(*EventV1QuarantineRetried)(nil),           // 42: task.v1.EventV1QuarantineRetried
+	(*EventV1QuarantinedTaskClosed)(nil),       // 43: task.v1.EventV1QuarantinedTaskClosed
+	(*SessionFunderV1)(nil),                    // 44: task.v1.SessionFunderV1
+	(*SessionRefundTargetV1)(nil),              // 45: task.v1.SessionRefundTargetV1
+	(*v1.Amount)(nil),                          // 46: shared.v1.Amount
+	(TaskFailureClass)(0),                      // 47: task.v1.TaskFailureClass
+	(v1.FailureClassificationSource)(0),        // 48: shared.v1.FailureClassificationSource
+	(TaskVerdict)(0),                           // 49: task.v1.TaskVerdict
+	(*SettlementItemV1)(nil),                   // 50: task.v1.SettlementItemV1
+	(DeadlineKindV1)(0),                        // 51: task.v1.DeadlineKindV1
+	(DeadlineTransitionCode)(0),                // 52: task.v1.DeadlineTransitionCode
+	(v1.RoundOutcomeV1)(0),                     // 53: shared.v1.RoundOutcomeV1
+	(TaskReimbursementKindV1)(0),               // 54: task.v1.TaskReimbursementKindV1
+	(*EventVerifierValueEvidenceAccepted)(nil), // 55: task.v1.EventVerifierValueEvidenceAccepted
+	(*EventDispatchRecorded)(nil),              // 56: task.v1.EventDispatchRecorded
+	(*EventSessionBuilderBound)(nil),           // 57: task.v1.EventSessionBuilderBound
+	(*EventSessionTakeoverRegistered)(nil),     // 58: task.v1.EventSessionTakeoverRegistered
+	(*EventSessionTakeoverVoided)(nil),         // 59: task.v1.EventSessionTakeoverVoided
+	(*EventDispatchCompensationClaimed)(nil),   // 60: task.v1.EventDispatchCompensationClaimed
+	(*EventDispatchCompensationPaid)(nil),      // 61: task.v1.EventDispatchCompensationPaid
+	(*EventDispatchCompensationRebutted)(nil),  // 62: task.v1.EventDispatchCompensationRebutted
+	(*EventDispatchChallengeOpened)(nil),       // 63: task.v1.EventDispatchChallengeOpened
+	(*EventDispatchChallengeResolved)(nil),     // 64: task.v1.EventDispatchChallengeResolved
+	(*EventBuilderDispatchFaultRecorded)(nil),  // 65: task.v1.EventBuilderDispatchFaultRecorded
+	(*EventSessionDeposited)(nil),              // 66: task.v1.EventSessionDeposited
+	(*EventSessionWithdrawRequested)(nil),      // 67: task.v1.EventSessionWithdrawRequested
+	(*EventSessionWithdrawEffective)(nil),      // 68: task.v1.EventSessionWithdrawEffective
+	(*EventSessionKeyChangeRequested)(nil),     // 69: task.v1.EventSessionKeyChangeRequested
+	(*EventOrderCancelRequested)(nil),          // 70: task.v1.EventOrderCancelRequested
+	(AnchorVerdictV1)(0),                       // 71: task.v1.AnchorVerdictV1
+	(AnchorResultSourceV1)(0),                  // 72: task.v1.AnchorResultSourceV1
+	(AuditConclusionV1)(0),                     // 73: task.v1.AuditConclusionV1
+	(V1QueueKindV1)(0),                         // 74: task.v1.V1QueueKindV1
 }
 var file_task_v1_event_proto_depIdxs = []int32{
-	28, // 0: task.v1.EventSessionCreated.funder:type_name -> task.v1.SessionFunderV1
-	29, // 1: task.v1.EventSessionCreated.refund_target:type_name -> task.v1.SessionRefundTargetV1
-	30, // 2: task.v1.EventSessionCreated.admin_reserve:type_name -> shared.v1.Amount
+	44, // 0: task.v1.EventSessionCreated.funder:type_name -> task.v1.SessionFunderV1
+	45, // 1: task.v1.EventSessionCreated.refund_target:type_name -> task.v1.SessionRefundTargetV1
+	46, // 2: task.v1.EventSessionCreated.admin_reserve:type_name -> shared.v1.Amount
 	0,  // 3: task.v1.EventRevealPhaseStarted.trigger:type_name -> task.v1.RevealPhaseTrigger
-	31, // 4: task.v1.EventTaskFailureClassUpdated.failure_class:type_name -> task.v1.TaskFailureClass
-	32, // 5: task.v1.EventTaskFailureClassUpdated.classification_source:type_name -> shared.v1.FailureClassificationSource
-	33, // 6: task.v1.EventTaskSettled.verdict:type_name -> task.v1.TaskVerdict
-	31, // 7: task.v1.EventTaskSettled.failure_class:type_name -> task.v1.TaskFailureClass
-	34, // 8: task.v1.EventTaskSettled.items:type_name -> task.v1.SettlementItemV1
-	35, // 9: task.v1.EventDeadlineSwept.deadline_kind:type_name -> task.v1.DeadlineKindV1
-	36, // 10: task.v1.EventDeadlineSwept.transition_code:type_name -> task.v1.DeadlineTransitionCode
-	31, // 11: task.v1.EventDeadlineSwept.failure_class:type_name -> task.v1.TaskFailureClass
-	31, // 12: task.v1.EventWorkerTimeout.failure_class:type_name -> task.v1.TaskFailureClass
-	30, // 13: task.v1.EventWorkerTimeout.refund_amount:type_name -> shared.v1.Amount
-	31, // 14: task.v1.EventVerifyOpenTimeout.failure_class:type_name -> task.v1.TaskFailureClass
-	30, // 15: task.v1.EventVerifyOpenTimeout.refund_amount:type_name -> shared.v1.Amount
-	30, // 16: task.v1.EventChallengeRoundOpened.bond:type_name -> shared.v1.Amount
-	30, // 17: task.v1.EventChallengeRoundOpened.verifier_budget:type_name -> shared.v1.Amount
-	37, // 18: task.v1.EventVerificationRoundClosed.round_outcome:type_name -> shared.v1.RoundOutcomeV1
-	33, // 19: task.v1.EventVerificationRoundClosed.verdict:type_name -> task.v1.TaskVerdict
-	38, // 20: task.v1.EventTaskGasReimbursementRecorded.reimbursement_kind:type_name -> task.v1.TaskReimbursementKindV1
-	30, // 21: task.v1.EventTaskGasReimbursementRecorded.reimbursed_amount:type_name -> shared.v1.Amount
+	47, // 4: task.v1.EventTaskFailureClassUpdated.failure_class:type_name -> task.v1.TaskFailureClass
+	48, // 5: task.v1.EventTaskFailureClassUpdated.classification_source:type_name -> shared.v1.FailureClassificationSource
+	49, // 6: task.v1.EventTaskSettled.verdict:type_name -> task.v1.TaskVerdict
+	47, // 7: task.v1.EventTaskSettled.failure_class:type_name -> task.v1.TaskFailureClass
+	50, // 8: task.v1.EventTaskSettled.items:type_name -> task.v1.SettlementItemV1
+	51, // 9: task.v1.EventDeadlineSwept.deadline_kind:type_name -> task.v1.DeadlineKindV1
+	52, // 10: task.v1.EventDeadlineSwept.transition_code:type_name -> task.v1.DeadlineTransitionCode
+	47, // 11: task.v1.EventDeadlineSwept.failure_class:type_name -> task.v1.TaskFailureClass
+	47, // 12: task.v1.EventWorkerTimeout.failure_class:type_name -> task.v1.TaskFailureClass
+	46, // 13: task.v1.EventWorkerTimeout.refund_amount:type_name -> shared.v1.Amount
+	47, // 14: task.v1.EventVerifyOpenTimeout.failure_class:type_name -> task.v1.TaskFailureClass
+	46, // 15: task.v1.EventVerifyOpenTimeout.refund_amount:type_name -> shared.v1.Amount
+	46, // 16: task.v1.EventChallengeRoundOpened.bond:type_name -> shared.v1.Amount
+	46, // 17: task.v1.EventChallengeRoundOpened.verifier_budget:type_name -> shared.v1.Amount
+	53, // 18: task.v1.EventVerificationRoundClosed.round_outcome:type_name -> shared.v1.RoundOutcomeV1
+	49, // 19: task.v1.EventVerificationRoundClosed.verdict:type_name -> task.v1.TaskVerdict
+	54, // 20: task.v1.EventTaskGasReimbursementRecorded.reimbursement_kind:type_name -> task.v1.TaskReimbursementKindV1
+	46, // 21: task.v1.EventTaskGasReimbursementRecorded.reimbursed_amount:type_name -> shared.v1.Amount
 	1,  // 22: task.v1.TaskProtocolEventPayloadV1.session_created:type_name -> task.v1.EventSessionCreated
 	2,  // 23: task.v1.TaskProtocolEventPayloadV1.order_cancelled:type_name -> task.v1.EventOrderCancelled
 	3,  // 24: task.v1.TaskProtocolEventPayloadV1.reveal_phase_started:type_name -> task.v1.EventRevealPhaseStarted
@@ -3494,34 +4787,48 @@ var file_task_v1_event_proto_depIdxs = []int32{
 	17, // 38: task.v1.TaskProtocolEventPayloadV1.verification_round_closed:type_name -> task.v1.EventVerificationRoundClosed
 	18, // 39: task.v1.TaskProtocolEventPayloadV1.task_gas_reimbursement_recorded:type_name -> task.v1.EventTaskGasReimbursementRecorded
 	19, // 40: task.v1.TaskProtocolEventPayloadV1.worker_evidence_accepted:type_name -> task.v1.EventWorkerEvidenceAccepted
-	39, // 41: task.v1.TaskProtocolEventPayloadV1.verifier_value_evidence_accepted:type_name -> task.v1.EventVerifierValueEvidenceAccepted
+	55, // 41: task.v1.TaskProtocolEventPayloadV1.verifier_value_evidence_accepted:type_name -> task.v1.EventVerifierValueEvidenceAccepted
 	20, // 42: task.v1.TaskProtocolEventPayloadV1.verifier_handraises_accepted:type_name -> task.v1.EventVerifierHandraisesAccepted
 	23, // 43: task.v1.TaskProtocolEventPayloadV1.session_key_updated:type_name -> task.v1.EventSessionKeyUpdated
 	21, // 44: task.v1.TaskProtocolEventPayloadV1.task_params_updated:type_name -> task.v1.EventTaskParamsUpdated
-	40, // 45: task.v1.TaskProtocolEventPayloadV1.dispatch_recorded:type_name -> task.v1.EventDispatchRecorded
-	41, // 46: task.v1.TaskProtocolEventPayloadV1.session_builder_bound:type_name -> task.v1.EventSessionBuilderBound
-	42, // 47: task.v1.TaskProtocolEventPayloadV1.session_takeover_registered:type_name -> task.v1.EventSessionTakeoverRegistered
-	43, // 48: task.v1.TaskProtocolEventPayloadV1.session_takeover_voided:type_name -> task.v1.EventSessionTakeoverVoided
-	44, // 49: task.v1.TaskProtocolEventPayloadV1.dispatch_compensation_claimed:type_name -> task.v1.EventDispatchCompensationClaimed
-	45, // 50: task.v1.TaskProtocolEventPayloadV1.dispatch_compensation_paid:type_name -> task.v1.EventDispatchCompensationPaid
-	46, // 51: task.v1.TaskProtocolEventPayloadV1.dispatch_compensation_rebutted:type_name -> task.v1.EventDispatchCompensationRebutted
-	47, // 52: task.v1.TaskProtocolEventPayloadV1.dispatch_challenge_opened:type_name -> task.v1.EventDispatchChallengeOpened
-	48, // 53: task.v1.TaskProtocolEventPayloadV1.dispatch_challenge_resolved:type_name -> task.v1.EventDispatchChallengeResolved
-	49, // 54: task.v1.TaskProtocolEventPayloadV1.builder_dispatch_fault_recorded:type_name -> task.v1.EventBuilderDispatchFaultRecorded
-	50, // 55: task.v1.TaskProtocolEventPayloadV1.session_deposited:type_name -> task.v1.EventSessionDeposited
-	51, // 56: task.v1.TaskProtocolEventPayloadV1.session_withdraw_requested:type_name -> task.v1.EventSessionWithdrawRequested
-	52, // 57: task.v1.TaskProtocolEventPayloadV1.session_withdraw_effective:type_name -> task.v1.EventSessionWithdrawEffective
-	53, // 58: task.v1.TaskProtocolEventPayloadV1.session_key_change_requested:type_name -> task.v1.EventSessionKeyChangeRequested
-	54, // 59: task.v1.TaskProtocolEventPayloadV1.order_cancel_requested:type_name -> task.v1.EventOrderCancelRequested
-	30, // 60: task.v1.EventSessionKeyUpdated.spend_cap:type_name -> shared.v1.Amount
-	30, // 61: task.v1.EventSessionKeyUpdated.spent:type_name -> shared.v1.Amount
-	55, // 62: task.v1.EventAnchorVerdictFinalized.verdict:type_name -> task.v1.AnchorVerdictV1
-	56, // 63: task.v1.EventAnchorVerdictFinalized.source:type_name -> task.v1.AnchorResultSourceV1
-	64, // [64:64] is the sub-list for method output_type
-	64, // [64:64] is the sub-list for method input_type
-	64, // [64:64] is the sub-list for extension type_name
-	64, // [64:64] is the sub-list for extension extendee
-	0,  // [0:64] is the sub-list for field type_name
+	56, // 45: task.v1.TaskProtocolEventPayloadV1.dispatch_recorded:type_name -> task.v1.EventDispatchRecorded
+	57, // 46: task.v1.TaskProtocolEventPayloadV1.session_builder_bound:type_name -> task.v1.EventSessionBuilderBound
+	58, // 47: task.v1.TaskProtocolEventPayloadV1.session_takeover_registered:type_name -> task.v1.EventSessionTakeoverRegistered
+	59, // 48: task.v1.TaskProtocolEventPayloadV1.session_takeover_voided:type_name -> task.v1.EventSessionTakeoverVoided
+	60, // 49: task.v1.TaskProtocolEventPayloadV1.dispatch_compensation_claimed:type_name -> task.v1.EventDispatchCompensationClaimed
+	61, // 50: task.v1.TaskProtocolEventPayloadV1.dispatch_compensation_paid:type_name -> task.v1.EventDispatchCompensationPaid
+	62, // 51: task.v1.TaskProtocolEventPayloadV1.dispatch_compensation_rebutted:type_name -> task.v1.EventDispatchCompensationRebutted
+	63, // 52: task.v1.TaskProtocolEventPayloadV1.dispatch_challenge_opened:type_name -> task.v1.EventDispatchChallengeOpened
+	64, // 53: task.v1.TaskProtocolEventPayloadV1.dispatch_challenge_resolved:type_name -> task.v1.EventDispatchChallengeResolved
+	65, // 54: task.v1.TaskProtocolEventPayloadV1.builder_dispatch_fault_recorded:type_name -> task.v1.EventBuilderDispatchFaultRecorded
+	66, // 55: task.v1.TaskProtocolEventPayloadV1.session_deposited:type_name -> task.v1.EventSessionDeposited
+	67, // 56: task.v1.TaskProtocolEventPayloadV1.session_withdraw_requested:type_name -> task.v1.EventSessionWithdrawRequested
+	68, // 57: task.v1.TaskProtocolEventPayloadV1.session_withdraw_effective:type_name -> task.v1.EventSessionWithdrawEffective
+	69, // 58: task.v1.TaskProtocolEventPayloadV1.session_key_change_requested:type_name -> task.v1.EventSessionKeyChangeRequested
+	70, // 59: task.v1.TaskProtocolEventPayloadV1.order_cancel_requested:type_name -> task.v1.EventOrderCancelRequested
+	46, // 60: task.v1.EventSessionKeyUpdated.spend_cap:type_name -> shared.v1.Amount
+	46, // 61: task.v1.EventSessionKeyUpdated.spent:type_name -> shared.v1.Amount
+	71, // 62: task.v1.EventAnchorVerdictFinalized.verdict:type_name -> task.v1.AnchorVerdictV1
+	72, // 63: task.v1.EventAnchorVerdictFinalized.source:type_name -> task.v1.AnchorResultSourceV1
+	73, // 64: task.v1.EventTaskAuditConcluded.conclusion:type_name -> task.v1.AuditConclusionV1
+	46, // 65: task.v1.EventAuditPoolFunded.verify_share:type_name -> shared.v1.Amount
+	46, // 66: task.v1.EventAuditPoolFunded.network_fee_share:type_name -> shared.v1.Amount
+	46, // 67: task.v1.EventAuditPoolFunded.pool_balance:type_name -> shared.v1.Amount
+	46, // 68: task.v1.EventAuditPoolAutoReplenished.amount:type_name -> shared.v1.Amount
+	46, // 69: task.v1.EventAuditPoolAutoReplenished.pool_balance:type_name -> shared.v1.Amount
+	46, // 70: task.v1.EventAuditPoolAutoReplenished.arrears_total:type_name -> shared.v1.Amount
+	46, // 71: task.v1.EventVerifierFeePaid.net:type_name -> shared.v1.Amount
+	46, // 72: task.v1.EventVerifierFeePaid.maintenance:type_name -> shared.v1.Amount
+	46, // 73: task.v1.EventVerifierArrearsRecorded.net_due:type_name -> shared.v1.Amount
+	46, // 74: task.v1.EventVerifierArrearsRecorded.maint_due:type_name -> shared.v1.Amount
+	74, // 75: task.v1.EventV1QueueItemQuarantined.queue:type_name -> task.v1.V1QueueKindV1
+	74, // 76: task.v1.EventV1QuarantineRetried.queue:type_name -> task.v1.V1QueueKindV1
+	74, // 77: task.v1.EventV1QuarantinedTaskClosed.queue:type_name -> task.v1.V1QueueKindV1
+	78, // [78:78] is the sub-list for method output_type
+	78, // [78:78] is the sub-list for method input_type
+	78, // [78:78] is the sub-list for extension type_name
+	78, // [78:78] is the sub-list for extension extendee
+	0,  // [0:78] is the sub-list for field type_name
 }
 
 func init() { file_task_v1_event_proto_init() }
@@ -3535,6 +4842,7 @@ func file_task_v1_event_proto_init() {
 	file_task_v1_dispatch_event_proto_init()
 	file_task_v1_session_proto_init()
 	file_task_v1_settlement_proto_init()
+	file_task_v1_v1_audit_proto_init()
 	file_task_v1_value_evidence_proto_init()
 	file_task_v1_event_proto_msgTypes[0].OneofWrappers = []any{}
 	file_task_v1_event_proto_msgTypes[3].OneofWrappers = []any{}
@@ -3587,7 +4895,7 @@ func file_task_v1_event_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_task_v1_event_proto_rawDesc), len(file_task_v1_event_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   27,
+			NumMessages:   43,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

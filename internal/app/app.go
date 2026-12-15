@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -12,8 +13,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	wiredispatch "github.com/TrueOpen/wire/dispatch"
+
 	"github.com/TrueOpen/nexus/internal/aggregator"
 	"github.com/TrueOpen/nexus/internal/attempt"
+	"github.com/TrueOpen/nexus/internal/billingcheck"
 	"github.com/TrueOpen/nexus/internal/builderreg"
 	"github.com/TrueOpen/nexus/internal/canary"
 	"github.com/TrueOpen/nexus/internal/chaincli"
@@ -24,9 +28,11 @@ import (
 	"github.com/TrueOpen/nexus/internal/dispatchstream"
 	"github.com/TrueOpen/nexus/internal/fasttrack"
 	"github.com/TrueOpen/nexus/internal/handraise"
+	"github.com/TrueOpen/nexus/internal/hash32text"
 	"github.com/TrueOpen/nexus/internal/identity"
 	"github.com/TrueOpen/nexus/internal/ingress"
 	"github.com/TrueOpen/nexus/internal/ingresstls"
+	"github.com/TrueOpen/nexus/internal/inlinemedia"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/lorastore"
 	"github.com/TrueOpen/nexus/internal/microbatch"
@@ -203,6 +209,8 @@ type App struct {
 	microbatcher  *microbatch.Batcher
 	aggregatorSvc *aggregator.Service
 	canarySched   *canary.BlindShadowCanary
+	billingSvc    *billingcheck.Service
+	inlineMedia   *inlinemedia.Relay
 }
 
 // IngressAddr returns the bound ingress TCP address once Start has completed.
@@ -230,6 +238,12 @@ func (a *App) FastTrack() *fasttrack.Handler { return a.fastTrack }
 
 // LoraStore returns the active private MediaCAS / LoRA store, or nil if disabled.
 func (a *App) LoraStore() *lorastore.Store { return a.loraStore }
+
+// BillingCheck returns the active D5 async billing check service, or nil if disabled.
+func (a *App) BillingCheck() *billingcheck.Service { return a.billingSvc }
+
+// InlineMediaRelay returns the active D5 inline multimedia streaming relay, or nil if disabled.
+func (a *App) InlineMediaRelay() *inlinemedia.Relay { return a.inlineMedia }
 
 type chainEventOptions struct {
 	task          []chaincli.Option
@@ -286,6 +300,25 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	}
 	if err := cfg.ValidateADR0047(); err != nil {
 		return nil, err
+	}
+	if err := cfg.BillingCheck.Validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.InlineMedia.Validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.Probe.Validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.V1.Validate(cfg.Chain); err != nil {
+		return nil, err
+	}
+	if cfg.Probe.Enabled {
+		// C5: the probe library (internal/probe) is not yet connected to the
+		// order signer, the dispatch path and the chain event and transaction
+		// clients; starting with probes on would commit nothing and probe
+		// nobody, so it is refused rather than silently ignored.
+		return nil, fmt.Errorf("probe: probe orders are not wired into this build; leave probe.enabled off")
 	}
 	// The ingress terminates TLS itself: the certificate is created by `nexus tls init` and the operator puts the
 	// fingerprint on chain via `nexus builder register`; start only loads it and checks it against the on-chain fingerprint in the registration module.
@@ -373,6 +406,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		SpoolReservationBytes:      cfg.TaskData.SpoolReservationBytes,
 		DiskAcceptWatermarkPercent: cfg.TaskData.DiskAcceptWatermarkPercent,
 		TombstoneRetentionBlocks:   cfg.TaskData.TombstoneRetentionBlocks,
+		MaxOutputStreamBytes:       cfg.TaskData.OutputStream.EffectiveMaxStreamBytes(cfg.TaskData.MaxBlobBytes),
 	})
 	if err != nil {
 		_ = store.Close()
@@ -505,7 +539,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	// registration chain), carries the coordinator's Verifier messages and the standing
 	// handraises, and gives every (re)bound stream the latest handraise root.
 	dispatch := &directDispatch{log: log}
-	streams, err := dispatchstream.New(log, dispatchstream.Config{ChainID: cfg.Chain.ChainID, BuilderOperator: selfAddr},
+	streams, err := dispatchstream.New(log, dispatchStreamConfig(cfg, selfAddr),
 		dispatchstream.ServiceKeyLookup{Resolver: keyCache, AddressPrefix: cfg.Identity.Bech32Prefix}, store,
 		dispatchstream.WithConnectionObserver(dispatch.onConnection), dispatchstream.WithReplayFilter(keepOnReplayAt(time.Now)))
 	if err != nil {
@@ -547,11 +581,13 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		}
 		sinks.Handraise = dispatch
 		dispatchModule = &module{"handraise-roots", dispatch.Start, dispatch.Stop}
+		records := coordinator.NewRecordSubmitter(log, taskChain, serviceSG, cfg.Chain, taskSubmitter)
+		coordinator.SetRecordGasCap(records, cfg.Dispatch.RecordGasCap())
 		paramsCtx, cancelParams := context.WithTimeout(context.Background(), 30*time.Second)
 		orderPath, err = newOrderDispatch(paramsCtx, orderDispatchDeps{
 			ChainID: cfg.Chain.ChainID, BuilderAddress: selfAddr, Config: cfg.Dispatch, InputChunkBytes: cfg.TaskData.ChunkSizeBytes,
 			Signer: serviceRing, Store: store, TaskChain: taskChain, HubChain: registrationChain, Direct: dispatch,
-			Records: coordinator.NewRecordSubmitter(log, taskChain, serviceSG, cfg.Chain, taskSubmitter),
+			Records: records,
 			Keys:    handraise.ChainServiceKeys{Resolver: keyCache, AddressPrefix: cfg.Identity.Bech32Prefix, Ring: serviceRing},
 			Inputs:  taskStore, Observer: coord, Tasks: coord, Held: coord, Attempts: attempts, Metrics: metrics, Log: log,
 		})
@@ -562,6 +598,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		}
 		dispatch.SetDispatchHead(orderPath.Sessions.Head)
 		coord.SetDispatcher(orderPath.Dispatcher)
+		coord.SetOutputTokenObserver(orderPath.ObserveOutputTokens)
 		sinks.Dispatch = orderPath.Dispatcher
 		orders.order.Store(orderPath)
 		keyEvents.takeovers.Store(orderPath.Takeovers)
@@ -571,6 +608,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	streams.SetSinks(sinks)
 	ingressOpts = append(ingressOpts, ingress.WithDispatchStream(streams))
 	var taskAuthorizer *taskdata.Authorizer
+	var taskService *taskdata.Service
 	var loraGC *loraCollector
 	// The output limits and fan-out, when streaming output is on; a group member writes its output
 	// replicas under the same limits and hands their frames to the same subscribers.
@@ -587,7 +625,12 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	var feeDenom string
 	if serviceSG != nil {
 		denomCtx, cancelDenom := context.WithTimeout(context.Background(), 30*time.Second)
-		denom, denomErr := registrationChain.QueryBusinessDenom(denomCtx)
+		var denom string
+		denomErr := retryStartupRead(denomCtx, log, "hub business denom", func(ctx context.Context) error {
+			var err error
+			denom, err = registrationChain.QueryBusinessDenom(ctx)
+			return err
+		})
 		cancelDenom()
 		if denomErr != nil {
 			_ = store.Close()
@@ -604,7 +647,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	taskBudgets, _ := taskChain.(chaincli.TaskBudgetQuerier)
 	diffusionChecker := ingress.NewDiffusionChecker(registrationChain, anchorPanelParams, registrationChain, diffusionLoader).
 		WithTiming(diffusionTiming(cfg))
-	loraRoutes, loraStore, loraHandlers, err := newLoraStore(log, cfg.Diffusion.LoraStore)
+	loraRoutes, loraStore, loraHandlers, err := newLoraStore(log, cfg.Chain.ChainID, defaultCASAllowedHosts(cfg), cfg.Diffusion.LoraStore)
 	if err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("lora store: %w", err)
@@ -618,7 +661,12 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		// A Task data request may expire up to service.max_service_material_expiry_blocks above the
 		// current height; the value is read once at startup.
 		expiryCtx, cancelExpiry := context.WithTimeout(context.Background(), 30*time.Second)
-		requestExpiryBlocks, expiryErr := registrationChain.QueryServiceMaterialExpiryBlocks(expiryCtx)
+		var requestExpiryBlocks uint64
+		expiryErr := retryStartupRead(expiryCtx, log, "hub service material expiry", func(ctx context.Context) error {
+			var err error
+			requestExpiryBlocks, err = registrationChain.QueryServiceMaterialExpiryBlocks(ctx)
+			return err
+		})
 		cancelExpiry()
 		if expiryErr != nil {
 			_ = store.Close()
@@ -665,6 +713,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			if attempts != nil {
 				parts.attempts = attempts
 			}
+			loraHandlers.ChainID = strings.TrimSpace(cfg.Chain.ChainID)
 			loraHandlers.DownloadAuth = loraDownloadAuth{
 				verifier:     taskAuthorizer,
 				refs:         loraStore,
@@ -674,7 +723,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			loraHandlers.RequireParticipant = true
 			loraGC = newLoraCollector(loraStore, taskAuthorizer, cfg.Diffusion.LoraStore, log)
 		}
-		taskService, serviceErr := taskdata.NewService(taskStore, taskAuthorizer)
+		var serviceErr error
+		taskService, serviceErr = taskdata.NewService(taskStore, taskAuthorizer)
 		if serviceErr != nil {
 			_ = store.Close()
 			return nil, fmt.Errorf("task data service: %w", serviceErr)
@@ -690,13 +740,22 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			// enabled by default (cortex only streams); when disabled the three RPCs return Unimplemented.
 			// The frame count limit and the minimum frame size are genesis-only task params, read once at startup.
 			limitsCtx, cancelLimits := context.WithTimeout(context.Background(), 30*time.Second)
-			limits, limitsErr := taskChain.QueryOutputStreamLimits(limitsCtx)
+			var limits chaincli.OutputStreamLimits
+			limitsErr := retryStartupRead(limitsCtx, log, "task output stream limits", func(ctx context.Context) error {
+				var err error
+				limits, err = taskChain.QueryOutputStreamLimits(ctx)
+				return err
+			})
 			cancelLimits()
 			if limitsErr != nil {
 				_ = store.Close()
 				return nil, fmt.Errorf("query task params output stream limits: %w", limitsErr)
 			}
 			if stream, err = stream.WithChainLimits(limits.MaxOutputMMRLeaves, limits.MinFrameBytes, cfg.TaskData.ChunkSizeBytes); err != nil {
+				_ = store.Close()
+				return nil, err
+			}
+			if err := stream.CheckStreamBound(cfg.TaskData.MaxBlobBytes, limits.GenerationMaxOutputTokens); err != nil {
 				_ = store.Close()
 				return nil, err
 			}
@@ -754,7 +813,12 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		orderPath.Members = members
 		// Startup recovery tells the input copies stored as a group member from stale versions.
 		recoveryPolicy.SetMemberCopies(members)
-		ingressOpts = append(ingressOpts, ingress.WithDispatchRosters(orderPath.Rosters), ingress.WithBuilderSync(members, cfg.Ingress.BuilderSyncRequestsPerSecond, cfg.Ingress.BuilderSyncBurst), ingress.WithMemberReplicas(members, taskChain, cfg.Ingress.ReplicaWait()))
+		ingressOpts = append(ingressOpts,
+			ingress.WithDispatchRosters(orderPath.Rosters),
+			ingress.WithOutputTokenObserver(orderPath.ObserveOutputTokens),
+			ingress.WithBuilderSync(members, cfg.Ingress.BuilderSyncRequestsPerSecond, cfg.Ingress.BuilderSyncBurst),
+			ingress.WithMemberReplicas(members, taskChain, cfg.Ingress.ReplicaWait()),
+		)
 		authParams.Precheck = orderPath.Precheck
 		authParams.Takeovers = orderPath.Takeovers
 		authParams.Rotation = orderPath.Keys
@@ -813,21 +877,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	}
 	ingressOpts = append(ingressOpts, fastTrackOpts...)
 
-	var ingPtr *ingress.Server
-	adrRuntime, err := newADR0047Runtime(
-		log,
-		cfg,
-		sg,
-		taskChain.LatestHeight,
-		fastTrackHandler,
-		func() string {
-			if ingPtr == nil {
-				return ""
-			}
-			return ingPtr.Addr()
-		},
-		tlsMaterial.Enabled(),
-	)
+	adrRuntime, err := newADR0047Runtime(log, cfg, sg)
 	if err != nil {
 		if fastTrackHandler != nil {
 			fastTrackHandler.Close()
@@ -839,29 +889,23 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		return nil, fmt.Errorf("adr0047 runtime: %w", err)
 	}
 	ingressOpts = append(ingressOpts, adrRuntime.ingressOpts...)
-	if loraHandlers != nil && loraStore != nil {
-		if existingAuth, ok := loraHandlers.DownloadAuth.(loraDownloadAuth); ok {
-			existingAuth.participants.preDispatch = adrRuntime.sublease
-			loraHandlers.DownloadAuth = existingAuth
-			loraHandlers.Participant = existingAuth.participants.participant
-		} else if loraHandlers.DownloadAuth == nil {
-			parts := loraParticipantSource{
-				tasks:        coord,
-				preDispatch:  adrRuntime.sublease,
-				panels:       anchorPanels,
-				serviceKeys:  keyCache,
-				bech32Prefix: cfg.Identity.Bech32Prefix,
-			}
-			if attempts != nil {
-				parts.attempts = attempts
-			}
-			loraHandlers.DownloadAuth = loraDownloadAuth{
-				refs:         loraStore,
-				participants: parts,
-			}
-			loraHandlers.Participant = parts.participant
-			loraHandlers.RequireParticipant = true
+	if loraHandlers != nil && loraStore != nil && loraHandlers.DownloadAuth == nil {
+		parts := loraParticipantSource{
+			tasks:        coord,
+			panels:       anchorPanels,
+			serviceKeys:  keyCache,
+			bech32Prefix: cfg.Identity.Bech32Prefix,
 		}
+		if attempts != nil {
+			parts.attempts = attempts
+		}
+		loraHandlers.ChainID = strings.TrimSpace(cfg.Chain.ChainID)
+		loraHandlers.DownloadAuth = loraDownloadAuth{
+			refs:         loraStore,
+			participants: parts,
+		}
+		loraHandlers.Participant = parts.participant
+		loraHandlers.RequireParticipant = true
 	}
 	// Node inventory reports are display data Cortex nodes sign with their service key; they are
 	// checked against the registration chain's keys and judged at the task chain's height, like
@@ -888,6 +932,191 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	} else {
 		log.Warn("node inventory reports NOT served (node_inventory.enabled is false)")
 	}
+	sharedD5ReplayCache := sdkauth.NewMemoryReplayCache()
+	var billingSvc *billingcheck.Service
+	if cfg.BillingCheck.Enabled {
+		audioFetcher := billingcheck.NewCompositeRangeFetcher(nil, billingcheck.TaskDataObjectCallbacks{
+			ObjectSize: func(ctx context.Context, taskHash, sessionID, taskID, contentHash string) (uint64, error) {
+				meta, mErr := taskStore.Metadata(ctx, taskdata.ObjectKey{
+					TaskHash: taskHash, SessionID: sessionID, TaskID: taskID,
+					Kind: taskdata.ObjectKindOutput, ContentHash: contentHash,
+				})
+				if mErr != nil {
+					return 0, mErr
+				}
+				return meta.SizeBytes, nil
+			},
+			OpenRange: func(ctx context.Context, taskHash, sessionID, taskID, contentHash string, offset, length uint64) (io.ReadCloser, error) {
+				// The scan runs right after the upload commits, before the object is READY.
+				return taskStore.OpenStoredRange(ctx, taskdata.ObjectKey{
+					TaskHash: taskHash, SessionID: sessionID, TaskID: taskID,
+					Kind: taskdata.ObjectKindOutput, ContentHash: contentHash,
+				}, offset, length)
+			},
+			OpenStream: func(ctx context.Context, taskHash, sessionID, taskID, contentHash string) (io.ReadCloser, uint64, error) {
+				key := taskdata.ObjectKey{
+					TaskHash: taskHash, SessionID: sessionID, TaskID: taskID,
+					Kind: taskdata.ObjectKindOutput, ContentHash: contentHash,
+				}
+				meta, mErr := taskStore.Metadata(ctx, key)
+				if mErr != nil {
+					return nil, 0, mErr
+				}
+				rc, oErr := taskStore.OpenStored(ctx, key)
+				if oErr != nil {
+					return nil, 0, oErr
+				}
+				return rc, meta.SizeBytes, nil
+			},
+		})
+		billingSvc = billingcheck.New(cfg.BillingCheck, billingcheck.Deps{
+			ChainID:       cfg.Chain.ChainID,
+			AddressPrefix: cfg.Identity.Bech32Prefix,
+			Attempts:      attempts,
+			ServiceKeys:   keyCache,
+			TaskMeta: func(sessionID, taskID string) (billingcheck.TaskMetaInfo, bool) {
+				m, ok := coord.LocalTaskMeta(sessionID, taskID)
+				if !ok {
+					return billingcheck.TaskMetaInfo{}, false
+				}
+				owner, _ := coord.TaskOwner(context.Background(), sessionID, taskID)
+				return billingcheck.TaskMetaInfo{
+					ModelID:         m.ModelID,
+					ProfileVersion:  m.ProfileVersion,
+					MaxOutputTokens: m.MaxOutputTokens,
+					Owner:           owner,
+					StopSequences:   m.StopSequences,
+					StopTokenIDs:    m.StopTokenIDs,
+				}, true
+			},
+			RequestAuth: billingcheck.RequestAuthConfig{
+				Chain:                 userChain,
+				SessionKeys:           sessionKeys.cache,
+				MaxSessionGrantBlocks: sessionGrantBlocks,
+				ReplayCache:           sharedD5ReplayCache,
+				TaskOwner:             coord.TaskOwner,
+			},
+			AudioFetcher: audioFetcher,
+			APIKeys:      cfg.Ingress.APIKeys,
+			Metrics:      metrics,
+			Log:          log,
+		})
+		if strings.TrimSpace(cfg.BillingCheck.SpecDir) != "" {
+			loadedSpecs, skippedSpecs, specErr := billingSvc.LoadTemplateSpecsFromDirReport(cfg.BillingCheck.SpecDir)
+			if specErr != nil {
+				if fastTrackHandler != nil {
+					fastTrackHandler.Close()
+				}
+				if closeShieldRelay != nil {
+					closeShieldRelay()
+				}
+				_ = store.Close()
+				return nil, fmt.Errorf("load billing template specs from %q: %w", cfg.BillingCheck.SpecDir, specErr)
+			}
+			// A spec file that fails to load is skipped (each logged as a warning by the service); the
+			// Builder still starts and those profiles are rule uncovered.
+			// A profile whose pinned tokenizer (tokenizer_sha256) is missing or hashes differently is
+			// skipped the same way.
+			log.Info("loaded billing template specs", "spec_dir", cfg.BillingCheck.SpecDir, "hf_hub_cache", cfg.BillingCheck.HFHubCache,
+				"count", loadedSpecs, "skipped", len(skippedSpecs))
+		}
+		if cfg.BillingCheck.AudioDurationToleranceBps == 0 {
+			if tolReader, ok := taskChain.(chaincli.AudioToleranceParamsReader); ok {
+				tolCtx, cancelTol := context.WithTimeout(context.Background(), 5*time.Second)
+				if chainTol, tolErr := tolReader.QueryAudioDurationToleranceBps(tolCtx); tolErr == nil && chainTol > 0 {
+					billingSvc.SetAudioDurationToleranceBps(chainTol)
+				}
+				cancelTol()
+			}
+		}
+		if taskService != nil {
+			taskService.SetTokenCommitmentObserver(billingSvc.ObserveVerifiedWorkerTokenBundle)
+		}
+		if orderPath != nil && orderPath.BillingTracker != nil {
+			// C6 §3.3: every D5 outcome enters the Worker x model anomaly window that drives the
+			// dispatcher's BillingDemoter.
+			feeder := billingcheck.NewOutcomeFeeder(orderPath.BillingTracker, func(sessionID, taskID string) (string, string, uint64, bool) {
+				sNorm, okS := hash32text.ToInternal(sessionID)
+				tNorm, okT := hash32text.ToInternal(taskID)
+				if !okS || !okT {
+					return "", "", 0, false
+				}
+				won, okA := attempts.Current(tNorm)
+				meta, okM := coord.LocalTaskMeta(sNorm, tNorm)
+				if !okA || !okM || won.Worker == "" {
+					return "", "", 0, false
+				}
+				return won.Worker, meta.ModelID, orderPath.Sessions.Head(), true
+			})
+			billingSvc.SubscribeOutcomes(feeder.Observe)
+		}
+		ingressOpts = append(ingressOpts, ingress.WithBillingCheck(billingSvc))
+		log.Info("billing check enabled", "audio_duration_tolerance_bps", billingSvc.AudioDurationToleranceBps())
+	}
+	var inlineRelay *inlinemedia.Relay
+	if cfg.InlineMedia.MaxOutputBytes > 0 {
+		inlineRelay = inlinemedia.New(cfg.InlineMedia, inlinemedia.Deps{
+			ChainID:       cfg.Chain.ChainID,
+			AddressPrefix: cfg.Identity.Bech32Prefix,
+			Attempts:      attempts,
+			ServiceKeys:   keyCache,
+			OnVerifiedAudio: func(sessionID, taskID string, proof wiredispatch.InlineMediaDeliveryProofV1, audioBytes []byte) {
+				if billingSvc != nil && billingSvc.Enabled() && proof.MeasuredAudioDurationMS > 0 {
+					billingSvc.ObserveAudioBilling(billingcheck.AudioVerifyJob{
+						SessionID:       sessionID,
+						TaskID:          taskID,
+						MinerReportedMS: proof.MeasuredAudioDurationMS,
+						InlineBytes:     audioBytes,
+					})
+				}
+			},
+			RequestAuth: inlinemedia.RequestAuthConfig{
+				Chain:                 userChain,
+				SessionKeys:           sessionKeys.cache,
+				MaxSessionGrantBlocks: sessionGrantBlocks,
+				ReplayCache:           sharedD5ReplayCache,
+				TaskOwner:             coord.TaskOwner,
+			},
+			APIKeys: cfg.Ingress.APIKeys,
+			Metrics: metrics,
+			Log:     log,
+		})
+		ingressOpts = append(ingressOpts, ingress.WithInlineMediaRelay(inlineRelay))
+		log.Info("inline media direct streaming enabled", "max_output_bytes", cfg.InlineMedia.MaxOutputBytes)
+	}
+	// C4 audit material plane and heartbeat: nothing (no module, no route)
+	// unless audit_material.enabled or audit_material.heartbeat_enabled is set.
+	// AuditMaterialService is served on this ingress listener, which must
+	// terminate TLS.
+	c4, err := newC4Modules(c4Deps{log: log, cfg: &cfg, submitter: taskSubmitter, ring: serviceRing,
+		keys: keyCache, operator: selfAddr, taskHeight: taskChain.LatestHeight, ingressTLS: tlsMaterial.Enabled()})
+	if err != nil {
+		if fastTrackHandler != nil {
+			fastTrackHandler.Close()
+		}
+		if closeShieldRelay != nil {
+			closeShieldRelay()
+		}
+		_ = store.Close()
+		return nil, fmt.Errorf("audit_material: %w", err)
+	}
+	ingressOpts = append(ingressOpts, c4.ingressOpts...)
+	// V1 off-chain wiring (base P0): the event bus and the slots of the work packages
+	// (app/v1.go). With v1.events off and no package enabled it starts nothing.
+	v1w := &v1Wiring{log: log, cfg: &cfg, store: store, selfAddr: selfAddr, taskChain: taskChain,
+		submitter: taskSubmitter, coord: coord, orderPath: orderPath, attempts: attempts,
+		ring: serviceRing, keys: keyCache, metrics: metrics, billing: billingSvc, material: c4.material}
+	if err := newV1Wiring(v1w); err != nil {
+		if fastTrackHandler != nil {
+			fastTrackHandler.Close()
+		}
+		if closeShieldRelay != nil {
+			closeShieldRelay()
+		}
+		_ = store.Close()
+		return nil, fmt.Errorf("v1: %w", err)
+	}
+	ingressOpts = append(ingressOpts, v1w.ingressOpts...)
 	ing, err := ingress.New(log, cfg.Ingress, authParams, coord, ingressOpts...)
 	if err != nil {
 		if fastTrackHandler != nil {
@@ -899,7 +1128,6 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("ingress: %w", err)
 	}
-	ingPtr = ing
 
 	modules := []module{
 		{"task-chaincli", taskChain.Start, taskChain.Stop},
@@ -921,6 +1149,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if loraGC != nil {
 		modules = append(modules, loraGC.module())
 	}
+	// C4 audit material plane and heartbeat (built before ingress, see above).
+	modules = append(modules, c4.modules...)
 	if dispatchModule != nil {
 		// Roots are issued once the coordinator follows the chain, and before streams are served.
 		modules = insertBefore(modules, "dispatch-stream", *dispatchModule)
@@ -945,6 +1175,13 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		})
 	}
 	for _, m := range adrRuntime.modules {
+		modules = insertBefore(modules, "ingress", m)
+	}
+	if billingSvc != nil {
+		modules = insertBefore(modules, "ingress", module{"billing-check", billingSvc.Start, billingSvc.Stop})
+	}
+	// V1 modules (event bus, package modules) start after the coordinator and before ingress.
+	for _, m := range v1w.modules {
 		modules = insertBefore(modules, "ingress", m)
 	}
 	beginIngressStop := ing.BeginStop
@@ -981,6 +1218,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		microbatcher:     adrRuntime.batcher,
 		aggregatorSvc:    adrRuntime.aggregator,
 		canarySched:      adrRuntime.canary,
+		billingSvc:       billingSvc,
+		inlineMedia:      inlineRelay,
 	}
 	if dispatchModule != nil {
 		app.dispatch = dispatch
@@ -1232,4 +1471,14 @@ func diffusionTiming(cfg config.Config) ingress.DiffusionTiming {
 		}
 	}
 	return timing
+}
+
+// dispatchStreamConfig is the stream hub's configuration: the identity a binding must name and
+// the inline offer input backlog bounds of the dispatch section.
+func dispatchStreamConfig(cfg config.Config, selfAddr string) dispatchstream.Config {
+	return dispatchstream.Config{
+		ChainID: cfg.Chain.ChainID, BuilderOperator: selfAddr,
+		MaxPendingInlineBytes:      int(cfg.Dispatch.InlineBacklogPerCortex()),
+		MaxPendingInlineBytesTotal: int(cfg.Dispatch.InlineBacklogTotal()),
+	}
 }

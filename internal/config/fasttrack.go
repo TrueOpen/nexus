@@ -25,6 +25,7 @@ type FastTrackConfig struct {
 	ClientAPIKey            string            `yaml:"client_api_key"`
 	ClientAPIKeyFile        string            `yaml:"client_api_key_file"`
 	APIKeys                 []string          `yaml:"api_keys"`
+	AllowAnonymousDevOnly   bool              `yaml:"allow_anonymous_dev_only"`
 	DefaultDisableThinking  bool              `yaml:"default_disable_thinking"`
 	StripLogprobs           bool              `yaml:"strip_logprobs"`
 	MaxConcurrent           int               `yaml:"max_concurrent"`
@@ -32,6 +33,7 @@ type FastTrackConfig struct {
 	PrewarmConnections      int               `yaml:"prewarm_connections"`
 	WarmConnections         int               `yaml:"warm_connections"`
 	KeepAliveIntervalMs     int               `yaml:"keepalive_interval_ms"`
+	HealthCheckIntervalMs   int               `yaml:"health_check_interval_ms"`
 	ModelsCacheTTLMs        int               `yaml:"models_cache_ttl_ms"`
 	DefaultModel            string            `yaml:"default_model"`
 	AllowedModels           []string          `yaml:"allowed_models"`
@@ -49,28 +51,31 @@ type FastTrackConfig struct {
 	badMaxConcurrent       bool
 	badRequestTimeoutMs    bool
 	badPrewarmConnections  bool
-	badWarmConnections     bool
-	badKeepAliveIntervalMs bool
-	badModelsCacheTTLMs    bool
+	badWarmConnections       bool
+	badKeepAliveIntervalMs   bool
+	badHealthCheckIntervalMs bool
+	badModelsCacheTTLMs      bool
 }
 
 const (
-	DefaultFastTrackMaxConcurrent       = 256
-	DefaultFastTrackRequestTimeoutMs    = 300_000
-	DefaultFastTrackWarmConnections     = 4
-	DefaultFastTrackKeepAliveIntervalMs = 25_000
-	DefaultFastTrackModelsCacheTTLMs    = 30_000
-	DefaultFastTrackStreamAcceptedMs    = 150
-	DefaultFastTrackRetryBudgetBps      = 300       // 3.00%
-	DefaultFastTrackDownstreamRingBytes = 256 << 10 // 256 KiB
-	DefaultFastTrackSlowClientTimeoutMs = 15_000    // 15s
-	DefaultFastTrackOrderMaxFeeMicro    = 1_000     // 0.001 USDC default per-order reserve cap
+	DefaultFastTrackMaxConcurrent         = 256
+	DefaultFastTrackRequestTimeoutMs      = 300_000
+	DefaultFastTrackWarmConnections       = 4
+	DefaultFastTrackKeepAliveIntervalMs   = 25_000
+	DefaultFastTrackHealthCheckIntervalMs = 10_000
+	DefaultFastTrackModelsCacheTTLMs      = 30_000
+	DefaultFastTrackStreamAcceptedMs      = 150
+	DefaultFastTrackRetryBudgetBps        = 300       // 3.00%
+	DefaultFastTrackDownstreamRingBytes   = 256 << 10 // 256 KiB
+	DefaultFastTrackSlowClientTimeoutMs   = 15_000    // 15s
+	DefaultFastTrackOrderMaxFeeMicro      = 1_000     // 0.001 USDC default per-order reserve cap
 
-	MaxFastTrackConcurrent          = 4_096
-	MaxFastTrackRequestTimeoutMs    = 3_600_000
-	MaxFastTrackWarmConnections     = 64
-	MaxFastTrackKeepAliveIntervalMs = 600_000
-	MaxFastTrackModelsCacheTTLMs    = 3_600_000
+	MaxFastTrackConcurrent            = 4_096
+	MaxFastTrackRequestTimeoutMs      = 3_600_000
+	MaxFastTrackWarmConnections       = 64
+	MaxFastTrackKeepAliveIntervalMs   = 600_000
+	MaxFastTrackHealthCheckIntervalMs = 600_000
+	MaxFastTrackModelsCacheTTLMs      = 3_600_000
 )
 
 func defaultFastTrack() FastTrackConfig {
@@ -129,6 +134,18 @@ func (c FastTrackConfig) EffectiveKeepAliveInterval() time.Duration {
 	ms := c.KeepAliveIntervalMs
 	if ms == 0 {
 		ms = DefaultFastTrackKeepAliveIntervalMs
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// EffectiveHealthCheckInterval returns the background upstream worker health probe interval (10s when 0; 0 when < 0).
+func (c FastTrackConfig) EffectiveHealthCheckInterval() time.Duration {
+	if c.HealthCheckIntervalMs < 0 {
+		return 0
+	}
+	ms := c.HealthCheckIntervalMs
+	if ms == 0 {
+		ms = DefaultFastTrackHealthCheckIntervalMs
 	}
 	return time.Duration(ms) * time.Millisecond
 }
@@ -290,11 +307,16 @@ func (c FastTrackConfig) NormalizedTLSPubKeyHash() (string, error) {
 	return strings.ToLower(raw), nil
 }
 
-// Validate checks an enabled fast_track configuration fail-closed, and always enforces honest
-// model mapping (Iron Law 1: no *-FP8/BF16/FP16 -> NVFP4/4-bit or larger-B -> smaller-B downgrade).
+// Validate checks an enabled fast_track configuration fail-closed, and runs the local operator
+// model-alias self-configuration sanity check (formerly HonestModelGate / FP8Router: catches
+// accidental local YAML alias misconfigurations such as *-FP8/BF16 -> NVFP4 or 27B -> 9B,
+// NOT cryptographic or remote Worker-side model enforcement, N-S5).
 func (c FastTrackConfig) Validate() error {
-	if err := c.validateHonestModelMappings(); err != nil {
+	if err := c.validateOperatorModelAliasSanityCheck(); err != nil {
 		return err
+	}
+	if c.RequireSubLease {
+		return fmt.Errorf("fast_track.require_sublease cannot be enabled while ADR-0047 sublease is disabled")
 	}
 	if !c.Enabled {
 		return nil
@@ -310,6 +332,8 @@ func (c FastTrackConfig) Validate() error {
 		return fmt.Errorf("fast_track.warm_connections contains an invalid integer value")
 	case c.badKeepAliveIntervalMs:
 		return fmt.Errorf("fast_track.keepalive_interval_ms contains an invalid integer value")
+	case c.badHealthCheckIntervalMs:
+		return fmt.Errorf("fast_track.health_check_interval_ms contains an invalid integer value")
 	case c.badModelsCacheTTLMs:
 		return fmt.Errorf("fast_track.models_cache_ttl_ms contains an invalid integer value")
 	}
@@ -380,6 +404,12 @@ func (c FastTrackConfig) Validate() error {
 			return fmt.Errorf("fast_track.api_keys must not contain an empty key")
 		}
 	}
+	hasClientKey := strings.TrimSpace(c.ClientAPIKey) != "" ||
+		strings.TrimSpace(c.ClientAPIKeyFile) != "" ||
+		len(c.APIKeys) > 0
+	if !hasClientKey && !c.AllowAnonymousDevOnly {
+		return fmt.Errorf("fast_track: client_api_key, client_api_key_file, or api_keys is required when enabled unless allow_anonymous_dev_only is explicitly set to true")
+	}
 	if c.MaxConcurrent < 0 || c.MaxConcurrent > MaxFastTrackConcurrent {
 		return fmt.Errorf("fast_track.max_concurrent must be between 1 and %d (0 uses default %d)", MaxFastTrackConcurrent, DefaultFastTrackMaxConcurrent)
 	}
@@ -394,6 +424,9 @@ func (c FastTrackConfig) Validate() error {
 	}
 	if c.KeepAliveIntervalMs < -1 || c.KeepAliveIntervalMs > MaxFastTrackKeepAliveIntervalMs {
 		return fmt.Errorf("fast_track.keepalive_interval_ms must be -1 (disabled) or between 0 and %d (0 uses default %d)", MaxFastTrackKeepAliveIntervalMs, DefaultFastTrackKeepAliveIntervalMs)
+	}
+	if c.HealthCheckIntervalMs < -1 || c.HealthCheckIntervalMs > MaxFastTrackHealthCheckIntervalMs {
+		return fmt.Errorf("fast_track.health_check_interval_ms must be -1 (disabled) or between 0 and %d (0 uses default %d)", MaxFastTrackHealthCheckIntervalMs, DefaultFastTrackHealthCheckIntervalMs)
 	}
 	if c.ModelsCacheTTLMs < -1 || c.ModelsCacheTTLMs > MaxFastTrackModelsCacheTTLMs {
 		return fmt.Errorf("fast_track.models_cache_ttl_ms must be -1 (disabled) or between 0 and %d (0 uses default %d)", MaxFastTrackModelsCacheTTLMs, DefaultFastTrackModelsCacheTTLMs)
@@ -434,14 +467,19 @@ func (c FastTrackConfig) Validate() error {
 	return nil
 }
 
-func (c FastTrackConfig) validateHonestModelMappings() error {
+// validateOperatorModelAliasSanityCheck (formerly HonestModelGate / FP8Router) is a local
+// operator YAML self-configuration sanity check ensuring configured model_aliases and default_model
+// do not inadvertently remap a higher-precision/parameter public alias (e.g. FP8/BF16 or 27B) onto
+// a lower-precision/parameter backend string (e.g. NVFP4/INT4 or 9B). Note (N-S5): this is strictly
+// a local configuration sanity check on Nexus, NOT cryptographic proof of remote Worker weights.
+func (c FastTrackConfig) validateOperatorModelAliasSanityCheck() error {
 	for src, dst := range c.ModelAliases {
 		cleanSrc := strings.TrimSpace(src)
 		cleanDst := strings.TrimSpace(dst)
 		if cleanSrc == "" || cleanDst == "" {
 			return fmt.Errorf("fast_track.model_aliases keys and values must not be empty")
 		}
-		if err := dispatch.ValidateHonestModelMapping(cleanSrc, cleanDst); err != nil {
+		if err := dispatch.ValidateOperatorModelAliasSanityCheck(cleanSrc, cleanDst); err != nil {
 			return fmt.Errorf("fast_track.model_aliases[%q -> %q]: %w", cleanSrc, cleanDst, err)
 		}
 	}
@@ -453,7 +491,7 @@ func (c FastTrackConfig) validateHonestModelMappings() error {
 				continue
 			}
 			if _, explicit := c.ModelAliases[cleanAllowed]; !explicit {
-				if err := dispatch.ValidateHonestModelMapping(cleanAllowed, cleanWildcard); err != nil {
+				if err := dispatch.ValidateOperatorModelAliasSanityCheck(cleanAllowed, cleanWildcard); err != nil {
 					return fmt.Errorf("fast_track.model_aliases[* -> %q] for allowed_model %q: %w", cleanWildcard, cleanAllowed, err)
 				}
 			}
@@ -466,7 +504,7 @@ func (c FastTrackConfig) validateHonestModelMappings() error {
 		} else if wildcardDst, ok := c.ModelAliases["*"]; ok {
 			target = strings.TrimSpace(wildcardDst)
 		}
-		if err := dispatch.ValidateHonestModelMapping(def, target); err != nil {
+		if err := dispatch.ValidateOperatorModelAliasSanityCheck(def, target); err != nil {
 			return fmt.Errorf("fast_track.default_model[%q -> %q]: %w", def, target, err)
 		}
 	}
@@ -485,6 +523,7 @@ func applyFastTrackEnv(c *FastTrackConfig) {
 	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_API_KEYS"); ok {
 		c.APIKeys = splitNonEmpty(v)
 	}
+	c.AllowAnonymousDevOnly = envBool("NEXUS_FAST_TRACK_ALLOW_ANONYMOUS_DEV_ONLY", c.AllowAnonymousDevOnly)
 	c.DefaultDisableThinking = envBool("NEXUS_FAST_TRACK_DEFAULT_DISABLE_THINKING", c.DefaultDisableThinking)
 	c.StripLogprobs = envBool("NEXUS_FAST_TRACK_STRIP_LOGPROBS", c.StripLogprobs)
 	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_MAX_CONCURRENT"); ok {
@@ -520,6 +559,13 @@ func applyFastTrackEnv(c *FastTrackConfig) {
 			c.KeepAliveIntervalMs = n
 		} else {
 			c.badKeepAliveIntervalMs = true
+		}
+	}
+	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_HEALTH_CHECK_INTERVAL_MS"); ok {
+		if n, ok := parseStrictInt(v); ok {
+			c.HealthCheckIntervalMs = n
+		} else {
+			c.badHealthCheckIntervalMs = true
 		}
 	}
 	if v, ok := nonEmptyEnv("NEXUS_FAST_TRACK_MODELS_CACHE_TTL_MS"); ok {

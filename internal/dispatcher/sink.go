@@ -81,6 +81,8 @@ func (d *Dispatcher) answered(from dispatchstream.Origin, hash []byte, chainID s
 		o.mu.Unlock()
 		return nil, nil, nil, fmt.Errorf("%w: ticket %x", ErrAnswerInvalid, hash)
 	}
+	// The Worker answered the offer: it no longer counts against the Worker's offers out.
+	d.releaseOffer(a.Operator, a.Hash)
 	return o, a, &ticket, nil
 }
 
@@ -103,24 +105,38 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 	}
 	st := o.st
 	if st.Phase != phaseDispatching || st.pending() != a {
+		var revoke *nexusv1.DispatchStreamFrameV1
 		if a.Outcome == outcomeTimeout && a.Sent {
 			// How late a Worker answers a ticket that already timed out tells how far its window
 			// fell short.
 			d.log.Info("dispatch accept of a timed-out ticket", append([]any{"session_id", st.SessionID, "order_sequence", st.Sequence,
 				"operator", a.Operator}, d.answerTiming(o, a, false)...)...)
+			revoke = d.lateAcceptRevoke(o, a, ticket)
 		}
 		o.mu.Unlock()
+		d.sendLateAcceptRevoke(ctx, a.Operator, a.Hash, revoke)
 		return fmt.Errorf("%w: ticket %x is not out", ErrTicketClosed, a.Hash)
 	}
 	timing := d.answerTiming(o, a, true)
-	if now := uint64(d.clock.Now().UnixMilli()); now > a.DeadlineMs {
+	// The accept is judged by when it reached this Builder, not by when the stream loop got to it:
+	// uplink frames of one Cortex are handled one at a time, each answer with a synced write, so
+	// under a burst an accept that arrived in time could otherwise be refused for the time it spent
+	// queued here behind the others. The ticket timer still closes a ticket whose accept never
+	// arrived.
+	arrived := d.clock.Now()
+	if at, ok := dispatchstream.ArrivedAt(ctx); ok && at.Before(arrived) {
+		arrived = at
+	}
+	if now := uint64(arrived.UnixMilli()); now > a.DeadlineMs {
 		// The accept came past the deadline before the timer fired: a near miss, logged apart
 		// from a ticket the Worker never answered.
 		d.log.Info("dispatch accept after its deadline", append([]any{"session_id", st.SessionID, "order_sequence", st.Sequence,
 			"operator", a.Operator}, timing...)...)
 		d.timeoutLocked(o, a, true)
+		revoke := d.lateAcceptRevoke(o, a, ticket)
 		out := d.step(ctx, o)
 		o.mu.Unlock()
+		d.sendLateAcceptRevoke(ctx, a.Operator, a.Hash, revoke)
 		d.finish(ctx, out)
 		return fmt.Errorf("%w: accept of ticket %x after its deadline", ErrTicketClosed, a.Hash)
 	}
@@ -148,6 +164,8 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 	}
 	prev := cloneState(st)
 	a.Outcome = outcomeAccepted
+	// The accepted ticket keeps its slot until the Worker's next handraise, which counts its lease.
+	d.slots.settle(a.Operator, a.Hash, true)
 	st.Phase, st.Accept, st.AcceptDigest = phaseAccepted, from.Raw, append([]byte(nil), from.Digest[:]...)
 	// A Worker serves the input others refused after reading it: each held refusal was not
 	// corroborated, and costs its operator one reject (stored released with the accept).
@@ -167,6 +185,7 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 	if o.timer != nil {
 		o.timer.Stop()
 	}
+	d.bindAcceptedAffinityAnchor(o, a.Operator)
 	if err := d.cfg.Ledger.MarkAccepted(st.SessionID, st.Sequence); err != nil {
 		d.log.Error("accept not written to the ledger", "session_id", st.SessionID, "order_sequence", st.Sequence, "err", err)
 	}
@@ -208,6 +227,54 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 	return nil
 }
 
+// lateAcceptRevoke builds the signed DispatchRevokeV1 that answers a Worker's accept of a ticket
+// that timed out with its input sent inline (attemptState.InlineInput). Such a Worker verified the
+// input it was pushed and, as far as it knows, holds an accepted order: without an answer it
+// computes an order this Builder already offered elsewhere and keeps a slot for it until the
+// ticket's claim height. The revoke is the one Builder message that ends a ticket at the Worker:
+// it stops the inference, returns the lease and keeps the ticket unclaimed. Its reason is RBF, the
+// only value of the closed DispatchRevokeReasonV1 registry (wire PHASE1_CONTRACT "Inline offer
+// input"). A ticket whose input was not inline keeps the earlier behaviour (no answer): its Worker
+// holds no input and computes nothing. nil when there is nothing to send or it cannot be signed.
+// Caller holds o.mu.
+func (d *Dispatcher) lateAcceptRevoke(o *order, a *attemptState, ticket *taskv1.DispatchTicketV1) *nexusv1.DispatchStreamFrameV1 {
+	if !a.InlineInput || o.lateRevoked[string(a.Hash)] {
+		return nil
+	}
+	key := d.cfg.Signer.Key()
+	if key.Revoked {
+		return nil
+	}
+	revoke := &nexusv1.DispatchRevokeV1{
+		TaskId: append([]byte(nil), ticket.GetTaskId()...), DispatchTicketHash: append([]byte(nil), a.Hash...),
+		RevokedHeight: d.cfg.Sessions.Head(), Reason: nexusv1.DispatchRevokeReasonV1_DISPATCH_REVOKE_REASON_V1_RBF,
+	}
+	if _, _, err := signTicketBound(key, ticket.GetServiceAuthorizationNonce(), revokeName, revoke,
+		func(nonce uint64) { revoke.ServiceAuthorizationNonce = nonce }, func(sig []byte) { revoke.BuilderServiceSignature = sig }); err != nil {
+		d.log.Warn("late accept of an inline offer not answered with a revoke", "session_id", o.st.SessionID, "order_sequence", o.st.Sequence,
+			"operator", a.Operator, "err", err)
+		return nil
+	}
+	if o.lateRevoked == nil {
+		o.lateRevoked = map[string]bool{}
+	}
+	o.lateRevoked[string(a.Hash)] = true
+	return &nexusv1.DispatchStreamFrameV1{Message: &nexusv1.DispatchStreamFrameV1_Revoke{Revoke: revoke}}
+}
+
+// sendLateAcceptRevoke sends the revoke lateAcceptRevoke built, outside the order's lock. A send
+// that fails is logged: the Worker then behaves as before this message existed.
+func (d *Dispatcher) sendLateAcceptRevoke(ctx context.Context, operator string, ticket []byte, revoke *nexusv1.DispatchStreamFrameV1) {
+	if revoke == nil {
+		return
+	}
+	if err := d.cfg.Streams.Send(ctx, operator, revoke); err != nil {
+		d.log.Warn("revoke of a late-accepted inline ticket not sent", "operator", operator, "ticket", fmt.Sprintf("%x", ticket), "err", err)
+		return
+	}
+	d.log.Info("late accept of an inline offer answered with a revoke", "operator", operator, "ticket", fmt.Sprintf("%x", ticket))
+}
+
 // HandleDispatchReject takes a Worker's reject of the ticket out: the attempt is REJECTED with
 // the reject's digest (its bytes are kept for a skip challenge), it counts as a skip and in the
 // Worker's reject rate when it advertised a free slot, and the walk goes on.
@@ -247,7 +314,9 @@ func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstre
 	a.Outcome, a.Reject, a.RejectDigest, a.RejectReason = outcomeRejected, from.Raw, append([]byte(nil), from.Digest[:]...), reason
 	st.Skips++
 	// An input refusal: the Worker read the input before it answered, and its input rules refuse
-	// what this Builder's accepted (wire PHASE1_CONTRACT "Offer-stage input read").
+	// what this Builder's accepted (wire PHASE1_CONTRACT "Offer-stage input read"). Inline offer
+	// input does not count as a read: it goes to text orders only, which have no offer-stage
+	// input rules, so an INVALID_TICKET after it counts like any other reject.
 	inputRefusal := reason == taskv1.DispatchRejectReasonV1_DISPATCH_REJECT_REASON_V1_INVALID_TICKET && a.InputReads > 0
 	refused := false
 	var refusals uint32
@@ -264,13 +333,13 @@ func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstre
 	if o.timer != nil {
 		o.timer.Stop()
 	}
-	d.slots.release(a.Operator, a.SlotIssued, a.SlotNonce)
+	d.slots.settle(a.Operator, a.Hash, false)
 	var hadFree bool
 	if a.HadFreeSlot != nil {
 		hadFree = *a.HadFreeSlot
 	} else {
 		current, _ := d.cfg.Handraises.Current(a.Operator)
-		hadFree = d.slots.free(a.Operator, current) > 0
+		hadFree = d.slots.free(a.Operator, current, d.clock.Now()) > 0
 	}
 	outcome := opsmetrics.OutcomeRejectedWithoutFreeSlot
 	if hadFree {

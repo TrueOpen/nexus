@@ -212,6 +212,13 @@ const (
 	// Gas for a verify result, single or batched.
 	// TASK_REIMBURSEMENT_KIND_V1_VERIFY_RESULT identifies the corresponding protocol value.
 	TaskReimbursementKindV1_TASK_REIMBURSEMENT_KIND_V1_VERIFY_RESULT TaskReimbursementKindV1 = 6
+	// Gas for a Worker's self-rescue material receipt (V1, C4); recorded only
+	// when the receipt changed the material lock (never for a NOOP).
+	TaskReimbursementKindV1_TASK_REIMBURSEMENT_KIND_V1_MATERIAL_SELF_RESCUE TaskReimbursementKindV1 = 8
+	// Gas for a Task Builder's material receipt item of
+	// MsgBatchAttestMaterialReceipts (V1, C4; CHAINFIX1), by item index;
+	// recorded only when the item changed the material lock.
+	TaskReimbursementKindV1_TASK_REIMBURSEMENT_KIND_V1_MATERIAL_ATTEST TaskReimbursementKindV1 = 9
 )
 
 // Enum value maps for TaskReimbursementKindV1.
@@ -224,6 +231,8 @@ var (
 		4: "TASK_REIMBURSEMENT_KIND_V1_DATA_UNAVAILABLE_REPORT",
 		5: "TASK_REIMBURSEMENT_KIND_V1_VERIFY_COMMIT",
 		6: "TASK_REIMBURSEMENT_KIND_V1_VERIFY_RESULT",
+		8: "TASK_REIMBURSEMENT_KIND_V1_MATERIAL_SELF_RESCUE",
+		9: "TASK_REIMBURSEMENT_KIND_V1_MATERIAL_ATTEST",
 	}
 	TaskReimbursementKindV1_value = map[string]int32{
 		"TASK_REIMBURSEMENT_KIND_V1_UNSPECIFIED":             0,
@@ -233,6 +242,8 @@ var (
 		"TASK_REIMBURSEMENT_KIND_V1_DATA_UNAVAILABLE_REPORT": 4,
 		"TASK_REIMBURSEMENT_KIND_V1_VERIFY_COMMIT":           5,
 		"TASK_REIMBURSEMENT_KIND_V1_VERIFY_RESULT":           6,
+		"TASK_REIMBURSEMENT_KIND_V1_MATERIAL_SELF_RESCUE":    8,
+		"TASK_REIMBURSEMENT_KIND_V1_MATERIAL_ATTEST":         9,
 	}
 )
 
@@ -2414,7 +2425,7 @@ const file_task_v1_settlement_proto_rawDesc = "" +
 	"*TASK_FAILURE_CLASS_METRIC_THRESHOLD_BREACH\x10\x03\x12&\n" +
 	"\"TASK_FAILURE_CLASS_OBJECTIVE_FAULT\x10\x04\x12#\n" +
 	"\x1fTASK_FAILURE_CLASS_SCHEMA_FAULT\x10\x05\x12,\n" +
-	"(TASK_FAILURE_CLASS_WORKER_EVIDENCE_FAULT\x10\x06*\x9d\x03\n" +
+	"(TASK_FAILURE_CLASS_WORKER_EVIDENCE_FAULT\x10\x06*\x82\x04\n" +
 	"\x17TaskReimbursementKindV1\x12*\n" +
 	"&TASK_REIMBURSEMENT_KIND_V1_UNSPECIFIED\x10\x00\x12.\n" +
 	"*TASK_REIMBURSEMENT_KIND_V1_DISPATCH_RECORD\x10\a\x12,\n" +
@@ -2422,7 +2433,9 @@ const file_task_v1_settlement_proto_rawDesc = "" +
 	"-TASK_REIMBURSEMENT_KIND_V1_VERIFIER_HANDRAISE\x10\x03\x126\n" +
 	"2TASK_REIMBURSEMENT_KIND_V1_DATA_UNAVAILABLE_REPORT\x10\x04\x12,\n" +
 	"(TASK_REIMBURSEMENT_KIND_V1_VERIFY_COMMIT\x10\x05\x12,\n" +
-	"(TASK_REIMBURSEMENT_KIND_V1_VERIFY_RESULT\x10\x06\"\x04\b\x01\x10\x01*+TASK_REIMBURSEMENT_KIND_V1_WORKER_HANDRAISE*\xc1\x03\n" +
+	"(TASK_REIMBURSEMENT_KIND_V1_VERIFY_RESULT\x10\x06\x123\n" +
+	"/TASK_REIMBURSEMENT_KIND_V1_MATERIAL_SELF_RESCUE\x10\b\x12.\n" +
+	"*TASK_REIMBURSEMENT_KIND_V1_MATERIAL_ATTEST\x10\t\"\x04\b\x01\x10\x01*+TASK_REIMBURSEMENT_KIND_V1_WORKER_HANDRAISE*\xc1\x03\n" +
 	"\x14SettlementItemKindV1\x12'\n" +
 	"#SETTLEMENT_ITEM_KIND_V1_UNSPECIFIED\x10\x00\x12,\n" +
 	"(SETTLEMENT_ITEM_KIND_V1_WORKER_INFERENCE\x10\x01\x12/\n" +

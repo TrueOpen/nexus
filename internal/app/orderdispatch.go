@@ -17,6 +17,7 @@ import (
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/attempt"
+	"github.com/TrueOpen/nexus/internal/billingcheck"
 	"github.com/TrueOpen/nexus/internal/buildersync"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
@@ -29,6 +30,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/inflight"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
+	"github.com/TrueOpen/nexus/internal/quotaest"
 	"github.com/TrueOpen/nexus/internal/recorder"
 	"github.com/TrueOpen/nexus/internal/servicekey"
 	"github.com/TrueOpen/nexus/internal/takeover"
@@ -54,6 +56,11 @@ type orderDispatch struct {
 	Precheck   *inflight.Prechecker
 	Dispatcher *dispatcher.Dispatcher
 	Recorder   *recorder.Recorder
+	Estimator  *quotaest.Estimator
+	// BillingTracker is the C6 §3.3 anomaly-rate tracker behind the dispatcher's BillingDemoter;
+	// nil unless dispatch.billing_demotion.enabled. It is fed from the D5 billing check outcomes
+	// (app.go wires billingcheck.OutcomeFeeder onto Service.SubscribeOutcomes).
+	BillingTracker *billingcheck.AnomalyTracker
 	// Keys reads this Builder's own service key binding; Gate extends it with the compensation
 	// account, and OpenTask refuses new orders while it shows a pending rotation.
 	Keys handraise.ChainServiceKeys
@@ -247,7 +254,12 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 		p.evidence = dispatchevidence.ParamsFromChain(dispatch)
 		return p, nil
 	}
-	params, err := od.params(ctx)
+	var params orderParams
+	err := retryStartupRead(ctx, deps.Log, "task dispatch params", func(ctx context.Context) error {
+		var err error
+		params, err = od.params(ctx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -263,8 +275,24 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 	if err != nil {
 		return nil, err
 	}
+	od.Estimator = quotaest.New(deps.Config.QuotaEstimate)
+	var billingDemoter dispatcher.BillingDemoter
+	if bd := deps.Config.BillingDemotion; bd.Enabled {
+		od.BillingTracker = billingcheck.NewAnomalyTracker(billingcheck.AnomalyTrackerConfig{
+			Enabled: true, MinSamples: bd.AnomalyMinSamples, WindowOrders: bd.WindowOrders,
+			ModelBreakerMinWorkers: bd.ModelBreakerMinWorkers, ModelBreakerShareBps: bd.ModelBreakerShareBps,
+		})
+		billingDemoter = od.BillingTracker
+	}
+	var precheckEstimator inflight.FeeEstimator
+	var dispatcherEstimator dispatcher.TokenEstimator
+	if od.Estimator != nil {
+		precheckEstimator = od.Estimator
+		dispatcherEstimator = od.Estimator
+	}
 	od.Precheck, err = inflight.NewPrechecker(inflight.PrecheckConfig{
 		Builder: deps.BuilderAddress, Params: params.precheck, Sessions: od.Sessions, Ledger: od.Ledger,
+		Estimator: precheckEstimator,
 	})
 	if err != nil {
 		return nil, err
@@ -287,8 +315,9 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 		return nil, err
 	}
 	od.Recorder, err = recorder.New(recorder.Config{
-		ChainID: deps.ChainID, Builder: deps.BuilderAddress, Signer: deps.Signer, Store: deps.Store, Ledger: od.Ledger,
+		ChainID: deps.ChainID, Builder: deps.BuilderAddress, Signer: deps.Signer, Store: deps.Store, Ledger: od.Ledger, Sessions: od.Sessions,
 		GasBase: deps.Config.RecordGasBase, GasPerEntry: deps.Config.RecordGasPerEntry, GasPerByte: deps.Config.RecordGasPerByte, GasMax: deps.Config.RecordGasCap(),
+		BatchInterval: deps.Config.RecordBatchInterval(), BatchMaxEntries: deps.Config.RecordBatchMaxEntries, BatchMaxBytes: deps.Config.RecordBatchMaxBytes,
 		Chain: recordChain{deps.TaskChain, txs}, Tx: deps.Records, Tasks: deps.Tasks, Attempts: syncedAttempts{deps.Attempts, od.Sync},
 		Streams: deps.Direct.Streams, Gate: od.Gate, Evidence: od.Evidence, Metrics: deps.Metrics, Log: deps.Log,
 	}, params.record)
@@ -315,6 +344,7 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 		Inputs: storedInputs{deps.Inputs}, Recorder: od.Recorder, Observer: deps.Observer, Attempts: deps.Attempts, Evidence: od.Evidence,
 		Sync: od.Sync, Metrics: deps.Metrics, Draining: od.draining, Log: deps.Log,
 		Quota: dispatcherQuota, Pricing: pricing, BondFloor: bondFloor, BondMultiple: workerBondMultiple(deps, od), Liability: liabilityFilter,
+		Estimator: dispatcherEstimator, BillingDemoter: billingDemoter,
 	}, params.walk)
 	if err != nil {
 		return nil, err
@@ -370,6 +400,18 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 // resumes the dispatcher's orders and the takeovers, and keeps the params current.
 func (od *orderDispatch) Start(ctx context.Context) error {
 	od.Sessions.Prewarm()
+	if od.BillingTracker != nil {
+		// C6 §1/§3.1: a withdrawal requested while this Builder was down is read back from chain
+		// and checked before any new order is prechecked against the restored ledger.
+		resyncCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		if err := od.Sessions.ResyncLedgerSessions(resyncCtx); err != nil {
+			od.log.Warn("pending-withdrawal resync of ledger sessions failed; sessions refresh on their next read", "err", err)
+		}
+		cancel()
+	}
+	if h, err := od.Sessions.CurrentHeight(ctx); err == nil && h > 0 {
+		od.Recorder.ObserveHeight(h)
+	}
 	if err := od.Gate.Refresh(ctx); err != nil {
 		od.log.Warn("compensation account not read; no order is taken until it is", "err", err)
 	}
@@ -469,6 +511,25 @@ func builderSetAt(chain chaincli.Client) func(context.Context, uint64) (taskgrou
 // it.
 func (od *orderDispatch) draining() bool { return od.Drain != nil && od.Drain.Draining() }
 
+// ObserveOutputTokens reconciles in-memory session and Worker quota pre-reservations (and updates
+// the rolling output-token estimator on final recorded completion) when quota_estimate.enabled is
+// turned on. When Estimator is nil (default), it is a zero-cost no-op.
+func (od *orderDispatch) ObserveOutputTokens(ctx context.Context, sessionID, taskID string, tokens uint64, final bool) {
+	if od == nil || od.Estimator == nil {
+		return
+	}
+	if od.Ledger != nil {
+		if final {
+			od.Ledger.ReconcileOrderTokens(sessionID, taskID, tokens)
+		} else {
+			od.Ledger.ObserveStreamTokens(sessionID, taskID, tokens)
+		}
+	}
+	if od.Dispatcher != nil {
+		od.Dispatcher.ObserveTaskTokens(ctx, sessionID, taskID, tokens, final)
+	}
+}
+
 // syncPending is the group sync's outstanding work as the drain lists it.
 func syncPending(out []buildersync.Outstanding) []drain.SyncPending {
 	if len(out) == 0 {
@@ -567,6 +628,15 @@ func keepOnReplayAt(now func() time.Time) func(string, *nexusv1.DispatchStreamFr
 
 // storedInputs serves an order's INPUT from the task data store, as uploaded with OpenTask.
 type storedInputs struct{ store *taskdata.Store }
+
+// OpenPreparedInput opens the order's INPUT by its full key while OpenTask has prepared it but
+// not marked it READY yet (taskdata.Store.OpenPreparedInput). inputHash is the order's input_hash.
+func (s storedInputs) OpenPreparedInput(ctx context.Context, sessionID, taskID, taskHash string, inputHash []byte) (io.ReadCloser, uint64, error) {
+	return s.store.OpenPreparedInput(ctx, taskdata.ObjectKey{
+		TaskHash: taskHash, SessionID: sessionID, TaskID: taskID, Kind: taskdata.ObjectKindInput,
+		ContentHash: taskdata.InputContentHash(hex.EncodeToString(inputHash)),
+	})
+}
 
 func (s storedInputs) OpenInput(ctx context.Context, sessionID, taskID, taskHash string) (io.ReadCloser, uint64, error) {
 	ref, err := s.store.ResolveObject(ctx, sessionID, taskID, taskdata.ObjectKindInput)

@@ -51,6 +51,11 @@ const (
 	DefaultReplayGraceTTL = 60 * time.Second
 	// DefaultReplayGraceMaxEntries caps the in-memory post-terminal replay grace cache capacity.
 	DefaultReplayGraceMaxEntries = 4096
+	// DefaultMaxPrerecordOutputTokens is 0 (fail-closed): before chain dispatch params are read and
+	// applied via SetMaxPrerecordTokens, no output tokens are forwarded ahead of MsgRecordDispatch.
+	// Once chain params load (e.g. V1 governance target 131072), SetMaxPrerecordTokens applies the
+	// live chain value.
+	DefaultMaxPrerecordOutputTokens uint64 = 0
 )
 
 type graceEntry struct {
@@ -161,6 +166,7 @@ func New(store kv.Store, s servicekey.Signer, log *slog.Logger) (*Book, error) {
 		nowFn: time.Now, graceByTask: map[string]*graceEntry{}, graceOrder: list.New(),
 		watchers: map[string]map[uint64]chan struct{}{},
 	}
+	b.maxPrerecord.Store(DefaultMaxPrerecordOutputTokens)
 	var loadErr error
 	err := store.Scan(kv.NSDispatchAttempt, func(key string, val []byte) bool {
 		var a Attempt

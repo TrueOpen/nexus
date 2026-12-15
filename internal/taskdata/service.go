@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"sync"
+
+	"github.com/TrueOpen/nexus/internal/diffusion"
 )
 
 // Service combines storage and current-role authorization in the security
@@ -24,6 +26,10 @@ type Service struct {
 
 	// resultFinalized, when set, is told of every successful FinalizeTaskResult.
 	resultFinalized ResultFinalizedObserver
+
+	// tokenCommitmentObserver, when set, receives verified WorkerTokenCommitmentV1 openings
+	// during FinalizeTaskResult so D5 off-chain billing verification cross-checks committed token hashes.
+	tokenCommitmentObserver TokenCommitmentObserver
 
 	// resultLocks serializes the FinalizeTaskResult calls of one task (keyed by session|task): the
 	// two bundle calls share the one OUTPUT confirmation, which must be signed exactly once. An entry
@@ -71,6 +77,22 @@ func NewService(store *Store, authorizer *Authorizer) (*Service, error) {
 }
 
 func (s *Service) ChunkSize() uint64 { return s.chunkSize }
+
+// TokenCommitmentObserver is notified whenever FinalizeTaskResult cryptographically verifies a
+// Worker's WORKER_TOKEN_OPENING bundle against InferReceiptV3.
+type TokenCommitmentObserver func(
+	sessionID, taskID string,
+	inputTokenCount, generatedTokenCount uint64,
+	generatedTokenIDsHash [32]byte,
+	generatedTokenIDs []uint32,
+)
+
+// SetTokenCommitmentObserver registers an observer for verified WorkerTokenCommitmentV1 bundles.
+func (s *Service) SetTokenCommitmentObserver(obs TokenCommitmentObserver) {
+	if s != nil {
+		s.tokenCommitmentObserver = obs
+	}
+}
 
 func (s *Service) AuthorizeOpenTaskRequest(ctx context.Context, requester string, nonce []byte, expiry, orderExpireHeight uint64) error {
 	return s.authorizer.AuthorizeOpenTaskRequest(ctx, requester, nonce, expiry, orderExpireHeight)
@@ -246,6 +268,13 @@ func (s *Service) BeginUpload(ctx context.Context, request RequestAuth, header U
 		header.OutputLeafCount = 1
 		header.RequiredPrefix = constraints.requiredPrefix
 		header.TranscribeValidChunks = constraints.transcribeValidChunks
+		if len(constraints.transcribeValidChunks) > 0 {
+			expectedInput, inErr := s.lookupTranscribeOrderInput(ctx, header.Key)
+			if inErr != nil {
+				return nil, inErr
+			}
+			header.TranscribeExpectedInput = expectedInput
+		}
 	} else {
 		acceptedHash, height, err = s.authorizer.AuthorizeUploadObject(ctx, request, header)
 		if err != nil {
@@ -280,4 +309,37 @@ func (s *Service) CommitUpload(ctx context.Context, upload *Upload) (Metadata, e
 		return Metadata{}, err
 	}
 	return s.store.MarkStored(ctx, metadata.Key)
+}
+
+// lookupTranscribeOrderInput reads the task's stored INPUT object and returns its parsed
+// SPEECH_TRANSCRIBE_V1 TranscribeInput so .transcript.json audio_sha256, language, and task are
+// strictly verified against the order's actual input values before commit. When the Builder itself
+// fails to locate, read, or parse the stored INPUT object, ErrNotReady is returned so ingress maps
+// the failure to connect.CodeUnavailable ("temporarily unavailable") rather than misleading the
+// Worker with CodeInvalidArgument (NX-F3).
+func (s *Service) lookupTranscribeOrderInput(ctx context.Context, outputKey ObjectKey) (*diffusion.TranscribeInput, error) {
+	if s.store == nil {
+		return nil, fmt.Errorf("%w: task store unavailable for ASR order input verification", ErrNotReady)
+	}
+	inputRef, err := s.store.ResolveObject(ctx, outputKey.SessionID, outputKey.TaskID, ObjectKindInput)
+	if err != nil {
+		return nil, fmt.Errorf("%w: resolve ASR order input: %v", ErrNotReady, err)
+	}
+	if inputRef.TaskHash != outputKey.TaskHash {
+		return nil, fmt.Errorf("%w: ASR order input task_hash mismatch", ErrConflict)
+	}
+	rc, err := s.store.OpenStored(ctx, inputRef)
+	if err != nil {
+		return nil, fmt.Errorf("%w: open ASR order input: %v", ErrNotReady, err)
+	}
+	defer rc.Close()
+	raw, err := io.ReadAll(io.LimitReader(rc, diffusion.MaxDiffusionInputBytes+1))
+	if err != nil || len(raw) > diffusion.MaxDiffusionInputBytes {
+		return nil, fmt.Errorf("%w: read ASR order input failed or exceeded max bytes", ErrNotReady)
+	}
+	parsed, err := diffusion.ParseTranscribeOrderInput(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: parse ASR order input: %v", ErrNotReady, err)
+	}
+	return &parsed, nil
 }

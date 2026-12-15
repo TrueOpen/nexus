@@ -43,6 +43,12 @@ func (h *fakeVRFKeyHub) QueryVrfKey(_ context.Context, participantType, _ string
 	return *h.row, nil
 }
 
+// Simulate stands for a node that cannot simulate: the submitter then signs with
+// chain.gas_limit, as before Builder transactions were simulated for their gas.
+func (h *fakeVRFKeyHub) Simulate(context.Context, []byte) (chaincli.SimResult, error) {
+	return chaincli.SimResult{}, chaincli.ErrNotSupportedOnChain
+}
+
 func (h *fakeVRFKeyHub) AccountInfo(context.Context, string) (chaincli.AccountInfo, error) {
 	return chaincli.AccountInfo{AccountNumber: 3, Sequence: 9}, nil
 }

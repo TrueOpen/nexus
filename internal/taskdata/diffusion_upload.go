@@ -237,8 +237,18 @@ func (a *Authorizer) authorizeDiffusionUploadConstraints(
 	if workUnits == 0 {
 		return "", 0, none, fmt.Errorf("%w: task work units W unavailable", ErrAuthorityUnavailable)
 	}
-	if receipt.GeneratedTokenCount != workUnits {
+	// A V1 speech receipt (TTS or ASR) counts the audio's milliseconds, not the order's W (node
+	// msg_server_receipt.go, C6; cortex signs it so under V1, D5 round 3). Such a count is checked
+	// below once the registry entry is known: a TTS count must be exactly the delivered canonical
+	// WAV's duration, an ASR count is bounded by the chain and checked by the D5 audio scan. A
+	// non-V1 receipt with a millisecond count passes here and is refused by the chain. Every other
+	// receipt counts W.
+	speechCount := receipt.GeneratedTokenCount != workUnits && speechTaskType(taskType)
+	if receipt.GeneratedTokenCount != workUnits && !speechCount {
 		return "", 0, none, fmt.Errorf("%w: generated_token_count %d must equal order work units %d", ErrUnauthorized, receipt.GeneratedTokenCount, workUnits)
+	}
+	if speechCount && receipt.GeneratedTokenCount == 0 {
+		return "", 0, none, fmt.Errorf("%w: a speech receipt counts at least 1 ms", ErrUnauthorized)
 	}
 	if genParamsDigest != "" && receipt.GenerationParamsDigest != genParamsDigest {
 		return "", 0, none, fmt.Errorf("%w: generation_params_digest mismatch", ErrUnauthorized)
@@ -314,6 +324,9 @@ func (a *Authorizer) authorizeDiffusionUploadConstraints(
 	if err != nil {
 		return "", 0, none, fmt.Errorf("%w: %v", ErrUnauthorized, err)
 	}
+	if speechCount && !entry.IsSpeech() && !entry.IsTranscribe() {
+		return "", 0, none, fmt.Errorf("%w: generated_token_count %d must equal order work units %d", ErrUnauthorized, receipt.GeneratedTokenCount, workUnits)
+	}
 	outputHashRaw, err := hex.DecodeString(receipt.OutputHash)
 	if err != nil || len(outputHashRaw) != sha256.Size {
 		return "", 0, none, fmt.Errorf("%w: output_hash must be 32 bytes", ErrMalformed)
@@ -349,6 +362,17 @@ func (a *Authorizer) authorizeDiffusionUploadConstraints(
 		}
 		if err := entry.CheckSpeechSampleCount(spec, frames); err != nil {
 			return "", 0, none, fmt.Errorf("%w: %v", ErrMalformed, err)
+		}
+		if speechCount {
+			// floor(frames * 1000 / sample_rate), the duration the cortex Worker and the D5 scan
+			// read from the same canonical WAV; frames is bounded by the WAV size, no overflow.
+			if entry.Speech.SampleRate == 0 {
+				return "", 0, none, fmt.Errorf("%w: speech entry has no sample rate", ErrUnauthorized)
+			}
+			if ms := frames * 1000 / entry.Speech.SampleRate; receipt.GeneratedTokenCount != ms {
+				return "", 0, none, fmt.Errorf("%w: speech generated_token_count %d is neither W %d nor the WAV's %d ms",
+					ErrUnauthorized, receipt.GeneratedTokenCount, workUnits, ms)
+			}
 		}
 		wavHeader, err := diffusion.CanonicalWAVHeader(entry.Speech.Channels, entry.Speech.SampleRate, header.SizeBytes-diffusion.WAVHeaderBytes)
 		if err != nil {
@@ -601,4 +625,10 @@ func (s *Service) discardStoredDiffusionOutput(sessionID, taskID, taskHash strin
 		return "", fmt.Errorf("%w: discard unaccepted diffusion output: %v", ErrStorage, err)
 	}
 	return record.BlobHash, nil
+}
+
+// speechTaskType reports the task types whose V1 receipt counts audio milliseconds (node
+// types.IsV1SpeechTaskType).
+func speechTaskType(t sharedv1.TaskType) bool {
+	return t == sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION || t == sharedv1.TaskType_TASK_TYPE_SPEECH_TRANSCRIPTION
 }

@@ -57,6 +57,8 @@ const (
 	MsgSetModelStatusProcedure = "/hub.v1.Msg/SetModelStatus"
 	// MsgSetProfileStatusProcedure is the fully-qualified name of the Msg's SetProfileStatus RPC.
 	MsgSetProfileStatusProcedure = "/hub.v1.Msg/SetProfileStatus"
+	// MsgSetModelAuditConfigProcedure is the fully-qualified name of the Msg's SetModelAuditConfig RPC.
+	MsgSetModelAuditConfigProcedure = "/hub.v1.Msg/SetModelAuditConfig"
 	// MsgStakeServiceProcedure is the fully-qualified name of the Msg's StakeService RPC.
 	MsgStakeServiceProcedure = "/hub.v1.Msg/StakeService"
 	// MsgBeginServiceUnstakeProcedure is the fully-qualified name of the Msg's BeginServiceUnstake RPC.
@@ -80,6 +82,19 @@ const (
 	// MsgFundBuilderCompensationProcedure is the fully-qualified name of the Msg's
 	// FundBuilderCompensation RPC.
 	MsgFundBuilderCompensationProcedure = "/hub.v1.Msg/FundBuilderCompensation"
+	// MsgSetVerifierCapacityProcedure is the fully-qualified name of the Msg's SetVerifierCapacity RPC.
+	MsgSetVerifierCapacityProcedure = "/hub.v1.Msg/SetVerifierCapacity"
+	// MsgSetVerifierServicePauseProcedure is the fully-qualified name of the Msg's
+	// SetVerifierServicePause RPC.
+	MsgSetVerifierServicePauseProcedure = "/hub.v1.Msg/SetVerifierServicePause"
+	// MsgReactivateVerifierProcedure is the fully-qualified name of the Msg's ReactivateVerifier RPC.
+	MsgReactivateVerifierProcedure = "/hub.v1.Msg/ReactivateVerifier"
+	// MsgSwitchServiceRoleLockProcedure is the fully-qualified name of the Msg's SwitchServiceRoleLock
+	// RPC.
+	MsgSwitchServiceRoleLockProcedure = "/hub.v1.Msg/SwitchServiceRoleLock"
+	// MsgWithdrawModelSupportProcedure is the fully-qualified name of the Msg's WithdrawModelSupport
+	// RPC.
+	MsgWithdrawModelSupportProcedure = "/hub.v1.Msg/WithdrawModelSupport"
 )
 
 // MsgClient is a client for the hub.v1.Msg service.
@@ -112,6 +127,8 @@ type MsgClient interface {
 	SetModelStatus(context.Context, *connect.Request[v1.MsgSetModelStatus]) (*connect.Response[v1.MsgSetModelStatusResponse], error)
 	// SetProfileStatus applies one governance profile status transition.
 	SetProfileStatus(context.Context, *connect.Request[v1.MsgSetProfileStatus]) (*connect.Response[v1.MsgSetProfileStatusResponse], error)
+	// SetModelAuditConfig sets the V1 protocol audit configuration of one model.
+	SetModelAuditConfig(context.Context, *connect.Request[v1.MsgSetModelAuditConfig]) (*connect.Response[v1.MsgSetModelAuditConfigResponse], error)
 	// StakeService registers a Cortex service or tops up its bond.
 	StakeService(context.Context, *connect.Request[v1.MsgStakeService]) (*connect.Response[v1.MsgStakeServiceResponse], error)
 	// BeginServiceUnstake opens one service unbonding entry.
@@ -139,6 +156,17 @@ type MsgClient interface {
 	RunRewardEpoch(context.Context, *connect.Request[v1.MsgRunRewardEpoch]) (*connect.Response[v1.MsgRunRewardEpochResponse], error)
 	// FundBuilderCompensation executes the FundBuilderCompensation operation.
 	FundBuilderCompensation(context.Context, *connect.Request[v1.MsgFundBuilderCompensation]) (*connect.Response[v1.MsgFundBuilderCompensationResponse], error)
+	// SetVerifierCapacity sets a Verifier's in-flight verification cap (V1).
+	SetVerifierCapacity(context.Context, *connect.Request[v1.MsgSetVerifierCapacity]) (*connect.Response[v1.MsgSetVerifierCapacityResponse], error)
+	// SetVerifierServicePause pauses or resumes a Verifier's draws (V1).
+	SetVerifierServicePause(context.Context, *connect.Request[v1.MsgSetVerifierServicePause]) (*connect.Response[v1.MsgSetVerifierServicePauseResponse], error)
+	// ReactivateVerifier ends a Verifier's automatic suspension (V1).
+	ReactivateVerifier(context.Context, *connect.Request[v1.MsgReactivateVerifier]) (*connect.Response[v1.MsgReactivateVerifierResponse], error)
+	// SwitchServiceRoleLock sets an operator's one-way role (V1).
+	SwitchServiceRoleLock(context.Context, *connect.Request[v1.MsgSwitchServiceRoleLock]) (*connect.Response[v1.MsgSwitchServiceRoleLockResponse], error)
+	// WithdrawModelSupport ends one model support declaration at once; the
+	// operator or its current Cortex service address signs it (CHAINFIX1).
+	WithdrawModelSupport(context.Context, *connect.Request[v1.MsgWithdrawModelSupport]) (*connect.Response[v1.MsgWithdrawModelSupportResponse], error)
 }
 
 // NewMsgClient constructs a client for the hub.v1.Msg service. By default, it uses the Connect
@@ -218,6 +246,12 @@ func NewMsgClient(httpClient connect.HTTPClient, baseURL string, opts ...connect
 			connect.WithSchema(msgMethods.ByName("SetProfileStatus")),
 			connect.WithClientOptions(opts...),
 		),
+		setModelAuditConfig: connect.NewClient[v1.MsgSetModelAuditConfig, v1.MsgSetModelAuditConfigResponse](
+			httpClient,
+			baseURL+MsgSetModelAuditConfigProcedure,
+			connect.WithSchema(msgMethods.ByName("SetModelAuditConfig")),
+			connect.WithClientOptions(opts...),
+		),
 		stakeService: connect.NewClient[v1.MsgStakeService, v1.MsgStakeServiceResponse](
 			httpClient,
 			baseURL+MsgStakeServiceProcedure,
@@ -278,6 +312,36 @@ func NewMsgClient(httpClient connect.HTTPClient, baseURL string, opts ...connect
 			connect.WithSchema(msgMethods.ByName("FundBuilderCompensation")),
 			connect.WithClientOptions(opts...),
 		),
+		setVerifierCapacity: connect.NewClient[v1.MsgSetVerifierCapacity, v1.MsgSetVerifierCapacityResponse](
+			httpClient,
+			baseURL+MsgSetVerifierCapacityProcedure,
+			connect.WithSchema(msgMethods.ByName("SetVerifierCapacity")),
+			connect.WithClientOptions(opts...),
+		),
+		setVerifierServicePause: connect.NewClient[v1.MsgSetVerifierServicePause, v1.MsgSetVerifierServicePauseResponse](
+			httpClient,
+			baseURL+MsgSetVerifierServicePauseProcedure,
+			connect.WithSchema(msgMethods.ByName("SetVerifierServicePause")),
+			connect.WithClientOptions(opts...),
+		),
+		reactivateVerifier: connect.NewClient[v1.MsgReactivateVerifier, v1.MsgReactivateVerifierResponse](
+			httpClient,
+			baseURL+MsgReactivateVerifierProcedure,
+			connect.WithSchema(msgMethods.ByName("ReactivateVerifier")),
+			connect.WithClientOptions(opts...),
+		),
+		switchServiceRoleLock: connect.NewClient[v1.MsgSwitchServiceRoleLock, v1.MsgSwitchServiceRoleLockResponse](
+			httpClient,
+			baseURL+MsgSwitchServiceRoleLockProcedure,
+			connect.WithSchema(msgMethods.ByName("SwitchServiceRoleLock")),
+			connect.WithClientOptions(opts...),
+		),
+		withdrawModelSupport: connect.NewClient[v1.MsgWithdrawModelSupport, v1.MsgWithdrawModelSupportResponse](
+			httpClient,
+			baseURL+MsgWithdrawModelSupportProcedure,
+			connect.WithSchema(msgMethods.ByName("WithdrawModelSupport")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -294,6 +358,7 @@ type msgClient struct {
 	registerModelProfile     *connect.Client[v1.MsgRegisterModelProfile, v1.MsgRegisterModelProfileResponse]
 	setModelStatus           *connect.Client[v1.MsgSetModelStatus, v1.MsgSetModelStatusResponse]
 	setProfileStatus         *connect.Client[v1.MsgSetProfileStatus, v1.MsgSetProfileStatusResponse]
+	setModelAuditConfig      *connect.Client[v1.MsgSetModelAuditConfig, v1.MsgSetModelAuditConfigResponse]
 	stakeService             *connect.Client[v1.MsgStakeService, v1.MsgStakeServiceResponse]
 	beginServiceUnstake      *connect.Client[v1.MsgBeginServiceUnstake, v1.MsgBeginServiceUnstakeResponse]
 	withdrawServiceUnbonded  *connect.Client[v1.MsgWithdrawServiceUnbonded, v1.MsgWithdrawServiceUnbondedResponse]
@@ -304,6 +369,11 @@ type msgClient struct {
 	updateTimeoutBucket      *connect.Client[v1.MsgUpdateTimeoutBucket, v1.MsgUpdateTimeoutBucketResponse]
 	runRewardEpoch           *connect.Client[v1.MsgRunRewardEpoch, v1.MsgRunRewardEpochResponse]
 	fundBuilderCompensation  *connect.Client[v1.MsgFundBuilderCompensation, v1.MsgFundBuilderCompensationResponse]
+	setVerifierCapacity      *connect.Client[v1.MsgSetVerifierCapacity, v1.MsgSetVerifierCapacityResponse]
+	setVerifierServicePause  *connect.Client[v1.MsgSetVerifierServicePause, v1.MsgSetVerifierServicePauseResponse]
+	reactivateVerifier       *connect.Client[v1.MsgReactivateVerifier, v1.MsgReactivateVerifierResponse]
+	switchServiceRoleLock    *connect.Client[v1.MsgSwitchServiceRoleLock, v1.MsgSwitchServiceRoleLockResponse]
+	withdrawModelSupport     *connect.Client[v1.MsgWithdrawModelSupport, v1.MsgWithdrawModelSupportResponse]
 }
 
 // UpdateHubParams calls hub.v1.Msg.UpdateHubParams.
@@ -361,6 +431,11 @@ func (c *msgClient) SetProfileStatus(ctx context.Context, req *connect.Request[v
 	return c.setProfileStatus.CallUnary(ctx, req)
 }
 
+// SetModelAuditConfig calls hub.v1.Msg.SetModelAuditConfig.
+func (c *msgClient) SetModelAuditConfig(ctx context.Context, req *connect.Request[v1.MsgSetModelAuditConfig]) (*connect.Response[v1.MsgSetModelAuditConfigResponse], error) {
+	return c.setModelAuditConfig.CallUnary(ctx, req)
+}
+
 // StakeService calls hub.v1.Msg.StakeService.
 func (c *msgClient) StakeService(ctx context.Context, req *connect.Request[v1.MsgStakeService]) (*connect.Response[v1.MsgStakeServiceResponse], error) {
 	return c.stakeService.CallUnary(ctx, req)
@@ -411,6 +486,31 @@ func (c *msgClient) FundBuilderCompensation(ctx context.Context, req *connect.Re
 	return c.fundBuilderCompensation.CallUnary(ctx, req)
 }
 
+// SetVerifierCapacity calls hub.v1.Msg.SetVerifierCapacity.
+func (c *msgClient) SetVerifierCapacity(ctx context.Context, req *connect.Request[v1.MsgSetVerifierCapacity]) (*connect.Response[v1.MsgSetVerifierCapacityResponse], error) {
+	return c.setVerifierCapacity.CallUnary(ctx, req)
+}
+
+// SetVerifierServicePause calls hub.v1.Msg.SetVerifierServicePause.
+func (c *msgClient) SetVerifierServicePause(ctx context.Context, req *connect.Request[v1.MsgSetVerifierServicePause]) (*connect.Response[v1.MsgSetVerifierServicePauseResponse], error) {
+	return c.setVerifierServicePause.CallUnary(ctx, req)
+}
+
+// ReactivateVerifier calls hub.v1.Msg.ReactivateVerifier.
+func (c *msgClient) ReactivateVerifier(ctx context.Context, req *connect.Request[v1.MsgReactivateVerifier]) (*connect.Response[v1.MsgReactivateVerifierResponse], error) {
+	return c.reactivateVerifier.CallUnary(ctx, req)
+}
+
+// SwitchServiceRoleLock calls hub.v1.Msg.SwitchServiceRoleLock.
+func (c *msgClient) SwitchServiceRoleLock(ctx context.Context, req *connect.Request[v1.MsgSwitchServiceRoleLock]) (*connect.Response[v1.MsgSwitchServiceRoleLockResponse], error) {
+	return c.switchServiceRoleLock.CallUnary(ctx, req)
+}
+
+// WithdrawModelSupport calls hub.v1.Msg.WithdrawModelSupport.
+func (c *msgClient) WithdrawModelSupport(ctx context.Context, req *connect.Request[v1.MsgWithdrawModelSupport]) (*connect.Response[v1.MsgWithdrawModelSupportResponse], error) {
+	return c.withdrawModelSupport.CallUnary(ctx, req)
+}
+
 // MsgHandler is an implementation of the hub.v1.Msg service.
 type MsgHandler interface {
 	// UpdateHubParams applies one governance Hub params version.
@@ -441,6 +541,8 @@ type MsgHandler interface {
 	SetModelStatus(context.Context, *connect.Request[v1.MsgSetModelStatus]) (*connect.Response[v1.MsgSetModelStatusResponse], error)
 	// SetProfileStatus applies one governance profile status transition.
 	SetProfileStatus(context.Context, *connect.Request[v1.MsgSetProfileStatus]) (*connect.Response[v1.MsgSetProfileStatusResponse], error)
+	// SetModelAuditConfig sets the V1 protocol audit configuration of one model.
+	SetModelAuditConfig(context.Context, *connect.Request[v1.MsgSetModelAuditConfig]) (*connect.Response[v1.MsgSetModelAuditConfigResponse], error)
 	// StakeService registers a Cortex service or tops up its bond.
 	StakeService(context.Context, *connect.Request[v1.MsgStakeService]) (*connect.Response[v1.MsgStakeServiceResponse], error)
 	// BeginServiceUnstake opens one service unbonding entry.
@@ -468,6 +570,17 @@ type MsgHandler interface {
 	RunRewardEpoch(context.Context, *connect.Request[v1.MsgRunRewardEpoch]) (*connect.Response[v1.MsgRunRewardEpochResponse], error)
 	// FundBuilderCompensation executes the FundBuilderCompensation operation.
 	FundBuilderCompensation(context.Context, *connect.Request[v1.MsgFundBuilderCompensation]) (*connect.Response[v1.MsgFundBuilderCompensationResponse], error)
+	// SetVerifierCapacity sets a Verifier's in-flight verification cap (V1).
+	SetVerifierCapacity(context.Context, *connect.Request[v1.MsgSetVerifierCapacity]) (*connect.Response[v1.MsgSetVerifierCapacityResponse], error)
+	// SetVerifierServicePause pauses or resumes a Verifier's draws (V1).
+	SetVerifierServicePause(context.Context, *connect.Request[v1.MsgSetVerifierServicePause]) (*connect.Response[v1.MsgSetVerifierServicePauseResponse], error)
+	// ReactivateVerifier ends a Verifier's automatic suspension (V1).
+	ReactivateVerifier(context.Context, *connect.Request[v1.MsgReactivateVerifier]) (*connect.Response[v1.MsgReactivateVerifierResponse], error)
+	// SwitchServiceRoleLock sets an operator's one-way role (V1).
+	SwitchServiceRoleLock(context.Context, *connect.Request[v1.MsgSwitchServiceRoleLock]) (*connect.Response[v1.MsgSwitchServiceRoleLockResponse], error)
+	// WithdrawModelSupport ends one model support declaration at once; the
+	// operator or its current Cortex service address signs it (CHAINFIX1).
+	WithdrawModelSupport(context.Context, *connect.Request[v1.MsgWithdrawModelSupport]) (*connect.Response[v1.MsgWithdrawModelSupportResponse], error)
 }
 
 // NewMsgHandler builds an HTTP handler from the service implementation. It returns the path on
@@ -543,6 +656,12 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 		connect.WithSchema(msgMethods.ByName("SetProfileStatus")),
 		connect.WithHandlerOptions(opts...),
 	)
+	msgSetModelAuditConfigHandler := connect.NewUnaryHandler(
+		MsgSetModelAuditConfigProcedure,
+		svc.SetModelAuditConfig,
+		connect.WithSchema(msgMethods.ByName("SetModelAuditConfig")),
+		connect.WithHandlerOptions(opts...),
+	)
 	msgStakeServiceHandler := connect.NewUnaryHandler(
 		MsgStakeServiceProcedure,
 		svc.StakeService,
@@ -603,6 +722,36 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 		connect.WithSchema(msgMethods.ByName("FundBuilderCompensation")),
 		connect.WithHandlerOptions(opts...),
 	)
+	msgSetVerifierCapacityHandler := connect.NewUnaryHandler(
+		MsgSetVerifierCapacityProcedure,
+		svc.SetVerifierCapacity,
+		connect.WithSchema(msgMethods.ByName("SetVerifierCapacity")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSetVerifierServicePauseHandler := connect.NewUnaryHandler(
+		MsgSetVerifierServicePauseProcedure,
+		svc.SetVerifierServicePause,
+		connect.WithSchema(msgMethods.ByName("SetVerifierServicePause")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgReactivateVerifierHandler := connect.NewUnaryHandler(
+		MsgReactivateVerifierProcedure,
+		svc.ReactivateVerifier,
+		connect.WithSchema(msgMethods.ByName("ReactivateVerifier")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgSwitchServiceRoleLockHandler := connect.NewUnaryHandler(
+		MsgSwitchServiceRoleLockProcedure,
+		svc.SwitchServiceRoleLock,
+		connect.WithSchema(msgMethods.ByName("SwitchServiceRoleLock")),
+		connect.WithHandlerOptions(opts...),
+	)
+	msgWithdrawModelSupportHandler := connect.NewUnaryHandler(
+		MsgWithdrawModelSupportProcedure,
+		svc.WithdrawModelSupport,
+		connect.WithSchema(msgMethods.ByName("WithdrawModelSupport")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/hub.v1.Msg/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case MsgUpdateHubParamsProcedure:
@@ -627,6 +776,8 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 			msgSetModelStatusHandler.ServeHTTP(w, r)
 		case MsgSetProfileStatusProcedure:
 			msgSetProfileStatusHandler.ServeHTTP(w, r)
+		case MsgSetModelAuditConfigProcedure:
+			msgSetModelAuditConfigHandler.ServeHTTP(w, r)
 		case MsgStakeServiceProcedure:
 			msgStakeServiceHandler.ServeHTTP(w, r)
 		case MsgBeginServiceUnstakeProcedure:
@@ -647,6 +798,16 @@ func NewMsgHandler(svc MsgHandler, opts ...connect.HandlerOption) (string, http.
 			msgRunRewardEpochHandler.ServeHTTP(w, r)
 		case MsgFundBuilderCompensationProcedure:
 			msgFundBuilderCompensationHandler.ServeHTTP(w, r)
+		case MsgSetVerifierCapacityProcedure:
+			msgSetVerifierCapacityHandler.ServeHTTP(w, r)
+		case MsgSetVerifierServicePauseProcedure:
+			msgSetVerifierServicePauseHandler.ServeHTTP(w, r)
+		case MsgReactivateVerifierProcedure:
+			msgReactivateVerifierHandler.ServeHTTP(w, r)
+		case MsgSwitchServiceRoleLockProcedure:
+			msgSwitchServiceRoleLockHandler.ServeHTTP(w, r)
+		case MsgWithdrawModelSupportProcedure:
+			msgWithdrawModelSupportHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -700,6 +861,10 @@ func (UnimplementedMsgHandler) SetProfileStatus(context.Context, *connect.Reques
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Msg.SetProfileStatus is not implemented"))
 }
 
+func (UnimplementedMsgHandler) SetModelAuditConfig(context.Context, *connect.Request[v1.MsgSetModelAuditConfig]) (*connect.Response[v1.MsgSetModelAuditConfigResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Msg.SetModelAuditConfig is not implemented"))
+}
+
 func (UnimplementedMsgHandler) StakeService(context.Context, *connect.Request[v1.MsgStakeService]) (*connect.Response[v1.MsgStakeServiceResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Msg.StakeService is not implemented"))
 }
@@ -738,4 +903,24 @@ func (UnimplementedMsgHandler) RunRewardEpoch(context.Context, *connect.Request[
 
 func (UnimplementedMsgHandler) FundBuilderCompensation(context.Context, *connect.Request[v1.MsgFundBuilderCompensation]) (*connect.Response[v1.MsgFundBuilderCompensationResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Msg.FundBuilderCompensation is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SetVerifierCapacity(context.Context, *connect.Request[v1.MsgSetVerifierCapacity]) (*connect.Response[v1.MsgSetVerifierCapacityResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Msg.SetVerifierCapacity is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SetVerifierServicePause(context.Context, *connect.Request[v1.MsgSetVerifierServicePause]) (*connect.Response[v1.MsgSetVerifierServicePauseResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Msg.SetVerifierServicePause is not implemented"))
+}
+
+func (UnimplementedMsgHandler) ReactivateVerifier(context.Context, *connect.Request[v1.MsgReactivateVerifier]) (*connect.Response[v1.MsgReactivateVerifierResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Msg.ReactivateVerifier is not implemented"))
+}
+
+func (UnimplementedMsgHandler) SwitchServiceRoleLock(context.Context, *connect.Request[v1.MsgSwitchServiceRoleLock]) (*connect.Response[v1.MsgSwitchServiceRoleLockResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Msg.SwitchServiceRoleLock is not implemented"))
+}
+
+func (UnimplementedMsgHandler) WithdrawModelSupport(context.Context, *connect.Request[v1.MsgWithdrawModelSupport]) (*connect.Response[v1.MsgWithdrawModelSupportResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("hub.v1.Msg.WithdrawModelSupport is not implemented"))
 }

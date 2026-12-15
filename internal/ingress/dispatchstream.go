@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/TrueOpen/wire/dispatch"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
 	"github.com/TrueOpen/nexus/internal/dispatchstream"
@@ -62,6 +63,8 @@ type bidiStream interface {
 
 type frameStream struct {
 	bidi bidiStream
+	// inlineMax is the Cortex's declared inline offer input bound (0: none declared).
+	inlineMax uint64
 	// setWriteDeadline is the response's write deadline; nil when the response has none.
 	setWriteDeadline func(time.Time) error
 }
@@ -85,8 +88,21 @@ func (f frameStream) Send(frame *nexusv1.DispatchStreamFrameV1) error {
 	return f.bidi.Send(&nexusv1.DispatchStreamResponse{Frame: frame})
 }
 
+// InlineInputMaxBytes implements dispatchstream.InlineInputDeclarer.
+func (f frameStream) InlineInputMaxBytes() uint64 { return f.inlineMax }
+
+// requestHeaders is the part of connect.BidiStream that exposes the call's request headers.
+type requestHeaders interface {
+	RequestHeader() http.Header
+}
+
 func serveDispatchStream(ctx context.Context, server dispatchStreamServer, bidi bidiStream) error {
 	stream := frameStream{bidi: bidi}
+	if rh, ok := bidi.(requestHeaders); ok {
+		// The Cortex declares on the call, outside every strictly decoded message, that it takes
+		// DispatchOfferV1.inline_input; a Cortex built before the field sends no such header.
+		stream.inlineMax = dispatch.ParseInlineInputCapability(rh.RequestHeader().Get(dispatch.InlineInputCapabilityHeader))
+	}
 	if rc, ok := ctx.Value(responseControllerKey{}).(*http.ResponseController); ok && rc.SetWriteDeadline(time.Time{}) == nil {
 		stream.setWriteDeadline = rc.SetWriteDeadline
 	}

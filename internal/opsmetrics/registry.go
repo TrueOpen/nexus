@@ -62,6 +62,14 @@ const (
 	// read) charged to their operator's reject rate because another Worker accepted the order:
 	// "uncorroborated".
 	CounterInputRefusalsCharged = "input_refusals_charged"
+	// CounterBillingChecks counts D5/C6 async off-chain billing verification outcomes:
+	// "verified", "pending_suspected_mismatch", "pending_rule_uncovered".
+	CounterBillingChecks = "billing_checks"
+	// CounterBillingAlerts counts structured ops alerts raised for suspected billing inflation/mismatches.
+	CounterBillingAlerts = "billing_alerts"
+	// CounterInlineMedia counts D5 zero-chain-wait inline multimedia streaming outcomes:
+	// "streamed_verified", "hash_mismatch_aborted", "fallback_oversize".
+	CounterInlineMedia = "inline_media"
 )
 
 // Winner class labels for CounterWinnerClass.
@@ -94,6 +102,10 @@ const (
 	// SkipNotInRoster counts drawn pool members passed over because the round's roster does not
 	// hold them; they are not attempts.
 	SkipNotInRoster = "not_in_roster"
+	// SkipOfferGateWait counts members passed over because the order waited
+	// dispatch.max_offer_gate_wait_ms for their offers out to be answered; their ticket times out
+	// unsent.
+	SkipOfferGateWait = "offer_gate_wait"
 )
 
 // Outcome is how one ticket of a Worker ended.

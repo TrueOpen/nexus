@@ -283,7 +283,8 @@ func TestNodeInventoryUnimplementedWhenOff(t *testing.T) {
 }
 
 // With an API key and an IP allowlist configured, the two reads pass without a key from outside
-// the allowlist, while Report is still refused by both.
+// the allowlist; Report is a Cortex Worker service-key RPC (exempt from APIKeys per R3-NW-05,
+// still gated by IPWhitelist), while client/SDK RPCs remain gated by both.
 func TestNodeInventoryReadsArePublic(t *testing.T) {
 	ctx := context.Background()
 	for name, cfg := range map[string]config.IngressConfig{
@@ -300,13 +301,19 @@ func TestNodeInventoryReadsArePublic(t *testing.T) {
 			t.Fatalf("%s: get without a key = %v", name, err)
 		}
 		_, err := client.ReportNodeInventory(ctx, connect.NewRequest(&nexusv1.ReportNodeInventoryRequest{}))
-		if code := connect.CodeOf(err); code != connect.CodeUnauthenticated && code != connect.CodePermissionDenied {
-			t.Fatalf("%s: report without a key = %v", name, err)
+		if len(cfg.IPWhitelist) > 0 {
+			if code := connect.CodeOf(err); code != connect.CodePermissionDenied {
+				t.Fatalf("%s: report outside ip allowlist = %v, want PermissionDenied", name, err)
+			}
+			if inv.calls != 2 {
+				t.Fatalf("%s: inventory called %d times, want only the two reads", name, inv.calls)
+			}
+		} else {
+			if err != nil || inv.calls != 3 {
+				t.Fatalf("%s: worker ReportNodeInventory should bypass api_keys (R3-NW-05), got err=%v calls=%d", name, err, inv.calls)
+			}
 		}
-		if inv.calls != 2 {
-			t.Fatalf("%s: inventory called %d times, want only the two reads", name, inv.calls)
-		}
-		// Other RPCs keep their protection.
+		// Client/SDK RPCs keep their API key and IP allowlist protection.
 		if _, err := client.GetTaskStatus(ctx, connect.NewRequest(&nexusv1.GetTaskStatusRequest{TaskId: "t"})); err == nil {
 			t.Fatalf("%s: GetTaskStatus passed without a key", name)
 		}

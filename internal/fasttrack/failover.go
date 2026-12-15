@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -131,20 +130,18 @@ func endpointURLForBase(rawBase string, kind endpointKind) string {
 	return chatURL
 }
 
-type prependedReadCloser struct {
-	io.Reader
-	closer io.Closer
-}
-
-func (p *prependedReadCloser) Close() error {
-	return p.closer.Close()
-}
-
 type primaryAttemptOutcome struct {
-	resp       *http.Response
-	err        error
-	accepted   bool
-	nonRetry4x bool
+	resp *http.Response
+	err  error
+}
+
+func isRetryableUpstreamStatus(code int) bool {
+	switch code {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
 }
 
 // buildInferenceUpstreamRequest constructs a POST upstream HTTP request with standard fast-track headers
@@ -172,15 +169,18 @@ func (h *Handler) buildInferenceUpstreamRequest(ctx context.Context, url string,
 	return upReq, nil
 }
 
-// attemptPrimaryWithStreamAccepted dispatches to primaryURL and waits up to acceptTimeout (150ms)
-// for either:
-//  1. HTTP 2xx response headers carrying `X-TrueOpen-Stream-Accepted: 1`, OR
-//  2. HTTP 2xx response headers + first body chunk/frame arriving within acceptTimeout.
-//
-// If primary fails (connection refused, 5xx, 429) or stalls past acceptTimeout without
-// Stream-Accepted, it reports accepted=false so the caller can switch to the P2C secondary worker
-// under the global <= 3% retry budget token bucket.
-func (h *Handler) attemptPrimaryWithStreamAccepted(
+// attemptPrimaryWithFailover dispatches an inference request to primaryURL and decides whether
+// to fail over to the P2C secondary worker under the global <= 3% retry budget (N-F3):
+//   - Non-streaming requests (!isStream) NEVER apply a 150ms first-byte or header timeout;
+//     they only trigger fast failover on dial/connection error or upstream HTTP 502/503/504.
+//   - Streaming requests (isStream) only trigger fast failover on dial/connection error,
+//     response header timeout (acceptTimeout before HTTP response headers arrive), or upstream
+//     HTTP 502/503/504 (e.g. 503 Drain). Once HTTP 2xx response headers arrive, healthy vLLM
+//     GPU prefill is NEVER killed at 150ms.
+//   - When response header timeout fires and the <= 3% retry budget is exhausted, the active
+//     primary request is NOT canceled; we wait on primary under parentCtx rather than aborting
+//     immediately with a self-inflicted 504.
+func (h *Handler) attemptPrimaryWithFailover(
 	parentCtx context.Context,
 	primaryURL string,
 	body []byte,
@@ -188,64 +188,49 @@ func (h *Handler) attemptPrimaryWithStreamAccepted(
 	reqID string,
 	acceptTimeout time.Duration,
 	extraHeaders map[string]string,
-) (resp *http.Response, cancelPrimary context.CancelFunc, accepted bool, nonRetry4xx bool, err error) {
+) (resp *http.Response, cancelPrimary context.CancelFunc, shouldFailover bool, err error) {
 	primaryCtx, cancel := context.WithCancel(parentCtx)
 	upReq, buildErr := h.buildInferenceUpstreamRequest(primaryCtx, primaryURL, body, isStream, reqID, extraHeaders)
 	if buildErr != nil {
 		cancel()
-		return nil, nil, false, false, buildErr
+		return nil, nil, false, buildErr
 	}
 
-	if acceptTimeout <= 0 {
-		r, doErr := h.client.Do(upReq)
-		if doErr != nil {
+	classifyOutcome := func(out primaryAttemptOutcome) (*http.Response, context.CancelFunc, bool, error) {
+		if out.err != nil {
 			cancel()
-			return nil, nil, false, false, doErr
+			if parentCtx.Err() != nil {
+				return nil, nil, false, out.err
+			}
+			if h.retryBucket.TryAcquireRetry() {
+				return nil, nil, true, out.err
+			}
+			h.retriesThrottledTotal.Add(1)
+			return nil, nil, false, out.err
 		}
-		return r, cancel, true, false, nil
+		if isRetryableUpstreamStatus(out.resp.StatusCode) {
+			if h.retryBucket.TryAcquireRetry() {
+				_, _ = io.Copy(io.Discard, io.LimitReader(out.resp.Body, 4096))
+				_ = out.resp.Body.Close()
+				cancel()
+				return nil, nil, true, nil
+			}
+			h.retriesThrottledTotal.Add(1)
+			return out.resp, cancel, false, nil
+		}
+		return out.resp, cancel, false, nil
+	}
+
+	// Non-streaming requests (or disabled header timeout) NEVER use the 150ms timer (N-F3).
+	if !isStream || acceptTimeout <= 0 {
+		r, doErr := h.client.Do(upReq)
+		return classifyOutcome(primaryAttemptOutcome{resp: r, err: doErr})
 	}
 
 	resCh := make(chan primaryAttemptOutcome, 1)
 	go func() {
 		r, doErr := h.client.Do(upReq)
-		if doErr != nil {
-			resCh <- primaryAttemptOutcome{err: doErr}
-			return
-		}
-		// Client validation errors (400/401/403/404/422, excluding 408/429) must not retry on Secondary.
-		if r.StatusCode >= 400 && r.StatusCode < 500 && r.StatusCode != http.StatusRequestTimeout && r.StatusCode != http.StatusTooManyRequests {
-			resCh <- primaryAttemptOutcome{resp: r, accepted: false, nonRetry4x: true}
-			return
-		}
-		// 5xx or 408/429 triggers failover check immediately without waiting 150ms!
-		if r.StatusCode < 200 || r.StatusCode >= 300 {
-			_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4096))
-			_ = r.Body.Close()
-			resCh <- primaryAttemptOutcome{err: fmt.Errorf("upstream primary HTTP %d", r.StatusCode)}
-			return
-		}
-		// Explicit X-TrueOpen-Stream-Accepted: 1 header immediately satisfies the 150ms SLA!
-		if strings.TrimSpace(r.Header.Get(HeaderStreamAccepted)) == "1" {
-			resCh <- primaryAttemptOutcome{resp: r, accepted: true}
-			return
-		}
-		// Otherwise require first non-empty frame/byte within the 150ms Stream-Accepted window.
-		peek := make([]byte, 4096)
-		n, readErr := r.Body.Read(peek)
-		if n > 0 {
-			r.Body = &prependedReadCloser{
-				Reader: io.MultiReader(bytes.NewReader(peek[:n]), r.Body),
-				closer: r.Body,
-			}
-			resCh <- primaryAttemptOutcome{resp: r, accepted: true}
-			return
-		}
-		if readErr == io.EOF {
-			resCh <- primaryAttemptOutcome{resp: r, accepted: true}
-			return
-		}
-		_ = r.Body.Close()
-		resCh <- primaryAttemptOutcome{err: readErr}
+		resCh <- primaryAttemptOutcome{resp: r, err: doErr}
 	}()
 
 	timer := time.NewTimer(acceptTimeout)
@@ -253,20 +238,45 @@ func (h *Handler) attemptPrimaryWithStreamAccepted(
 
 	select {
 	case out := <-resCh:
-		if out.err != nil {
-			cancel()
-			return nil, nil, false, false, out.err
-		}
-		return out.resp, cancel, out.accepted, out.nonRetry4x, nil
+		return classifyOutcome(out)
 	case <-timer.C:
-		// 150ms Stream-Accepted deadline expired! Cancel primary and drain its late response asynchronously.
-		cancel()
-		go func() {
-			if late := <-resCh; late.resp != nil {
-				_ = late.resp.Body.Close()
+		if parentCtx.Err() != nil {
+			cancel()
+			go func() {
+				if late := <-resCh; late.resp != nil {
+					_ = late.resp.Body.Close()
+				}
+			}()
+			return nil, nil, false, parentCtx.Err()
+		}
+		// Response header timeout elapsed: only cancel primary if retry budget allows failover!
+		if h.retryBucket.TryAcquireRetry() {
+			cancel()
+			go func() {
+				if late := <-resCh; late.resp != nil {
+					_ = late.resp.Body.Close()
+				}
+			}()
+			return nil, nil, true, context.DeadlineExceeded
+		}
+		// Retry budget exhausted (N-F3): keep waiting on the active primary context rather than aborting with 504!
+		h.retriesThrottledTotal.Add(1)
+		select {
+		case out := <-resCh:
+			if out.err != nil {
+				cancel()
+				return nil, nil, false, out.err
 			}
-		}()
-		return nil, nil, false, false, context.DeadlineExceeded
+			return out.resp, cancel, false, nil
+		case <-parentCtx.Done():
+			cancel()
+			go func() {
+				if late := <-resCh; late.resp != nil {
+					_ = late.resp.Body.Close()
+				}
+			}()
+			return nil, nil, false, parentCtx.Err()
+		}
 	case <-parentCtx.Done():
 		cancel()
 		go func() {
@@ -274,6 +284,6 @@ func (h *Handler) attemptPrimaryWithStreamAccepted(
 				_ = late.resp.Body.Close()
 			}
 		}()
-		return nil, nil, false, false, parentCtx.Err()
+		return nil, nil, false, parentCtx.Err()
 	}
 }

@@ -286,7 +286,7 @@ func TestRejectWithoutFreeSlotIsNotCounted(t *testing.T) {
 	}
 	// A re-signed handraise restores the advertised slots.
 	e.handraises.setRoot(0xd2, 1, op1, op3, op7)
-	if free := e.d.slots.free(op7, e.handraises.current[op7]); free != 1 {
+	if free := e.d.slots.free(op7, e.handraises.current[op7], e.clock.Now()); free != 1 {
 		t.Fatalf("free after re-sign = %d", free)
 	}
 }

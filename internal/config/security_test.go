@@ -50,6 +50,13 @@ func TestSecurityProductionRefusesWeakSettings(t *testing.T) {
 		{"inline keystore password", func(c *Config) { c.Identity.KeystorePasswordFile, c.Identity.KeystorePassword = "", "pw" }, "keystore_password"},
 		{"inline service keystore password", func(c *Config) { c.Identity.ServiceKeystorePassword = "pw" }, "service_keystore_password"},
 		{"ingress without tls", func(c *Config) { c.Ingress.TLS.Enabled = false; c.Identity.PublicEndpoint = "http://b:8080" }, "ingress.tls"},
+		{"fast_track allow_anonymous_dev_only in production", func(c *Config) {
+			c.FastTrack.Enabled = true
+			c.FastTrack.AllowAnonymousDevOnly = true
+		}, "allow_anonymous_dev_only"},
+		{"lora_store without master_key in production", func(c *Config) {
+			c.Diffusion.LoraStore.Dir = "/var/lib/nexus/mediacas"
+		}, "master_key"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

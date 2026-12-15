@@ -108,10 +108,10 @@ func (s *defaultSubmitter) submitHandraiseProposal(ctx context.Context, p handra
 		count := s.simulate.unavailable.Add(1)
 		s.log.Warn("handraise proposal broadcast without simulation: the node cannot simulate",
 			"kind", p.kind, "handraises", len(all), "unsimulated_total", count, "err", err)
-		return s.broadcastProposalLocked(ctx, p, all, nil)
+		return s.broadcastProposalLocked(ctx, p, all, nil, chaincli.SimResult{})
 	}
 	if whole.OK {
-		return s.broadcastProposalLocked(ctx, p, all, nil)
+		return s.broadcastProposalLocked(ctx, p, all, nil, whole)
 	}
 
 	var kept []int
@@ -157,7 +157,7 @@ func (s *defaultSubmitter) submitHandraiseProposal(ctx context.Context, p handra
 		return ProposalResult{Excluded: excluded}, &SubmissionError{Phase: SubmissionPrepare, Definitive: true,
 			Err: fmt.Errorf("submit %s: the chain refuses the proposal without the excluded handraises: %s", p.kind, remaining.Error)}
 	}
-	return s.broadcastProposalLocked(ctx, p, kept, excluded)
+	return s.broadcastProposalLocked(ctx, p, kept, excluded, remaining)
 }
 
 // simulateLocked signs the proposal with the cached sequence and simulates it. The node checks
@@ -194,7 +194,19 @@ func (s *defaultSubmitter) simulateAnyLocked(ctx context.Context, msgAny *anypb.
 	return s.chain.Simulate(ctx, raw)
 }
 
-func (s *defaultSubmitter) broadcastProposalLocked(ctx context.Context, p handraiseProposal, keep []int, excluded []ExcludedHandraise) (ProposalResult, error) {
-	res, err := s.submitLocked(ctx, p.kind, p.typeURL, p.build(keep))
+// broadcastProposalLocked signs and broadcasts the proposal of the kept handraises, with the gas
+// its simulation (sim, of exactly this set) calls for (gasFromSimulation); without a simulation,
+// chain.gas_limit. A three-handraise proposal used 200090 gas, so the 200000 default ran it out of
+// gas on chain: no Verifier set formed and every order ended VERIFY_UNAVAILABLE, fully refunded.
+func (s *defaultSubmitter) broadcastProposalLocked(ctx context.Context, p handraiseProposal, keep []int, excluded []ExcludedHandraise, sim chaincli.SimResult) (ProposalResult, error) {
+	msgAny, err := chaincli.PackAny(p.typeURL, p.build(keep))
+	if err != nil {
+		return ProposalResult{Excluded: excluded}, &SubmissionError{Phase: SubmissionPrepare, Definitive: true, Err: err}
+	}
+	gas := s.gasFromSimulation(p.kind, sim)
+	build := func(tp chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildSignedTx(s.signer, s.withGas(tp, gas), msgAny)
+	}
+	res, err := s.submitBuiltLocked(ctx, p.kind, p.typeURL, build, nil)
 	return ProposalResult{TxResult: res, Excluded: excluded}, err
 }

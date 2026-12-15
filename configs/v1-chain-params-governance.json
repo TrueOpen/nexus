@@ -1,0 +1,22 @@
+{
+  "description": "TrueOpen V1 hot-path chain parameter governance & genesis alignment for nexus 200ms batch dispatch recording and zero-buffer first-token streaming",
+  "live_governance_update": {
+    "message_type": "/trueopen.task.v1.MsgUpdateTaskParams",
+    "authority": "gov_module_authority",
+    "dispatch": {
+      "max_prerecord_output_tokens": 131072
+    }
+  },
+  "genesis_or_upgrade_handler_immutable_params": {
+    "note": "evidence.min_output_stream_frame_bytes is guarded by RuntimeImmutableTaskParamsChanged in node/x/task/types/params.go and must be set in genesis or via a coordinated chain upgrade handler so active MMR streams share one network-wide frame rule.",
+    "evidence": {
+      "min_output_stream_frame_bytes": 1,
+      "max_output_mmr_leaves": 4096
+    }
+  },
+  "nexus_local_defaults_aligned": {
+    "dispatch.record_batch_interval_ms": 200,
+    "attempt.DefaultMaxPrerecordOutputTokens": 0,
+    "taskdata.DefaultMinOutputStreamFrameBytes": 1
+  }
+}

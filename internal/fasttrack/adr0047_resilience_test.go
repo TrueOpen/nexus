@@ -90,6 +90,7 @@ func TestADR0047StreamAccepted150msFailoverAndP2C(t *testing.T) {
 	h, err := New(nil, config.FastTrackConfig{
 		Enabled:                 true,
 		UpstreamURL:             primarySrv.URL + "/v1",
+		AllowAnonymousDevOnly:   true,
 		StreamAcceptedTimeoutMs: 150,
 		RetryBudgetRatioBps:     300,
 		WarmConnections:         -1,
@@ -185,6 +186,7 @@ func TestADR0047StreamAcceptedHeaderPreventsFalseFailoverDuringLongPrefill(t *te
 	h, err := New(nil, config.FastTrackConfig{
 		Enabled:                 true,
 		UpstreamURL:             primarySrv.URL,
+		AllowAnonymousDevOnly:   true,
 		StreamAcceptedTimeoutMs: 150,
 		WarmConnections:         -1,
 		KeepAliveIntervalMs:     -1,
@@ -293,12 +295,13 @@ func TestADR0047Bounded256KiBSSERingAndSlowClientZeroWindowBreaker(t *testing.T)
 	defer fastGPUUpstream.Close()
 
 	hFast, err := New(nil, config.FastTrackConfig{
-		Enabled:             true,
-		UpstreamURL:         fastGPUUpstream.URL,
-		DownstreamRingBytes: DefaultSSERingBufferBytes,
-		SlowClientTimeoutMs: 15_000,
-		WarmConnections:     -1,
-		KeepAliveIntervalMs: -1,
+		Enabled:               true,
+		UpstreamURL:           fastGPUUpstream.URL,
+		AllowAnonymousDevOnly: true,
+		DownstreamRingBytes:   DefaultSSERingBufferBytes,
+		SlowClientTimeoutMs:   15_000,
+		WarmConnections:       -1,
+		KeepAliveIntervalMs:   -1,
 	}, "trueopen1builder")
 	if err != nil {
 		t.Fatal(err)
@@ -539,5 +542,347 @@ func (c *controlledResponseWriter) Write(p []byte) (int, error) {
 			return 0, context.Canceled
 		case <-time.After(5 * time.Millisecond):
 		}
+	}
+}
+
+func TestNF3SlowNonStreamingAndSlowVLLMPrefillAndExhaustedRetryBudget(t *testing.T) {
+	var primaryHits atomic.Uint64
+	var secondaryHits atomic.Uint64
+	var primaryDrainMode atomic.Bool
+	var primaryDelayHeadersMs atomic.Int64
+
+	// Standard vLLM upstream WITHOUT custom X-TrueOpen-Stream-Accepted header:
+	//   - non-streaming requests take 340ms (>300ms, >2x 150ms!)
+	//   - streaming requests send 200 OK SSE headers immediately (unless primaryDelayHeadersMs > 0),
+	//     then simulate 340ms GPU prefill (>300ms) before emitting the first SSE chunk!
+	primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		primaryHits.Add(1)
+		if primaryDrainMode.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":"draining"}`)
+			return
+		}
+		if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			if delayMs := primaryDelayHeadersMs.Load(); delayMs > 0 {
+				select {
+				case <-time.After(time.Duration(delayMs) * time.Millisecond):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			// Deliberately NO X-TrueOpen-Stream-Accepted header (stock vLLM)!
+			w.WriteHeader(http.StatusOK)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			select {
+			case <-time.After(340 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = io.WriteString(w, `data: {"id":"cmpl-vllm","choices":[{"index":0,"delta":{"content":"StockVLLMPrefillOK"}}],"usage":null}`+"\n\n")
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			return
+		}
+		// Non-streaming inference taking 340ms (>300ms)!
+		select {
+		case <-time.After(340 * time.Millisecond):
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"id":"cmpl-nonstream","choices":[{"index":0,"message":{"role":"assistant","content":"NonStreamSlowOK"}}]}`)
+	}))
+	defer primarySrv.Close()
+
+	secondarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		secondaryHits.Add(1)
+		if strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `data: {"id":"cmpl-sec","choices":[{"index":0,"delta":{"content":"DrainFailoverOK"}}],"usage":null}`+"\n\n")
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"cmpl-sec-ns","choices":[{"index":0,"message":{"role":"assistant","content":"DrainFailoverNonStreamOK"}}]}`)
+	}))
+	defer secondarySrv.Close()
+
+	router, err := affinity.NewRouter(affinity.RouterConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.UpsertWorkers(
+		affinity.WorkerSpec{ID: "w-pri", Endpoint: primarySrv.URL, Models: []string{"Qwen/Qwen3.8-27B-FP8"}, InflightTokens: 0, CapacityTokens: 32768, Healthy: true},
+		affinity.WorkerSpec{ID: "w-sec", Endpoint: secondarySrv.URL, Models: []string{"Qwen/Qwen3.8-27B-FP8"}, InflightTokens: 5000, CapacityTokens: 32768, Healthy: true},
+	)
+	k1 := affinity.TextPrimaryKey(router.Salt(), "tenant-nf3", "Qwen/Qwen3.8-27B-FP8", affinity.HashSystemPrompt(nil), "")
+	router.CMS().ObserveForPool(k1, 50, 2)
+
+	const apiKey = "nf3-bearer-token"
+	h, err := New(nil, config.FastTrackConfig{
+		Enabled:                 true,
+		UpstreamURL:             primarySrv.URL,
+		ClientAPIKey:            apiKey,
+		StreamAcceptedTimeoutMs: 120,
+		RetryBudgetRatioBps:     300,
+		WarmConnections:         -1,
+		KeepAliveIntervalMs:     -1,
+	}, "trueopen1builder0047")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.SetAffinityRouter(router)
+
+	proxy := httptest.NewServer(h.Mux())
+	defer proxy.Close()
+
+	doChat := func(stream bool) (*http.Response, string) {
+		t.Helper()
+		payload := fmt.Sprintf(`{"model":"Qwen/Qwen3.8-27B-FP8","stream":%v,"messages":[{"role":"user","content":"long context"}]}`, stream)
+		req, _ := http.NewRequest(http.MethodPost, proxy.URL+"/v1/chat/completions", strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(HeaderTenantID, "tenant-nf3")
+		resp, doErr := http.DefaultClient.Do(req)
+		if doErr != nil {
+			t.Fatal(doErr)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp, string(raw)
+	}
+
+	// 1. Slow non-streaming (>340ms without X-TrueOpen-Stream-Accepted) MUST NEVER hit a 150ms timeout!
+	respNS, bodyNS := doChat(false)
+	if respNS.StatusCode != http.StatusOK || !strings.Contains(bodyNS, "NonStreamSlowOK") {
+		t.Fatalf("slow non-streaming (>340ms) failed: status=%d body=%s (N-F3)", respNS.StatusCode, bodyNS)
+	}
+	if secondaryHits.Load() != 0 || respNS.Header.Get(HeaderFailoverUsed) != "" {
+		t.Fatalf("non-streaming must never trigger 150ms failover: secHits=%d", secondaryHits.Load())
+	}
+
+	// 2. Stock vLLM streaming with 340ms GPU prefill (>300ms, NO X-TrueOpen-Stream-Accepted header) MUST succeed 100%!
+	respStream, bodyStream := doChat(true)
+	if respStream.StatusCode != http.StatusOK || !strings.Contains(bodyStream, "StockVLLMPrefillOK") {
+		t.Fatalf("stock vLLM 340ms streaming prefill failed: status=%d body=%s (N-F3)", respStream.StatusCode, bodyStream)
+	}
+	if secondaryHits.Load() != 0 || respStream.Header.Get(HeaderFailoverUsed) != "" {
+		t.Fatalf("healthy vLLM streaming prefill after 200 OK headers must never be killed at 120ms: secHits=%d", secondaryHits.Load())
+	}
+
+	// 3. Upstream 503 Drain triggers immediate fast failover to secondary!
+	primaryDrainMode.Store(true)
+	respDrain, bodyDrain := doChat(true)
+	primaryDrainMode.Store(false)
+	if respDrain.StatusCode != http.StatusOK || !strings.Contains(bodyDrain, "DrainFailoverOK") || respDrain.Header.Get(HeaderFailoverUsed) != "1" {
+		t.Fatalf("503 Drain fast failover failed: status=%d failover=%q body=%s", respDrain.StatusCode, respDrain.Header.Get(HeaderFailoverUsed), bodyDrain)
+	}
+
+	// 4. Exhaust retry budget completely (0 tokens left) AND delay primary response headers by 220ms (>120ms acceptTimeout):
+	//    handler MUST wait on active primary context and succeed 200 OK rather than aborting with 504!
+	h.retryBucket = NewRetryBudgetBucket(RetryBudgetConfig{RatioBps: 0, MaxBurstTokens: 1})
+	_ = h.retryBucket.TryAcquireRetry() // drain initial burst token so retry budget is 0
+	primaryDelayHeadersMs.Store(220)
+	respThrottled, bodyThrottled := doChat(true)
+	primaryDelayHeadersMs.Store(0)
+	if respThrottled.StatusCode != http.StatusOK || !strings.Contains(bodyThrottled, "StockVLLMPrefillOK") {
+		t.Fatalf("expected streaming request to wait on active primary when retry budget is exhausted instead of 504: status=%d body=%s (N-F3)", respThrottled.StatusCode, bodyThrottled)
+	}
+	if h.SnapshotStats().RetriesThrottledTotal == 0 {
+		t.Fatal("expected RetriesThrottledTotal > 0 when retry budget was exhausted on delayed headers")
+	}
+}
+
+func TestNS6FastTrackAuthAndNL5UpstreamBodyLimit(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		// Stream 8 KiB body to test io.LimitReader cap (N-L5).
+		_, _ = io.WriteString(w, `{"id":"big","data":"`+strings.Repeat("Z", 8192)+`"}`)
+	}))
+	defer upstream.Close()
+
+	// N-S6: Refuses anonymous startup when client_api_key is omitted and allow_anonymous_dev_only is false.
+	if _, err := New(nil, config.FastTrackConfig{
+		Enabled:     true,
+		UpstreamURL: upstream.URL,
+	}, "trueopen1builder"); err == nil {
+		t.Fatal("expected fasttrack.New without client_api_key or allow_anonymous_dev_only to fail (N-S6)")
+	}
+
+	h, err := New(nil, config.FastTrackConfig{
+		Enabled:             true,
+		UpstreamURL:         upstream.URL,
+		ClientAPIKey:        "strict-stats-bearer",
+		WarmConnections:     -1,
+		KeepAliveIntervalMs: -1,
+	}, "trueopen1builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	// Lower cap to 4 KiB in unit test to deterministically exercise MaxUpstreamResponseBytes io.LimitReader path (N-L5).
+	h.maxUpstreamRespBytes = 4096
+
+	proxy := httptest.NewServer(h.Mux())
+	defer proxy.Close()
+
+	// N-S6: Unauthenticated /v1/fast-track/stats MUST return 401 Unauthorized; authenticated returns 200 OK.
+	unauthStats, err := http.Get(proxy.URL + "/v1/fast-track/stats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unauthStats.Body.Close()
+	if unauthStats.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /v1/fast-track/stats got %d, want 401 (N-S6)", unauthStats.StatusCode)
+	}
+
+	authStatsReq, _ := http.NewRequest(http.MethodGet, proxy.URL+"/v1/fast-track/stats", nil)
+	authStatsReq.Header.Set("Authorization", "Bearer strict-stats-bearer")
+	authStatsResp, err := http.DefaultClient.Do(authStatsReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = authStatsResp.Body.Close()
+	if authStatsResp.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated /v1/fast-track/stats got %d, want 200 (N-S6)", authStatsResp.StatusCode)
+	}
+
+	// N-L5: Oversized non-streaming upstream body capped by io.LimitReader returns 502 Bad Gateway.
+	chatReq, _ := http.NewRequest(http.MethodPost, proxy.URL+"/v1/chat/completions",
+		strings.NewReader(`{"model":"Qwen/Qwen3.8-27B-FP8","stream":false,"messages":[{"role":"user","content":"hi"}]}`))
+	chatReq.Header.Set("Authorization", "Bearer strict-stats-bearer")
+	chatReq.Header.Set("Content-Type", "application/json")
+	chatResp, err := http.DefaultClient.Do(chatReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatBody, _ := io.ReadAll(chatResp.Body)
+	_ = chatResp.Body.Close()
+	if chatResp.StatusCode != http.StatusBadGateway || !strings.Contains(string(chatBody), "upstream_response_too_large") {
+		t.Fatalf("expected 502 upstream_response_too_large on oversized upstream body (N-L5), got %d %s", chatResp.StatusCode, string(chatBody))
+	}
+}
+
+func TestNP1ActiveUpstreamHealthProbingAndAutoRecovery(t *testing.T) {
+	var w0Down atomic.Bool
+	var w0ChatHits atomic.Uint64
+	var w1ChatHits atomic.Uint64
+
+	makeWorkerSrv := func(downFlag *atomic.Bool, chatCounter *atomic.Uint64, label string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if downFlag != nil && downFlag.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			switch r.URL.Path {
+			case "/v1/models":
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"Qwen/Qwen3.8-27B-FP8"}]}`)
+			case "/v1/chat/completions":
+				chatCounter.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, fmt.Sprintf(`{"id":"%s","choices":[{"index":0,"message":{"role":"assistant","content":"%s"}}]}`, label, label))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+	}
+
+	w0Srv := makeWorkerSrv(&w0Down, &w0ChatHits, "worker-0-ok")
+	defer w0Srv.Close()
+	w1Srv := makeWorkerSrv(nil, &w1ChatHits, "worker-1-ok")
+	defer w1Srv.Close()
+
+	const apiKey = "np1-health-key"
+	h, err := New(nil, config.FastTrackConfig{
+		Enabled:               true,
+		UpstreamURLs:          []string{w0Srv.URL + "/v1", w1Srv.URL + "/v1"},
+		ClientAPIKey:          apiKey,
+		WarmConnections:       -1,
+		KeepAliveIntervalMs:   -1,
+		HealthCheckIntervalMs: 35,
+	}, "trueopen1np1builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+
+	router := h.AffinityRouter()
+	if router == nil {
+		t.Fatal("expected AffinityRouter initialized for multi-upstream config")
+	}
+
+	proxy := httptest.NewServer(h.Mux())
+	defer proxy.Close()
+
+	// 1. Bring worker-000 down AND quarantine it -> background health prober marks worker-000 Healthy=false!
+	w0Down.Store(true)
+	router.BlacklistWorker("worker-000", "transient_timeout")
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		snaps := router.AllWorkers()
+		if len(snaps) == 2 && !snaps[0].Healthy && snaps[1].Healthy {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	snaps := router.AllWorkers()
+	if len(snaps) != 2 || snaps[0].Healthy {
+		t.Fatalf("expected worker-000 marked unhealthy by background prober (N-P1), got %+v", snaps)
+	}
+
+	// 2. While worker-000 is unhealthy, 10 commercial requests route 100% directly to worker-001 with ZERO failovers!
+	w0Before := w0ChatHits.Load()
+	failoversBefore := h.SnapshotStats().FailoversTotal
+	for i := 0; i < 10; i++ {
+		req, _ := http.NewRequest(http.MethodPost, proxy.URL+"/v1/chat/completions",
+			strings.NewReader(fmt.Sprintf(`{"model":"Qwen/Qwen3.8-27B-FP8","stream":false,"messages":[{"role":"user","content":"req-%d"}]}`, i)))
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(HeaderTenantID, fmt.Sprintf("tenant-%d", i))
+		resp, doErr := http.DefaultClient.Do(req)
+		if doErr != nil {
+			t.Fatal(doErr)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || resp.Header.Get(HeaderRoutedWorker) != "worker-001" {
+			t.Fatalf("req #%d status=%d worker=%q body=%s", i, resp.StatusCode, resp.Header.Get(HeaderRoutedWorker), string(raw))
+		}
+	}
+	if w0ChatHits.Load() != w0Before || h.SnapshotStats().FailoversTotal != failoversBefore {
+		t.Fatalf("unhealthy worker-000 should not receive primary traffic or consume retry budget: w0Hits=%d->%d failovers=%d->%d",
+			w0Before, w0ChatHits.Load(), failoversBefore, h.SnapshotStats().FailoversTotal)
+	}
+
+	// 3. Recover worker-000 -> after 2 consecutive healthy background probes (~70ms), worker-000 automatically
+	//    restores Healthy=true AND clears its blacklist entry!
+	w0Down.Store(false)
+	recDeadline := time.Now().Add(time.Second)
+	for time.Now().Before(recDeadline) {
+		cur := router.AllWorkers()
+		banned, _ := router.IsBlacklisted("worker-000")
+		if len(cur) == 2 && cur[0].Healthy && !banned {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cur := router.AllWorkers()
+	banned, _ := router.IsBlacklisted("worker-000")
+	if !cur[0].Healthy || banned {
+		t.Fatalf("expected worker-000 auto-recovered and unblacklisted (N-P1), got healthy=%v banned=%v", cur[0].Healthy, banned)
 	}
 }

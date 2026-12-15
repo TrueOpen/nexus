@@ -41,17 +41,18 @@ func (q dynamicQuarantine) BlacklistWorker(workerID, reason string) {
 	}
 }
 
-func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.T) {
+func TestFastTrackSubLeaseDisabledAndBlindCanaryIntegration(t *testing.T) {
 	const chainID = "trueopen-devnet-1"
+	const apiKey = "ft-test-bearer-key"
 	nexusSG, nexusPriv := testSecpAccount(t, 1)
 	sessionSG, sessionPriv := testSecpAccount(t, 2)
 	honestWorkerSG, _ := testSecpAccount(t, 3)
 	cheaterWorkerSG, _ := testSecpAccount(t, 4)
 
 	var (
-		mu              sync.Mutex
-		receivedTickets []dispatch.PreDispatchTicket
-		plainHits       int
+		mu          sync.Mutex
+		sawTickets  int
+		plainHits   int
 	)
 
 	honestUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +64,6 @@ func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.
 		rawBody, _ := io.ReadAll(r.Body)
 		_ = r.Body.Close()
 
-		// Respond to canary anchor prompt with honest FP8 anchor tokens.
 		if bytes.Contains(rawBody, []byte("CANARY_ANCHOR_991")) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.WriteHeader(http.StatusOK)
@@ -77,19 +77,12 @@ func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.
 		encTicket := r.Header.Get(HeaderPreDispatchTicket)
 		mu.Lock()
 		if encTicket != "" {
-			tk, err := sublease.DecodePreDispatchTicketHeader(encTicket)
-			if err != nil {
-				mu.Unlock()
-				http.Error(w, err.Error(), http.StatusBadRequest)
-				return
-			}
-			receivedTickets = append(receivedTickets, tk)
+			sawTickets++
 		} else {
 			plainHits++
 		}
 		mu.Unlock()
 
-		w.Header().Set(HeaderStreamAccepted, "1")
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		flusher, _ := w.(http.Flusher)
@@ -105,10 +98,8 @@ func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.
 	defer honestUpstream.Close()
 
 	cheaterUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set(HeaderStreamAccepted, "1")
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
-		// Cheater outputs drifted NVFP4 tokens on canary probe!
 		for _, tok := range []string{"ANCHOR_991_", "NVFP4_DRIFT"} {
 			_, _ = io.WriteString(w, `data: {"id":"1","choices":[{"delta":{"content":"`+tok+`"}}]}`+"\n\n")
 		}
@@ -116,9 +107,20 @@ func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.
 	}))
 	defer cheaterUpstream.Close()
 
+	// RequireSubLease: true MUST be rejected at configuration validation while ADR-0047 is disabled.
+	if _, err := New(nil, config.FastTrackConfig{
+		Enabled:         true,
+		UpstreamURL:     honestUpstream.URL,
+		ClientAPIKey:    apiKey,
+		RequireSubLease: true,
+	}, nexusSG.Address()); err == nil {
+		t.Fatal("expected RequireSubLease: true to fail config validation while ADR-0047 is disabled")
+	}
+
 	h, err := New(nil, config.FastTrackConfig{
 		Enabled:               true,
 		UpstreamURLs:          []string{honestUpstream.URL, cheaterUpstream.URL},
+		ClientAPIKey:          apiKey,
 		PrewarmConnections:    -1,
 		KeepAliveIntervalMs:   -1,
 		DefaultModel:          "Qwen/Qwen3.8-27B-FP8",
@@ -128,7 +130,6 @@ func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.
 			"worker-000": honestWorkerSG.Address(),
 			"worker-001": cheaterWorkerSG.Address(),
 		},
-		DefaultOrderMaxFeeMicro: 500,
 	}, nexusSG.Address())
 	if err != nil {
 		t.Fatal(err)
@@ -143,10 +144,12 @@ func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	// SetSubLeaseManager must remain a hard-disabled no-op.
 	h.SetSubLeaseManager(subMgr)
-	h.SetEpochHeightProvider(func() (uint64, uint64) { return 10, 200 })
+	if h.SubLeaseManager() != nil {
+		t.Fatal("expected SubLeaseManager() == nil while ADR-0047 is disabled")
+	}
 
-	// Configure BlindShadowCanary at 100% rate (1_000_000 ppm) to deterministically verify live blacklisting.
 	canarySched, err := canary.NewBlindShadowCanary(canary.Config{
 		ChainID:           chainID,
 		NexusOperator:     nexusSG.Address(),
@@ -155,7 +158,7 @@ func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.
 		Quarantine:        dynamicQuarantine{h: h},
 		SharedReqIDPrefix: h.ReqIDPrefix(),
 		SharedReqSeq:      h.ReqSeqPtr(),
-		SharedTicketSeq:   subMgr.TicketSeqPtr(),
+		SharedTicketSeq:   h.ReqSeqPtr(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +179,6 @@ func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.
 	proxy := httptest.NewServer(h.Mux())
 	defer proxy.Close()
 
-	// Drive canary probes until cheater worker-001 is caught and blacklisted in affinity.Router!
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		banned, _ := h.AffinityRouter().IsBlacklisted("worker-001")
@@ -184,7 +186,7 @@ func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("canary failed to blacklist cheating worker-001 via live fasttrack sampling")
+			t.Fatal("canary failed to blacklist cheating worker-001")
 		}
 		_, _ = canarySched.ProbeWorkerNow(context.Background(), canary.WorkerTarget{
 			ID:             "worker-001",
@@ -197,12 +199,15 @@ func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.
 		t.Fatal("honest worker-000 must not be blacklisted")
 	}
 
-	// 1. Backwards-compatible request WITHOUT X-TrueOpen-SubLease-Cert succeeds cleanly.
-	plainResp, err := http.Post(
+	// 1. Standard Bearer-authenticated request WITHOUT X-TrueOpen-SubLease-Cert succeeds cleanly.
+	plainReq, _ := http.NewRequest(
+		http.MethodPost,
 		proxy.URL+"/v1/chat/completions",
-		"application/json",
 		strings.NewReader(`{"model":"Qwen/Qwen3.8-27B-FP8","stream":true,"messages":[{"role":"user","content":"ping"}]}`),
 	)
+	plainReq.Header.Set("Authorization", "Bearer "+apiKey)
+	plainReq.Header.Set("Content-Type", "application/json")
+	plainResp, err := http.DefaultClient.Do(plainReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +217,7 @@ func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.
 		t.Fatalf("plain fast-track request failed: status=%d body=%s", plainResp.StatusCode, string(plainSSE))
 	}
 
-	// 2. Request WITH X-TrueOpen-SubLease-Cert verifies cert, reserves cap, and injects signed X-TrueOpen-PreDispatch-Ticket!
+	// 2. Request carrying self-certified X-TrueOpen-SubLease-Cert MUST be rejected with 503 adr0047_sublease_disabled!
 	cert := dispatch.SubLeaseCert{
 		ChainID:       chainID,
 		SessionID:     sha256.Sum256([]byte("ft-session-1")),
@@ -220,7 +225,7 @@ func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.
 		EpochStart:    10,
 		EpochEnd:      12,
 		SubLeaseSeq:   1,
-		MaxCapMicro:   800, // allows 1 order of 500 micro, rejects 2nd order of 500 micro!
+		MaxCapMicro:   800,
 	}
 	if err := cert.Sign(sessionPriv); err != nil {
 		t.Fatal(err)
@@ -229,13 +234,13 @@ func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-
 	taskID := sha256.Sum256([]byte("ft-explicit-task-1"))
 	req, _ := http.NewRequest(
 		http.MethodPost,
 		proxy.URL+"/v1/chat/completions",
 		strings.NewReader(`{"model":"Qwen/Qwen3.8-27B-FP8","stream":true,"messages":[{"role":"user","content":"sublease stream"}]}`),
 	)
+	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(HeaderSubLeaseCert, certHdr)
 	req.Header.Set(HeaderTaskID, hex.EncodeToString(taskID[:]))
@@ -244,47 +249,21 @@ func TestFastTrackSubLeasePreDispatchTicketAndBlindCanaryIntegration(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	sseOut, _ := io.ReadAll(resp.Body)
+	errBody, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !bytes.Contains(sseOut, []byte("Hello")) {
-		t.Fatalf("sublease fast-track request failed: status=%d body=%s", resp.StatusCode, string(sseOut))
-	}
-	if resp.Header.Get(HeaderTaskID) != hex.EncodeToString(taskID[:]) || resp.Header.Get(HeaderTicketDigest) == "" {
-		t.Fatalf("missing task/ticket response headers: %v", resp.Header)
+	if resp.StatusCode != http.StatusServiceUnavailable || !bytes.Contains(errBody, []byte(sublease.DisabledErrorCode)) {
+		t.Fatalf("expected 503 %s for X-TrueOpen-SubLease-Cert, got status=%d body=%s",
+			sublease.DisabledErrorCode, resp.StatusCode, string(errBody))
 	}
 
 	mu.Lock()
-	gotTickets := append([]dispatch.PreDispatchTicket(nil), receivedTickets...)
+	gotTickets := sawTickets
 	gotPlain := plainHits
 	mu.Unlock()
 	if gotPlain < 1 {
 		t.Fatalf("expected >=1 plain hit without ticket, got %d", gotPlain)
 	}
-	if len(gotTickets) == 0 {
-		t.Fatal("upstream worker did not receive X-TrueOpen-PreDispatch-Ticket")
-	}
-	tk := gotTickets[len(gotTickets)-1]
-	if err := tk.Verify(nexusSG.PubKeyCompressed()); err != nil {
-		t.Fatalf("upstream received invalid PreDispatchTicket signature: %v", err)
-	}
-	if tk.WorkerOperator != honestWorkerSG.Address() || tk.MaxFeeMicro != 500 {
-		t.Fatalf("unexpected PreDispatchTicket fields: %+v", tk)
-	}
-
-	// 3. Second order of 500 micro exceeds remaining 300 micro cap -> 403 Forbidden!
-	req2, _ := http.NewRequest(
-		http.MethodPost,
-		proxy.URL+"/v1/chat/completions",
-		strings.NewReader(`{"model":"Qwen/Qwen3.8-27B-FP8","stream":true,"messages":[{"role":"user","content":"over cap"}]}`),
-	)
-	req2.Header.Set("Content-Type", "application/json")
-	req2.Header.Set(HeaderSubLeaseCert, certHdr)
-	resp2, err := http.DefaultClient.Do(req2)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp2.Body.Close()
-	if resp2.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 Forbidden when SubLease remaining cap exhausted, got %d", resp2.StatusCode)
+	if gotTickets != 0 {
+		t.Fatalf("expected 0 PreDispatchTickets forwarded upstream while ADR-0047 is disabled, got %d", gotTickets)
 	}
 }

@@ -103,6 +103,8 @@ type Coordinator struct {
 	// answered so is not asked again before panelsUnsupportedUntil (unix nanoseconds).
 	panels                 AnchorPanelQuerier
 	panelsUnsupportedUntil atomic.Int64
+	// v1 holds the V1 mode resolver and the forced-audit source (v1mode.go).
+	v1 v1Hooks
 	// panelQueryWarn spaces out the warning about a failed audit row read (panelQueryWarnEvery).
 	panelQueryWarn lograte.Limiter
 	// panelWindowWarn does the same for a failed read of a panel round's window.
@@ -149,14 +151,23 @@ type Coordinator struct {
 	outputRecoveryPending bool
 	recoveryCleanup       map[string]struct{}
 	outputFinalized       map[string]struct{}
+	// dropping holds, under mu, the owner of a task being dropped with an abandoned task record,
+	// from the moment it leaves tasks until its record is registered (dropTask): TaskOwner reads it,
+	// so the task's reader never finds neither the task nor its record.
+	dropping map[string]string
 
 	jmu      sync.Mutex
 	journals map[string]*journal // per-task event journal; kept after task close until its tombstone expires
 
 	// abandoned indexes the NSAbandonedTask records by key, with the Unix second each was written
 	// (abandoned.go). amu is taken last: no other lock is acquired while holding it.
-	amu                sync.Mutex
-	abandoned          map[string]int64
+	amu       sync.Mutex
+	abandoned map[string]int64
+	// abandonedGen numbers each registration of an abandoned record (under amu), so a task that
+	// supersedes the record of its key clears only the record it saw, never one a failure of its
+	// own dispatch wrote meanwhile (D9 round-01 #8).
+	abandonedGen       map[string]uint64
+	abandonedNext      uint64
 	abandonedRetention time.Duration
 	// now is the wall clock of abandoned task records (time.Now outside tests).
 	now func() time.Time
@@ -176,6 +187,9 @@ type Coordinator struct {
 	attempts *attempt.Book
 	// attemptRetention is how many blocks a terminal or dropped task's attempt is kept.
 	attemptRetention uint64
+	// outputTokenObserver reconciles in-memory session/Worker quota reservations and rolling token
+	// estimates when a Worker's signed InferReceipt reports final generated token count.
+	outputTokenObserver func(ctx context.Context, sessionID, taskID string, tokens uint64, final bool)
 
 	active *activeSet // active BuilderSet roster + this node's identity (currently stub-fed, see activeset.go)
 	// builderSetRefresh is held while a stale order reads the BuilderSet; builderSetRefreshedAt is
@@ -468,7 +482,9 @@ func New(log *slog.Logger, chain chaincli.Client, rl relay.Custodian, store kv.S
 		recoveryCleanup:    make(map[string]struct{}),
 		outputFinalized:    make(map[string]struct{}),
 		journals:           make(map[string]*journal),
+		dropping:           make(map[string]string),
 		abandoned:          make(map[string]int64),
+		abandonedGen:       make(map[string]uint64),
 		abandonedRetention: DefaultAbandonedTaskRetention,
 		now:                time.Now,
 		panelQueryWarn:     lograte.Limiter{Every: panelQueryWarnEvery},
@@ -692,6 +708,7 @@ func (c *Coordinator) newFSM(o types.Order) *taskFSM {
 		fullReveals:           make(map[string]bool),
 		requestReconcile:      c.requestReconcile,
 		confirm:               c.newTxConfirm(),
+		v1route:               c.v1RouteForFSM(),
 		beginExternalHandler:  c.beginCallback,
 		endExternalHandler:    c.callbackWG.Done,
 		persist: func(sn taskSnapshot) error {
@@ -704,8 +721,11 @@ func (c *Coordinator) newFSM(o types.Order) *taskFSM {
 			c.deleteTaskSnapshot(key)
 		},
 	}
-	// The new task supersedes an abandoned record of its key; the journal above continued it.
-	c.clearAbandonedRecord(key)
+	// The abandoned record of the key, if any, stays until the caller knows the new task stands
+	// (OnOrder: its dispatch started; recovery and takeover: at once): a new order that is refused
+	// before it dispatches must not take away the record an earlier, acknowledged attempt's reader
+	// still needs (GPU1 §8 item 6: its GetTaskEvents answered NotFound, the gateway could not tell
+	// the order was off chain and held the session for the whole order window).
 	fsm.onClose = func() {
 		c.deletePayload(orderInput(o))
 		c.retireVerifierMessages(o.TaskID)
@@ -965,7 +985,7 @@ func (c *Coordinator) retryPayloadCleanup(ctx context.Context) error {
 // receives output_cid, sealed keys or inline plaintext: actual output/evidence content is persisted via
 // UploadTaskResultData and fetched via FetchTaskData.
 // Accepting the receipt neither waits for output/evidence upload to finish nor implies on-chain acceptance.
-func (c *Coordinator) OnInferReceipt(_ context.Context, receipt types.InferReceiptSubmission) error {
+func (c *Coordinator) OnInferReceipt(ctx context.Context, receipt types.InferReceiptSubmission) error {
 	c.log.Info("infer receipt received", "session_id", receipt.SessionID, "task_id", receipt.TaskID,
 		"worker", receipt.WorkerAddress)
 	if err := validateInferReceiptShape(receipt); err != nil {
@@ -980,6 +1000,12 @@ func (c *Coordinator) OnInferReceipt(_ context.Context, receipt types.InferRecei
 			return err
 		}
 		if staged, err := fsm.stageInferReceipt(c.kv, receipt); staged || err != nil {
+			if err == nil && staged && c.outputTokenObserver != nil {
+				// Pre-record staged receipts have not passed on-chain admission yet: ratchet upward only
+				// (final=false) so unrecorded tasks never shrink local reservations or feed the rolling
+				// estimator window until releaseStagedReceipt replays the receipt after DispatchRecorded.
+				c.outputTokenObserver(ctx, receipt.SessionID, receipt.TaskID, receipt.GeneratedTokenCount, false)
+			}
 			return err
 		}
 	}
@@ -995,7 +1021,16 @@ func (c *Coordinator) OnInferReceipt(_ context.Context, receipt types.InferRecei
 	if _, err := fsm.acceptInferReceipt(receipt); err != nil {
 		return err
 	}
+	if c.outputTokenObserver != nil {
+		c.outputTokenObserver(ctx, receipt.SessionID, receipt.TaskID, receipt.GeneratedTokenCount, true)
+	}
 	return nil
+}
+
+// SetOutputTokenObserver registers an optional callback invoked when a validated InferReceipt
+// reports actual generated token counts (staged pre-record or accepted post-record).
+func (c *Coordinator) SetOutputTokenObserver(fn func(ctx context.Context, sessionID, taskID string, tokens uint64, final bool)) {
+	c.outputTokenObserver = fn
 }
 
 // OnVerifyCommit relays a verify commit signed by a selected Verifier: a Verifier of round 1, or a
@@ -1092,6 +1127,12 @@ func (c *Coordinator) TaskOwner(_ context.Context, sessionID, taskID string) (st
 		fsm.mu.Lock()
 		owner := fsm.user
 		fsm.mu.Unlock()
+		return owner, nil
+	}
+	c.mu.RLock()
+	owner, dropping := c.dropping[taskKey(sessionID, taskID)]
+	c.mu.RUnlock()
+	if dropping {
 		return owner, nil
 	}
 	if recipient, known, err := c.terminalRecipient(sessionID, taskID); err != nil {
@@ -1518,12 +1559,34 @@ func (c *Coordinator) dropTask(key string, expected *taskFSM, keepRecord bool) {
 	c.retireAbandonedAttempt(expected.sessionID, expected.taskID)
 	removed := false
 	var trackedKey chaincli.TaskKey
+	var owner string
+	if keepRecord {
+		expected.mu.Lock()
+		owner = expected.user
+		expected.mu.Unlock()
+	}
 	c.mu.Lock()
 	if c.tasks[key] == expected {
 		delete(c.tasks, key)
 		trackedKey = c.trackedTasks[key]
 		delete(c.trackedTasks, key)
 		removed = true
+		if keepRecord {
+			// Between here and the record's registration below the task is in neither: a
+			// GetTaskEvents in that window answered NotFound (D9, 12 of 993 rejections in a burst,
+			// each holding a gateway session for the order window). TaskOwner reads this.
+			if c.dropping == nil {
+				c.dropping = make(map[string]string)
+			}
+			c.dropping[key] = owner
+			defer func() {
+				c.mu.Lock()
+				if c.dropping[key] == owner {
+					delete(c.dropping, key)
+				}
+				c.mu.Unlock()
+			}()
+		}
 	}
 	c.mu.Unlock()
 	if trackedKey.SessionID != "" {
@@ -1544,6 +1607,8 @@ func (c *Coordinator) dropTask(key string, expected *taskFSM, keepRecord bool) {
 			if err == nil {
 				c.amu.Lock()
 				c.abandoned[key] = at
+				c.abandonedNext++
+				c.abandonedGen[key] = c.abandonedNext
 				c.amu.Unlock()
 				return
 			}

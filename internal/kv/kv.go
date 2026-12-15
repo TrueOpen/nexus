@@ -131,6 +131,9 @@ const (
 	// operator, as its canonical re-encoding with the signing digest and the receive time; key =
 	// chain id|operator (package nodeinventory). It is display data only.
 	NSNodeInventory Namespace = "node_inventory"
+	// NSV1EventCursor holds the V1 event bus cursor (package v1events): key = chain id, value =
+	// the JSON cursor (position of the last handled event and how many of its handlers ran).
+	NSV1EventCursor Namespace = "v1_event_cursor"
 )
 
 type Store interface {

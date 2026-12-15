@@ -24,7 +24,9 @@ const (
 	InputLanguageEmpty         = "language_empty"
 	InputTemperatureMustBeZero = "temperature_must_be_zero"
 
-	RequestTaskNotSupported = "task_not_supported"
+	RequestTaskNotSupported       = "task_not_supported"
+	RequestAudioUnavailable       = "audio_unavailable"
+	RequestAudioChunksUnavailable = "audio_chunks_unavailable"
 )
 
 // TranscribeParams is the verified `transcribe` block of a SPEECH_TRANSCRIBE_V1 registry entry.
@@ -162,6 +164,32 @@ func (e Entry) CheckTranscribeRequest(w uint64, taskType sharedv1.TaskType, inpu
 	return spec, nil
 }
 
+// CheckTranscribeAudioChunks enforces stored MediaCAS audio_chunks > 0, audio_chunks <= spec.MaxChunks,
+// and the minimum fitting open tier rule (matching speechSpecFits) before admitting an ASR order (NX-S2).
+func (e Entry) CheckTranscribeAudioChunks(spec Spec, audioChunks, w uint64) error {
+	if audioChunks == 0 {
+		return &RequestError{
+			Code:   RequestAudioChunksUnavailable,
+			Detail: "MediaCAS audio-in asset lacks validated audio_chunks metadata",
+		}
+	}
+	if audioChunks > spec.MaxChunks {
+		return &RequestError{
+			Code:   RequestLengthNotInSpec,
+			Detail: fmt.Sprintf("audio of %d chunks exceeds max_chunks %d of W=%d", audioChunks, spec.MaxChunks, w),
+		}
+	}
+	for _, other := range e.Specs {
+		if other.WorkUnits != nil && other.MaxChunks > 0 && other.MaxChunks < spec.MaxChunks && other.MaxChunks >= audioChunks {
+			return &RequestError{
+				Code:   RequestLengthNotInSpec,
+				Detail: fmt.Sprintf("audio of %d chunks fits the smaller open spec max_chunks %d (W=%d)", audioChunks, other.MaxChunks, *other.WorkUnits),
+			}
+		}
+	}
+	return nil
+}
+
 // TranscribeFileLeafHash computes the FILE leaf hash of a SPEECH_TRANSCRIBE_V1 task's delivered .transcript.json:
 //
 //	SHA-256(0x00 || "ASR1" || 0x04 || u32_be(64) || task_id_hex || u32_be(0) || file_sha256)
@@ -213,6 +241,12 @@ func VerifyTranscribeFileAuditPath(
 // {"audio_sha256","language","model","segments","task","text"}, and uint64(len(segments)) matching
 // a chunk count k authorized by VerifyTranscribeFileAuditPath.
 func VerifyTranscriptJSON(raw []byte, validChunks []uint64) error {
+	return VerifyTranscriptJSONForOrder(raw, validChunks, nil)
+}
+
+// VerifyTranscriptJSONForOrder validates .transcript.json via VerifyTranscriptJSON and, when expected
+// is non-nil, verifies that audio_sha256, language, and task match the order's actual input values (NX-F3).
+func VerifyTranscriptJSONForOrder(raw []byte, validChunks []uint64, expected *TranscribeInput) error {
 	if len(raw) == 0 || len(raw) > MaxDiffusionInputBytes {
 		return fmt.Errorf("%w: transcript JSON size %d out of bounds", ErrInvalidProof, len(raw))
 	}
@@ -282,6 +316,17 @@ func VerifyTranscriptJSON(raw []byte, validChunks []uint64) error {
 	for i, seg := range segments {
 		if _, ok := seg.(*jsonObject); !ok {
 			return fmt.Errorf("%w: transcript segments[%d] must be an object", ErrInvalidProof, i)
+		}
+	}
+	if expected != nil {
+		if expected.AudioSHA256 != "" && audioSHA.value != expected.AudioSHA256 {
+			return fmt.Errorf("%w: transcript audio_sha256 %q does not match order input %q", ErrInvalidProof, audioSHA.value, expected.AudioSHA256)
+		}
+		if expected.Language != "" && lang.value != expected.Language {
+			return fmt.Errorf("%w: transcript language %q does not match order input %q", ErrInvalidProof, lang.value, expected.Language)
+		}
+		if expected.Task != "" && task.value != expected.Task {
+			return fmt.Errorf("%w: transcript task %q does not match order input %q", ErrInvalidProof, task.value, expected.Task)
 		}
 	}
 	chunkCount := uint64(len(segments))

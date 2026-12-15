@@ -164,6 +164,54 @@ type fakeStreams struct {
 	// durable, when set, receives a synced write of every frame before it counts as sent, as the
 	// stream hub stores every downlink message before queuing it.
 	durable kv.Store
+	// inlineMax is what each operator's stream declared for inline offer input (absent: nothing,
+	// as a Cortex built before the field); reserveDeny refuses every reservation, as a full
+	// backlog does; reserved and released total the bytes reserved and given back.
+	inlineMax          map[string]uint64
+	reserveDeny        bool
+	reserved, released int
+	// backlog is UplinkBacklog's answer for every operator.
+	backlog int64
+}
+
+func (s *fakeStreams) UplinkBacklog(string) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.backlog
+}
+
+func (s *fakeStreams) InlineInputMax(operator string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inlineMax[operator]
+}
+
+func (s *fakeStreams) ReserveInline(operator string, n int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reserveDeny || s.disconnected[operator] || uint64(n) > s.inlineMax[operator] {
+		return false
+	}
+	s.reserved += n
+	return true
+}
+
+func (s *fakeStreams) ReleaseInline(_ string, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.released += n
+}
+
+func (s *fakeStreams) revokes() []sent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []sent
+	for _, m := range s.sent {
+		if m.frame.GetRevoke() != nil {
+			out = append(out, m)
+		}
+	}
+	return out
 }
 
 func (s *fakeStreams) Send(_ context.Context, operator string, frame *nexusv1.DispatchStreamFrameV1) error {
@@ -272,6 +320,14 @@ type fakeHandraises struct {
 	root     *handraise.IssuedRoot
 	current  map[string]*taskv1.StandingHandraiseV1
 	outcomes []outcomeCall
+	// observers are told of each handraise setRoot issues, as the registry tells of an accepted one.
+	observers []func(string, *taskv1.StandingHandraiseV1)
+}
+
+func (h *fakeHandraises) Observe(f func(string, *taskv1.StandingHandraiseV1)) {
+	h.mu.Lock()
+	h.observers = append(h.observers, f)
+	h.mu.Unlock()
 }
 
 func (h *fakeHandraises) LatestRoot() (*handraise.IssuedRoot, bool) {
@@ -306,7 +362,15 @@ func (h *fakeHandraises) RecordOutcome(operator string, _ uint64, rejected bool)
 // setRoot issues a root whose admitted leaves are the given operators, each with free slots.
 func (h *fakeHandraises) setRoot(digest byte, free uint32, operators ...string) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	defer func() {
+		observers := h.observers
+		h.mu.Unlock()
+		for _, op := range operators {
+			for _, f := range observers {
+				f(op, h.current[op])
+			}
+		}
+	}()
 	root := &handraise.IssuedRoot{Root: &taskv1.SignedHandraiseRootV1{ChainId: testChainID, RootHeight: uint64(digest), ServiceAuthorizationNonce: testBuilderNonce},
 		Digest: fill32(digest)}
 	for _, op := range operators {
@@ -672,7 +736,9 @@ func (e *env) open(store kv.Store) {
 	e.evidence = dispatchevidence.New(store, dispatchevidence.Params{RecordDeadlineBlocks: 20, ClaimWindowBlocks: 30, RebuttalBlocks: 10})
 	cfg := Config{
 		ChainID: testChainID, Builder: e.builder,
-		Dispatch:        config.DispatchConfig{AcceptTimeoutMsByRTTTier: testTiers},
+		// The offer gate (dispatch.max_offers_out_per_worker) is off here: these tests drive
+		// several orders to one Worker at once; d9_offer_gate_test.go turns it on.
+		Dispatch:        config.DispatchConfig{AcceptTimeoutMsByRTTTier: testTiers, MaxOffersOutPerWorker: -1},
 		InputChunkBytes: 4, Signer: e.signer, Store: store, Ledger: e.ledger, Sessions: e.sessions,
 		Streams: e.streams, Handraises: e.handraises, Drawer: e.drawer, Keys: e.keys, Inputs: e.inputs,
 		Recorder: e.recorder, Observer: e.observer, Attempts: e.attempts, Evidence: e.evidence, Clock: e.clock,

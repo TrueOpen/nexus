@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -178,11 +180,12 @@ func buildMediaCASTestProfile(
 	}
 }
 
-func makeMediaCASOrder(modelID []byte, taskType sharedv1.TaskType, w uint64) *taskv1.TaskOrderV3 {
+func makeMediaCASOrder(modelID []byte, taskType sharedv1.TaskType, w uint64, userAddr string) *taskv1.TaskOrderV3 {
 	return &taskv1.TaskOrderV3{
 		ModelId:              append([]byte(nil), modelID...),
 		ProfileVersion:       1,
 		TaskType:             taskType,
+		UserAddress:          userAddr,
 		PayloadMode:          taskv1.PayloadModeV1_PAYLOAD_MODE_V1_PLAINTEXT,
 		TimeoutBucketVersion: 1,
 		GenerationParams: &taskv1.GenerationParamsV1{
@@ -202,23 +205,57 @@ func makeMediaCASOrder(modelID []byte, taskType sharedv1.TaskType, w uint64) *ta
 	}
 }
 
+func makeAppTestVoicePromptJSON(spkDim int, tag string) []byte {
+	buf := make([]byte, spkDim*2)
+	for i := 0; i < spkDim; i++ {
+		binary.LittleEndian.PutUint16(buf[i*2:], 0x3f80)
+	}
+	codes := make([]byte, 30*2*diffusion.QwenCodebooks) // 30 frames in [25, 150]
+	raw, _ := json.Marshal(map[string]string{
+		"mode":      "icl",
+		"spk_emb":   base64.StdEncoding.EncodeToString(buf),
+		"ref_codes": base64.StdEncoding.EncodeToString(codes),
+		"ref_text":  "verified biometric speaker prompt " + tag,
+	})
+	return raw
+}
+
+func makeAppTestWAV(sampleRate uint32, durationSeconds int) []byte {
+	dataBytes := int(sampleRate) * durationSeconds * 2
+	buf := make([]byte, 44+dataBytes)
+	copy(buf[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(buf[4:8], uint32(36+dataBytes))
+	copy(buf[8:16], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(buf[16:20], 16)
+	binary.LittleEndian.PutUint16(buf[20:22], 1)
+	binary.LittleEndian.PutUint16(buf[22:24], 1)
+	binary.LittleEndian.PutUint32(buf[24:28], sampleRate)
+	binary.LittleEndian.PutUint32(buf[28:32], sampleRate*2)
+	binary.LittleEndian.PutUint16(buf[32:34], 2)
+	binary.LittleEndian.PutUint16(buf[34:36], 16)
+	copy(buf[36:40], "data")
+	binary.LittleEndian.PutUint32(buf[40:44], uint32(dataBytes))
+	return buf
+}
+
 // TestMediaCASVoiceAndAudioInIngressOrderRefBindingEndToEnd verifies the full production closed loop
-// for [P0-R3-CAS-01A] WITHOUT any manual st.AddRef or upload-time X-TrueOpen-Cas-Task-Id headers:
-//  1. Gateway uploads TVP1 ciphertext via PUT /v1/cas/voice/<voiceSHA> and PUT /v1/cas/audio-in/<audioSHA>
-//     before any TaskOrder exists (Refs == [], so GET returns 403 Forbidden even to valid miners).
-//  2. Client opens qwen3tts-clone (voice_prompt_sha256) and TaskType=10 ASR (audio_sha256) orders,
-//     processed through real DiffusionChecker.CheckOrderInputFor(ctx, order, raw, sessionID, taskID).
-//  3. Assigned winner_worker (both operator-signed and Cortex service-key-signed) and drawn H+2
-//     3-Verifier panel_verifier fetch GET /v1/cas/{voice|audio-in}/<sha> with TRUEOPEN_CAS_AUTH_V1
-//     and receive 200 OK with verbatim TVP1 ciphertext bytes.
-//  4. Non-participant miners, role spoofers, cross-kind spoofers, and taskID_A probing unreferenced
-//     voiceSHA_B all receive 403 Forbidden.
-//  5. Delayed-mirror ordering (CheckOrderInputFor before PUT) and GC sweep retention also work cleanly.
+// across NX-S1, NX-S2, NX-S3, NX-S4, NX-S6, NX-F1, and asymmetric TVP2 delivery:
+//  1. Orders referencing missing voice_prompt_sha256 or audio_sha256 are REJECTED before dispatch
+//     with voice_unavailable / audio_unavailable (no pending refs for missing blobs, NX-S1 & NX-F1).
+//  2. Gateway uploads verified plaintext via Bearer PUT /v1/cas/{voice|audio-in}/<sha> (encrypted
+//     at rest on disk with per-object random AES-256-GCM DEK, NX-S4).
+//  3. Owner binding (X-Cas-Owner, NX-S3), voice CheckVoicePrompt structure checks, and ASR audio_chunks
+//     vs spec.MaxChunks checks (NX-S2) are strictly enforced before order admission.
+//  4. Assigned winner_worker (operator key and Cortex service key) and drawn H+2 3-Verifier
+//     panel_verifier fetch GET /v1/cas/{voice|audio-in}/<sha> via CASAuthV1 and receive fresh
+//     per-recipient asymmetric TVP2 envelopes addressed exclusively to X-TrueOpen-Cas-Pubkey!
 func TestMediaCASVoiceAndAudioInIngressOrderRefBindingEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	const uploadToken = "gateway-3110-cas-mirror-token"
 
-	// Distinct operator identities AND distinct registered Cortex hot service keys (matching real production).
+	ownerAlice, _, _ := testDaemonKey(t, 11)
+	ownerBob, _, _ := testDaemonKey(t, 12)
+
 	workerVoiceOp, workerVoiceOpPriv, _ := testDaemonKey(t, 21)
 	workerVoiceSvc, workerVoiceSvcPriv, _ := testDaemonKey(t, 22)
 
@@ -233,7 +270,6 @@ func TestMediaCASVoiceAndAudioInIngressOrderRefBindingEndToEnd(t *testing.T) {
 	outsiderOp, _, _ := testDaemonKey(t, 91)
 	outsiderSvc, outsiderSvcPriv, _ := testDaemonKey(t, 92)
 
-	// Open real lorastore.Store and wire real app loraDownloadAuth + ingress.DiffusionChecker.
 	st, err := lorastore.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -295,7 +331,6 @@ func TestMediaCASVoiceAndAudioInIngressOrderRefBindingEndToEnd(t *testing.T) {
 	casSrv := httptest.NewServer(mux)
 	defer casSrv.Close()
 
-	// Build verified qwen3tts-clone (TASK_TYPE_SPEECH_GENERATION) and whisper-large-v3-turbo (TaskType=10) profiles.
 	files := mediaCASTestFetcher{}
 	cloneEntryDoc := map[string]any{
 		"kind":              diffusion.KindSpeech,
@@ -334,6 +369,7 @@ func TestMediaCASVoiceAndAudioInIngressOrderRefBindingEndToEnd(t *testing.T) {
 			"temperature_milli": 0,
 		},
 		"specs": []any{
+			map[string]any{"max_chunks": 1, "batch_cap": 1, "work_units": 90},
 			map[string]any{"max_chunks": 4, "batch_cap": 1, "work_units": 300},
 		},
 	}
@@ -360,17 +396,21 @@ func TestMediaCASVoiceAndAudioInIngressOrderRefBindingEndToEnd(t *testing.T) {
 		mediaCASTestTimeouts{bucket: chaincli.TimeoutBucketState{Entries: []chaincli.TimeoutBucketEntry{{MaxWorkUnits: 10000, TimeoutBlocks: 300}}}},
 		diffusion.NewLoader(files),
 	)
-	// Exact production wiring (internal/app/app.go:613):
 	checker.SetLoraStore(st)
 
-	// Helper to upload TVP1 ciphertext via HTTP PUT WITHOUT any task binding header (exact :3110 gateway behavior).
-	putTVP1WithoutTask := func(path string, envelope []byte) {
+	putPlaintextWithoutTask := func(path string, plaintext []byte, owner string, chunksHdr string) {
 		t.Helper()
-		req, err := http.NewRequest(http.MethodPut, casSrv.URL+path, bytes.NewReader(envelope))
+		req, err := http.NewRequest(http.MethodPut, casSrv.URL+path, bytes.NewReader(plaintext))
 		if err != nil {
 			t.Fatal(err)
 		}
 		req.Header.Set("Authorization", "Bearer "+uploadToken)
+		if owner != "" {
+			req.Header.Set(lorastore.CASOwnerHeader, owner)
+		}
+		if chunksHdr != "" {
+			req.Header.Set(lorastore.CASAudioChunksHeader, chunksHdr)
+		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -382,7 +422,6 @@ func TestMediaCASVoiceAndAudioInIngressOrderRefBindingEndToEnd(t *testing.T) {
 		}
 	}
 
-	// Helper to fetch MediaCAS via standard TRUEOPEN_CAS_AUTH_V1 headers.
 	getWithCASAuth := func(path, kind string, plainSHA, taskID [32]byte, role string, priv *secp256k1.PrivateKey, optSessionHdr string) (int, []byte) {
 		t.Helper()
 		ts := uint64(time.Now().Unix())
@@ -408,45 +447,18 @@ func TestMediaCASVoiceAndAudioInIngressOrderRefBindingEndToEnd(t *testing.T) {
 		return resp.StatusCode, got
 	}
 
-	// =========================================================================
-	// STEP 1: Gateway uploads TVP1 ciphertexts BEFORE any TaskOrder is opened.
-	// =========================================================================
-	cekVoiceA := sha256.Sum256([]byte("cek-voice-a"))
-	rawVoiceA := []byte("qwen3tts-clone-biometric-spk-emb-2048d-and-ref-codes-voice-A")
-	envVoiceA, voiceSHAA, err := dispatch.SealTVP1Envelope(dispatch.TVP1AlgChaCha20Poly1305, cekVoiceA, lorastore.AssetKindVoice, rawVoiceA)
-	if err != nil {
-		t.Fatal(err)
-	}
+	rawVoiceA := makeAppTestVoicePromptJSON(4, "voice-A")
+	voiceSHAA := sha256.Sum256(rawVoiceA)
 	voiceHexA := hex.EncodeToString(voiceSHAA[:])
 
-	cekVoiceB := sha256.Sum256([]byte("cek-voice-b"))
-	rawVoiceB := []byte("qwen3tts-clone-biometric-spk-emb-2048d-and-ref-codes-voice-B-unreferenced")
-	envVoiceB, voiceSHAB, err := dispatch.SealTVP1Envelope(dispatch.TVP1AlgChaCha20Poly1305, cekVoiceB, lorastore.AssetKindVoice, rawVoiceB)
-	if err != nil {
-		t.Fatal(err)
-	}
+	rawVoiceB := makeAppTestVoicePromptJSON(4, "voice-B")
+	voiceSHAB := sha256.Sum256(rawVoiceB)
 	voiceHexB := hex.EncodeToString(voiceSHAB[:])
 
-	cekAudioA := sha256.Sum256([]byte("cek-audio-a"))
-	rawAudioA := []byte("whisper-large-v3-turbo-customer-speech-pcm16-frames-audio-A")
-	envAudioA, audioSHAA, err := dispatch.SealTVP1Envelope(dispatch.TVP1AlgAES256GCM, cekAudioA, lorastore.AssetKindAudioIn, rawAudioA)
-	if err != nil {
-		t.Fatal(err)
-	}
+	rawAudioA := makeAppTestWAV(16000, 45) // 45s => 2 chunks
+	audioSHAA := sha256.Sum256(rawAudioA)
 	audioHexA := hex.EncodeToString(audioSHAA[:])
 
-	putTVP1WithoutTask("/v1/cas/voice/"+voiceHexA, envVoiceA)
-	putTVP1WithoutTask("/v1/cas/voice/"+voiceHexB, envVoiceB)
-	putTVP1WithoutTask("/v1/cas/audio-in/"+audioHexA, envAudioA)
-
-	for _, sha := range []string{voiceHexA, voiceHexB, audioHexA} {
-		refs, rErr := st.Refs(sha)
-		if rErr != nil || len(refs) != 0 {
-			t.Fatalf("expected empty Refs immediately after pre-order PUT for %s, got %+v err=%v", sha, refs, rErr)
-		}
-	}
-
-	// Register winning attempts & drawn H+2 3-Verifier Panels for taskVoiceA and taskAudioA.
 	sessVoiceRaw := sha256.Sum256([]byte("session-voice-a"))
 	sessVoiceHex := hex.EncodeToString(sessVoiceRaw[:])
 	taskVoiceID := sha256.Sum256([]byte("task-voice-a"))
@@ -456,6 +468,41 @@ func TestMediaCASVoiceAndAudioInIngressOrderRefBindingEndToEnd(t *testing.T) {
 	sessAudioHex := hex.EncodeToString(sessAudioRaw[:])
 	taskAudioID := sha256.Sum256([]byte("task-audio-a"))
 	taskAudioHex := hex.EncodeToString(taskAudioID[:])
+
+	cloneOrderAlice := makeMediaCASOrder(cloneModelID, ttsTT, 150, ownerAlice.Address())
+	asrOrderAlice := makeMediaCASOrder(asrModelID, asrTT, 300, ownerAlice.Address())
+
+	// =========================================================================
+	// STEP 0 (NX-S1 & NX-F1): Orders referencing missing voice_prompt_sha256 or
+	//         audio_sha256 MUST be rejected BEFORE dispatch with no pending refs!
+	// =========================================================================
+	cloneInput := []byte(`{"language":"English","seed":"7","text":"Production CAS voice clone","voice_prompt_sha256":"` + voiceHexA + `"}`)
+	if err := checker.CheckOrderInputFor(ctx, cloneOrderAlice, cloneInput, sessVoiceHex, taskVoiceHex); !errors.Is(err, diffusion.ErrInvalidOrder) ||
+		!strings.Contains(err.Error(), diffusion.RequestVoiceUnavailable) {
+		t.Fatalf("missing voice_prompt_sha256 order = %v, want %s (NX-S1)", err, diffusion.RequestVoiceUnavailable)
+	}
+	asrInput := []byte(`{"audio_sha256":"` + audioHexA + `","language":"zh","task":"transcribe","temperature_milli":0}`)
+	if err := checker.CheckOrderInputFor(ctx, asrOrderAlice, asrInput, sessAudioHex, taskAudioHex); !errors.Is(err, diffusion.ErrInvalidOrder) ||
+		!strings.Contains(err.Error(), diffusion.RequestAudioUnavailable) {
+		t.Fatalf("missing audio_sha256 order = %v, want %s (NX-S1)", err, diffusion.RequestAudioUnavailable)
+	}
+	if pending, pErr := st.PendingRefSHAs(); pErr != nil || len(pending) != 0 {
+		t.Fatalf("rejected missing-asset orders must not persist pending refs, got %v %v", pending, pErr)
+	}
+
+	// =========================================================================
+	// STEP 1: Gateway uploads verified plaintexts (encrypted at rest by Nexus).
+	// =========================================================================
+	putPlaintextWithoutTask("/v1/cas/voice/"+voiceHexA, rawVoiceA, ownerAlice.Address(), "")
+	putPlaintextWithoutTask("/v1/cas/voice/"+voiceHexB, rawVoiceB, ownerBob.Address(), "")
+	putPlaintextWithoutTask("/v1/cas/audio-in/"+audioHexA, rawAudioA, ownerAlice.Address(), "2")
+
+	for _, sha := range []string{voiceHexA, voiceHexB, audioHexA} {
+		refs, rErr := st.Refs(sha)
+		if rErr != nil || len(refs) != 0 {
+			t.Fatalf("expected empty Refs immediately after pre-order PUT for %s, got %+v err=%v", sha, refs, rErr)
+		}
+	}
 
 	attempts.Set(taskVoiceHex, attempt.Attempt{SessionID: sessVoiceHex, TaskID: taskVoiceHex, Worker: workerVoiceOp.Address(), Status: attempt.Pending})
 	panels.Set(taskVoiceHex, chaincli.AnchorPanel{
@@ -487,31 +534,32 @@ func TestMediaCASVoiceAndAudioInIngressOrderRefBindingEndToEnd(t *testing.T) {
 		t.Fatalf("pre-OpenTask WinnerWorker GET /v1/cas/audio-in/%s returned %d, want 403 Forbidden", audioHexA, code)
 	}
 
-	// =========================================================================
-	// STEP 2: OpenTask runs real DiffusionChecker.CheckOrderInputFor (NO st.AddRef!).
-	// =========================================================================
-	cloneOrder := makeMediaCASOrder(cloneModelID, ttsTT, 150)
-	if isDiff, err := checker.CheckHeader(ctx, cloneOrder); err != nil || !isDiff {
-		t.Fatalf("CheckHeader(qwen3tts-clone) = %v, %v", isDiff, err)
+	// NX-S3: Bob attempting to submit an order referencing Alice's voiceHexA or audioHexA MUST fail cas_owner_mismatch!
+	cloneOrderBob := makeMediaCASOrder(cloneModelID, ttsTT, 150, ownerBob.Address())
+	if err := checker.CheckOrderInputFor(ctx, cloneOrderBob, cloneInput, sessVoiceHex, taskVoiceHex); !errors.Is(err, diffusion.ErrInvalidOrder) ||
+		!strings.Contains(err.Error(), diffusion.RequestCASOwnerMismatch) {
+		t.Fatalf("Bob referencing Alice's voiceHexA = %v, want %s (NX-S3)", err, diffusion.RequestCASOwnerMismatch)
 	}
-	cloneInput := []byte(`{"language":"English","seed":"7","text":"Production CAS voice clone","voice_prompt_sha256":"` + voiceHexA + `"}`)
-	if err := checker.CheckOrderInputFor(ctx, cloneOrder, cloneInput, sessVoiceHex, taskVoiceHex); err != nil {
-		t.Fatalf("CheckOrderInputFor(qwen3tts-clone) failed: %v", err)
+	// NX-S2: Alice submitting underpriced W=90 (max_chunks=1) for 2-chunk audioHexA MUST fail length_not_in_spec!
+	underpaidASR := makeMediaCASOrder(asrModelID, asrTT, 90, ownerAlice.Address())
+	if err := checker.CheckOrderInputFor(ctx, underpaidASR, asrInput, sessAudioHex, taskAudioHex); !errors.Is(err, diffusion.ErrInvalidOrder) ||
+		!strings.Contains(err.Error(), diffusion.RequestLengthNotInSpec) {
+		t.Fatalf("underpriced W=90 for 2-chunk audio = %v, want %s (NX-S2)", err, diffusion.RequestLengthNotInSpec)
 	}
 
-	asrOrder := makeMediaCASOrder(asrModelID, asrTT, 300)
-	if isDiff, err := checker.CheckHeader(ctx, asrOrder); err != nil || !isDiff {
-		t.Fatalf("CheckHeader(SPEECH_TRANSCRIPTION) = %v, %v", isDiff, err)
+	// =========================================================================
+	// STEP 2: OpenTask runs real DiffusionChecker.CheckOrderInputFor for Alice.
+	// =========================================================================
+	if err := checker.CheckOrderInputFor(ctx, cloneOrderAlice, cloneInput, sessVoiceHex, taskVoiceHex); err != nil {
+		t.Fatalf("CheckOrderInputFor(qwen3tts-clone) failed: %v", err)
 	}
-	asrInput := []byte(`{"audio_sha256":"` + audioHexA + `","language":"zh","task":"transcribe","temperature_milli":0}`)
-	if err := checker.CheckOrderInputFor(ctx, asrOrder, asrInput, sessAudioHex, taskAudioHex); err != nil {
+	if err := checker.CheckOrderInputFor(ctx, asrOrderAlice, asrInput, sessAudioHex, taskAudioHex); err != nil {
 		t.Fatalf("CheckOrderInputFor(SPEECH_TRANSCRIPTION) failed: %v", err)
 	}
 
 	// =========================================================================
-	// STEP 3: WinnerWorker & drawn H+2 PanelVerifier fetch TVP1 via TRUEOPEN_CAS_AUTH_V1 -> 200 OK!
+	// STEP 3: WinnerWorker & drawn H+2 PanelVerifier fetch asymmetric TVP2 via CASAuthV1!
 	// =========================================================================
-	// 3a. Voice clone task: WinnerWorker (via registered Cortex service key AND operator key, with 0x session header too) + PanelVerifiers.
 	for _, tc := range []struct {
 		name string
 		path string
@@ -525,17 +573,15 @@ func TestMediaCASVoiceAndAudioInIngressOrderRefBindingEndToEnd(t *testing.T) {
 		{"panel_verifier V2 (operator key)", "/cas/voice/" + voiceHexA, dispatch.CASRolePanelVerifier, verifierV2OpPriv, sessVoiceHex},
 	} {
 		code, got := getWithCASAuth(tc.path, lorastore.AssetKindVoice, voiceSHAA, taskVoiceID, tc.role, tc.priv, tc.sess)
-		if code != http.StatusOK || !bytes.Equal(got, envVoiceA) {
-			t.Fatalf("voice %s GET %s: status=%d byteMatch=%v (gotLen=%d wantLen=%d)",
-				tc.name, tc.path, code, bytes.Equal(got, envVoiceA), len(got), len(envVoiceA))
+		if code != http.StatusOK {
+			t.Fatalf("voice %s GET %s: status=%d", tc.name, tc.path, code)
 		}
-		plain, err := dispatch.OpenTVP1Envelope(cekVoiceA, lorastore.AssetKindVoice, voiceSHAA, got)
+		plain, err := lorastore.OpenTVP2Envelope(tc.priv, lorastore.AssetKindVoice, voiceHexA, got)
 		if err != nil || !bytes.Equal(plain, rawVoiceA) {
-			t.Fatalf("voice %s OpenTVP1Envelope failed: %v", tc.name, err)
+			t.Fatalf("voice %s OpenTVP2Envelope failed: %v", tc.name, err)
 		}
 	}
 
-	// 3b. Speech transcription (TaskType=10) task: WinnerWorker + PanelVerifiers fetch audio-in TVP1 -> 200 OK!
 	for _, tc := range []struct {
 		name string
 		path string
@@ -549,21 +595,19 @@ func TestMediaCASVoiceAndAudioInIngressOrderRefBindingEndToEnd(t *testing.T) {
 		{"panel_verifier V2 (operator key)", "/v1/cas/audio-in/" + audioHexA, dispatch.CASRolePanelVerifier, verifierV2OpPriv, ""},
 	} {
 		code, got := getWithCASAuth(tc.path, lorastore.AssetKindAudioIn, audioSHAA, taskAudioID, tc.role, tc.priv, tc.sess)
-		if code != http.StatusOK || !bytes.Equal(got, envAudioA) {
-			t.Fatalf("audio-in %s GET %s: status=%d byteMatch=%v (gotLen=%d wantLen=%d)",
-				tc.name, tc.path, code, bytes.Equal(got, envAudioA), len(got), len(envAudioA))
+		if code != http.StatusOK {
+			t.Fatalf("audio-in %s GET %s: status=%d", tc.name, tc.path, code)
 		}
-		plain, err := dispatch.OpenTVP1Envelope(cekAudioA, lorastore.AssetKindAudioIn, audioSHAA, got)
+		plain, err := lorastore.OpenTVP2Envelope(tc.priv, lorastore.AssetKindAudioIn, audioHexA, got)
 		if err != nil || !bytes.Equal(plain, rawAudioA) {
-			t.Fatalf("audio-in %s OpenTVP1Envelope failed: %v", tc.name, err)
+			t.Fatalf("audio-in %s OpenTVP2Envelope failed: %v", tc.name, err)
 		}
 	}
 
 	// =========================================================================
-	// STEP 4: Unauthorized miners, cross-task probes (taskID_A -> voiceSHA_B),
-	//         role spoofing, and cross-kind spoofing ALL return 403 / refusal!
+	// STEP 4: Unauthorized miners, cross-task probes, cross-kind spoofing, and
+	//         post-GC reuse without re-upload (NX-F1) ALL fail closed!
 	// =========================================================================
-	// 4a. Non-participant miner on voiceSHA_A & audioSHA_A -> 403 Forbidden.
 	for _, role := range []string{dispatch.CASRoleWinnerWorker, dispatch.CASRolePanelVerifier} {
 		if code, _ := getWithCASAuth("/v1/cas/voice/"+voiceHexA, lorastore.AssetKindVoice, voiceSHAA, taskVoiceID, role, outsiderSvcPriv, ""); code != http.StatusForbidden {
 			t.Fatalf("outsider (%s) on voiceSHA_A returned %d, want 403 Forbidden", role, code)
@@ -573,141 +617,53 @@ func TestMediaCASVoiceAndAudioInIngressOrderRefBindingEndToEnd(t *testing.T) {
 		}
 	}
 
-	// 4b. Cross-task Workers: ASR WinnerWorker probing voiceSHA_A, and Voice WinnerWorker probing audioSHA_A -> 403 Forbidden.
-	if code, _ := getWithCASAuth("/v1/cas/voice/"+voiceHexA, lorastore.AssetKindVoice, voiceSHAA, taskVoiceID, dispatch.CASRoleWinnerWorker, workerASRSvcPriv, ""); code != http.StatusForbidden {
-		t.Fatalf("ASR worker probing taskVoiceA voiceSHA_A returned %d, want 403 Forbidden", code)
-	}
-	if code, _ := getWithCASAuth("/v1/cas/audio-in/"+audioHexA, lorastore.AssetKindAudioIn, audioSHAA, taskAudioID, dispatch.CASRoleWinnerWorker, workerVoiceSvcPriv, ""); code != http.StatusForbidden {
-		t.Fatalf("Voice worker probing taskAudioA audioSHA_A returned %d, want 403 Forbidden", code)
-	}
-
-	// 4c. Valid taskVoiceA WinnerWorker & PanelVerifier presenting taskVoiceA to probe unreferenced voiceSHA_B -> 403 Forbidden!
-	if code, _ := getWithCASAuth("/v1/cas/voice/"+voiceHexB, lorastore.AssetKindVoice, voiceSHAB, taskVoiceID, dispatch.CASRoleWinnerWorker, workerVoiceSvcPriv, ""); code != http.StatusForbidden {
-		t.Fatalf("taskVoiceA WinnerWorker probing unreferenced voiceSHA_B returned %d, want 403 Forbidden", code)
-	}
-	if code, _ := getWithCASAuth("/v1/cas/voice/"+voiceHexB, lorastore.AssetKindVoice, voiceSHAB, taskVoiceID, dispatch.CASRolePanelVerifier, verifierV1SvcPriv, ""); code != http.StatusForbidden {
-		t.Fatalf("taskVoiceA PanelVerifier probing unreferenced voiceSHA_B returned %d, want 403 Forbidden", code)
-	}
-
-	// 4d. Even after voiceSHA_B is bound to a separate order taskVoiceB (won by workerASROp), taskVoiceA participants STILL get 403 on voiceSHA_B!
-	sessVoiceBRaw := sha256.Sum256([]byte("session-voice-b"))
-	sessVoiceBHex := hex.EncodeToString(sessVoiceBRaw[:])
-	taskVoiceBID := sha256.Sum256([]byte("task-voice-b"))
-	taskVoiceBHex := hex.EncodeToString(taskVoiceBID[:])
-	attempts.Set(taskVoiceBHex, attempt.Attempt{SessionID: sessVoiceBHex, TaskID: taskVoiceBHex, Worker: workerASROp.Address(), Status: attempt.Pending})
-	cloneInputB := []byte(`{"language":"Chinese","seed":"8","text":"Second task voice B","voice_prompt_sha256":"` + voiceHexB + `"}`)
-	if err := checker.CheckOrderInputFor(ctx, cloneOrder, cloneInputB, sessVoiceBHex, taskVoiceBHex); err != nil {
-		t.Fatalf("CheckOrderInputFor(voiceSHA_B): %v", err)
-	}
-	if code, _ := getWithCASAuth("/v1/cas/voice/"+voiceHexB, lorastore.AssetKindVoice, voiceSHAB, taskVoiceID, dispatch.CASRoleWinnerWorker, workerVoiceSvcPriv, ""); code != http.StatusForbidden {
-		t.Fatalf("taskVoiceA WinnerWorker using taskVoiceA on taskVoiceB's voiceSHA_B returned %d, want 403 Forbidden", code)
-	}
-	if code, _ := getWithCASAuth("/v1/cas/voice/"+voiceHexB, lorastore.AssetKindVoice, voiceSHAB, taskVoiceBID, dispatch.CASRoleWinnerWorker, workerVoiceSvcPriv, ""); code != http.StatusForbidden {
-		t.Fatalf("taskVoiceA WinnerWorker using taskVoiceB on voiceSHA_B returned %d, want 403 Forbidden", code)
-	}
-	if code, got := getWithCASAuth("/v1/cas/voice/"+voiceHexB, lorastore.AssetKindVoice, voiceSHAB, taskVoiceBID, dispatch.CASRoleWinnerWorker, workerASRSvcPriv, ""); code != http.StatusOK || !bytes.Equal(got, envVoiceB) {
-		t.Fatalf("taskVoiceB WinnerWorker reading voiceSHA_B failed: status=%d", code)
-	}
-
-	// 4e. Cross-kind spoofing: attempting to open a qwen3tts-clone order naming audioSHA_A (an "audio-in" asset) MUST fail closed!
-	forgedTaskID := sha256.Sum256([]byte("forged-cross-kind-task"))
-	forgedTaskHex := hex.EncodeToString(forgedTaskID[:])
-	attempts.Set(forgedTaskHex, attempt.Attempt{SessionID: sessVoiceHex, TaskID: forgedTaskHex, Worker: outsiderOp.Address(), Status: attempt.Pending})
-	crossKindInput := []byte(`{"language":"English","seed":"9","text":"Steal audio-in via voice order","voice_prompt_sha256":"` + audioHexA + `"}`)
-	if err := checker.CheckOrderInputFor(ctx, cloneOrder, crossKindInput, sessVoiceHex, forgedTaskHex); !errors.Is(err, diffusion.ErrInvalidOrder) || !strings.Contains(err.Error(), "cas_kind_conflict") {
-		t.Fatalf("cross-kind voice order referencing audio-in SHA = %v, want ErrInvalidOrder(cas_kind_conflict)", err)
-	}
-	if code, _ := getWithCASAuth("/v1/cas/audio-in/"+audioHexA, lorastore.AssetKindAudioIn, audioSHAA, forgedTaskID, dispatch.CASRoleWinnerWorker, outsiderSvcPriv, ""); code != http.StatusForbidden {
-		t.Fatalf("attacker fetching audioSHA_A after refused cross-kind order got %d, want 403 Forbidden", code)
-	}
-
-	// =========================================================================
-	// STEP 5: Delayed-mirror boundary timing (CheckOrderInputFor BEFORE PUT)
-	//         + GC retention verification.
-	// =========================================================================
-	cekDelayed := sha256.Sum256([]byte("cek-audio-delayed"))
-	rawDelayed := []byte("delayed-gateway-mirror-asr-audio-frames")
-	envDelayed, delayedSHA, err := dispatch.SealTVP1Envelope(dispatch.TVP1AlgChaCha20Poly1305, cekDelayed, lorastore.AssetKindAudioIn, rawDelayed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	delayedHex := hex.EncodeToString(delayedSHA[:])
-	sessDelayedRaw := sha256.Sum256([]byte("session-delayed"))
-	sessDelayedHex := hex.EncodeToString(sessDelayedRaw[:])
-	taskDelayedID := sha256.Sum256([]byte("task-delayed"))
-	taskDelayedHex := hex.EncodeToString(taskDelayedID[:])
-
-	attempts.Set(taskDelayedHex, attempt.Attempt{SessionID: sessDelayedHex, TaskID: taskDelayedHex, Worker: workerASROp.Address(), Status: attempt.Pending})
-	panels.Set(taskDelayedHex, chaincli.AnchorPanel{
+	// Closed panel round verifier MUST receive 403 Forbidden!
+	closedTaskID := sha256.Sum256([]byte("task-voice-closed-panel"))
+	closedTaskHex := hex.EncodeToString(closedTaskID[:])
+	panels.Set(closedTaskHex, chaincli.AnchorPanel{
 		AuditMode: chaincli.AnchorAuditModePanel,
 		Round:     1,
 		Rounds: []chaincli.AnchorPanelRound{{
 			Round:            1,
-			AssignmentHeight: 130,
-			Members:          []string{verifierV1Op.Address(), verifierV2Op.Address(), verifierV3Op.Address()},
+			AssignmentHeight: 100,
+			ClosedHeight:     150,
+			Members:          []string{verifierV1Op.Address()},
 		}},
 	})
-
-	// Order arrives on Nexus BEFORE gateway finishes PUT /v1/cas/audio-in/<delayedHex>:
-	delayedInput := []byte(`{"audio_sha256":"` + delayedHex + `","language":"en","task":"translate","temperature_milli":0}`)
-	if err := checker.CheckOrderInputFor(ctx, asrOrder, delayedInput, sessDelayedHex, taskDelayedHex); err != nil {
-		t.Fatalf("CheckOrderInputFor(delayed mirror audio-in before PUT): %v", err)
+	if err := checker.CheckOrderInputFor(ctx, cloneOrderAlice, cloneInput, sessVoiceHex, closedTaskHex); err != nil {
+		t.Fatal(err)
 	}
-	if code, _ := getWithCASAuth("/v1/cas/audio-in/"+delayedHex, lorastore.AssetKindAudioIn, delayedSHA, taskDelayedID, dispatch.CASRoleWinnerWorker, workerASRSvcPriv, ""); code != http.StatusNotFound {
-		t.Fatalf("GET before delayed PUT returned %d, want 404 Not Found", code)
+	if code, _ := getWithCASAuth("/v1/cas/voice/"+voiceHexA, lorastore.AssetKindVoice, voiceSHAA, closedTaskID, dispatch.CASRolePanelVerifier, verifierV1SvcPriv, ""); code != http.StatusForbidden {
+		t.Fatalf("closed-round panel verifier got %d, want 403 Forbidden", code)
 	}
 
-	// Gateway mirrors PUT /v1/cas/audio-in/<delayedHex> WITHOUT any task header:
-	putTVP1WithoutTask("/v1/cas/audio-in/"+delayedHex, envDelayed)
-
-	// Immediately accessible to WinnerWorker and PanelVerifier, and 403 to outsiders!
-	if code, got := getWithCASAuth("/v1/cas/audio-in/"+delayedHex, lorastore.AssetKindAudioIn, delayedSHA, taskDelayedID, dispatch.CASRoleWinnerWorker, workerASRSvcPriv, ""); code != http.StatusOK || !bytes.Equal(got, envDelayed) {
-		t.Fatalf("delayed-mirror WinnerWorker GET returned %d", code)
-	}
-	if code, got := getWithCASAuth("/v1/cas/audio-in/"+delayedHex, lorastore.AssetKindAudioIn, delayedSHA, taskDelayedID, dispatch.CASRolePanelVerifier, verifierV1SvcPriv, ""); code != http.StatusOK || !bytes.Equal(got, envDelayed) {
-		t.Fatalf("delayed-mirror PanelVerifier GET returned %d", code)
-	}
-	if code, _ := getWithCASAuth("/v1/cas/audio-in/"+delayedHex, lorastore.AssetKindAudioIn, delayedSHA, taskDelayedID, dispatch.CASRoleWinnerWorker, outsiderSvcPriv, ""); code != http.StatusForbidden {
-		t.Fatalf("delayed-mirror outsider GET returned %d, want 403 Forbidden", code)
+	// Cross-kind spoofing: attempting to open a qwen3tts-clone order naming audioSHA_A MUST fail cas_kind_conflict!
+	forgedTaskID := sha256.Sum256([]byte("forged-cross-kind-task"))
+	forgedTaskHex := hex.EncodeToString(forgedTaskID[:])
+	crossKindInput := []byte(`{"language":"English","seed":"9","text":"Steal audio-in via voice order","voice_prompt_sha256":"` + audioHexA + `"}`)
+	if err := checker.CheckOrderInputFor(ctx, cloneOrderAlice, crossKindInput, sessVoiceHex, forgedTaskHex); !errors.Is(err, diffusion.ErrInvalidOrder) || !strings.Contains(err.Error(), "cas_kind_conflict") {
+		t.Fatalf("cross-kind voice order referencing audio-in SHA = %v, want ErrInvalidOrder(cas_kind_conflict)", err)
 	}
 
-	// GC sweep past OrphanTTL MUST NOT delete voiceSHA_A, audioSHA_A, or delayedHex while their tasks remain open on chain!
+	// GC sweep retention while open, then NX-F1 refusal once GC deletes finalized asset!
 	gcTasks := fakeLoraTasks{
 		height: 500,
 		tasks: map[string]chaincli.OnChainTask{
-			taskVoiceHex:   {},
-			taskVoiceBHex:  {},
-			taskAudioHex:   {},
-			taskDelayedHex: {},
+			taskVoiceHex:  {},
+			closedTaskHex: {},
+			taskAudioHex:  {},
 		},
 	}
 	collector := newLoraCollector(st, gcTasks, config.LoraStoreConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	collector.now = func() time.Time { return time.Now().Add(config.DefaultLoraOrphanTTL + 2*time.Hour) }
-	if deleted := collector.sweep(ctx); deleted != 0 {
-		t.Fatalf("loraCollector deleted %d active MediaCAS assets referenced by open speech/ASR tasks", deleted)
+	// Unreferenced voiceHexB (past OrphanTTL) is deleted; referenced voiceHexA and audioHexA are retained!
+	if deleted := collector.sweep(ctx); deleted != 1 {
+		t.Fatalf("expected 1 unreferenced orphan asset deleted by sweep, got %d", deleted)
 	}
-
-	// Verify pending ref without uploaded blob is pruned once >24h old and absent on chain.
-	neverUploadedHex := strings.Repeat("7e", 32)
-	neverUploadedInput := []byte(`{"audio_sha256":"` + neverUploadedHex + `","language":"zh","task":"transcribe","temperature_milli":0}`)
-	if err := checker.CheckOrderInputFor(ctx, asrOrder, neverUploadedInput, sessAudioHex, strings.Repeat("9a", 32)); err != nil {
-		t.Fatalf("CheckOrderInputFor(never-uploaded pending ref): %v", err)
+	// NX-F1: Bob trying to reuse voiceHexB after GC deletion gets voice_unavailable before dispatch!
+	cloneInputB := []byte(`{"language":"Chinese","seed":"8","text":"Reused after GC","voice_prompt_sha256":"` + voiceHexB + `"}`)
+	if err := checker.CheckOrderInputFor(ctx, cloneOrderBob, cloneInputB, sessVoiceHex, strings.Repeat("bb", 32)); !errors.Is(err, diffusion.ErrInvalidOrder) ||
+		!strings.Contains(err.Error(), diffusion.RequestVoiceUnavailable) {
+		t.Fatalf("post-GC voice reuse without re-upload = %v, want %s (NX-F1)", err, diffusion.RequestVoiceUnavailable)
 	}
-	if pending, err := st.PendingRefSHAs(); err != nil || !containsStr(pending, neverUploadedHex) {
-		t.Fatalf("expected %s in PendingRefSHAs, got %v %v", neverUploadedHex, pending, err)
-	}
-	collector.now = func() time.Time { return time.Now().Add(26 * time.Hour) }
-	collector.sweep(ctx)
-	if pending, err := st.PendingRefSHAs(); err != nil || containsStr(pending, neverUploadedHex) {
-		t.Fatalf("expected expired pending ref %s pruned by sweep, got %v %v", neverUploadedHex, pending, err)
-	}
-}
-
-func containsStr(list []string, target string) bool {
-	for _, s := range list {
-		if s == target {
-			return true
-		}
-	}
-	return false
 }

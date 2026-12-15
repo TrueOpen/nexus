@@ -9,6 +9,7 @@ import (
 	"io"
 
 	"github.com/TrueOpen/nexus/internal/nodecontract"
+	"github.com/TrueOpen/wire/dispatch"
 )
 
 // A Worker delivers its evidence in two bundles, each the one narrowed instance of the generic
@@ -93,8 +94,15 @@ func (s *Service) verifyWorkerCommitment(
 		decoded[field.name] = raw
 	}
 
-	var digest [32]byte
-	var err error
+	var (
+		digest           [32]byte
+		err              error
+		verifiedInputCnt uint64
+		verifiedGenCnt   uint64
+		verifiedGenHash  [32]byte
+		verifiedGenRef   ObjectRef
+		verifiedGenBytes uint64
+	)
 	switch kind {
 	case EvidenceKindWorkerTokenOpening:
 		// The receipt carries no finish_reason: it is the one the Worker sent in the Fin that sealed
@@ -121,10 +129,16 @@ func (s *Service) verifyWorkerCommitment(
 			return err
 		}
 		// TokenIDsHashReader already checked size == 4 + 4*count.
-		if count := (generatedIDs.size - 4) / 4; count != receipt.GeneratedTokenCount {
+		count := (generatedIDs.size - 4) / 4
+		if count != receipt.GeneratedTokenCount {
 			return fmt.Errorf("%w: generated_token_ids holds %d ids, receipt generated_token_count %d",
 				ErrHashMismatch, count, receipt.GeneratedTokenCount)
 		}
+		verifiedInputCnt = (inputIDs.size - 4) / 4
+		verifiedGenCnt = count
+		verifiedGenHash = generatedHash
+		verifiedGenRef = generatedIDs.ref
+		verifiedGenBytes = generatedIDs.size
 		digest, err = nodecontract.WorkerTokenCommitmentV1{
 			ChainID:                    receipt.ChainID,
 			TaskID:                     decoded["task_id"],
@@ -181,6 +195,26 @@ func (s *Service) verifyWorkerCommitment(
 	if recomputed := hex.EncodeToString(digest[:]); recomputed != commitment.HashOrRoot {
 		return fmt.Errorf("%w: worker %s commitment recomputed %s, receipt evidence_hash_or_root %s",
 			ErrHashMismatch, kind, recomputed, commitment.HashOrRoot)
+	}
+	if kind == EvidenceKindWorkerTokenOpening && s.tokenCommitmentObserver != nil {
+		var decodedIDs []uint32
+		if verifiedGenBytes >= 4 && verifiedGenBytes <= 4+4*65536 {
+			if rc, oErr := s.store.OpenStored(ctx, verifiedGenRef); oErr == nil {
+				raw, rErr := io.ReadAll(io.LimitReader(rc, int64(verifiedGenBytes)+1))
+				_ = rc.Close()
+				if rErr == nil && uint64(len(raw)) == verifiedGenBytes {
+					decodedIDs, _ = dispatch.DecodeTokenIDs(raw)
+				}
+			}
+		}
+		s.tokenCommitmentObserver(
+			outputRef.SessionID,
+			outputRef.TaskID,
+			verifiedInputCnt,
+			verifiedGenCnt,
+			verifiedGenHash,
+			decodedIDs,
+		)
 	}
 	return nil
 }

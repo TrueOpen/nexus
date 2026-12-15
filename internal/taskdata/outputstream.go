@@ -37,6 +37,10 @@ import (
 // Persisted chunks are never rolled back: a failed check only closes the stream, and after
 // reconnecting the Worker resumes from the acknowledged progress.
 
+// DefaultMinOutputStreamFrameBytes is the V1 recommended minimum non-final output frame byte count
+// ("emit as soon as content exists", 1 byte) when OutputStreamConfig.MinFrameBytes is unset (0).
+const DefaultMinOutputStreamFrameBytes uint64 = 1
+
 // OutputStreamConfig holds the limits that decide whether a stream is valid: every
 // nexus in the network must use the same values.
 type OutputStreamConfig struct {
@@ -229,10 +233,11 @@ func (s *Store) streamPendingLocked() uint64 {
 }
 
 func (st *OutputStream) pendingBytes() uint64 {
-	if st.store.cfg.MaxBlobBytes <= st.record.TotalBytes {
+	limit := st.store.cfg.outputStreamLimit()
+	if limit <= st.record.TotalBytes {
 		return 0
 	}
-	return st.store.cfg.MaxBlobBytes - st.record.TotalBytes
+	return limit - st.record.TotalBytes
 }
 
 // admitStreamLocked performs the same capacity reservation and disk watermark checks as a
@@ -325,9 +330,15 @@ func (s *Store) openOutputStream(_ context.Context, key ObjectKey, uploader stri
 	if active, ok := s.outputStreams[encoded]; ok {
 		active.supersedeLocked()
 	}
-	pending := s.cfg.MaxBlobBytes
-	if found && s.cfg.MaxBlobBytes > record.TotalBytes {
-		pending = s.cfg.MaxBlobBytes - record.TotalBytes
+	// The stream reserves what it may still write: the per-stream OUTPUT bound, not the 1 GiB
+	// object bound (outputStreamLimit), less what it already holds.
+	limit := s.cfg.outputStreamLimit()
+	pending := limit
+	if found {
+		pending = 0
+		if limit > record.TotalBytes {
+			pending = limit - record.TotalBytes
+		}
 	}
 	if err := s.admitStreamLocked(pending); err != nil {
 		return nil, OutputStreamProgress{}, err
@@ -500,8 +511,8 @@ func (st *OutputStream) Append(_ context.Context, chunk OutputChunk) (mmr.Hash, 
 		return mmr.Hash{}, st.fail(fmt.Errorf("%w: chunk exceeds frame or attachment limit", ErrCapacity))
 	case st.record.LeafCount >= st.cfg.MaxLeaves:
 		return mmr.Hash{}, st.fail(fmt.Errorf("%w: output leaf count limit", ErrCapacity))
-	case st.record.TotalBytes > st.store.cfg.MaxBlobBytes || uint64(len(chunk.Text)) > st.store.cfg.MaxBlobBytes-st.record.TotalBytes:
-		return mmr.Hash{}, st.fail(fmt.Errorf("%w: output object limit", ErrCapacity))
+	case st.record.TotalBytes > st.store.cfg.outputStreamLimit() || uint64(len(chunk.Text)) > st.store.cfg.outputStreamLimit()-st.record.TotalBytes:
+		return mmr.Hash{}, st.fail(fmt.Errorf("%w: output stream limit (task_data.output_stream.max_stream_bytes)", ErrCapacity))
 	}
 	candidate := st.acc.Clone()
 	root := candidate.Append(chunk.Text)
@@ -536,7 +547,11 @@ func (st *OutputStream) Append(_ context.Context, chunk OutputChunk) (mmr.Hash, 
 	next.Received, next.LastSeq, next.LastTokens = true, chunk.Seq, chunk.CumulativeGeneratedTokens
 	next.TotalBytes += uint64(len(chunk.Text))
 	next.LeafCount++
-	next.LastFrameShort = uint64(len(chunk.Text)) < st.cfg.MinFrameBytes
+	minFrameBytes := st.cfg.MinFrameBytes
+	if minFrameBytes == 0 {
+		minFrameBytes = DefaultMinOutputStreamFrameBytes
+	}
+	next.LastFrameShort = uint64(len(chunk.Text)) < minFrameBytes
 	next.Peaks = next.Peaks[:0:0]
 	for _, p := range candidate.Peaks() {
 		next.Peaks = append(next.Peaks, hex.EncodeToString(p[:]))

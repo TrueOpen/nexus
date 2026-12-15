@@ -22,10 +22,37 @@ import (
 	"github.com/TrueOpen/wire/dispatch"
 )
 
+func defaultCASAllowedHosts(cfg config.Config) []string {
+	if len(cfg.Diffusion.LoraStore.AllowedHosts) > 0 {
+		out := make([]string, 0, len(cfg.Diffusion.LoraStore.AllowedHosts))
+		for _, h := range cfg.Diffusion.LoraStore.AllowedHosts {
+			if norm, err := lorastore.NormalizeCASAllowedHost(h); err == nil && !slices.Contains(out, norm) {
+				out = append(out, norm)
+			}
+		}
+		return out
+	}
+	var out []string
+	add := func(raw string) {
+		if norm, err := lorastore.NormalizeCASAllowedHost(raw); err == nil && !slices.Contains(out, norm) {
+			out = append(out, norm)
+		}
+	}
+	if strings.TrimSpace(cfg.Identity.PublicEndpoint) != "" {
+		add(cfg.Identity.PublicEndpoint)
+	}
+	for _, ep := range cfg.Identity.ServiceEndpoints {
+		if strings.TrimSpace(ep.URI) != "" {
+			add(ep.URI)
+		}
+	}
+	return out
+}
+
 // newLoraStore opens the LoRA store (wire docs/ANCHOR_DIFFUSION_LORA_V1.md section 5.1) and its
 // ingress routes; nothing when diffusion.lora_store.dir is empty. Downloads are refused until the
 // caller sets the handlers' DownloadAuth (only the bearer token reads before that).
-func newLoraStore(log *slog.Logger, cfg config.LoraStoreConfig) ([]ingress.Option, *lorastore.Store, *lorastore.Handlers, error) {
+func newLoraStore(log *slog.Logger, chainID string, allowedHosts []string, cfg config.LoraStoreConfig) ([]ingress.Option, *lorastore.Store, *lorastore.Handlers, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, nil, nil, err
 	}
@@ -36,17 +63,29 @@ func newLoraStore(log *slog.Logger, cfg config.LoraStoreConfig) ([]ingress.Optio
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	st, err := lorastore.Open(cfg.Dir)
+	masterKey, err := cfg.ResolveMasterKey()
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	h := &lorastore.Handlers{Store: st, Token: token, Log: log, Limits: lorastore.Limits{
-		MaxConcurrentUploads: cfg.MaxConcurrentUploads, MaxConcurrentDownloads: cfg.MaxConcurrentDownloads,
-		MaxDownloadsPerRequester: cfg.MaxDownloadsPerRequester, ReservedDownloads: cfg.ReservedDownloads,
-		UploaderMaxBytes: cfg.UploaderMaxBytes, UploaderMaxFiles: cfg.UploaderMaxFiles,
-		UploadsPerUploaderPerHour: cfg.UploadsPerUploaderPerHour,
-		MinTransferRate:           cfg.MinTransferBytesPerSecond, MinDownloadRate: cfg.MinDownloadBytesPerSecond,
-	}}
+	st, err := lorastore.OpenWithMasterKey(cfg.Dir, masterKey)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	h := &lorastore.Handlers{
+		Store:            st,
+		Token:            token,
+		ChainID:          strings.TrimSpace(chainID),
+		AllowedHosts:     slices.Clone(allowedHosts),
+		DisableCASAuthV1: cfg.DisableCASAuthV1,
+		Log:              log,
+		Limits: lorastore.Limits{
+			MaxConcurrentUploads: cfg.MaxConcurrentUploads, MaxConcurrentDownloads: cfg.MaxConcurrentDownloads,
+			MaxDownloadsPerRequester: cfg.MaxDownloadsPerRequester, ReservedDownloads: cfg.ReservedDownloads,
+			UploaderMaxBytes: cfg.UploaderMaxBytes, UploaderMaxFiles: cfg.UploaderMaxFiles,
+			UploadsPerUploaderPerHour: cfg.UploadsPerUploaderPerHour,
+			MinTransferRate:           cfg.MinTransferBytesPerSecond, MinDownloadRate: cfg.MinDownloadBytesPerSecond,
+		},
+	}
 	var opts []ingress.Option
 	for pattern, handler := range h.Routes() {
 		opts = append(opts, ingress.WithRoute(pattern, handler))
@@ -56,11 +95,12 @@ func newLoraStore(log *slog.Logger, cfg config.LoraStoreConfig) ([]ingress.Optio
 }
 
 // loraParticipantSource determines whether an operator is a strict task participant on at least one
-// active task referencing a private LoRA or biometric cas/voice asset:
-//  1. WinnerWorker holding a live PreDispatchTicket (ADR-0047), OR
-//  2. WinnerWorker holding a live DispatchTicket / winning attempt in attempt.Book, OR
-//  3. Recorded WinnerWorker or drawn H+2 3-Verifier Panel member in Coordinator memory, OR
-//  4. Recorded WinnerWorker or drawn H+2 3-Verifier Panel member on L5 chain.
+// active task referencing a private LoRA, biometric cas/voice, or cas/audio-in asset:
+//  1. WinnerWorker holding a live DispatchTicket / winning attempt in attempt.Book, OR
+//  2. Recorded WinnerWorker or active unclosed drawn H+2 3-Verifier Panel member in Coordinator memory, OR
+//  3. Recorded WinnerWorker or active unclosed drawn H+2 3-Verifier Panel member on L5 chain.
+//
+// Fast-track PreDispatchTickets NEVER grant download access to private MediaCAS/LoRA assets (N-S4).
 type loraParticipantSource struct {
 	tasks interface {
 		TaskParticipant(sessionID, taskID, operator string) bool
@@ -68,9 +108,8 @@ type loraParticipantSource struct {
 	attempts interface {
 		Current(taskID string) (attempt.Attempt, bool)
 	}
-	preDispatch lorastore.PreDispatchTicketChecker
-	panels      chaincli.AnchorPanelQuerier
-	chainTasks  interface {
+	panels     chaincli.AnchorPanelQuerier
+	chainTasks interface {
 		Task(ctx context.Context, key chaincli.TaskKey) (chaincli.OnChainTask, error)
 	}
 	serviceKeys interface {
@@ -104,9 +143,6 @@ func (p loraParticipantSource) participant(requester string, refs []lorastore.Re
 	}
 	for i := len(refs) - 1; i >= 0; i-- {
 		ref := refs[i]
-		if p.preDispatch != nil && p.preDispatch.HasActivePreDispatchTicket(ref.TaskID, requester) {
-			return true
-		}
 		if p.tasks != nil && ref.SessionID != "*" && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
 			return true
 		}
@@ -119,7 +155,10 @@ func (p loraParticipantSource) participant(requester string, refs []lorastore.Re
 	return false
 }
 
+const maxUnfilteredChainRefLookups = 8
+
 // authorizeRoleParticipant checks role-pinned task participation ("winner_worker", "panel_verifier", or "" for any).
+// Fast in-memory checks scan all refs first before performing bounded L5 chain fallback queries (NX-P1).
 func (p loraParticipantSource) authorizeRoleParticipant(ctx context.Context, requester, role string, refs []lorastore.Ref) (bool, error) {
 	if len(refs) == 0 || requester == "" {
 		return false, nil
@@ -127,21 +166,37 @@ func (p loraParticipantSource) authorizeRoleParticipant(ctx context.Context, req
 	allowWinner := role == "" || role == dispatch.CASRoleWinnerWorker
 	allowVerifier := role == "" || role == dispatch.CASRolePanelVerifier
 
+	// Pass 1: O(N) in-memory Builder checks across every ref (zero chain RPCs!).
 	for i := len(refs) - 1; i >= 0; i-- {
 		ref := refs[i]
-		if allowWinner {
-			if p.preDispatch != nil && p.preDispatch.HasActivePreDispatchTicket(ref.TaskID, requester) {
+		if allowWinner && p.attempts != nil {
+			if a, ok := p.attempts.Current(ref.TaskID); ok && matchRefSession(ref.SessionID, a.SessionID) && a.Worker == requester && a.Status != attempt.Rejected {
 				return true, nil
-			}
-			if p.attempts != nil {
-				if a, ok := p.attempts.Current(ref.TaskID); ok && matchRefSession(ref.SessionID, a.SessionID) && a.Worker == requester && a.Status != attempt.Rejected {
-					return true, nil
-				}
 			}
 		}
 		if role == "" && p.tasks != nil && ref.SessionID != "*" && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
 			return true, nil
 		}
+		if allowVerifier && p.tasks != nil && ref.SessionID != "*" && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
+			isOnlyWinner := false
+			if p.attempts != nil {
+				if a, ok := p.attempts.Current(ref.TaskID); ok && a.Worker == requester {
+					isOnlyWinner = true
+				}
+			}
+			if !isOnlyWinner {
+				return true, nil
+			}
+		}
+	}
+
+	// Pass 2: Chain RPC fallback, bounded to the most recent refs when caller omitted task filter (NX-P1).
+	minIdx := 0
+	if len(refs) > maxUnfilteredChainRefLookups {
+		minIdx = len(refs) - maxUnfilteredChainRefLookups
+	}
+	for i := len(refs) - 1; i >= minIdx; i-- {
+		ref := refs[i]
 		if p.chainTasks != nil && ref.SessionID != "*" {
 			t, err := p.chainTasks.Task(ctx, chaincli.TaskKey{SessionID: ref.SessionID, TaskID: ref.TaskID})
 			if err != nil && !errors.Is(err, chaincli.ErrNotFound) {
@@ -167,18 +222,6 @@ func (p loraParticipantSource) authorizeRoleParticipant(ctx context.Context, req
 						return true, nil
 					}
 				}
-			}
-		}
-		if allowVerifier && p.tasks != nil && ref.SessionID != "*" && p.tasks.TaskParticipant(ref.SessionID, ref.TaskID, requester) {
-			// Local coordinator participant fallback when not mismatched against a known distinct winner.
-			isOnlyWinner := false
-			if p.attempts != nil {
-				if a, ok := p.attempts.Current(ref.TaskID); ok && a.Worker == requester {
-					isOnlyWinner = true
-				}
-			}
-			if !isOnlyWinner {
-				return true, nil
 			}
 		}
 	}
@@ -220,17 +263,6 @@ func (p loraParticipantSource) authorizeCASPubKey(ctx context.Context, pubCompre
 	for i := len(refs) - 1; i >= 0; i-- {
 		ref := refs[i]
 		if role == dispatch.CASRoleWinnerWorker {
-			if resolver, ok := p.preDispatch.(interface {
-				ResolveTaskSubLease(taskID [32]byte) ([32]byte, string, bool)
-			}); ok {
-				if rawTask, err := hex.DecodeString(strings.TrimPrefix(strings.ToLower(ref.TaskID), "0x")); err == nil && len(rawTask) == 32 {
-					var tid [32]byte
-					copy(tid[:], rawTask)
-					if _, wop, found := resolver.ResolveTaskSubLease(tid); found {
-						addCandidate(wop)
-					}
-				}
-			}
 			if p.attempts != nil {
 				if a, ok := p.attempts.Current(ref.TaskID); ok && matchRefSession(ref.SessionID, a.SessionID) && a.Status != attempt.Rejected {
 					addCandidate(a.Worker)
@@ -373,17 +405,6 @@ func (a loraDownloadAuth) AuthorizeDownload(r *http.Request, req lorastore.Downl
 		}
 		return "", err
 	}
-	profile, err := a.verifier.Profile(ctx, req.ModelID, req.ProfileVersion)
-	if err != nil {
-		if errors.Is(err, chaincli.ErrNotFound) {
-			return "", fmt.Errorf("no profile %s@%d", req.ModelID, req.ProfileVersion)
-		}
-		return "", temporaryError{fmt.Errorf("read profile: %w", err)}
-	}
-	registration, err := lorastore.NormalizeRegistration(profile.AnchorRegistrationHash)
-	if err != nil || ((lorastore.EffectiveKind(meta) == lorastore.AssetKindLoRA || len(meta.Checked) > 0) && !slices.Contains(meta.Checked, registration)) {
-		return "", fmt.Errorf("the file was not checked against the registration of %s@%d", req.ModelID, req.ProfileVersion)
-	}
 	if a.refs == nil {
 		return "", lorastore.ErrNotTaskParticipant
 	}
@@ -414,6 +435,19 @@ func (a loraDownloadAuth) AuthorizeDownload(r *http.Request, req lorastore.Downl
 	}
 	if !ok {
 		return "", lorastore.ErrNotTaskParticipant
+	}
+	if req.Kind == "" || lorastore.EffectiveKind(meta) == req.Kind {
+		profile, err := a.verifier.Profile(ctx, req.ModelID, req.ProfileVersion)
+		if err != nil {
+			if errors.Is(err, chaincli.ErrNotFound) {
+				return "", fmt.Errorf("no profile %s@%d", req.ModelID, req.ProfileVersion)
+			}
+			return "", temporaryError{fmt.Errorf("read profile: %w", err)}
+		}
+		registration, err := lorastore.NormalizeRegistration(profile.AnchorRegistrationHash)
+		if err != nil || ((lorastore.EffectiveKind(meta) == lorastore.AssetKindLoRA || len(meta.Checked) > 0) && !slices.Contains(meta.Checked, registration)) {
+			return "", fmt.Errorf("the file was not checked against the registration of %s@%d", req.ModelID, req.ProfileVersion)
+		}
 	}
 	return requester, nil
 }

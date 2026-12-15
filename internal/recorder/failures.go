@@ -2,13 +2,15 @@ package recorder
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/TrueOpen/nexus/internal/chaincli"
 )
 
 const (
-	// sameRefusalLimit is how many record transactions in a row may be refused with the same
-	// unexplained code before the batch is halved, or records stop once a batch holds one entry.
+	// sameRefusalLimit is how many distinct block heights in a row record transactions may be
+	// refused with the same unexplained code before the batch is halved, or records stop once a
+	// batch holds one entry.
 	sameRefusalLimit = 3
 	// fatalRetryBlocks is how long records stay stopped after a refusal sending again cannot fix,
 	// unless an event of this Builder's service key comes first.
@@ -25,8 +27,11 @@ const (
 type refusalClass int
 
 const (
-	// refusalOther: unexplained; the entries go out again unchanged until it repeats.
+	// refusalOther: unexplained; the entries go out again unchanged until it repeats across blocks.
 	refusalOther refusalClass = iota
+	// refusalRetryable: transient mempool or account-sequence state (sequence mismatch 32, mempool
+	// full 20, tx already in mempool cache 19); never counts toward the refusal streak or stop.
+	refusalRetryable
 	// refusalOutOfGas: the batch needs more gas than it had; the same batch with more gas, and
 	// smaller batches only once the gas is at its highest.
 	refusalOutOfGas
@@ -35,11 +40,33 @@ const (
 	refusalFatal
 )
 
+// codeInsufficientFee, codeMempoolFull and codeWrongSequence are cosmos-sdk refusal codes.
+const (
+	codeInsufficientFee = 13
+	codeMempoolFull     = 20
+	codeWrongSequence   = 32
+)
+
+func isRetryableRefusal(res chaincli.TxResult) bool {
+	if (res.Codespace == "sdk" || res.Codespace == "") &&
+		(res.Code == codeTxInMempoolCache || res.Code == codeMempoolFull || res.Code == codeWrongSequence) {
+		return true
+	}
+	lower := strings.ToLower(res.RawLog)
+	return strings.Contains(lower, "account sequence mismatch") ||
+		strings.Contains(lower, "incorrect account sequence") ||
+		strings.Contains(lower, "mempool is full") ||
+		strings.Contains(lower, "tx already in mempool")
+}
+
 // classify reads a refusal's cosmos-sdk code. Module codes are not told apart: their numbers are
 // the node's, so they repeat into a halving or a stop instead.
 func classify(res chaincli.TxResult) refusalClass {
 	if chaincli.IsOutOfGas(res) {
 		return refusalOutOfGas
+	}
+	if isRetryableRefusal(res) {
+		return refusalRetryable
 	}
 	if res.Codespace != "sdk" {
 		return refusalOther
@@ -50,9 +77,6 @@ func classify(res chaincli.TxResult) refusalClass {
 	}
 	return refusalOther
 }
-
-// codeInsufficientFee is the cosmos-sdk code of a fee below the chain's minimum gas price.
-const codeInsufficientFee = 13
 
 // atGasCeiling reports whether a record transaction sent with gas factor factor and gas limit gas
 // had the most gas a record gets: the highest factor, or the GasMax cap.
@@ -69,9 +93,11 @@ type sizing struct {
 	// transactions sent at gasFactor that succeeded since it last changed.
 	gasFactor uint64
 	gasWins   int
-	// streak counts consecutive refusals with streakCode.
-	streak     int
-	streakCode string
+	// streak counts consecutive refusals with streakCode across distinct block heights.
+	streak            int
+	streakCode        string
+	streakHeight      uint64
+	streakHeightValid bool
 	// stoppedUntil is the height records resume at after a fatal refusal; 0 when not stopped.
 	stoppedUntil uint64
 	stopReason   string
@@ -86,6 +112,8 @@ func (r *Recorder) refused(res chaincli.TxResult, objects []string, factor, gas,
 	entries := len(objects)
 	code := fmt.Sprintf("%s/%d", res.Codespace, res.Code)
 	switch classify(res) {
+	case refusalRetryable:
+		return
 	case refusalOutOfGas:
 		factor = max(factor, 1)
 		if entries == 1 && r.atGasCeiling(factor, gas) {
@@ -127,6 +155,7 @@ func (r *Recorder) giveUpOutOfGasLocked(objectID string, gas uint64) {
 		return
 	}
 	r.outOfGas[objectID] = true
+	r.syncWaitingLocked(e)
 	r.log.Error("dispatch entry out of gas at the highest record gas; it is not sent again and is rejected as late at its deadline (raise dispatch.record_gas_per_byte or record_gas_max and restart)",
 		"session_id", e.SessionID, "order_sequence", e.Sequence, "object_id", objectID, "gas", gas, "deadline", r.deadlineLocked(e))
 }
@@ -141,18 +170,23 @@ func (r *Recorder) unattributable(entries int, height uint64, why string) {
 	r.repeatedLocked("results/unattributable", why, entries, height)
 }
 
-// repeatedLocked counts one unexplained refusal with code: sameRefusalLimit in a row halve the
-// batch, or stop the records once a batch holds one entry. Caller holds r.mu.
+// repeatedLocked counts one unexplained refusal with code (at most once per block height):
+// sameRefusalLimit distinct heights in a row halve the batch, or stop the records once a batch
+// holds one entry. Caller holds r.mu.
 func (r *Recorder) repeatedLocked(code, detail string, entries int, height uint64) {
 	s := &r.sizing
 	if s.streakCode != code {
-		s.streak, s.streakCode = 0, code
+		s.streak, s.streakCode, s.streakHeightValid = 0, code, false
+	}
+	if s.streakHeightValid && s.streakHeight == height {
+		return
 	}
 	s.streak++
+	s.streakHeight, s.streakHeightValid = height, true
 	if s.streak < sameRefusalLimit {
 		return
 	}
-	s.streak = 0
+	s.streak, s.streakHeightValid = 0, false
 	if entries > 1 {
 		r.shrinkLocked(entries)
 		r.log.Error("record transactions refused the same way repeatedly; smaller batches follow", "code", code, "max_entries", s.maxEntries)
@@ -192,7 +226,7 @@ func (r *Recorder) succeededLocked(hash string) {
 		tx.succeeded = true
 	}
 	s := &r.sizing
-	s.streak, s.streakCode = 0, ""
+	s.streak, s.streakCode, s.streakHeightValid = 0, "", false
 	if s.maxEntries != 0 {
 		if s.maxEntries *= 2; s.maxEntries >= r.params.Load().MaxEntries {
 			s.maxEntries = 0

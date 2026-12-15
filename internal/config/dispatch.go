@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/TrueOpen/wire/dispatch"
 )
 
 // DispatchConfig holds the off-chain parameters of direct dispatch: standing handraises, handraise
@@ -80,6 +82,30 @@ type DispatchConfig struct {
 	// of accepting it and timing out. It must cover the largest input of the registered entries (a
 	// reference PNG of 3,000,000 bytes is about 4 MB of JSON). 0 serves no offer-stage read.
 	OfferInputMaxBytes uint64 `yaml:"offer_input_max_bytes"`
+	// InlineInputMaxBytes is the largest order input (in bytes) this Builder sends inline in
+	// DispatchOfferV1, with the ticket and the signed order, so the Worker starts without a
+	// separate input read. 0, the default, sends none. The recommended value is 262144 (256 KiB,
+	// wire dispatch.RecommendedInlineInputMaxBytes): the input travels inside the accept window
+	// (RTT + accept_timeout_margin_ms), which does not grow with it, and 256 KiB crosses a
+	// 100 Mbps link in about 20 ms. It may not exceed the protocol ceiling
+	// (dispatch.MaxInlineInputBytes, 512 KiB). Whatever the value, inline input goes only to a
+	// Cortex whose stream declared it decodes the field and never above what it declared, and only
+	// for text orders (TEXT_GENERATION, CHAT); image, video, speech and multimodal inputs keep
+	// the offer-stage and post-accept reads. A text prompt sent inline reaches every candidate the
+	// order is offered to, not only the one that accepts.
+	InlineInputMaxBytes uint64 `yaml:"inline_input_max_bytes"`
+	// InlineBacklogMaxBytesPerCortex and InlineBacklogMaxBytesTotal bound the inline offer input
+	// this Builder holds for Cortex nodes that have not acknowledged it yet (unacknowledged
+	// offers plus offers being issued): per Cortex and over all of them. An offer that would
+	// exceed either goes out without inline input and the Worker reads the input after its
+	// accept. A Cortex acknowledges an offer within milliseconds, so only one that stopped
+	// acknowledging reaches its bound. The memory held is at most twice the total (the stored
+	// bytes of each offer and, until it is written, its queued frame) and the disk at most the
+	// total. Defaults: 4 MiB (16 offers of the recommended bound) and 256 MiB; 0 takes the
+	// default. Each must be at least inline_input_max_bytes, or no offer of the largest allowed
+	// input could carry it, and the total at least the per-Cortex bound.
+	InlineBacklogMaxBytesPerCortex uint64 `yaml:"inline_backlog_max_bytes_per_cortex"`
+	InlineBacklogMaxBytesTotal     uint64 `yaml:"inline_backlog_max_bytes_total"`
 	// InputRefusalLimit ends an order without a winner once Workers of this many distinct operators
 	// read its input at the offer stage and refused it INVALID_TICKET: the input breaks the Workers'
 	// rules, so offering it further only spends their accept windows. The order fails at once,
@@ -115,6 +141,50 @@ type DispatchConfig struct {
 	// raised it: it bounds what one record transaction can cost with chain.gas_price. A batch
 	// still out of gas at the cap is split. 0 is DefaultRecordGasMax (RecordGasCap).
 	RecordGasMax uint64 `yaml:"record_gas_max"`
+	// RecordBatchIntervalMs is how often the Recorder proactively packs and broadcasts waiting
+	// dispatch entries into MsgRecordDispatch transactions without waiting for a new-block event;
+	// 0 takes DefaultRecordBatchIntervalMs (200 ms).
+	RecordBatchIntervalMs uint64 `yaml:"record_batch_interval_ms"`
+	// MaxOffersOutPerWorker bounds the offers this Builder has out to one Worker at a time: an
+	// order whose candidate already has that many unanswered offers waits, and its ticket (and
+	// with it the accept window) is stamped once one of them is answered or times out. A Worker
+	// answers its offers one after the other, so without the bound a burst of orders spends the
+	// later offers' windows queued at the Worker and they time out although the Worker has room.
+	// 0 takes DefaultMaxOffersOutPerWorker; a negative value turns the bound off.
+	MaxOffersOutPerWorker int `yaml:"max_offers_out_per_worker"`
+	// MaxOfferGateWaitMs bounds how long an order waits for its candidate's offers out to be
+	// answered (max_offers_out_per_worker). Past it the candidate is passed over like a member
+	// whose ticket timed out unsent, and the walk goes on to the next member or fails
+	// NO_CAPACITY, so an order never waits at the gate until its record deadline. Waiting orders
+	// are offered in the order they arrived. 0 takes DefaultMaxOfferGateWaitMs.
+	MaxOfferGateWaitMs uint64 `yaml:"max_offer_gate_wait_ms"`
+	// RecordBatchMaxEntries caps the entries packed into one MsgRecordDispatch transaction (0 uses
+	// the chain's max_dispatch_entries_per_record; when positive, min(this, chain limit) applies,
+	// and reaching the cap wakes the Recorder immediately before the timer tick).
+	RecordBatchMaxEntries uint32 `yaml:"record_batch_max_entries"`
+	// RecordBatchMaxBytes caps the encoded bytes of one MsgRecordDispatch transaction (0 uses the
+	// chain's max_dispatch_record_bytes; when positive, min(this, chain limit) applies, and
+	// reaching the cap wakes the Recorder immediately before the timer tick).
+	RecordBatchMaxBytes uint64 `yaml:"record_batch_max_bytes"`
+	// EnableNonblockingSticky turns on experimental zero-wait same-session stickiness resolution.
+	// Default false: must stay off until on-chain task C7 updates MsgChallengeDispatchDraw and
+	// validateDispatchSticky, because non-blocking new-run fallback and busy-worker skipping
+	// otherwise produce dispatch records challengeable under current chain rules.
+	EnableNonblockingSticky bool `yaml:"enable_nonblocking_sticky"`
+	// EnablePrefixAffinity turns on experimental prefix cache affinity promotion in formal VRF
+	// dispatch. Default false: must stay off until on-chain task C7 updates MsgChallengeDispatchDraw,
+	// because promoting a non-sticky cache-warm candidate ahead of VRF rank 0 is otherwise
+	// challengeable under current chain rules.
+	EnablePrefixAffinity bool `yaml:"enable_prefix_affinity"`
+	// QuotaEstimate configures experimental output-token estimation for in-memory session and Worker
+	// quota pre-reservation. Disabled by default (Enabled=false) so Nexus reserves 100% full MaxFee
+	// and OrderValue matching current on-chain admission until chain task C7 lands.
+	QuotaEstimate QuotaEstimateConfig `yaml:"quota_estimate"`
+	// BillingDemotion configures the V1 C6 binomial anomaly-rate Worker demotion, the model-level
+	// rule breaker and the cross-restart pending-withdrawal snapshot check. The billing check
+	// itself (the D5 service) is Config.BillingCheck. Disabled by default (Enabled=false), so
+	// dispatch is unchanged until V1 protocol activation.
+	BillingDemotion BillingDemotionConfig `yaml:"billing_demotion"`
 	// AnswerGasBase and AnswerGasPerByte give a compensation rebuttal or dispatch challenge
 	// response its gas limit: AnswerGasBase + AnswerGasPerByte for each encoded byte of the Msg
 	// (it carries a whole record or roster). An answer that runs out of gas goes again with more.
@@ -135,11 +205,117 @@ type RTTTierConfig struct {
 }
 
 // DefaultOfferInputMaxBytes and DefaultInputRefusalLimit are the offer-stage input read defaults.
+// DefaultInlineInputMaxBytes is 0: inline offer input is off until the operator sets
+// dispatch.inline_input_max_bytes (RecommendedInlineInputMaxBytes), after the Cortex nodes it
+// dispatches to were upgraded.
 const (
-	DefaultOfferInputMaxBytes = 8 << 20
-	DefaultInputRefusalLimit  = 2
-	maxOfferInputBytes        = 64 << 20
+	DefaultOfferInputMaxBytes  = 8 << 20
+	DefaultInlineInputMaxBytes = 0
+	// DefaultInlineBacklogMaxBytesPerCortex and DefaultInlineBacklogMaxBytesTotal are the inline
+	// backlog bounds (dispatchstream.DefaultMaxPendingInlineBytes and ...Total; a test in the app
+	// package keeps the two pairs equal). maxInlineBacklogBytes caps both at 64 GiB.
+	DefaultInlineBacklogMaxBytesPerCortex = 4 << 20
+	DefaultInlineBacklogMaxBytesTotal     = 256 << 20
+	maxInlineBacklogBytes                 = 64 << 30
+	RecommendedInlineInputMaxBytes        = dispatch.RecommendedInlineInputMaxBytes
+	DefaultInputRefusalLimit              = 2
+	maxOfferInputBytes                    = 64 << 20
+	maxInlineInputBytes                   = dispatch.MaxInlineInputBytes
+
+	// DefaultMaxOffersOutPerWorker is the default dispatch.max_offers_out_per_worker: one offer
+	// out per Worker, so every offer reaches a Worker that has answered the one before it.
+	DefaultMaxOffersOutPerWorker = 1
+	// DefaultMaxOfferGateWaitMs is the default dispatch.max_offer_gate_wait_ms: a few accept
+	// windows, and well inside a gateway's admission wait.
+	DefaultMaxOfferGateWaitMs = 3000
+	// DefaultRecordBatchIntervalMs is the default 200 ms timer interval for Recorder batch packing.
+	DefaultRecordBatchIntervalMs = 200
+	// MinRecordBatchIntervalMs bounds non-zero RecordBatchIntervalMs so a misconfigured sub-20ms
+	// interval cannot spin-loop transaction packing and mempool checks.
+	MinRecordBatchIntervalMs = 20
+
+	// DefaultQuotaEstimateOutputTokens, DefaultQuotaEstimateMinTokens,
+	// DefaultQuotaEstimateSafetyFactorBps and DefaultQuotaEstimateWindowSamples are the default
+	// in-memory quota estimation parameters when quota_estimate.enabled is explicitly turned on.
+	DefaultQuotaEstimateOutputTokens    = 512
+	DefaultQuotaEstimateMinTokens       = 64
+	DefaultQuotaEstimateSafetyFactorBps = 12500
+	DefaultQuotaEstimateWindowSamples   = 64
+
+	// DefaultBillingAnomalyMinSamples, DefaultBillingAnomalyWindowOrders and related constants are
+	// the C6 §2.3 / §3.3 recommended off-chain billing check and binomial demotion parameters when
+	// dispatch.billing_demotion.enabled is turned on.
+	DefaultBillingAnomalyMinSamples      = uint32(100)
+	DefaultBillingAnomalyWindowOrders    = uint32(500)
+	DefaultBillingModelBreakerMinWorkers = uint32(3)
+	DefaultBillingModelBreakerShareBps   = uint32(2500)
 )
+
+// BillingDemotionConfig configures the C6 binomial anomaly-rate Worker demotion and model-level
+// rule circuit breaking, fed by the D5 billing check outcomes. Disabled by default
+// (Enabled=false) so baseline behavior is byte-identical when V1 is off.
+type BillingDemotionConfig struct {
+	Enabled                bool   `yaml:"enabled"`
+	AnomalyMinSamples      uint32 `yaml:"billing_anomaly_min_samples"`
+	WindowOrders           uint32 `yaml:"window_orders"`
+	ModelBreakerMinWorkers uint32 `yaml:"model_breaker_min_workers"`
+	ModelBreakerShareBps   uint32 `yaml:"model_breaker_share_bps"`
+}
+
+func defaultBillingDemotion() BillingDemotionConfig {
+	return BillingDemotionConfig{
+		AnomalyMinSamples:      DefaultBillingAnomalyMinSamples,
+		WindowOrders:           DefaultBillingAnomalyWindowOrders,
+		ModelBreakerMinWorkers: DefaultBillingModelBreakerMinWorkers,
+		ModelBreakerShareBps:   DefaultBillingModelBreakerShareBps,
+	}
+}
+
+// QuotaEstimateConfig configures experimental in-memory session and Worker quota pre-reservation
+// estimation. Disabled by default (Enabled=false) because current on-chain admission freezes full
+// MaxFee and reserves full OrderValue; must not be enabled until on-chain task C7 lands.
+type QuotaEstimateConfig struct {
+	// Enabled turns on estimated in-memory reservation; false (default) reserves full MaxFee and
+	// full OrderValue matching current on-chain admission rules.
+	Enabled bool `yaml:"enabled"`
+	// DefaultOutputTokens is the initial estimated output token count before runtime samples arrive
+	// (0 takes DefaultQuotaEstimateOutputTokens = 512), always clamped to the order's max_output_tokens.
+	DefaultOutputTokens uint64 `yaml:"default_output_tokens"`
+	// MinOutputTokens is the floor applied to the rolling sample estimate (0 takes
+	// DefaultQuotaEstimateMinTokens = 64), still clamped to the order's max_output_tokens.
+	MinOutputTokens uint64 `yaml:"min_output_tokens"`
+	// SafetyFactorBps scales the observed rolling mean output tokens in basis points (10000 = 1.0x;
+	// 0 takes DefaultQuotaEstimateSafetyFactorBps = 12500 = 1.25x).
+	SafetyFactorBps uint32 `yaml:"safety_factor_bps"`
+	// WindowSamples is the per-(model, profile) rolling window capacity of completed orders
+	// (0 takes DefaultQuotaEstimateWindowSamples = 64).
+	WindowSamples uint32 `yaml:"window_samples"`
+}
+
+func defaultQuotaEstimate() QuotaEstimateConfig {
+	return QuotaEstimateConfig{
+		DefaultOutputTokens: DefaultQuotaEstimateOutputTokens,
+		MinOutputTokens:     DefaultQuotaEstimateMinTokens,
+		SafetyFactorBps:     DefaultQuotaEstimateSafetyFactorBps,
+		WindowSamples:       DefaultQuotaEstimateWindowSamples,
+	}
+}
+
+// InlineBacklogPerCortex and InlineBacklogTotal are the inline backlog bounds in force: the
+// configured values, or the defaults where a value is 0.
+func (c DispatchConfig) InlineBacklogPerCortex() uint64 {
+	if c.InlineBacklogMaxBytesPerCortex == 0 {
+		return DefaultInlineBacklogMaxBytesPerCortex
+	}
+	return c.InlineBacklogMaxBytesPerCortex
+}
+
+func (c DispatchConfig) InlineBacklogTotal() uint64 {
+	if c.InlineBacklogMaxBytesTotal == 0 {
+		return DefaultInlineBacklogMaxBytesTotal
+	}
+	return c.InlineBacklogMaxBytesTotal
+}
 
 func defaultDispatch() DispatchConfig {
 	return DispatchConfig{
@@ -162,12 +338,19 @@ func defaultDispatch() DispatchConfig {
 		GPUHardBlockMinCandidates:     10,
 		BuilderTimeoutRateThreshold:   0.2,
 		WorkerQuotaRefreshMs:          2000,
+		InlineInputMaxBytes:           DefaultInlineInputMaxBytes,
+
+		InlineBacklogMaxBytesPerCortex: DefaultInlineBacklogMaxBytesPerCortex,
+		InlineBacklogMaxBytesTotal:     DefaultInlineBacklogMaxBytesTotal,
 
 		HandraiseIssuedHeightToleranceBlocks: 3,
 		RecordGasBase:                        200_000,
 		RecordGasPerEntry:                    150_000,
-		RecordGasPerByte:                     150,
+		RecordGasPerByte:                     DefaultRecordGasPerByte,
 		RecordGasMax:                         DefaultRecordGasMax,
+		RecordBatchIntervalMs:                DefaultRecordBatchIntervalMs,
+		QuotaEstimate:                        defaultQuotaEstimate(),
+		BillingDemotion:                      defaultBillingDemotion(),
 		AnswerGasBase:                        300_000,
 		AnswerGasPerByte:                     30,
 		FailedOrderRetention:                 DefaultFailedOrderRetention,
@@ -179,6 +362,15 @@ const DefaultFailedOrderRetention = 24 * time.Hour
 
 // maxFailedOrderRetention bounds dispatch.failed_order_retention.
 const maxFailedOrderRetention = 30 * 24 * time.Hour
+
+// DefaultRecordGasPerByte is the default dispatch.record_gas_per_byte (I5 item 4). With 150 the
+// formula fell short of what records use: I4 Run A had record transactions out of gas and sent
+// again at twice the gas (one entry of about 2,200 bytes: 853,456 wanted, 856,785 used), and the
+// I5 measurement run (37 records, 1 to 4 entries of about 2,050 bytes each) used up to 1.24 times
+// the formula (4 entries, 8,130 bytes: 3,132,246 used, formula 2,524,375). 270 puts the formula of
+// one entry at about 1.13 M (1.3 times the largest single entry seen) and of four at about 3.75 M
+// (1.2 times; a batch's simulation, raised by 1.3, covers the rest).
+const DefaultRecordGasPerByte = 270
 
 // DefaultRecordGasMax is the record transaction gas cap when dispatch.record_gas_max is unset or 0.
 const DefaultRecordGasMax = 20_000_000
@@ -192,6 +384,38 @@ func (c DispatchConfig) RecordGasCap() uint64 {
 	return c.RecordGasMax
 }
 
+// OffersOutPerWorker returns the bound on the offers out to one Worker: MaxOffersOutPerWorker,
+// DefaultMaxOffersOutPerWorker when 0, and 0 (no bound) when negative.
+func (c DispatchConfig) OffersOutPerWorker() int {
+	switch {
+	case c.MaxOffersOutPerWorker < 0:
+		return 0
+	case c.MaxOffersOutPerWorker == 0:
+		return DefaultMaxOffersOutPerWorker
+	default:
+		return c.MaxOffersOutPerWorker
+	}
+}
+
+// OfferGateWait returns the longest an order waits at the offer gate: MaxOfferGateWaitMs, or
+// DefaultMaxOfferGateWaitMs when 0.
+func (c DispatchConfig) OfferGateWait() time.Duration {
+	if c.MaxOfferGateWaitMs == 0 {
+		return DefaultMaxOfferGateWaitMs * time.Millisecond
+	}
+	return time.Duration(c.MaxOfferGateWaitMs) * time.Millisecond
+}
+
+// RecordBatchInterval returns the Recorder batch timer interval: RecordBatchIntervalMs, or
+// DefaultRecordBatchIntervalMs (200 ms) when 0.
+func (c DispatchConfig) RecordBatchInterval() time.Duration {
+	ms := c.RecordBatchIntervalMs
+	if ms == 0 {
+		ms = DefaultRecordBatchIntervalMs
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
 // Upper bounds of the dispatch windows: a value beyond them is a unit mistake (seconds for
 // milliseconds, a height for a block count), not a deliberate choice.
 const (
@@ -203,6 +427,9 @@ const (
 	maxAcceptTimeoutMsByRTTTier = 60_000
 	maxRecordGas                = 100_000_000
 	maxRecordGasPerByte         = 100_000
+	maxRecordBatchBytes         = 4 << 20
+	maxSafetyFactorBps          = 100_000
+	maxEstimateWindowSamples    = 16_384
 )
 
 // RejectRateExemptBounds are the reject-rate exemption bounds of one Profile version; 0 leaves
@@ -312,6 +539,34 @@ func (c DispatchConfig) Validate() error {
 		return fmt.Errorf("dispatch answer_gas_base and answer_gas_per_byte must be between 1 and %d", maxRecordGas)
 	case c.OfferInputMaxBytes > maxOfferInputBytes:
 		return fmt.Errorf("dispatch offer_input_max_bytes must not exceed %d", maxOfferInputBytes)
+	case c.RecordBatchIntervalMs != 0 && (c.RecordBatchIntervalMs < MinRecordBatchIntervalMs || c.RecordBatchIntervalMs > maxDispatchIntervalMs):
+		return fmt.Errorf("dispatch record_batch_interval_ms must be 0 or between %d and %d", MinRecordBatchIntervalMs, maxDispatchIntervalMs)
+	case c.RecordBatchMaxBytes > maxRecordBatchBytes:
+		return fmt.Errorf("dispatch record_batch_max_bytes must not exceed %d", maxRecordBatchBytes)
+	case c.QuotaEstimate.SafetyFactorBps != 0 && (c.QuotaEstimate.SafetyFactorBps < 10_000 || c.QuotaEstimate.SafetyFactorBps > maxSafetyFactorBps):
+		return fmt.Errorf("dispatch quota_estimate.safety_factor_bps must be between 10000 and %d (0 = %d)", maxSafetyFactorBps, DefaultQuotaEstimateSafetyFactorBps)
+	case c.QuotaEstimate.WindowSamples > maxEstimateWindowSamples:
+		return fmt.Errorf("dispatch quota_estimate.window_samples must not exceed %d", maxEstimateWindowSamples)
+	case c.QuotaEstimate.DefaultOutputTokens != 0 && c.QuotaEstimate.MinOutputTokens > c.QuotaEstimate.DefaultOutputTokens:
+		return fmt.Errorf("dispatch quota_estimate.min_output_tokens %d must not exceed default_output_tokens %d",
+			c.QuotaEstimate.MinOutputTokens, c.QuotaEstimate.DefaultOutputTokens)
+	case c.BillingDemotion.WindowOrders != 0 && c.BillingDemotion.WindowOrders > maxEstimateWindowSamples:
+		return fmt.Errorf("dispatch billing_demotion.window_orders must not exceed %d", maxEstimateWindowSamples)
+	case c.BillingDemotion.WindowOrders != 0 && c.BillingDemotion.AnomalyMinSamples > c.BillingDemotion.WindowOrders:
+		return fmt.Errorf("dispatch billing_demotion.billing_anomaly_min_samples %d must not exceed window_orders %d",
+			c.BillingDemotion.AnomalyMinSamples, c.BillingDemotion.WindowOrders)
+	case c.BillingDemotion.ModelBreakerShareBps > 10_000:
+		return fmt.Errorf("dispatch billing_demotion.model_breaker_share_bps must not exceed 10000")
+	case c.InlineInputMaxBytes > maxInlineInputBytes:
+		return fmt.Errorf("dispatch inline_input_max_bytes must not exceed %d", maxInlineInputBytes)
+	case c.InlineBacklogPerCortex() < c.InlineInputMaxBytes:
+		return fmt.Errorf("dispatch inline_backlog_max_bytes_per_cortex must be at least inline_input_max_bytes (%d); 0 takes the default %d",
+			c.InlineInputMaxBytes, uint64(DefaultInlineBacklogMaxBytesPerCortex))
+	case c.InlineBacklogTotal() < c.InlineBacklogPerCortex():
+		return fmt.Errorf("dispatch inline_backlog_max_bytes_total must be at least inline_backlog_max_bytes_per_cortex (%d); 0 takes the default %d",
+			c.InlineBacklogPerCortex(), uint64(DefaultInlineBacklogMaxBytesTotal))
+	case c.InlineBacklogMaxBytesTotal > maxInlineBacklogBytes:
+		return fmt.Errorf("dispatch inline_backlog_max_bytes_total must not exceed %d", uint64(maxInlineBacklogBytes))
 	case c.FailedOrderRetention <= 0 || c.FailedOrderRetention > maxFailedOrderRetention:
 		return fmt.Errorf("dispatch failed_order_retention must be positive and not exceed %s", maxFailedOrderRetention)
 	}
@@ -415,8 +670,26 @@ func applyDispatchEnv(c *DispatchConfig) {
 	c.BuilderTimeoutRateThreshold = envFloat64("NEXUS_DISPATCH_BUILDER_TIMEOUT_RATE_THRESHOLD", c.BuilderTimeoutRateThreshold)
 	c.WorkerQuotaRefreshMs = envUint64("NEXUS_DISPATCH_WORKER_QUOTA_REFRESH_MS", c.WorkerQuotaRefreshMs)
 	c.OfferInputMaxBytes = envUint64("NEXUS_DISPATCH_OFFER_INPUT_MAX_BYTES", c.OfferInputMaxBytes)
+	c.InlineInputMaxBytes = envUint64("NEXUS_DISPATCH_INLINE_INPUT_MAX_BYTES", c.InlineInputMaxBytes)
+	c.InlineBacklogMaxBytesPerCortex = envUint64("NEXUS_DISPATCH_INLINE_BACKLOG_MAX_BYTES_PER_CORTEX", c.InlineBacklogMaxBytesPerCortex)
+	c.InlineBacklogMaxBytesTotal = envUint64("NEXUS_DISPATCH_INLINE_BACKLOG_MAX_BYTES_TOTAL", c.InlineBacklogMaxBytesTotal)
 	c.InputRefusalLimit = envUint32Clamped("NEXUS_DISPATCH_INPUT_REFUSAL_LIMIT", c.InputRefusalLimit)
 	c.HandraiseIssuedHeightToleranceBlocks = envUint64("NEXUS_DISPATCH_HANDRAISE_ISSUED_HEIGHT_TOLERANCE_BLOCKS", c.HandraiseIssuedHeightToleranceBlocks)
+	c.RecordBatchIntervalMs = envUint64("NEXUS_DISPATCH_RECORD_BATCH_INTERVAL_MS", c.RecordBatchIntervalMs)
+	c.RecordBatchMaxEntries = envUint32Clamped("NEXUS_DISPATCH_RECORD_BATCH_MAX_ENTRIES", c.RecordBatchMaxEntries)
+	c.RecordBatchMaxBytes = envUint64("NEXUS_DISPATCH_RECORD_BATCH_MAX_BYTES", c.RecordBatchMaxBytes)
+	c.EnableNonblockingSticky = envBool("NEXUS_DISPATCH_ENABLE_NONBLOCKING_STICKY", c.EnableNonblockingSticky)
+	c.EnablePrefixAffinity = envBool("NEXUS_DISPATCH_ENABLE_PREFIX_AFFINITY", c.EnablePrefixAffinity)
+	c.QuotaEstimate.Enabled = envBool("NEXUS_DISPATCH_QUOTA_ESTIMATE_ENABLED", c.QuotaEstimate.Enabled)
+	c.QuotaEstimate.DefaultOutputTokens = envUint64("NEXUS_DISPATCH_QUOTA_ESTIMATE_DEFAULT_TOKENS", c.QuotaEstimate.DefaultOutputTokens)
+	c.QuotaEstimate.MinOutputTokens = envUint64("NEXUS_DISPATCH_QUOTA_ESTIMATE_MIN_TOKENS", c.QuotaEstimate.MinOutputTokens)
+	c.QuotaEstimate.SafetyFactorBps = envUint32Clamped("NEXUS_DISPATCH_QUOTA_ESTIMATE_SAFETY_FACTOR_BPS", c.QuotaEstimate.SafetyFactorBps)
+	c.QuotaEstimate.WindowSamples = envUint32Clamped("NEXUS_DISPATCH_QUOTA_ESTIMATE_WINDOW_SAMPLES", c.QuotaEstimate.WindowSamples)
+	c.BillingDemotion.Enabled = envBool("NEXUS_DISPATCH_BILLING_DEMOTION_ENABLED", c.BillingDemotion.Enabled)
+	c.BillingDemotion.AnomalyMinSamples = envUint32Clamped("NEXUS_DISPATCH_BILLING_ANOMALY_MIN_SAMPLES", c.BillingDemotion.AnomalyMinSamples)
+	c.BillingDemotion.WindowOrders = envUint32Clamped("NEXUS_DISPATCH_BILLING_WINDOW_ORDERS", c.BillingDemotion.WindowOrders)
+	c.BillingDemotion.ModelBreakerMinWorkers = envUint32Clamped("NEXUS_DISPATCH_BILLING_MODEL_BREAKER_MIN_WORKERS", c.BillingDemotion.ModelBreakerMinWorkers)
+	c.BillingDemotion.ModelBreakerShareBps = envUint32Clamped("NEXUS_DISPATCH_BILLING_MODEL_BREAKER_SHARE_BPS", c.BillingDemotion.ModelBreakerShareBps)
 }
 
 func envFloat64(key string, def float64) float64 {

@@ -1,7 +1,6 @@
 package sublease
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -580,123 +579,72 @@ func TestSameEpochIncrementalAndCrossEpochRollingVoucherConservation(t *testing.
 	}
 }
 
+type explodeOnRead struct {
+	called atomic.Bool
+}
+
+func (e *explodeOnRead) Read(_ []byte) (int, error) {
+	e.called.Store(true)
+	return 0, errors.New("body must not be read by disabled ADR-0047 endpoint")
+}
+
 func TestSubLeaseSegmentAndVoucherHTTPEndpoints(t *testing.T) {
 	const chainID = "trueopen-devnet-1"
-	sessionPriv := testKey(31)
 	nexusPriv := testKey(32)
-	workerPriv := testKey(33)
 	nexusAddr := testAddr(t, 32)
-	workerAddr := testAddr(t, 33)
-	workerPub := workerPriv.PubKey().SerializeCompressed()
 
-	sink := &sinkRecorder{}
 	mgr, err := NewManager(Config{
 		ChainID:       chainID,
 		NexusOperator: nexusAddr,
 		NexusPrivKey:  nexusPriv,
-		SegmentSink:   sink,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	cert := dispatch.SubLeaseCert{
-		ChainID:       chainID,
-		SessionID:     sha256.Sum256([]byte("session-http")),
-		NexusOperator: nexusAddr,
-		EpochStart:    10,
-		EpochEnd:      12,
-		SubLeaseSeq:   1,
-		MaxCapMicro:   10_000,
-	}
-	if err := cert.Sign(sessionPriv); err != nil {
-		t.Fatal(err)
-	}
-	encodedHdr, err := EncodeSubLeaseCertHeader(cert, sessionPriv.PubKey().SerializeCompressed())
-	if err != nil {
-		t.Fatal(err)
-	}
-	decodedCert, decodedPub, err := DecodeSubLeaseCertHeader(encodedHdr, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	certDigest, err := mgr.AdmitSubLeaseCert(decodedCert, decodedPub, 10, 100, nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	taskID := sha256.Sum256([]byte("task-http-1"))
-	if _, _, err := mgr.IssuePreDispatchTicket(IssueTicketRequest{
-		CertDigest:         certDigest,
-		TaskID:             taskID,
-		WorkerOperator:     workerAddr,
-		MaxFeeMicro:        1_000,
-		MaxAuditWorkTokens: 512,
-		CurrentEpoch:       10,
-		CurrentHeight:      100,
-		ExpiryHeight:       150,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	srv := httptest.NewServer(mgr.Handler(func() uint64 { return 10 }))
+	handler := mgr.Handler(func() uint64 { return 10 })
+	srv := httptest.NewServer(handler)
 	defer srv.Close()
 
-	seg := dispatch.SubStreamSegmentHeader{
-		TaskID:            taskID,
-		SegmentIndex:      0,
-		IsPrefill:         false,
-		StartTokenPos:     0,
-		EndTokenPos:       256,
-		FeeMicro:          250,
-		AuditWorkTokens:   256,
-		StartGDNCkptHash:  dispatch.ZeroGDNStateHash,
-		EndGDNCkptHash:    sha256.Sum256([]byte("gdn-http")),
-		StartConvTailHash: dispatch.ZeroConvTailHash,
-		EndConvTailHash:   sha256.Sum256([]byte("conv-http")),
-		HasEOS:            true,
-	}
-	segPayload, _ := json.Marshal(SegmentHTTPRequest{
-		Epoch:         10,
-		Segment:       seg,
-		WorkerPubKey:  workerPub,
-		SegmentSigHex: hex.EncodeToString(dispatch.SignDigest(workerPriv, seg.Digest())),
-	})
-	resp, err := http.Post(srv.URL+RouteSubLeaseSegment, "application/json", bytes.NewReader(segPayload))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var segResp SegmentHTTPResponse
-	if err := json.NewDecoder(resp.Body).Decode(&segResp); err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || segResp.Voucher.CumulativeFeeMicro != 250 {
-		t.Fatalf("POST /v1/sublease/segment status=%d resp=%+v", resp.StatusCode, segResp)
-	}
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, RouteSubLeaseSegment},
+		{http.MethodPost, RouteSubLeaseVoucher},
+		{http.MethodGet, RouteSubLeaseVoucher + "?epoch=10"},
+		{http.MethodPost, RouteSubLeaseVerify},
+		{http.MethodGet, "/v1/sublease/any-subroute"},
+	} {
+		// Verify directly against handler that server never reads r.Body before returning 503.
+		probeBody := &explodeOnRead{}
+		recReq := httptest.NewRequest(tc.method, tc.path, probeBody)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, recReq)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("direct %s %s: status=%d, want 503", tc.method, tc.path, rec.Code)
+		}
+		if probeBody.called.Load() {
+			t.Fatalf("%s %s read request body before returning 503 %s", tc.method, tc.path, DisabledErrorCode)
+		}
 
-	// Step 2: Worker co-signs voucher digest via POST /v1/sublease/voucher.
-	vd, _ := segResp.Voucher.Digest()
-	finPayload, _ := json.Marshal(VoucherFinalizeHTTPRequest{
-		Epoch:        10,
-		VoucherSeq:   1,
-		TaskIDHex:    hex.EncodeToString(taskID[:]),
-		WorkerPubKey: workerPub,
-		WorkerSig:    dispatch.SignDigest(workerPriv, vd),
-	})
-	vResp, err := http.Post(srv.URL+RouteSubLeaseVoucher, "application/json", bytes.NewReader(finPayload))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var finOut SegmentHTTPResponse
-	if err := json.NewDecoder(vResp.Body).Decode(&finOut); err != nil {
-		t.Fatal(err)
-	}
-	_ = vResp.Body.Close()
-	if vResp.StatusCode != http.StatusOK || !finOut.DualSigned {
-		t.Fatalf("POST /v1/sublease/voucher status=%d out=%+v", vResp.StatusCode, finOut)
-	}
-	if err := finOut.Voucher.VerifyDual(mgr.NexusPubKeyCompressed(), workerPub); err != nil {
-		t.Fatalf("HTTP dual-signed voucher failed VerifyDual: %v", err)
+		// Also verify over real TCP HTTP listener.
+		req, err := http.NewRequest(tc.method, srv.URL+tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]string
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("%s %s decode: %v", tc.method, tc.path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable || out["error"] != DisabledErrorCode {
+			t.Fatalf("%s %s: status=%d body=%v, want 503 %q", tc.method, tc.path, resp.StatusCode, out, DisabledErrorCode)
+		}
 	}
 }

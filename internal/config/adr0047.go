@@ -157,7 +157,9 @@ type CanaryGoldenProbeConfig struct {
 	MaxAllowedL1Drift    float64                    `yaml:"max_allowed_l1_drift"`
 }
 
-// CanaryConfig configures the 0.05% (500 ppm) BlindShadowCanary scheduler coupled to affinity.Router.BlacklistWorker.
+// CanaryConfig configures the BlindShadowCanary scheduler coupled to affinity.Router.BlacklistWorker.
+// Disabled by default (N-S3): the unfinalized 0.05% recognizable canary probe MUST NOT run when
+// unconfigured, and enabling canary requires explicit golden_probes plus a golden verifier callback.
 type CanaryConfig struct {
 	Enabled             *bool                     `yaml:"enabled"`
 	ProbeRatePPM        uint64                    `yaml:"probe_rate_ppm"`
@@ -167,10 +169,10 @@ type CanaryConfig struct {
 }
 
 func (c CanaryConfig) IsEnabled(fastTrackEnabled, hasSigner bool) bool {
-	if c.Enabled != nil {
-		return *c.Enabled && fastTrackEnabled && hasSigner
+	if c.Enabled == nil || !*c.Enabled {
+		return false
 	}
-	return fastTrackEnabled && hasSigner
+	return fastTrackEnabled && hasSigner && len(c.GoldenProbes) > 0
 }
 
 func (c CanaryConfig) Validate() error {
@@ -180,9 +182,18 @@ func (c CanaryConfig) Validate() error {
 	if c.RequestTimeout < 0 || c.MaxConcurrentProbes < 0 {
 		return fmt.Errorf("canary limits must not be negative")
 	}
+	if c.Enabled != nil && *c.Enabled && len(c.GoldenProbes) == 0 {
+		return fmt.Errorf("canary: golden_probes must be configured when canary.enabled is true")
+	}
 	for i, gp := range c.GoldenProbes {
 		if strings.TrimSpace(gp.Model) == "" || len(gp.Messages) == 0 || gp.MinExpectedTokens <= 0 {
 			return fmt.Errorf("canary.golden_probes[%d] requires model, messages, and positive min_expected_tokens", i)
+		}
+		hasGoldenCriterion := strings.TrimSpace(gp.ExpectedExactPrefix) != "" ||
+			len(gp.ExpectedAnchorTokens) > 0 ||
+			(len(gp.GoldenCharClassDist) > 0 && gp.MaxAllowedL1Drift > 0)
+		if !hasGoldenCriterion {
+			return fmt.Errorf("canary.golden_probes[%d] requires expected_exact_prefix, expected_anchor_tokens, or golden_char_class_dist", i)
 		}
 	}
 	return nil

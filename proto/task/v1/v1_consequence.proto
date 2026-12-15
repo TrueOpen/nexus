@@ -1,0 +1,667 @@
+syntax = "proto3";
+package task.v1;
+
+import "shared/v1/amount.proto";
+import "task/v1/v1_audit.proto";
+import "task/v1/v1_panel.proto";
+import "task/v1/v1_probe.proto";
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/task/v1;taskv1";
+
+// V1 protocol, C2: the consequences of an audit conclusion and the Worker-side
+// state machine (material upload and late submission, gray window, gray
+// review and gray watch, escalation after a hard reject, sporadic hits, the
+// transition cheat ladder, pending cheat effects held through the 24-hour
+// publication window, and the probe commitment roots). Every row below is
+// written only while VerificationParamsV1.v1_protocol_enabled is true for the
+// task's frozen parameters; on a chain that never enabled the V1 protocol all
+// of these stores stay empty.
+
+// ProbeKindV1 is the purpose of one probe order. It is never on chain before
+// the task's conclusion; it is revealed afterwards, and only for a probe that
+// ended in GRAY or HARD_REJECT.
+enum ProbeKindV1 {
+  // Never written.
+  PROBE_KIND_V1_UNSPECIFIED = 0;
+  // Routine probe: not counted by the gray review or the gray watch.
+  PROBE_KIND_V1_ROUTINE = 1;
+  // Probe of a gray review (MinerGrayReviewState).
+  PROBE_KIND_V1_GRAY_REVIEW = 2;
+  // Probe of an escalation after a hard reject.
+  PROBE_KIND_V1_ESCALATION = 3;
+  // Probe of the 30-day gray watch (MinerGrayWatchState).
+  PROBE_KIND_V1_GRAY_WATCH = 4;
+}
+
+// MaterialDisputeOutcomeV1 is the Task Builder's ruling on a report that the
+// locked audit material is unusable.
+enum MaterialDisputeOutcomeV1 {
+  // Never written.
+  MATERIAL_DISPUTE_OUTCOME_V1_UNSPECIFIED = 0;
+  // The fetched bytes do not hash to the locked hash, the object could not be
+  // fetched, or no key with the locked fingerprint is at hand: an
+  // infrastructure fault. Nobody is at fault.
+  MATERIAL_DISPUTE_OUTCOME_V1_INFRA_OUTAGE_EXTEND = 1;
+  // The bytes hash to the locked hash but the bundle fails one of the five
+  // checks under the key with the locked fingerprint: the Worker re-uploads
+  // once, then the late submission window opens.
+  MATERIAL_DISPUTE_OUTCOME_V1_OBJECT_CORRUPT_REUPLOAD = 2;
+  // The object is intact and passes the five checks: the reporting Verifier
+  // made a false report.
+  MATERIAL_DISPUTE_OUTCOME_V1_OBJECT_VALID_FALSE_REPORT = 3;
+  // The bundle submitted after the late window opened is still unusable: the
+  // audit concludes WORKER_MATERIAL_EXPIRED.
+  MATERIAL_DISPUTE_OUTCOME_V1_SECOND_CORRUPT_EXPIRED = 4;
+}
+
+// PendingCheatResolutionActionV1 is what MsgResolvePendingCheatEffect does to
+// a pending effect.
+enum PendingCheatResolutionActionV1 {
+  // Never written.
+  PENDING_CHEAT_RESOLUTION_ACTION_V1_UNSPECIFIED = 0;
+  // Withdraw the effect: no slash, no forfeiture, the ladder count is rolled
+  // back and the dispatch pause it holds is lifted. Governance or the cheat
+  // review authority.
+  PENDING_CHEAT_RESOLUTION_ACTION_V1_CANCEL = 1;
+  // Freeze the automatic execution until governance decides. Governance or
+  // the cheat review authority.
+  PENDING_CHEAT_RESOLUTION_ACTION_V1_HOLD = 2;
+  // Lift the freeze and execute now. Governance only.
+  PENDING_CHEAT_RESOLUTION_ACTION_V1_APPLY = 3;
+}
+
+// PendingCheatEffectKindV1 is what a pending effect was created for.
+enum PendingCheatEffectKindV1 {
+  // Never written.
+  PENDING_CHEAT_EFFECT_KIND_V1_UNSPECIFIED = 0;
+  // A confirmed cheat: the transition ladder (or the ZK first-offence rule).
+  PENDING_CHEAT_EFFECT_KIND_V1_CHEAT = 1;
+  // Audit material never delivered (WORKER_MATERIAL_EXPIRED): 50%, then 100%
+  // and a tombstone within the rolling window.
+  PENDING_CHEAT_EFFECT_KIND_V1_MATERIAL_EXPIRED = 2;
+}
+
+// EscalationPhaseV1 is the phase of the escalation after a hard reject.
+enum EscalationPhaseV1 {
+  // Never written.
+  ESCALATION_PHASE_V1_UNSPECIFIED = 0;
+  // The Worker's own orders are drawn into the escalation.
+  ESCALATION_PHASE_V1_NATURAL = 1;
+  // The Task Builder tops the escalation up with probe orders.
+  ESCALATION_PHASE_V1_SUPPLEMENT = 2;
+  // target_orders is frozen; the escalation waits for its drawn orders.
+  ESCALATION_PHASE_V1_DRAIN = 3;
+}
+
+// V1MaterialPhaseV1 is where a sampled task's audit material stands.
+enum V1MaterialPhaseV1 {
+  // Never written.
+  V1_MATERIAL_PHASE_V1_UNSPECIFIED = 0;
+  // Waiting for the first material receipt (upload window).
+  V1_MATERIAL_PHASE_V1_AWAITING_UPLOAD = 1;
+  // Waiting for the single re-upload (re-upload window).
+  V1_MATERIAL_PHASE_V1_AWAITING_REUPLOAD = 2;
+  // Waiting for a late submission (late window); the Worker is paused.
+  V1_MATERIAL_PHASE_V1_AWAITING_LATE = 3;
+  // A material receipt is locked; the Verifiers work on it.
+  V1_MATERIAL_PHASE_V1_LOCKED = 4;
+  // The audit concluded.
+  V1_MATERIAL_PHASE_V1_CLOSED = 5;
+}
+
+// MaterialLockState is the audit material record of one sampled task. Fields
+// 1-12 are the design's MaterialLockState; 13-20 carry the window the Worker
+// is in before a material receipt is locked.
+message MaterialLockState {
+  bytes task_id = 1;
+  string worker = 2;
+  // SHA-256 of the locked ciphertext object; empty until the first lock.
+  bytes bundle_hash = 3;
+  uint64 size_bytes = 4;
+  // Height of the latest lock; zero until the first lock.
+  uint64 locked_height = 5;
+  bool reupload_used = 6;
+  // A re-upload (or the late submission that followed an unusable re-upload)
+  // is awaited.
+  bool awaiting_reupload_receipt = 7;
+  uint64 reupload_requested_height = 8;
+  uint64 reupload_deadline_height = 9;
+  // A Verifier revealed on the locked material, or a dispute found it intact:
+  // from then on the Worker cannot be blamed for it.
+  bool bundle_verified_fetched = 10;
+  // The late window was opened once; it is never opened again.
+  bool late_recovery_used = 11;
+  // Fingerprint of the per-object audit key the locking receipt names.
+  bytes key_fingerprint = 12;
+  V1MaterialPhaseV1 phase = 13;
+  // Deadline of the current Worker-side window; zero while LOCKED or CLOSED.
+  uint64 due_height = 14;
+  // Height the audit was sampled at.
+  uint64 sampled_height = 15;
+  uint64 dispatch_period = 16;
+  // Settlement period the late submission of this task was counted in; zero
+  // when the task never went late.
+  uint64 late_period = 17;
+  // Height the late window opened; zero when it never did.
+  uint64 late_opened_height = 18;
+  // V1 protocol, C4: operator address of the Task Builder that holds the
+  // locked material (the batch submitter, or the signer of a self-rescued
+  // receipt). Verifiers download from it and only it rules on the material.
+  string holder_builder = 19;
+}
+
+// MinerEscalationState is the escalation after a Worker's hard reject
+// (key worker).
+message MinerEscalationState {
+  string worker = 1;
+  bool active = 2;
+  uint64 escalation_id = 3;
+  uint64 incident_id = 4;
+  EscalationPhaseV1 phase = 5;
+  bytes origin_task_id = 6;
+  // Session of the hard reject that opened the escalation; zero32 once a probe
+  // reveal showed the origin was a probe.
+  bytes origin_session_id = 7;
+  uint64 trigger_period = 8;
+  uint64 started_height = 9;
+  uint64 phase_deadline_height = 10;
+  uint32 target_orders = 11;
+  uint32 drawn_orders = 12;
+  uint32 resolved_orders = 13;
+  // Model of the origin hard reject.
+  bytes model_id = 14;
+}
+
+// SporadicHitEntryV1 is one sporadic hit of a Worker.
+message SporadicHitEntryV1 {
+  uint64 incident_id = 1;
+  bytes origin_task_id = 2;
+  uint64 trigger_period = 3;
+  uint64 height = 4;
+  bytes model_id = 5;
+  // The hit already confirmed a cheat: it is kept, inside its window, only so
+  // that its incident is never counted again.
+  bool consumed = 6;
+}
+
+// MinerSporadicHitState is a Worker's sporadic hits inside the rolling window
+// (key worker). It outlives the Worker's bond exit.
+message MinerSporadicHitState {
+  string worker = 1;
+  repeated SporadicHitEntryV1 hits = 2;
+}
+
+// CheatHistoryEntryV1 is one confirmed cheat of a Worker.
+message CheatHistoryEntryV1 {
+  uint64 effect_id = 1;
+  uint64 height = 2;
+  // Step of the ladder the cheat was charged at: 1, 2, 3.
+  uint32 tier = 3;
+}
+
+// MinerCheatHistoryState is a Worker's confirmed cheats inside the rolling
+// window (key worker). It outlives the Worker's bond exit.
+message MinerCheatHistoryState {
+  string worker = 1;
+  repeated CheatHistoryEntryV1 entries = 2;
+}
+
+// V1LatePeriodEntryV1 is one settlement period in which a Worker submitted
+// audit material late.
+message V1LatePeriodEntryV1 {
+  uint64 period = 1;
+  uint64 height = 2;
+  // The 5% late slash was charged for this period.
+  bool charged = 3;
+  // V1 protocol, C5: this entry is a booked probe refusal (MsgReportProbeRefusal),
+  // not a late material. Refusal entries count towards the free periods like
+  // every entry but are never merged per period, and a late material of the
+  // same period is not merged into one.
+  bool probe_refusal = 4;
+}
+
+// V1UnsubmittedEntryV1 is one audit whose material was never delivered.
+message V1UnsubmittedEntryV1 {
+  uint64 effect_id = 1;
+  uint64 height = 2;
+  bytes task_id = 3;
+}
+
+// WorkerV1LateLedgerState is a Worker's late submission ledger (key worker):
+// the late periods of the 7-day window and the undelivered materials of the
+// 30-day window. It outlives the Worker's bond exit.
+message WorkerV1LateLedgerState {
+  string worker = 1;
+  repeated V1LatePeriodEntryV1 late_periods = 2;
+  repeated V1UnsubmittedEntryV1 unsubmitted = 3;
+}
+
+// MinerModelGrayWindowState counts the randomly drawn audits of one Worker and
+// model in the current non-overlapping window (key (worker, model_id)).
+message MinerModelGrayWindowState {
+  string worker = 1;
+  bytes model_id = 2;
+  uint32 sample_count = 3;
+  uint32 gray_count = 4;
+}
+
+// MinerGrayReviewState is the gray review of one Worker and model (key
+// (worker, model_id)). Its deadline only releases the unbonding gate; the row
+// is not removed then.
+message MinerGrayReviewState {
+  string worker = 1;
+  bytes model_id = 2;
+  bool active = 3;
+  uint64 review_id = 4;
+  uint64 incident_id = 5;
+  uint64 opened_height = 6;
+  uint64 last_dispatch_height = 7;
+  uint64 deadline_height = 8;
+  bool unbond_gate_released = 9;
+  uint32 target_probes = 10;
+  uint32 completed_probes = 11;
+  uint32 bad_probes = 12;
+  // Forced audits (trigger other than RANDOM_TIER) of this Worker and model
+  // that ended PASS while the review was open and that no declaration has
+  // claimed yet: the bound on the passed probes a declaration may state.
+  uint32 forced_pass_unclaimed = 13;
+  uint64 batch_start_height = 14;
+  // Bad probes already covered by a declaration; the passes a declaration
+  // states are its total less the bad probes revealed since the last one.
+  uint32 declared_bad_probes = 15;
+}
+
+// MinerGrayWatchState is the gray watch of one Worker and model (key
+// (worker, model_id)).
+message MinerGrayWatchState {
+  string worker = 1;
+  bytes model_id = 2;
+  uint64 watch_until_height = 3;
+  uint32 batch_count = 4;
+  uint64 batch_incident_id = 5;
+  uint32 watch_sample_count = 6;
+  uint32 watch_bad_count = 7;
+  uint32 forced_pass_unclaimed = 8;
+  uint64 batch_start_height = 9;
+}
+
+// PendingCheatEffectState is a confirmed cheat or an undelivered material
+// whose bond slash, batch forfeiture and tombstone wait for the end of the
+// 24-hour publication window (key effect_id). The dispatch pause is in force
+// from confirmed_height.
+message PendingCheatEffectState {
+  uint64 effect_id = 1;
+  string worker = 2;
+  bytes model_id = 3;
+  uint64 trigger_period = 4;
+  bytes trigger_task_id = 5;
+  uint64 confirmed_height = 6;
+  uint64 execute_at_height = 7;
+  uint64 jail_blocks = 8;
+  bool is_zk_deterministic = 9;
+  bool brake_withheld = 10;
+  bool manual_hold = 11;
+  // Routing fee the refund of the trigger task left unpaid, and its payee.
+  shared.v1.Amount unpaid_routing_fee = 12;
+  string routing_fee_payee = 13;
+  shared.v1.Amount unpaid_gas_reimbursements = 14;
+  PendingCheatEffectKindV1 effect_kind = 15;
+  uint32 slash_bps = 16;
+  bool tombstone = 17;
+  // Ladder step (CHEAT) or undelivered-material count (MATERIAL_EXPIRED).
+  uint32 tier = 18;
+  // The effect holds the trigger batch (pending_cheat_hold_count was raised).
+  bool batch_hold_applied = 19;
+  // Brake period of the model the effect counts in (CHEAT only).
+  uint64 brake_period = 20;
+  // SHA-256 of the public conviction evidence package; empty when none.
+  bytes conviction_evidence_sha256 = 21;
+  // The brake of brake_period was released with the apply decision for this
+  // effect: the brake no longer freezes it.
+  bool brake_released = 22;
+  // Executing the effect failed; it is frozen until governance applies or
+  // cancels it.
+  bool execution_failed = 23;
+}
+
+// V1PenaltySummaryPruneState schedules the removal of one Hub V1 penalty
+// slash summary (key (due_height, source_id)).
+message V1PenaltySummaryPruneState {
+  uint64 due_height = 1;
+  bytes source_id = 2;
+}
+
+// V1DeadlineRetryState counts the failed turns of one C2 deadline item (key
+// (kind, item key)); the item is retried with the C1 quarantine backoff.
+message V1DeadlineRetryState {
+  // 1 material window, 2 audit life cap, 3 escalation, 4 gray review,
+  // 5 gray watch.
+  uint32 kind = 1;
+  bytes item_key = 2;
+  uint32 failures = 3;
+}
+
+// MinerV1GateState bounds how long a gray review or gray watch of one Worker
+// keeps its bond in (key worker): until gate_until_height = the Worker's last
+// V1 dispatch record height + probe_root_ttl_blocks +
+// max_audit_lifecycle_blocks. By then no probe of the Worker can be revealed
+// any more; the chain judges the Worker's reviews and watches at that height.
+message MinerV1GateState {
+  string worker = 1;
+  uint64 gate_until_height = 2;
+}
+
+// V1BatchPruneState schedules the removal of one ended V1 batch and its
+// period rows (key (due_height, worker, period)).
+message V1BatchPruneState {
+  uint64 due_height = 1;
+  string worker = 2;
+  uint64 period = 3;
+}
+
+// WorkerPeriodAuditSubsidyState is what the audit pool paid net for one
+// Worker's audits of one settlement period beyond the users' verify shares,
+// and how much of it a slash has paid back (key (worker, period)).
+message WorkerPeriodAuditSubsidyState {
+  string worker = 1;
+  uint64 period = 2;
+  shared.v1.Amount pool_subsidy_paid = 3;
+  shared.v1.Amount pool_subsidy_reimbursed = 4;
+}
+
+// ProbeBatchRootState is one probe commitment root (key root_id).
+message ProbeBatchRootState {
+  uint64 root_id = 1;
+  uint64 slot_height = 2;
+  bytes commitment_root = 3;
+  string issuer = 4;
+  uint64 committed_height = 5;
+  uint64 valid_until_height = 6;
+  // V1 protocol, C5: the height the root is pruned at unless a hold keeps it,
+  // fixed with the parameters in force when it was committed.
+  uint64 prune_height = 7;
+}
+
+// ProbeUsedSaltState records that a probe leaf salt of one root was used
+// (key (root_id, salt)).
+message ProbeUsedSaltState {
+  uint64 root_id = 1;
+  bytes salt = 2;
+  bytes task_id = 3;
+}
+
+// MinerV1JailState is the time-based stop of a Worker charged under the
+// transition ladder or for undelivered material (key worker). The dispatch
+// pause stays set until jail_until_height.
+message MinerV1JailState {
+  string worker = 1;
+  uint64 jail_until_height = 2;
+}
+
+// V1ConsequenceSeqState holds the monotone sequences of C2.
+message V1ConsequenceSeqState {
+  uint64 next_incident_seq = 1;
+  uint64 next_escalation_seq = 2;
+  uint64 next_pending_cheat_seq = 3;
+  uint64 next_probe_root_seq = 4;
+  uint64 next_review_seq = 5;
+}
+
+// V1MaterialDisputeCountState counts the material dispute rulings of one
+// Worker in one settlement period (key (worker, period)).
+message V1MaterialDisputeCountState {
+  string worker = 1;
+  uint64 period = 2;
+  uint32 infra_outage = 3;
+  uint32 object_corrupt = 4;
+  uint32 false_report = 5;
+  uint32 second_corrupt = 6;
+}
+
+// V1ConsequenceGenesisState is the C2 part of the Task genesis. Every index
+// (deadlines, worker lists, publication dues) is rebuilt from these rows.
+message V1ConsequenceGenesisState {
+  V1ConsequenceSeqState seq = 1;
+  repeated MaterialLockState material_locks = 2;
+  repeated PendingCheatEffectState pending_cheat_effects = 3;
+  repeated MinerEscalationState miner_escalations = 4;
+  repeated MinerSporadicHitState miner_sporadic_hits = 5;
+  repeated MinerCheatHistoryState miner_cheat_histories = 6;
+  repeated WorkerV1LateLedgerState worker_v1_late_ledgers = 7;
+  repeated MinerModelGrayWindowState miner_model_gray_windows = 8;
+  repeated MinerGrayReviewState miner_gray_reviews = 9;
+  repeated MinerGrayWatchState miner_gray_watches = 10;
+  repeated ProbeBatchRootState probe_batch_roots = 11;
+  repeated ProbeUsedSaltState probe_used_salts = 12;
+  repeated WorkerPeriodAuditSubsidyState worker_period_audit_subsidies = 13;
+  repeated MinerV1JailState miner_v1_jails = 14;
+  repeated V1MaterialDisputeCountState material_dispute_counts = 15;
+  repeated V1PenaltySummaryPruneState penalty_summary_prunes = 16;
+  repeated V1DeadlineRetryState deadline_retries = 17;
+  repeated V1BatchPruneState batch_prunes = 18;
+  repeated MinerV1GateState miner_v1_gates = 19;
+  // V1 protocol, C3: the Verifier panel state, nested here so that C3 needs no
+  // new task.v1.GenesisState field number. Numbers from 100 on are C3's; C2
+  // keeps the numbers below.
+  V1PanelGenesisState v1_panel = 100;
+  // V1 protocol, C5: the probe refusal ledgers and probe root holds, nested
+  // here for the same reason. Numbers from 200 on are C5's.
+  V1ProbeGenesisState v1_probe = 200;
+}
+
+// ---- Events ----------------------------------------------------------------
+
+// EventV1MaterialLocked is emitted when a material receipt is locked on chain.
+message EventV1MaterialLocked {
+  bytes task_id = 1;
+  string worker = 2;
+  bytes bundle_hash = 3;
+  uint64 verify_deadline_height = 4;
+  bool is_reupload = 5;
+}
+
+// EventV1MaterialWindowExpired is emitted when a Worker-side material window
+// runs out: the late window opens, or the material expires.
+message EventV1MaterialWindowExpired {
+  bytes task_id = 1;
+  string worker = 2;
+  V1MaterialPhaseV1 expired_phase = 3;
+  // Deadline of the late window that opened; zero when the material expired.
+  uint64 late_deadline_height = 4;
+}
+
+// EventV1MaterialDisputeResolved is emitted for every material dispute ruling.
+message EventV1MaterialDisputeResolved {
+  bytes task_id = 1;
+  string worker = 2;
+  string reporter_verifier = 3;
+  MaterialDisputeOutcomeV1 outcome = 4;
+  bytes observed_bundle_hash = 5;
+  uint32 failed_check_item = 6;
+  bytes used_key_fingerprint = 7;
+}
+
+// EventV1LateSubmissionCharged is emitted when a late submission is booked in
+// the 7-day ledger; slash_bps is zero for the free periods.
+message EventV1LateSubmissionCharged {
+  string worker = 1;
+  uint64 period = 2;
+  uint32 late_periods_in_window = 3;
+  uint32 slash_bps = 4;
+  shared.v1.Amount slashed = 5;
+}
+
+// EventMinerGrayReviewOpened is emitted when the gray window of a Worker and
+// model exceeds what the honest gray rate explains.
+message EventMinerGrayReviewOpened {
+  string worker = 1;
+  bytes model_id = 2;
+  uint64 review_id = 3;
+  uint32 target_probes = 4;
+}
+
+// EventMinerGrayWatchOpened is emitted when a Worker and model enter, or
+// restart, the gray watch.
+message EventMinerGrayWatchOpened {
+  string worker = 1;
+  bytes model_id = 2;
+  uint64 watch_until_height = 3;
+  uint64 batch_incident_id = 4;
+}
+
+// EventMinerGrayWatchClosed is emitted when a gray watch ends.
+message EventMinerGrayWatchClosed {
+  string worker = 1;
+  bytes model_id = 2;
+  uint32 batch_count = 3;
+}
+
+// EventMinerEscalationOpened is emitted when a hard reject opens an
+// escalation.
+message EventMinerEscalationOpened {
+  string worker = 1;
+  uint64 escalation_id = 2;
+  uint64 incident_id = 3;
+  uint32 target_orders = 4;
+  uint64 phase_deadline_height = 5;
+}
+
+// EventMinerEscalationProbeNeeded asks the Task Builder to top an escalation
+// up with probe orders.
+message EventMinerEscalationProbeNeeded {
+  string worker = 1;
+  uint64 escalation_id = 2;
+  uint32 missing_orders = 3;
+  uint64 phase_deadline_height = 4;
+}
+
+// EventMinerEscalationSameSessionHardReject reports a hard reject from the
+// escalation's own session; the Task Builder may replace the order.
+message EventMinerEscalationSameSessionHardReject {
+  string worker = 1;
+  uint64 escalation_id = 2;
+  bytes task_id = 3;
+  bool slot_returned = 4;
+}
+
+// EventMinerEscalationClosed is emitted when an escalation ends.
+message EventMinerEscalationClosed {
+  string worker = 1;
+  uint64 escalation_id = 2;
+  bool cheat_confirmed = 3;
+  uint32 resolved_orders = 4;
+}
+
+// EventSporadicHitRecorded is emitted when a sporadic hit is booked.
+message EventSporadicHitRecorded {
+  string worker = 1;
+  uint64 incident_id = 2;
+  uint32 hits_in_window = 3;
+}
+
+// EventPendingCheatConfirmed is emitted when a pending effect is created: the
+// Worker is paused now, the slash waits for execute_at_height.
+message EventPendingCheatConfirmed {
+  uint64 effect_id = 1;
+  string worker = 2;
+  PendingCheatEffectKindV1 effect_kind = 3;
+  uint64 trigger_period = 4;
+  bytes trigger_task_id = 5;
+  uint32 tier = 6;
+  uint32 slash_bps = 7;
+  uint64 execute_at_height = 8;
+  bool brake_withheld = 9;
+  bytes conviction_evidence_sha256 = 10;
+}
+
+// EventPendingCheatResolved is emitted for every action applied to a pending
+// effect by MsgResolvePendingCheatEffect or by the release of the brake.
+message EventPendingCheatResolved {
+  uint64 effect_id = 1;
+  string worker = 2;
+  PendingCheatResolutionActionV1 action = 3;
+  string authority = 4;
+  string reason = 5;
+}
+
+// EventPendingCheatExecuted is emitted when a pending effect is executed.
+message EventPendingCheatExecuted {
+  uint64 effect_id = 1;
+  string worker = 2;
+  // Bond base the proportional slash was computed on, before any clawback.
+  shared.v1.Amount slash_base = 3;
+  shared.v1.Amount slash_requested = 4;
+  shared.v1.Amount slash_applied = 5;
+  // Batch amount forfeited (unpaid batch) or clawed back (paid batch).
+  shared.v1.Amount batch_forfeited = 6;
+  shared.v1.Amount batch_clawed_back = 7;
+  shared.v1.Amount paid_to_routing_and_gas = 8;
+  shared.v1.Amount paid_to_audit_pool = 9;
+  shared.v1.Amount paid_to_security_fund = 10;
+  bool tombstoned = 11;
+  uint64 jail_until_height = 12;
+}
+
+// EventV1DeadlineItemDeferred is emitted when a C2 deadline item failed and
+// is retried later with the C1 quarantine backoff.
+message EventV1DeadlineItemDeferred {
+  uint32 kind = 1;
+  bytes item_key = 2;
+  uint32 failures = 3;
+  uint64 retry_height = 4;
+}
+
+// EventPendingCheatExecutionFailed is emitted when executing a pending effect
+// failed; the effect stays frozen until governance applies or cancels it.
+message EventPendingCheatExecutionFailed {
+  uint64 effect_id = 1;
+  string worker = 2;
+  uint64 height = 3;
+}
+
+// EventV1WorkerJailEnded is emitted when a time-based V1 stop ends and the
+// pending-cheat dispatch pause is lifted.
+message EventV1WorkerJailEnded {
+  string worker = 1;
+  uint64 height = 2;
+}
+
+// EventWorkerBatchPublishing is emitted when a V1 batch closes and enters the
+// publication window.
+message EventWorkerBatchPublishing {
+  string operator_address = 1;
+  uint64 period = 2;
+  uint64 publication_end_height = 3;
+  shared.v1.Amount worker_due = 4;
+  uint32 task_count = 5;
+}
+
+// EventProbeRootCommitted is emitted for every probe commitment root.
+message EventProbeRootCommitted {
+  uint64 root_id = 1;
+  uint64 slot_height = 2;
+  bytes commitment_root = 3;
+  uint64 valid_until_height = 4;
+}
+
+// EventProbeTaskRevealed is emitted when a probe that ended GRAY or
+// HARD_REJECT is revealed.
+message EventProbeTaskRevealed {
+  bytes task_id = 1;
+  string worker = 2;
+  ProbeKindV1 probe_kind = 3;
+  AuditConclusionV1 conclusion = 4;
+  uint64 root_id = 5;
+}
+
+// EventProbeBatchDeclared is emitted when a probe batch total is declared.
+message EventProbeBatchDeclared {
+  string worker = 1;
+  bytes model_id = 2;
+  ProbeKindV1 probe_kind = 3;
+  uint64 batch_ref = 4;
+  uint32 declared_total = 5;
+  uint32 bad = 6;
+  uint32 forced_pass_unclaimed_before = 7;
+  bytes leaf_set_root = 8;
+}

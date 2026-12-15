@@ -26,7 +26,6 @@ import (
 	"net"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,6 +64,8 @@ const (
 const (
 	// MaxRequestBodyBytes bounds incoming POST /v1/chat/completions JSON payloads (16 MiB).
 	MaxRequestBodyBytes = 16 << 20
+	// MaxUpstreamResponseBytes bounds non-streaming upstream inference responses (32 MiB, N-L5).
+	MaxUpstreamResponseBytes = 32 << 20
 	// maxModelsResponseBytes bounds upstream GET /v1/models responses (4 MiB).
 	maxModelsResponseBytes = 4 << 20
 	// maxPooledReqBufCap bounds request body buffers retained in reqBufPool (256 KiB).
@@ -77,6 +78,12 @@ const (
 	auditQueueSize = 1024
 	// ttftRingSize is the rolling sample window for ttft_p50_ms and ttft_p95_ms percentiles.
 	ttftRingSize = 256
+	// DefaultWorkerFailureThreshold trips passive worker quarantine after 3 consecutive dial/5xx failures (N-P1).
+	DefaultWorkerFailureThreshold = 3
+	// DefaultWorkerRecoveryProbes restores worker health & clears quarantine after 2 consecutive 2xx probes (N-P1).
+	DefaultWorkerRecoveryProbes = 2
+	// DefaultWorkerCooldownDuration bounds passive unhealthy quarantine before half-open retry (N-P1).
+	DefaultWorkerCooldownDuration = 10 * time.Second
 )
 
 const (
@@ -164,6 +171,12 @@ type auditEvent struct {
 	flushAck     chan struct{}
 }
 
+type workerHealthState struct {
+	consecutiveFailures      int
+	consecutiveHealthyProbes int
+	cooldownUntil            time.Time
+}
+
 // Handler serves the fast-track endpoints using a persistent HTTP/2-capable, zero-compression upstream transport.
 type Handler struct {
 	log            *slog.Logger
@@ -176,6 +189,8 @@ type Handler struct {
 	isHTTPS        bool
 
 	apiKeyHashes            [][32]byte
+	allowAnonymousDevOnly   bool
+	maxUpstreamRespBytes    int64
 	defaultDisableThinking  bool
 	stripLogprobs           bool
 	defaultModel            string
@@ -185,6 +200,7 @@ type Handler struct {
 	requestTimeout          time.Duration
 	warmConnections         int
 	keepAliveInterval       time.Duration
+	healthCheckInterval     time.Duration
 	modelsCacheTTL          time.Duration
 	streamAcceptedTimeout   time.Duration
 	downstreamRingBytes     int
@@ -238,10 +254,13 @@ type Handler struct {
 	partialSettlementsTotal    atomic.Uint64
 	subleaseTicketsIssued      atomic.Uint64
 
-	shutdownCtx    context.Context
-	shutdownCancel context.CancelFunc
-	warmerDone     chan struct{}
-	auditCh        chan auditEvent
+	shutdownCtx      context.Context
+	shutdownCancel   context.CancelFunc
+	warmerDone       chan struct{}
+	healthProberDone chan struct{}
+	workerHealthMu   sync.Mutex
+	workerHealth     map[string]*workerHealthState
+	auditCh          chan auditEvent
 	auditStop      chan struct{}
 	closeOnce      sync.Once
 	auditDone      chan struct{}
@@ -326,6 +345,9 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 			keyHashes = append(keyHashes, sha256.Sum256([]byte(trimmed)))
 		}
 	}
+	if len(keyHashes) == 0 && !cfg.AllowAnonymousDevOnly {
+		return nil, fmt.Errorf("fast_track: client_api_key, client_api_key_file, or api_keys is required unless allow_anonymous_dev_only is true")
+	}
 
 	defaultModel := strings.TrimSpace(cfg.DefaultModel)
 	allowedModels := make(map[string]struct{}, len(cfg.AllowedModels))
@@ -388,6 +410,8 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 		upstreamAPIKey:          upstreamKey,
 		isHTTPS:                 isHTTPS,
 		apiKeyHashes:            keyHashes,
+		allowAnonymousDevOnly:   cfg.AllowAnonymousDevOnly && len(keyHashes) == 0,
+		maxUpstreamRespBytes:    MaxUpstreamResponseBytes,
 		defaultDisableThinking:  cfg.DefaultDisableThinking,
 		stripLogprobs:           cfg.StripLogprobs,
 		defaultModel:            defaultModel,
@@ -397,6 +421,7 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 		requestTimeout:          cfg.EffectiveRequestTimeout(),
 		warmConnections:         warmConns,
 		keepAliveInterval:       cfg.EffectiveKeepAliveInterval(),
+		healthCheckInterval:     cfg.EffectiveHealthCheckInterval(),
 		modelsCacheTTL:          cfg.EffectiveModelsCacheTTL(),
 		streamAcceptedTimeout:   cfg.EffectiveStreamAcceptedTimeout(),
 		downstreamRingBytes:     cfg.EffectiveDownstreamRingBytes(),
@@ -412,10 +437,12 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 		transport:      transport,
 		client:         &http.Client{Transport: transport},
 		reqIDPrefix:    prefix,
-		shutdownCtx:    shutdownCtx,
-		shutdownCancel: shutdownCancel,
-		warmerDone:     make(chan struct{}),
-		auditCh:        make(chan auditEvent, auditQueueSize),
+		shutdownCtx:      shutdownCtx,
+		shutdownCancel:   shutdownCancel,
+		warmerDone:       make(chan struct{}),
+		healthProberDone: make(chan struct{}),
+		workerHealth:     make(map[string]*workerHealthState),
+		auditCh:          make(chan auditEvent, auditQueueSize),
 		auditStop:      make(chan struct{}),
 		auditDone:      make(chan struct{}),
 	}
@@ -466,6 +493,11 @@ func New(log *slog.Logger, cfg config.FastTrackConfig, builderAddress string) (*
 		}
 	} else {
 		close(h.warmerDone)
+	}
+	if h.healthCheckInterval > 0 {
+		go h.runHealthProber()
+	} else {
+		close(h.healthProberDone)
 	}
 
 	return h, nil
@@ -578,9 +610,10 @@ func (h *Handler) AffinityRouter() *affinity.Router {
 	return h.affinityRouter.Load()
 }
 
-// SetSubLeaseManager attaches the Regional Edge Nexus SubLease & 2D MST Voucher Manager.
-func (h *Handler) SetSubLeaseManager(mgr *sublease.Manager) {
-	h.subleaseMgr.Store(mgr)
+// SetSubLeaseManager is a hard-disabled no-op under ADR-0047 Option (a); fast-track never
+// verifies self-certified SubLeaseCerts or issues PreDispatchTickets while ADR-0047 is disabled.
+func (h *Handler) SetSubLeaseManager(_ *sublease.Manager) {
+	h.subleaseMgr.Store(nil)
 }
 
 // SubLeaseManager returns the active SubLease Manager, or nil when unconfigured.
@@ -660,10 +693,146 @@ func (h *Handler) Close() {
 	h.closeOnce.Do(func() {
 		h.shutdownCancel()
 		<-h.warmerDone
+		<-h.healthProberDone
 		close(h.auditStop)
 		<-h.auditDone
 		h.transport.CloseIdleConnections()
 	})
+}
+
+func (h *Handler) runHealthProber() {
+	defer close(h.healthProberDone)
+	ticker := time.NewTicker(h.healthCheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-h.shutdownCtx.Done():
+			return
+		case <-ticker.C:
+			if h.shutdownCtx.Err() != nil {
+				return
+			}
+			r := h.affinityRouter.Load()
+			if r == nil {
+				continue
+			}
+			workers := r.AllWorkers()
+			needsProbe := len(workers) > 1
+			if !needsProbe {
+				for _, w := range workers {
+					banned, _ := r.IsBlacklisted(w.ID)
+					if !w.Healthy || banned {
+						needsProbe = true
+						break
+					}
+				}
+			}
+			if needsProbe {
+				h.ProbeWorkersNow(h.shutdownCtx)
+			}
+		}
+	}
+}
+
+// ProbeWorkersNow actively probes GET {endpoint}/models on every worker registered in the affinity
+// router, marking unreachable/5xx workers unhealthy and automatically restoring Healthy + clearing
+// quarantine after DefaultWorkerRecoveryProbes consecutive healthy probes (N-P1).
+func (h *Handler) ProbeWorkersNow(ctx context.Context) int {
+	router := h.affinityRouter.Load()
+	if router == nil {
+		return 0
+	}
+	workers := router.AllWorkers()
+	if len(workers) == 0 {
+		return 0
+	}
+	healthyCount := 0
+	probeTimeout := minDuration(2*time.Second, h.requestTimeout)
+	for _, w := range workers {
+		_, _, modelsURL := buildUpstreamEndpoints(w.Endpoint)
+		pCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+		req, err := http.NewRequestWithContext(pCtx, http.MethodGet, modelsURL, nil)
+		var probeOK bool
+		if err == nil {
+			req.Header.Set("Accept", "application/json")
+			if h.upstreamAPIKey != "" {
+				req.Header.Set("Authorization", "Bearer "+h.upstreamAPIKey)
+			}
+			resp, doErr := h.client.Do(req)
+			if doErr == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+				_ = resp.Body.Close()
+				probeOK = resp.StatusCode >= 200 && resp.StatusCode < 500
+			}
+		}
+		cancel()
+
+		h.workerHealthMu.Lock()
+		st := h.workerHealth[w.ID]
+		if st == nil {
+			st = &workerHealthState{}
+			h.workerHealth[w.ID] = st
+		}
+		if probeOK {
+			healthyCount++
+			st.consecutiveFailures = 0
+			st.cooldownUntil = time.Time{}
+			st.consecutiveHealthyProbes++
+			if st.consecutiveHealthyProbes >= DefaultWorkerRecoveryProbes || (w.Healthy && st.consecutiveHealthyProbes >= 1) {
+				router.SetWorkerHealthy(w.ID, true)
+				router.UnblacklistWorker(w.ID)
+			}
+		} else {
+			st.consecutiveHealthyProbes = 0
+			st.consecutiveFailures++
+			st.cooldownUntil = time.Now().Add(DefaultWorkerCooldownDuration)
+			router.SetWorkerHealthy(w.ID, false)
+		}
+		h.workerHealthMu.Unlock()
+	}
+	return healthyCount
+}
+
+func (h *Handler) recordWorkerOutcome(workerID string, ok bool) {
+	if workerID == "" {
+		return
+	}
+	router := h.affinityRouter.Load()
+	if router == nil {
+		return
+	}
+	h.workerHealthMu.Lock()
+	defer h.workerHealthMu.Unlock()
+	st := h.workerHealth[workerID]
+	if st == nil {
+		st = &workerHealthState{}
+		h.workerHealth[workerID] = st
+	}
+	if ok {
+		st.consecutiveFailures = 0
+		st.cooldownUntil = time.Time{}
+		router.SetWorkerHealthy(workerID, true)
+		return
+	}
+	st.consecutiveHealthyProbes = 0
+	st.consecutiveFailures++
+	if st.consecutiveFailures >= DefaultWorkerFailureThreshold {
+		st.cooldownUntil = time.Now().Add(DefaultWorkerCooldownDuration)
+		router.SetWorkerHealthy(workerID, false)
+	}
+}
+
+func (h *Handler) maybeAdmitCooledDownWorkers(router *affinity.Router) {
+	now := time.Now()
+	h.workerHealthMu.Lock()
+	defer h.workerHealthMu.Unlock()
+	for wid, st := range h.workerHealth {
+		if !st.cooldownUntil.IsZero() && now.After(st.cooldownUntil) {
+			st.cooldownUntil = time.Time{}
+			st.consecutiveFailures = DefaultWorkerFailureThreshold - 1
+			router.SetWorkerHealthy(wid, true)
+		}
+	}
 }
 
 // FlushAudit waits for all queued async audit events up to this point to be processed (used by tests).
@@ -852,7 +1021,7 @@ func (h *Handler) handleOptions(w http.ResponseWriter, _ *http.Request) {
 
 func (h *Handler) authorizeClient(r *http.Request) bool {
 	if len(h.apiKeyHashes) == 0 {
-		return true
+		return h.allowAnonymousDevOnly
 	}
 	auth := strings.TrimSpace(r.Header.Get("Authorization"))
 	if len(auth) <= 7 || !strings.EqualFold(auth[:7], "Bearer ") {
@@ -1039,11 +1208,10 @@ func (h *Handler) serveInferencePOST(
 		secondaryURL string
 		primaryID    string
 		secondaryID  string
-		primaryOp    string
-		secondaryOp  string
 		releaseLoad  = func() {}
 	)
 	if router := h.affinityRouter.Load(); router != nil {
+		h.maybeAdmitCooledDownWorkers(router)
 		dec, routeErr := router.RouteText(affReq)
 		if routeErr != nil {
 			h.requestsFailed.Add(1)
@@ -1051,122 +1219,24 @@ func (h *Handler) serveInferencePOST(
 			return
 		}
 		primaryID = dec.Primary.ID
-		primaryOp = dec.Primary.OperatorAddr
 		primaryURL = endpointURLForBase(dec.Primary.Endpoint, kind)
 		releaseLoad = router.AcquireLoad(primaryID, 256)
 		if dec.Secondary != nil && dec.Secondary.ID != primaryID {
 			secondaryID = dec.Secondary.ID
-			secondaryOp = dec.Secondary.OperatorAddr
 			secondaryURL = endpointURLForBase(dec.Secondary.Endpoint, kind)
 		}
 	}
 	defer func() { releaseLoad() }()
 
-	// SubLeaseCert -> PreDispatchTicket admission when X-TrueOpen-SubLease-Cert is present or required.
-	var (
-		hasSubLeaseTicket bool
-		subLeaseCertDig   [32]byte
-		taskID            [32]byte
-		taskIDHex         string
-		ticketDigestHex   string
-		orderMaxFeeMicro  uint64
-		orderCurEpoch     uint64
-		orderCurHeight    uint64
-		orderExpiryHeight uint64
-		promptHash        [32]byte
-		upstreamHeaders   map[string]string
-	)
+	// ADR-0047 Option (a): self-certified SubLeaseCert verification and PreDispatchTicket issuance
+	// are hard-disabled on fast-track (N-S2, N-S4, N-F2, N-F4).
 	certHdr := strings.TrimSpace(r.Header.Get(HeaderSubLeaseCert))
-	if certHdr == "" && h.requireSubLease {
+	if h.requireSubLease || certHdr != "" {
 		h.requestsFailed.Add(1)
-		h.writeOpenAIError(w, reqID, http.StatusUnauthorized, "invalid_request_error", "sublease_required", "Missing required X-TrueOpen-SubLease-Cert header")
+		h.writeOpenAIError(w, reqID, http.StatusServiceUnavailable, "server_error", sublease.DisabledErrorCode, "ADR-0047 sublease is disabled")
 		return
 	}
-	if certHdr != "" {
-		mgr := h.subleaseMgr.Load()
-		if mgr == nil {
-			h.requestsFailed.Add(1)
-			h.writeOpenAIError(w, reqID, http.StatusServiceUnavailable, "server_error", "sublease_unavailable", "SubLease manager is not active on this Edge Nexus")
-			return
-		}
-		cert, sessionPub, decErr := sublease.DecodeSubLeaseCertHeader(certHdr, r.Header.Get(HeaderSessionPubKey))
-		if decErr != nil {
-			h.requestsFailed.Add(1)
-			h.writeOpenAIError(w, reqID, http.StatusUnauthorized, "invalid_request_error", "invalid_sublease_cert", decErr.Error())
-			return
-		}
-		orderCurEpoch, orderCurHeight = h.currentEpochAndHeight(cert)
-		var admitErr error
-		subLeaseCertDig, admitErr = mgr.AdmitSubLeaseCert(cert, sessionPub, orderCurEpoch, orderCurHeight, nil, 0)
-		if admitErr != nil {
-			h.requestsFailed.Add(1)
-			h.writeOpenAIError(w, reqID, http.StatusForbidden, "permission_error", "sublease_rejected", admitErr.Error())
-			return
-		}
-
-		if rawTaskHdr := strings.TrimSpace(r.Header.Get(HeaderTaskID)); rawTaskHdr != "" {
-			cleanHex := strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(rawTaskHdr, "0x"), "0X"))
-			tb, tErr := hex.DecodeString(cleanHex)
-			if tErr != nil || len(tb) != 32 {
-				h.requestsFailed.Add(1)
-				h.writeOpenAIError(w, reqID, http.StatusBadRequest, "invalid_request_error", "invalid_task_id", "X-TrueOpen-Task-Id must be 64 hex digits")
-				return
-			}
-			copy(taskID[:], tb)
-			taskIDHex = cleanHex
-		} else {
-			taskID = sha256.Sum256([]byte("TRUEOPEN_FASTTRACK_TASK_V1:" + reqID))
-			taskIDHex = hex.EncodeToString(taskID[:])
-		}
-
-		orderMaxFeeMicro = h.defaultOrderMaxFeeMicro
-		if rawFee := strings.TrimSpace(r.Header.Get(HeaderMaxFeeMicro)); rawFee != "" {
-			parsedFee, fErr := strconv.ParseUint(rawFee, 10, 64)
-			if fErr != nil || parsedFee == 0 {
-				h.requestsFailed.Add(1)
-				h.writeOpenAIError(w, reqID, http.StatusBadRequest, "invalid_request_error", "invalid_max_fee_micro", "X-TrueOpen-Max-Fee-Micro must be a positive integer")
-				return
-			}
-			orderMaxFeeMicro = parsedFee
-		}
-		ttl := h.ticketTTLBlocks.Load()
-		if ttl == 0 {
-			ttl = config.DefaultSubLeaseTicketTTLBlocks
-		}
-		orderExpiryHeight = orderCurHeight + ttl
-		promptHash = sha256.Sum256(mutatedBody)
-
-		workerOp := h.resolveWorkerOperator(primaryID, primaryURL, primaryOp, r.Header.Get(HeaderWorkerOperator))
-		ticket, tDigest, issueErr := mgr.IssuePreDispatchTicket(sublease.IssueTicketRequest{
-			CertDigest:         subLeaseCertDig,
-			TaskID:             taskID,
-			WorkerOperator:     workerOp,
-			MaxFeeMicro:        orderMaxFeeMicro,
-			MaxAuditWorkTokens: 8192,
-			CurrentEpoch:       orderCurEpoch,
-			CurrentHeight:      orderCurHeight,
-			ExpiryHeight:       orderExpiryHeight,
-			InputPromptHash:    promptHash,
-		})
-		if issueErr != nil {
-			h.requestsFailed.Add(1)
-			h.writeOpenAIError(w, reqID, http.StatusForbidden, "permission_error", "predispatch_ticket_rejected", issueErr.Error())
-			return
-		}
-		encTicket, encErr := sublease.EncodePreDispatchTicketHeader(ticket)
-		if encErr != nil {
-			mgr.CancelUnusedPreDispatchTicket(taskID)
-			h.requestsFailed.Add(1)
-			h.writeOpenAIError(w, reqID, http.StatusInternalServerError, "server_error", "predispatch_ticket_encode_failed", encErr.Error())
-			return
-		}
-		hasSubLeaseTicket = true
-		ticketDigestHex = hex.EncodeToString(tDigest[:])
-		upstreamHeaders = map[string]string{
-			HeaderPreDispatchTicket: encTicket,
-			HeaderTaskID:            taskIDHex,
-		}
-	}
+	var upstreamHeaders map[string]string
 
 	var (
 		upResp       *http.Response
@@ -1175,101 +1245,65 @@ func (h *Handler) serveInferencePOST(
 		streamCancel = cancel
 	)
 
-	if secondaryURL != "" && h.streamAcceptedTimeout > 0 {
-		pResp, cancelPrimary, accepted, nonRetry4xx, pErr := h.attemptPrimaryWithStreamAccepted(
+	if secondaryURL != "" {
+		pResp, cancelPrimary, shouldFailover, pErr := h.attemptPrimaryWithFailover(
 			ctx, primaryURL, mutatedBody, isStream, reqID, h.streamAcceptedTimeout, upstreamHeaders,
 		)
-		if accepted || nonRetry4xx {
+		if !shouldFailover {
 			upResp = pResp
-			streamCancel = func() {
-				cancelPrimary()
-				cancel()
+			err = pErr
+			if primaryID != "" {
+				primaryFailed := (pErr != nil && ctx.Err() == nil) || (pResp != nil && isRetryableUpstreamStatus(pResp.StatusCode))
+				h.recordWorkerOutcome(primaryID, !primaryFailed)
 			}
-			defer cancelPrimary()
+			if cancelPrimary != nil {
+				streamCancel = func() {
+					cancelPrimary()
+					cancel()
+				}
+				defer cancelPrimary()
+			}
 		} else {
-			// Primary missed 150ms Stream-Accepted SLA or refused connection: consult <= 3% retry bucket!
-			if h.retryBucket.TryAcquireRetry() {
-				releaseLoad()
-				releaseLoad = func() {}
-				if router := h.affinityRouter.Load(); router != nil && secondaryID != "" {
-					releaseLoad = router.AcquireLoad(secondaryID, 256)
-				}
-				h.failoversTotal.Add(1)
-				usedFailover = true
-				activeWorker = secondaryID
+			if primaryID != "" {
+				h.recordWorkerOutcome(primaryID, false)
+			}
+			releaseLoad()
+			releaseLoad = func() {}
+			if router := h.affinityRouter.Load(); router != nil && secondaryID != "" {
+				releaseLoad = router.AcquireLoad(secondaryID, 256)
+			}
+			h.failoversTotal.Add(1)
+			usedFailover = true
+			activeWorker = secondaryID
 
-				if hasSubLeaseTicket {
-					if mgr := h.subleaseMgr.Load(); mgr != nil {
-						secOp := h.resolveWorkerOperator(secondaryID, secondaryURL, secondaryOp, r.Header.Get(HeaderWorkerOperator))
-						mgr.CancelUnusedPreDispatchTicket(taskID)
-						secTicket, secDigest, secIssueErr := mgr.IssuePreDispatchTicket(sublease.IssueTicketRequest{
-							CertDigest:         subLeaseCertDig,
-							TaskID:             taskID,
-							WorkerOperator:     secOp,
-							MaxFeeMicro:        orderMaxFeeMicro,
-							MaxAuditWorkTokens: 8192,
-							CurrentEpoch:       orderCurEpoch,
-							CurrentHeight:      orderCurHeight,
-							ExpiryHeight:       orderExpiryHeight,
-							InputPromptHash:    promptHash,
-						})
-						if secIssueErr != nil {
-							h.requestsFailed.Add(1)
-							h.writeOpenAIError(w, reqID, http.StatusForbidden, "permission_error", "predispatch_ticket_rejected", secIssueErr.Error())
-							return
-						}
-						if encSec, encErr := sublease.EncodePreDispatchTicketHeader(secTicket); encErr == nil {
-							ticketDigestHex = hex.EncodeToString(secDigest[:])
-							upstreamHeaders = map[string]string{
-								HeaderPreDispatchTicket: encSec,
-								HeaderTaskID:            taskIDHex,
-							}
-						}
-					}
-				}
-
-				secReq, buildErr := h.buildInferenceUpstreamRequest(ctx, secondaryURL, mutatedBody, isStream, reqID, upstreamHeaders)
-				if buildErr != nil {
-					if hasSubLeaseTicket {
-						if mgr := h.subleaseMgr.Load(); mgr != nil {
-							mgr.CancelUnusedPreDispatchTicket(taskID)
-						}
-					}
-					h.requestsFailed.Add(1)
-					h.writeOpenAIError(w, reqID, http.StatusInternalServerError, "server_error", "upstream_request_build_failed", "Failed to construct secondary upstream request")
-					return
-				}
-				upResp, err = h.client.Do(secReq)
-			} else {
-				h.retriesThrottledTotal.Add(1)
-				err = pErr
-				if err == nil {
-					err = context.DeadlineExceeded
-				}
+			secReq, buildErr := h.buildInferenceUpstreamRequest(ctx, secondaryURL, mutatedBody, isStream, reqID, upstreamHeaders)
+			if buildErr != nil {
+				h.requestsFailed.Add(1)
+				h.writeOpenAIError(w, reqID, http.StatusInternalServerError, "server_error", "upstream_request_build_failed", "Failed to construct secondary upstream request")
+				return
+			}
+			upResp, err = h.client.Do(secReq)
+			if secondaryID != "" {
+				secFailed := (err != nil && ctx.Err() == nil) || (upResp != nil && isRetryableUpstreamStatus(upResp.StatusCode))
+				h.recordWorkerOutcome(secondaryID, !secFailed)
 			}
 		}
 	} else {
 		var upReq *http.Request
 		upReq, err = h.buildInferenceUpstreamRequest(ctx, primaryURL, mutatedBody, isStream, reqID, upstreamHeaders)
 		if err != nil {
-			if hasSubLeaseTicket {
-				if mgr := h.subleaseMgr.Load(); mgr != nil {
-					mgr.CancelUnusedPreDispatchTicket(taskID)
-				}
-			}
 			h.requestsFailed.Add(1)
 			h.writeOpenAIError(w, reqID, http.StatusInternalServerError, "server_error", "upstream_request_build_failed", "Failed to construct upstream request")
 			return
 		}
 		upResp, err = h.client.Do(upReq)
+		if primaryID != "" {
+			priFailed := (err != nil && ctx.Err() == nil) || (upResp != nil && isRetryableUpstreamStatus(upResp.StatusCode))
+			h.recordWorkerOutcome(primaryID, !priFailed)
+		}
 	}
 
 	if err != nil {
-		if hasSubLeaseTicket {
-			if mgr := h.subleaseMgr.Load(); mgr != nil {
-				mgr.CancelUnusedPreDispatchTicket(taskID)
-			}
-		}
 		h.requestsFailed.Add(1)
 		if errors.Is(err, context.DeadlineExceeded) {
 			h.writeOpenAIError(w, reqID, http.StatusGatewayTimeout, "upstream_error", "upstream_timeout", "Upstream inference timed out")
@@ -1280,15 +1314,8 @@ func (h *Handler) serveInferencePOST(
 	}
 	defer upResp.Body.Close()
 
-	if hasSubLeaseTicket {
-		h.subleaseTicketsIssued.Add(1)
-	}
 	h.observeUpstreamResp(upResp)
 	h.setCommonHeaders(w, reqID)
-	if hasSubLeaseTicket {
-		w.Header().Set(HeaderTaskID, taskIDHex)
-		w.Header().Set(HeaderTicketDigest, ticketDigestHex)
-	}
 	if activeWorker != "" {
 		w.Header().Set(HeaderRoutedWorker, activeWorker)
 	}
@@ -1305,18 +1332,27 @@ func (h *Handler) serveInferencePOST(
 		return
 	}
 
-	// Non-streaming completion or upstream error response.
+	// Non-streaming completion or upstream error response: cap body read with io.LimitReader (N-L5).
+	maxRespBytes := h.maxUpstreamRespBytes
+	if maxRespBytes <= 0 {
+		maxRespBytes = MaxUpstreamResponseBytes
+	}
+	respBytes, readErr := io.ReadAll(io.LimitReader(upResp.Body, maxRespBytes+1))
+	if readErr != nil {
+		h.requestsFailed.Add(1)
+		h.writeOpenAIError(w, reqID, http.StatusBadGateway, "upstream_error", "upstream_read_failed", "Failed to read upstream inference response")
+		return
+	}
+	if int64(len(respBytes)) > maxRespBytes {
+		h.requestsFailed.Add(1)
+		h.writeOpenAIError(w, reqID, http.StatusBadGateway, "upstream_error", "upstream_response_too_large", "Upstream inference response exceeds maximum allowed size")
+		return
+	}
+
 	if upContentType != "" {
 		w.Header().Set("Content-Type", upContentType)
 	} else {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	}
-
-	respBytes, readErr := io.ReadAll(upResp.Body)
-	if readErr != nil {
-		h.requestsFailed.Add(1)
-		w.WriteHeader(http.StatusBadGateway)
-		return
 	}
 
 	var ttftNs int64
@@ -1851,7 +1887,11 @@ func (h *Handler) augmentAndCacheModels(rawBody []byte, upstreamContentType stri
 	return rawBody, ct
 }
 
-func (h *Handler) handleStats(w http.ResponseWriter, _ *http.Request) {
+func (h *Handler) handleStats(w http.ResponseWriter, r *http.Request) {
+	if !h.authorizeClient(r) {
+		h.writeUnauthorizedError(w, "")
+		return
+	}
 	h.setCommonHeaders(w, "")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -1935,13 +1975,12 @@ func (h *Handler) currentEpochAndHeight(cert dispatch.SubLeaseCert) (epoch uint6
 	return epoch, height
 }
 
-func (h *Handler) resolveWorkerOperator(workerID, endpointURL, routedOperator, headerOperator string) string {
+func (h *Handler) resolveWorkerOperator(workerID, endpointURL, routedOperator, _ string) string {
 	for _, candidate := range []string{
 		strings.TrimSpace(routedOperator),
 		h.workerOperators[workerID],
 		h.workerOperators[endpointURL],
 		h.defaultWorkerOperator,
-		strings.TrimSpace(headerOperator),
 		h.builderAddress,
 	} {
 		if candidate == "" {

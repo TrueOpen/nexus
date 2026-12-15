@@ -72,6 +72,9 @@ type SessionCacheConfig struct {
 	// ErrUnavailable. Concurrent lookups of one session share a read.
 	LookupsPerSecond uint32
 	Now              func() time.Time
+	// VerifyWithdrawalSnapshot enables strict V1 C6 cross-restart StreamState pending-withdrawal
+	// invariant checks on chain reads (default false so baseline behavior is unchanged).
+	VerifyWithdrawalSnapshot bool
 }
 
 // SessionCache keeps the chain state of the sessions this Builder receives orders for, and the
@@ -187,6 +190,93 @@ func (c *SessionCache) Prewarm() {
 	}
 }
 
+// ValidateSessionWithdrawalSnapshot checks the on-chain StreamState invariants between
+// balance, frozen_total, pending_withdraw_kind, pending_withdraw_amount and
+// pending_withdraw_effective_height across a Nexus restart or resync (C6 §1 & §3.1).
+func ValidateSessionWithdrawalSnapshot(state chaincli.SessionState) error {
+	bal, err := parseAmount("balance", state.Balance)
+	if err != nil {
+		return err
+	}
+	frozen, err := parseAmount("frozen_total", state.FrozenTotal)
+	if err != nil {
+		return err
+	}
+	if frozen.Cmp(bal) > 0 {
+		return fmt.Errorf("%w: session frozen_total %s exceeds balance %s", ErrUnavailable, frozen, bal)
+	}
+	pending, err := parseAmount("pending_withdraw_amount", state.PendingWithdrawAmount)
+	if err != nil {
+		return err
+	}
+	switch state.PendingWithdrawKind {
+	case taskv1.SessionWithdrawKindV1_SESSION_WITHDRAW_KIND_V1_UNSPECIFIED,
+		taskv1.SessionWithdrawKindV1_SESSION_WITHDRAW_KIND_V1_NONE:
+		if pending.Sign() != 0 || state.PendingWithdrawEffectiveHeight != 0 {
+			return fmt.Errorf("%w: session has no pending withdrawal kind but carries pending amount %s or effective_height %d",
+				ErrUnavailable, pending, state.PendingWithdrawEffectiveHeight)
+		}
+	case taskv1.SessionWithdrawKindV1_SESSION_WITHDRAW_KIND_V1_AMOUNT:
+		if pending.Sign() <= 0 || state.PendingWithdrawEffectiveHeight == 0 {
+			return fmt.Errorf("%w: AMOUNT withdrawal snapshot requires positive pending_withdraw_amount and effective_height",
+				ErrUnavailable)
+		}
+	case taskv1.SessionWithdrawKindV1_SESSION_WITHDRAW_KIND_V1_CLOSE:
+		if state.PendingWithdrawEffectiveHeight == 0 {
+			return fmt.Errorf("%w: CLOSE withdrawal snapshot requires positive pending_withdraw_effective_height",
+				ErrUnavailable)
+		}
+	default:
+		return fmt.Errorf("%w: unknown pending_withdraw_kind %v", ErrUnavailable, state.PendingWithdrawKind)
+	}
+	return nil
+}
+
+// ResyncLedgerSessions synchronously reads and validates on-chain StreamState snapshots for every
+// session present in the local in-flight Ledger (C6 §1 & §3.1 cross-restart resync), ensuring any
+// pending withdrawal requested while Nexus was restarting is enforced before precheck admits new
+// pre-record orders.
+func (c *SessionCache) ResyncLedgerSessions(ctx context.Context) error {
+	if c == nil || c.cfg.Ledger == nil {
+		return nil
+	}
+	head, err := c.CurrentHeight(ctx)
+	if err != nil {
+		return err
+	}
+	// Every session is tried: one unreadable or inconsistent snapshot does not stop the others
+	// (round 2 audit 15); the failures are returned together.
+	var errs []error
+	for _, sessionID := range c.cfg.Ledger.Sessions() {
+		state, err := c.read(ctx, sessionID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("session %s: %w", sessionID, err))
+			continue
+		}
+		if !state.Found {
+			continue
+		}
+		if err := ValidateSessionWithdrawalSnapshot(state.SessionState); err != nil {
+			errs = append(errs, fmt.Errorf("session %s: %w", sessionID, err))
+			continue
+		}
+		c.mu.Lock()
+		e := c.sessions[sessionID]
+		if e == nil {
+			e = &cachedSession{}
+			c.sessions[sessionID] = e
+		}
+		if e.up || c.cfg.Tracker == nil {
+			e.state, e.have, e.readHeight, e.refreshDue = state, true, head, false
+			e.gen = c.bumpLocked()
+		}
+		gen := e.gen
+		c.mu.Unlock()
+		c.prune(sessionID, state.NextExpectedSequence, head, gen)
+	}
+	return errors.Join(errs...)
+}
+
 // BoundTo counts the cached sessions bound to builder.
 func (c *SessionCache) BoundTo(builder string) int {
 	c.mu.Lock()
@@ -198,6 +288,21 @@ func (c *SessionCache) BoundTo(builder string) int {
 		}
 	}
 	return n
+}
+
+// CachedNextExpectedSequence returns the session's cached on-chain next_expected_sequence without
+// performing any chain RPC, or (0, false) when no live state is currently cached.
+func (c *SessionCache) CachedNextExpectedSequence(sessionID string) (uint64, bool) {
+	if c == nil {
+		return 0, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.sessions[sessionID]
+	if s == nil || !s.have || !s.state.Found {
+		return 0, false
+	}
+	return s.state.NextExpectedSequence, true
 }
 
 // Head returns the latest height seen, 0 before any.
@@ -446,6 +551,11 @@ func (c *SessionCache) read(ctx context.Context, sessionID string) (Session, err
 	}
 	if err != nil {
 		return Session{}, fmt.Errorf("%w: session state: %v", ErrUnavailable, err)
+	}
+	if c.cfg.VerifyWithdrawalSnapshot {
+		if err := ValidateSessionWithdrawalSnapshot(state); err != nil {
+			return Session{}, err
+		}
 	}
 	return Session{SessionState: state, Found: true}, nil
 }

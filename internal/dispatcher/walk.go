@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -304,8 +306,19 @@ func (d *Dispatcher) step(ctx context.Context, o *order) done {
 			d.cfg.Metrics.Add(opsmetrics.CounterSkips, opsmetrics.SkipNotInRoster, members-min(uint64(st.Cursor), members))
 			return d.fail(o, d.walkExhausted(ctx, st, membersExhausted(uint64(st.Cursor), members, st.skipSummary())))
 		}
-		d.cfg.Metrics.Add(opsmetrics.CounterSkips, opsmetrics.SkipNotInRoster, uint64(cand.Rank-min(cand.Rank, st.Cursor)))
+		notInRoster := uint64(cand.Rank - min(cand.Rank, st.Cursor))
 		offered, err := d.issue(ctx, o, cand)
+		if err == nil {
+			// Counted once, when the walk moves past them; an order put back (the offer gate, a
+			// failed issue) tries the same candidate again (D9 round-01 #11).
+			d.cfg.Metrics.Add(opsmetrics.CounterSkips, opsmetrics.SkipNotInRoster, notInRoster)
+		}
+		if errors.Is(err, errOfferDeferred) {
+			// Kicked when the Worker answers an offer out (offerGate); parked, so a new block
+			// tries again too.
+			o.parked = true
+			return done{}
+		}
 		if err != nil {
 			d.log.Error("ticket not issued", "session_id", st.SessionID, "order_sequence", st.Sequence, "err", err)
 			o.parked = true
@@ -429,13 +442,17 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 	if stored, ok := roundsBinding(st); !ok || stored != bound {
 		fresh = true
 	}
-	var sticky *taskv1.DispatchStickySnapshotV1
+	var stickyDec stickyDecision
 	if fresh {
-		var wait bool
-		sticky, wait = d.stickySnapshot(o, session)
-		if wait {
-			o.parked = true
-			return false, done{}
+		if d.cfg.Dispatch.EnableNonblockingSticky {
+			stickyDec = d.resolveSticky(o, session)
+		} else {
+			sticky, wait := d.stickySnapshot(o, session)
+			if wait {
+				o.parked = true
+				return false, done{}
+			}
+			stickyDec = stickyDecision{deterministic: sticky}
 		}
 	}
 	root, _ := d.cfg.Handraises.LatestRoot()
@@ -453,7 +470,21 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 			return false, d.fail(o, err)
 		}
 		if fresh {
-			ord, err := dispatchdraw.NewOrder(draw.Drawn, roster, sticky, params.Sticky, esh, st.Sequence)
+			var ord *dispatchdraw.Order
+			var prefs []string
+			if d.cfg.Dispatch.EnablePrefixAffinity {
+				prefs = d.affinityPreferences(ctx, o, draw.Pool, roster)
+			}
+			if stickyDec.preferredOp != "" {
+				prefs = append(prefs, stickyDec.preferredOp)
+			}
+			stickySnap := stickyDec.deterministic
+			prefs, stickySnap, hasBillingOrder := d.applyBillingPriorityPreferences(o, draw, roster, prefs, stickySnap, params.Sticky, esh)
+			if d.cfg.Dispatch.EnablePrefixAffinity || stickyDec.preferredOp != "" || hasBillingOrder {
+				ord, err = dispatchdraw.NewOrderWithPreferences(draw.Drawn, nil, roster, stickySnap, params.Sticky, esh, st.Sequence, prefs)
+			} else {
+				ord, err = dispatchdraw.NewOrder(draw.Drawn, roster, stickySnap, params.Sticky, esh, st.Sequence)
+			}
 			if err != nil {
 				return false, d.fail(o, err)
 			}
@@ -481,7 +512,21 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 		if err != nil {
 			return false, d.fail(o, err)
 		}
-		ord, err := dispatchdraw.NewOrderForPool(draw.Drawn, draw.Pool, allRoster, sticky, params.Sticky, esh, st.Sequence)
+		var ord *dispatchdraw.Order
+		var prefs []string
+		if d.cfg.Dispatch.EnablePrefixAffinity {
+			prefs = d.affinityPreferences(ctx, o, draw.Pool, allRoster)
+		}
+		if stickyDec.preferredOp != "" {
+			prefs = append(prefs, stickyDec.preferredOp)
+		}
+		stickySnap := stickyDec.deterministic
+		prefs, stickySnap, hasBillingOrder := d.applyBillingPriorityPreferences(o, draw, allRoster, prefs, stickySnap, params.Sticky, esh)
+		if d.cfg.Dispatch.EnablePrefixAffinity || stickyDec.preferredOp != "" || hasBillingOrder {
+			ord, err = dispatchdraw.NewOrderWithPreferences(draw.Drawn, draw.Pool, allRoster, stickySnap, params.Sticky, esh, st.Sequence, prefs)
+		} else {
+			ord, err = dispatchdraw.NewOrderForPool(draw.Drawn, draw.Pool, allRoster, stickySnap, params.Sticky, esh, st.Sequence)
+		}
 		if err != nil {
 			return false, d.fail(o, err)
 		}
@@ -497,6 +542,10 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 		o.draw = ord
 	}
 	orderVal, orderValKnown := d.exactOrderValue(ctx, signedOrder)
+	quotaVal := orderVal
+	if d.cfg.Estimator != nil {
+		quotaVal, _ = d.exactEstimatedOrderValue(ctx, signedOrder)
+	}
 	rankByOp := make(map[string]uint32, len(o.draw.Members))
 	for i, m := range o.draw.Members {
 		rankByOp[m.OperatorAddress] = uint32(i)
@@ -528,7 +577,7 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 					if d.cfg.Liability != nil && !d.cfg.Liability.CanTakeOrder(ctx, m.OperatorAddress, true, orderVal) {
 						return false
 					}
-					return !d.quotaExhausted(ctx, o, m.OperatorAddress, orderVal)
+					return !d.quotaExhausted(ctx, o, m.OperatorAddress, quotaVal)
 				case 2:
 					if !staked || !orderValKnown {
 						return false
@@ -536,7 +585,7 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 					if d.cfg.Liability != nil && !d.cfg.Liability.CanTakeOrder(ctx, m.OperatorAddress, true, orderVal) {
 						return false
 					}
-					return d.quotaExhausted(ctx, o, m.OperatorAddress, orderVal)
+					return d.quotaExhausted(ctx, o, m.OperatorAddress, quotaVal)
 				case 3:
 					if staked {
 						return false
@@ -691,17 +740,66 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	}
 	tier, _ := d.cfg.Dispatch.AcceptTimeoutTier(tierRTT)
 	skip := ""
+	var reservation offerKey
+	reserved := false
+	now := d.clock.Now()
 	switch {
+	case d.billingPaused(o, operator):
+		skip = opsmetrics.SkipWorkerPaused
+	case d.v1Paused(o, operator):
+		skip = SkipV1EnvPaused
 	case !d.cfg.Streams.Connected(operator):
 		skip = opsmetrics.SkipUnreachable
+	}
+	if skip == "" {
+		// The offer gate (dispatch.max_offers_out_per_worker): an order that has to wait for this
+		// candidate's offers out is put back, in arrival order, before the chain reads and the
+		// quota a candidate costs, so a kick that does not let it through is cheap (D9 round-01
+		// #11). One that waited dispatch.max_offer_gate_wait_ms passes the candidate over like an
+		// unsent ticket and the walk goes on, or fails NO_CAPACITY (#2).
+		if wait, w := d.offers.wait(operator, o.key(), now); wait {
+			if !d.offers.waitedOut(w, now) {
+				d.armGateWake(o, w, now)
+				return false, errOfferDeferred
+			}
+			skip = opsmetrics.SkipOfferGateWait
+		}
+	}
+	switch {
+	case skip != "":
 	case d.cortexPending(ctx, operator, o.signed.GetOrder().GetEarliestSubmitHeight()):
 		skip = opsmetrics.SkipRotationPending
 	default:
 		// Last, so a member that is skipped anyway holds no quota. The hold covers the accept
 		// window; an accept extends it until the entry is recorded.
 		skip = d.quotaSkip(ctx, o, operator, time.Duration(timeoutMs)*time.Millisecond+quotaOfferMargin)
+		if skip != "" {
+			break
+		}
+		// The Worker already has dispatch.max_offers_out_per_worker offers of this Builder to
+		// answer: the order waits (parked) until one of them is answered or times out, and its
+		// ticket is stamped then, so its accept window is not spent queued behind the others. The
+		// quota held for this offer goes back meanwhile.
+		r, ok, w := d.offers.reserve(operator, o.key(), now)
+		if !ok {
+			d.quotaRelease(st)
+			d.armGateWake(o, w, now)
+			return false, errOfferDeferred
+		}
+		reservation, reserved = r, true
+	}
+	if skip != "" {
+		// Passed over for any reason: the order no longer waits for this candidate's gate.
+		d.kickAll(d.offers.leave(operator, o.key(), now))
 	}
 	reachable := skip == ""
+	sent := false
+	defer func() {
+		// A reservation whose offer did not go out is given back.
+		if reserved && !sent {
+			d.kickAll(d.offers.cancel(operator, reservation, d.clock.Now()))
+		}
+	}()
 	var newRound *roundState
 	if len(st.Rounds) == 0 || st.Rounds[len(st.Rounds)-1].Number != o.rosterRound {
 		rosterRaw, err := marshal(o.roster.Msg)
@@ -711,12 +809,35 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		newRound = &roundState{Number: o.rosterRound, Pass: o.rosterPass, EarliestSubmitHeight: o.signed.GetOrder().GetEarliestSubmitHeight(),
 			RootDigest: append([]byte(nil), o.roster.RootDigest[:]...), Roster: rosterRaw}
 	}
-	now := d.clock.Now()
+	var inlineInput []byte
+	if reachable {
+		// Loaded before stamping accept_deadline_ms so reading the local input store does not
+		// consume any of the candidate's accept window.
+		inlineInput = d.inlineOfferPayload(ctx, o, operator)
+	}
+	// The inline bytes are reserved in the stream hub's backlog bounds until the offer is stored
+	// there; every way out before that gives the reservation back.
+	releaseInline := func() {
+		if hub, ok := d.cfg.Streams.(InlineStreams); ok && len(inlineInput) > 0 {
+			hub.ReleaseInline(operator, len(inlineInput))
+		}
+		inlineInput = nil
+	}
+	now = d.clock.Now()
 	deadlineMs := uint64(now.UnixMilli()) + timeoutMs
 	ticket := d.ticket(o, cand, deadlineMs)
 	raw, hash, err := signTicket(d.cfg.Signer.Key(), ticket)
 	if err != nil {
+		releaseInline()
 		return false, err
+	}
+	if len(inlineInput) > 0 {
+		// The offer must still fit the one frame bound of the stream with the stream's nonce and
+		// cursor around it; an order too large for that goes without inline input.
+		size := proto.Size(&nexusv1.DispatchOfferV1{Ticket: ticket, SignedOrder: o.signed, InlineInput: inlineInput})
+		if size+inlineFrameOverhead > dispatch.MaxMessageBytes {
+			releaseInline()
+		}
 	}
 	prev := cloneState(st)
 	if newRound != nil {
@@ -727,12 +848,13 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	var hadFree bool
 	var slotIssued, slotNonce uint64
 	if reachable {
-		hadFree, slotIssued, slotNonce = d.slots.tryDispatch(operator, currentHandraise)
+		hadFree, slotIssued, slotNonce = d.slots.tryDispatch(operator, currentHandraise, hash, time.UnixMilli(int64(deadlineMs)), now)
 	}
 	a := attemptState{
 		Ticket: raw, Hash: append([]byte(nil), hash[:]...), Rank: cand.Rank, Operator: operator,
 		DeadlineMs: deadlineMs, Tier: tier, WaitMs: uint32(timeoutMs),
 		HadFreeSlot: &hadFree, SlotIssued: slotIssued, SlotNonce: slotNonce, Sent: reachable,
+		InlineInput: len(inlineInput) > 0,
 	}
 	if !reachable {
 		a.Outcome = outcomeTimeout
@@ -752,8 +874,9 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	}
 	if err := save(d.cfg.Store, st); err != nil {
 		if reachable {
-			d.slots.release(operator, slotIssued, slotNonce)
+			d.slots.settle(operator, hash[:], false)
 		}
+		releaseInline()
 		*st = *prev
 		return false, err
 	}
@@ -771,7 +894,8 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		d.log.Info(message, "session_id", st.SessionID, "order_sequence", st.Sequence, "rank", cand.Rank, "operator", operator, "reason", skip)
 		return false, nil
 	}
-	frames := []*nexusv1.DispatchStreamFrameV1{{Message: &nexusv1.DispatchStreamFrameV1_Offer{Offer: &nexusv1.DispatchOfferV1{Ticket: ticket, SignedOrder: o.signed}}}}
+	offer := &nexusv1.DispatchOfferV1{Ticket: ticket, SignedOrder: o.signed, InlineInput: inlineInput}
+	frames := []*nexusv1.DispatchStreamFrameV1{{Message: &nexusv1.DispatchStreamFrameV1_Offer{Offer: offer}}}
 	if notice := rootNotice(o, operator); notice != nil {
 		frames = append([]*nexusv1.DispatchStreamFrameV1{notice}, frames...)
 	}
@@ -779,14 +903,124 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		d.log.Info("dispatch offer not sent; ticket timed out", "session_id", st.SessionID, "order_sequence", st.Sequence, "operator", operator, "err", err)
 		a := &round.Attempts[len(round.Attempts)-1]
 		a.Sent = false
-		d.slots.release(operator, a.SlotIssued, a.SlotNonce)
+		releaseInline()
+		d.slots.settle(operator, a.Hash, false)
 		d.timeoutLocked(o, a, false)
 		return false, nil
 	}
+	if reserved {
+		sent = true
+		d.offers.commit(operator, reservation, hash, time.UnixMilli(int64(deadlineMs)))
+	}
 	// The ticket times out at its deadline, not a full window after the offer was queued.
-	d.armTimer(o, hash, time.UnixMilli(int64(deadlineMs)).Sub(d.clock.Now()))
+	now = d.clock.Now()
+	d.armTimer(o, hash, time.UnixMilli(int64(deadlineMs)).Sub(now))
+	if d.log.Enabled(ctx, slog.LevelDebug) {
+		// Hot-path timing: when the offer was handed to the stream, and how much of its window
+		// was already gone (signing, the synced store of the stream message, waiting for the
+		// operator's send lock).
+		d.log.Debug("dispatch offer queued", "session_id", st.SessionID, "order_sequence", st.Sequence, "task_id", st.TaskID,
+			"operator", operator, "inline", len(inlineInput) > 0, "left_ms", int64(deadlineMs)-now.UnixMilli())
+	}
 	d.syncOrder(st)
 	return true, nil
+}
+
+// armGateWake kicks the order when its wait at an offer gate reaches the bound, so it is passed
+// over then even with no answer or block to kick it. Armed once per wait. Caller holds o.mu.
+func (d *Dispatcher) armGateWake(o *order, w gateWait, now time.Time) {
+	if !w.queued || d.offers.maxWait <= 0 {
+		return
+	}
+	key := o.key()
+	d.clock.AfterFunc(max(w.since.Add(d.offers.maxWait).Sub(now), 0), func() { d.kick(key) })
+}
+
+// inlineFrameOverhead is the room kept in a stream frame around an inline offer: the frame's
+// 32-byte nonce, its cursor and the field tags and lengths.
+const inlineFrameOverhead = 128
+
+// inlineOfferPayload is the order's input to send inline in operator's offer, or nil when the
+// Worker reads it after its accept as before. The input goes inline only when every condition
+// holds:
+//   - dispatch.inline_input_max_bytes is set (0, the default, sends none);
+//   - the order's input is text (TEXT_GENERATION or CHAT): image, video, speech and multimodal
+//     inputs keep the offer-stage and post-accept reads;
+//   - operator's stream declared it decodes inline_input (a Cortex built before the field
+//     refuses, in its strict decoder, every offer that carries it) and the input is within what it
+//     declared, this Builder's bound and the protocol ceiling;
+//   - the stream hub's inline backlog bounds have room (ReserveInline).
+//
+// The input is read from the store and verified for each offer that carries it, before the
+// ticket's accept deadline is stamped; the order keeps no copy, so the inline input this process
+// holds is what the stream hub holds, which is bounded in bytes. A non-nil result holds a hub
+// reservation of its length. Caller holds o.mu.
+func (d *Dispatcher) inlineOfferPayload(ctx context.Context, o *order, operator string) []byte {
+	limit := d.cfg.Dispatch.InlineInputMaxBytes
+	hub, ok := d.cfg.Streams.(InlineStreams)
+	order := o.signed.GetOrder()
+	size := order.GetInputSizeBytes()
+	if limit == 0 || !ok || d.cfg.Inputs == nil || size == 0 || size > limit || size > dispatch.MaxInlineInputBytes ||
+		!dispatch.InlineInputTaskType(uint32(order.GetTaskType())) {
+		return nil
+	}
+	if declared := hub.InlineInputMax(operator); size > declared {
+		return nil
+	}
+	if !hub.ReserveInline(operator, int(size)) {
+		d.log.Info("inline offer input withheld: the stream's inline backlog is full; the Worker reads the input after its accept",
+			"session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "operator", operator, "input_size_bytes", size)
+		return nil
+	}
+	input := d.loadInlineInput(ctx, o, size)
+	if input == nil {
+		hub.ReleaseInline(operator, int(size))
+	}
+	return input
+}
+
+// PreparedInputs is the optional side of the dispatcher's input source that opens an INPUT
+// OpenTask has prepared (synced, hash-checked) but not marked READY yet.
+type PreparedInputs interface {
+	OpenPreparedInput(ctx context.Context, sessionID, taskID, taskHash string, inputHash []byte) (io.ReadCloser, uint64, error)
+}
+
+// loadInlineInput reads the order's input of size bytes and checks it against the order's
+// input_hash; nil when it cannot be read or does not match. Caller holds o.mu.
+func (d *Dispatcher) loadInlineInput(ctx context.Context, o *order, size uint64) []byte {
+	rc, stored, err := d.cfg.Inputs.OpenInput(ctx, o.st.SessionID, o.st.TaskID, o.st.TaskHash)
+	if err != nil {
+		// OpenTask hands the order over before it marks the input READY, so the first offer of a
+		// fast walk can run ahead of the INPUT index (not found); the prepared bytes are already
+		// on disk under the order's full key. What is read either way is checked against the
+		// order's input_hash below.
+		if prepared, ok := d.cfg.Inputs.(PreparedInputs); ok {
+			if prc, pstored, perr := prepared.OpenPreparedInput(ctx, o.st.SessionID, o.st.TaskID, o.st.TaskHash, o.signed.GetOrder().GetInputHash()); perr == nil {
+				rc, stored, err = prc, pstored, nil
+			}
+		}
+	}
+	if err != nil {
+		d.log.Warn("inline dispatch input open failed; falling back to post-accept input fetch",
+			"session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "err", err)
+		return nil
+	}
+	defer rc.Close()
+	if stored != size {
+		return nil
+	}
+	buf := make([]byte, size)
+	if _, err := io.ReadFull(rc, buf); err != nil {
+		d.log.Warn("inline dispatch input read failed; falling back to post-accept input fetch",
+			"session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "err", err)
+		return nil
+	}
+	if err := dispatch.VerifyInlineOfferInput(buf, size, o.signed.GetOrder().GetInputHash()); err != nil {
+		d.log.Warn("inline dispatch input verification failed; falling back to post-accept input fetch",
+			"session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "err", err)
+		return nil
+	}
+	return buf
 }
 
 // rootNotice is the handraise root notice of the root the round's roster was built from, with
@@ -841,6 +1075,20 @@ func (d *Dispatcher) ticket(o *order, cand dispatchdraw.Candidate, deadlineMs ui
 	}
 }
 
+// UplinkBacklogs is the optional side of the stream hub that reports frames received from an
+// operator and not yet handled.
+type UplinkBacklogs interface {
+	UplinkBacklog(operator string) int64
+}
+
+// acceptTimerGraceMs is how long past an accept deadline the ticket timer waits while the
+// Worker's stream still holds unhandled frames, and acceptTimerRecheck how often it looks. An
+// accept handled within the grace is still judged by when it arrived (HandleDispatchAccept).
+const (
+	acceptTimerGraceMs = 200
+	acceptTimerRecheck = 5 * time.Millisecond
+)
+
 func (d *Dispatcher) armTimer(o *order, hash [32]byte, after time.Duration) {
 	if o.timer != nil {
 		o.timer.Stop()
@@ -868,6 +1116,13 @@ func (d *Dispatcher) onTimeout(key string, hash [32]byte) {
 		d.armTimer(o, hash, time.Duration(a.DeadlineMs-now)*time.Millisecond)
 		o.mu.Unlock()
 		return
+	} else if b, ok := d.cfg.Streams.(UplinkBacklogs); ok && now < a.DeadlineMs+acceptTimerGraceMs && b.UplinkBacklog(a.Operator) > 0 {
+		// The Worker's stream still has frames received and not yet handled: its accept may be
+		// among them, having arrived in time. Look again shortly; HandleDispatchAccept judges it by
+		// its arrival time. The grace only delays the ticket's timeout, never accepts a late answer.
+		d.armTimer(o, hash, acceptTimerRecheck)
+		o.mu.Unlock()
+		return
 	}
 	d.log.Info("dispatch ticket timed out", append([]any{"session_id", o.st.SessionID, "order_sequence", o.st.Sequence,
 		"operator", a.Operator}, d.answerTiming(o, a, true)...)...)
@@ -886,7 +1141,8 @@ func (d *Dispatcher) timeoutLocked(o *order, a *attemptState, received bool) {
 		d.log.Error("ticket timeout not written", "session_id", o.st.SessionID, "order_sequence", o.st.Sequence, "err", err)
 	}
 	if received {
-		d.slots.release(a.Operator, a.SlotIssued, a.SlotNonce)
+		d.slots.settle(a.Operator, a.Hash, false)
+		d.releaseOffer(a.Operator, a.Hash)
 		d.cfg.Metrics.Inc(opsmetrics.CounterSkips, opsmetrics.SkipTimeout)
 		d.recordOutcome(o, a, opsmetrics.OutcomeTimeout)
 		return
@@ -972,6 +1228,7 @@ func (d *Dispatcher) walkExhausted(ctx context.Context, st *orderState, reason s
 // resend is a retry. Caller holds o.mu.
 func (d *Dispatcher) fail(o *order, reason error) done {
 	st := o.st
+	d.releasePendingOffer(o)
 	if o.timer != nil {
 		o.timer.Stop()
 	}
@@ -1042,6 +1299,7 @@ func (d *Dispatcher) voidGeneration(ctx context.Context, o *order) {
 	st := o.st
 	d.quotaRelease(st)
 	if a := st.pending(); a != nil {
+		d.releasePendingOffer(o)
 		a.Outcome = outcomeVoided
 		if o.timer != nil {
 			o.timer.Stop()

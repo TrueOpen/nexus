@@ -84,6 +84,128 @@ func NewOrderForPool(drawn []dispatch.RosterMember, pool *Pool, firstRoster *Ros
 	return o, nil
 }
 
+// NewOrderWithPreferences builds the dispatch order from the VRF-weighted full-pool draw while
+// promoting eligible preferred operators (e.g. prefix cache affinity hits and/or non-blocking
+// last-known session worker) to the front of their own bond class (bonded vs unbonded under
+// stakeless admission), preserving relative VRF draw order for all other members.
+//
+// When len(preferred) == 0, it delegates directly to NewOrderForPool. When len(preferred) > 0,
+// any deterministic sticky winner within limits is appended after explicit preferred operators,
+// and StickyApplied is set only if that deterministic sticky winner remains at the head of its
+// bond class; otherwise StickyApplied is false and every ticket commits a fresh run
+// (orderSequence, 1), which on-chain validateDispatchSticky admits unconditionally.
+func NewOrderWithPreferences(
+	drawn []dispatch.RosterMember,
+	pool *Pool,
+	firstRoster *Roster,
+	sticky *taskv1.DispatchStickySnapshotV1,
+	params StickyParams,
+	earliestSubmitHeight, orderSequence uint64,
+	preferred []string,
+) (*Order, error) {
+	if len(preferred) == 0 {
+		return NewOrderForPool(drawn, pool, firstRoster, sticky, params, earliestSubmitHeight, orderSequence)
+	}
+	if len(drawn) == 0 {
+		return nil, ErrNoCapacity
+	}
+	if firstRoster == nil {
+		return nil, fmt.Errorf("dispatch order needs the first round's roster")
+	}
+
+	stickyValid := false
+	stickyWinner := sticky.GetLastRecordWinner()
+	if stickyWinner != "" && withinStickyLimits(sticky, params, earliestSubmitHeight) {
+		for _, m := range drawn {
+			if m.OperatorAddress == stickyWinner && firstRoster.Contains(m) {
+				stickyValid = true
+				break
+			}
+		}
+	}
+
+	seenPref := make(map[string]int, len(preferred)+1)
+	orderedPrefs := make([]string, 0, len(preferred)+1)
+	for _, op := range preferred {
+		if op == "" {
+			continue
+		}
+		if _, dup := seenPref[op]; dup {
+			continue
+		}
+		seenPref[op] = len(orderedPrefs)
+		orderedPrefs = append(orderedPrefs, op)
+	}
+	if stickyValid {
+		if _, dup := seenPref[stickyWinner]; !dup {
+			seenPref[stickyWinner] = len(orderedPrefs)
+			orderedPrefs = append(orderedPrefs, stickyWinner)
+		}
+	}
+
+	stakeless := pool != nil && pool.Epoch.StakelessAdmission
+	reorderClass := func(slice []dispatch.RosterMember) []dispatch.RosterMember {
+		if len(slice) <= 1 || len(orderedPrefs) == 0 {
+			return append([]dispatch.RosterMember(nil), slice...)
+		}
+		byOp := make(map[string]dispatch.RosterMember, len(slice))
+		for _, m := range slice {
+			if firstRoster.Contains(m) {
+				byOp[m.OperatorAddress] = m
+			}
+		}
+		promoted := make([]dispatch.RosterMember, 0, len(orderedPrefs))
+		promotedOps := make(map[string]bool, len(orderedPrefs))
+		for _, op := range orderedPrefs {
+			if m, ok := byOp[op]; ok {
+				promoted = append(promoted, m)
+				promotedOps[op] = true
+			}
+		}
+		if len(promoted) == 0 {
+			return append([]dispatch.RosterMember(nil), slice...)
+		}
+		out := make([]dispatch.RosterMember, 0, len(slice))
+		out = append(out, promoted...)
+		for _, m := range slice {
+			if !promotedOps[m.OperatorAddress] {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+
+	var members []dispatch.RosterMember
+	if stakeless {
+		bc := pool.BondedCount()
+		if bc > len(drawn) {
+			bc = len(drawn)
+		}
+		bonded := reorderClass(drawn[:bc])
+		unbonded := reorderClass(drawn[bc:])
+		members = make([]dispatch.RosterMember, 0, len(drawn))
+		members = append(members, bonded...)
+		members = append(members, unbonded...)
+	} else {
+		members = reorderClass(drawn)
+	}
+
+	o := &Order{Members: members, sequence: orderSequence}
+	if stickyValid {
+		dest := 0
+		if stakeless && !pool.IsStaked(stickyWinner) {
+			dest = pool.BondedCount()
+		}
+		if dest < len(o.Members) && o.Members[dest].OperatorAddress == stickyWinner {
+			o.StickyApplied = true
+			o.StickyRank = uint32(dest)
+			o.anchorSequence = sticky.GetAnchorSequence()
+			o.runCount = sticky.GetRunCount() + 1
+		}
+	}
+	return o, nil
+}
+
 func withinStickyLimits(s *taskv1.DispatchStickySnapshotV1, params StickyParams, esh uint64) bool {
 	if s.GetRunCount() >= params.MaxOrders {
 		return false

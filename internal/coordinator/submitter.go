@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -86,12 +87,18 @@ func (e *SubmissionError) Unwrap() error { return e.Err }
 //
 // With signer == nil it fails closed: no account sequence query, no broadcast of an unsigned Tx.
 type defaultSubmitter struct {
+	// settleSims keeps, per task, the last successful SimulateSettle result, so SubmitSettle signs
+	// with the gas that simulation measured instead of simulating again (guarded by seqMu).
+	settleSims    map[string]chaincli.SimResult
 	log           *slog.Logger
 	chain         chaincli.Client // source of truth for transactions and Task queries
 	hub           chaincli.Client // source of truth for Builder selection and Profile
 	signer        chaincli.TxSigner
 	serviceSigner signer.Signer
 	chainCfg      config.ChainConfig
+	// recordGasCap bounds the gas a record transaction is raised to by its simulation
+	// (dispatch.record_gas_max; 0: estimatedGasCap). Set with SetRecordGasCap.
+	recordGasCap uint64
 
 	// Local sequence cache: avoids querying the account per Tx and sequence races under concurrent submits.
 	// seqMu serializes signed submissions (the sequence of one account is inherently a serial resource).
@@ -107,6 +114,20 @@ type defaultSubmitter struct {
 	lastBroadcast time.Duration
 
 	simulate simulateCounters
+
+	// singleReceiptGuard, when set (package A, v1_submit.go), refuses MsgSubmitInferReceipt for a
+	// V1 task. Read atomically: the check never takes the sequence lock.
+	singleReceiptGuard atomic.Pointer[SingleReceiptGuard]
+	// recordWaiting counts dispatch records queued for seqMu: V1 receipt sends yield to them
+	// (v1_submit.go). lockStats accounts both.
+	recordWaiting atomic.Int32
+	lockStats     seqLockCounters
+	// zeroFee makes txFee sign no fee: set by signAndBroadcastFee while it signs a V1 protocol
+	// transaction the chain may exempt (atomic: SimulateShieldBatch reads txFee without seqMu).
+	zeroFee atomic.Bool
+	// feeExempt counts the V1 protocol transactions signed with no fee and those the chain
+	// refused for their fee and that went out again paying (feeFallbacks).
+	feeExempt, feeFallbacks atomic.Uint64
 }
 
 // newDefaultSubmitter is the unsigned skeleton submitter (default of coordinator.New).
@@ -139,10 +160,149 @@ func (s *defaultSubmitter) SubmitOpenVerify(ctx context.Context, tx chaincli.Ope
 	if err := validateInferReceipt(tx.InferReceipt); err != nil {
 		return chaincli.TxResult{}, prepareSubmissionError("MsgSubmitInferReceipt: %v", err)
 	}
-	return s.submitMsg(ctx, "MsgSubmitInferReceipt", chaincli.TypeURLMsgSubmitInferReceipt, &taskv1.MsgSubmitInferReceipt{
+	// Last line of defence 1 of the V1 wiring plan: a V1 task's receipt never leaves as a single
+	// MsgSubmitInferReceipt, whichever caller built it.
+	if err := s.checkSingleReceipt(ctx, tx.TaskID); err != nil {
+		return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Definitive: true, Err: err}
+	}
+	msgAny, err := chaincli.PackAny(chaincli.TypeURLMsgSubmitInferReceipt, &taskv1.MsgSubmitInferReceipt{
 		Receipt:          tx.InferReceipt,
 		SubmitterAddress: tx.Submitter,
 	})
+	if err != nil {
+		return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Definitive: true, Err: err}
+	}
+	s.seqMu.Lock()
+	defer s.seqMu.Unlock()
+	if s.sequenceStale() {
+		if err := s.refreshSequence(ctx); err != nil {
+			return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Err: fmt.Errorf("submit MsgSubmitInferReceipt: account info: %w", err)}
+		}
+	}
+	gas := s.estimateGasLocked(ctx, "MsgSubmitInferReceipt", msgAny)
+	build := func(p chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildSignedTx(s.signer, s.withGas(p, gas), msgAny)
+	}
+	return s.submitBuiltLocked(ctx, "MsgSubmitInferReceipt", chaincli.TypeURLMsgSubmitInferReceipt, build, nil)
+}
+
+// Gas estimation for a message whose cost depends on its content (an InferReceipt's cost grows
+// with its output frames): the chain's simulation, times estimatedGasMargin plus
+// estimatedGasHeadroom, never above estimatedGasCap. chain.gas_limit is the gas of a message that
+// cannot be simulated; since I3 it no longer floors a simulated one, whose fee is its gas × the
+// chain's price (txFee). A fixed
+// chain.gas_limit (200000 by default) ran out on a 32-token receipt (200356 used); the chain then
+// refuses it on every try and the order never settles.
+const (
+	estimatedGasMargin   = 1.3
+	estimatedGasHeadroom = 20_000
+	estimatedGasCap      = 20_000_000
+	// simulateGasTimeout bounds the simulation made only to size the gas (estimateGasLocked).
+	simulateGasTimeout = 2 * time.Second
+)
+
+// estimateGasLocked is the gas limit to sign msgAny with: chain.gas_limit when the simulation
+// cannot be run or refuses the message (the broadcast then fails or passes exactly as it did
+// before), otherwise the simulated gas with margin. Caller must hold seqMu.
+func (s *defaultSubmitter) estimateGasLocked(ctx context.Context, kind string, msgAny *anypb.Any) uint64 {
+	// The simulation runs under seqMu, which record transactions also need: a slow or stuck node
+	// must not hold them up for the gRPC timeout. Past simulateGasTimeout the configured limit is
+	// used, as when the node cannot simulate.
+	simCtx, cancel := context.WithTimeout(ctx, simulateGasTimeout)
+	defer cancel()
+	sim, err := s.simulateRetryingSequenceLocked(simCtx, msgAny)
+	if err != nil {
+		if s.log != nil {
+			s.log.Debug("gas estimate unavailable; signing with chain.gas_limit", "kind", kind, "gas_limit", s.chainCfg.GasLimit, "err", err)
+		}
+		return max(s.chainCfg.GasLimit, unsimulatedFloor(kind))
+	}
+	return s.gasFromSimulation(kind, sim)
+}
+
+// unsimulatedFloor is the least gas a kind with a reserve is signed with when it cannot be
+// simulated: the measured cost of its closing path (291,124 / 201,832) with the margin, so a node
+// that cannot simulate does not run the last Verifier answer of a round out of gas.
+func unsimulatedFloor(kind string) uint64 {
+	switch kind {
+	case "MsgBatchSubmitVerifyResult":
+		return 400_000
+	case "MsgBatchSubmitVerifyCommit":
+		return 280_000
+	default:
+		return 0
+	}
+}
+
+// Gas a message may spend on chain beyond what its simulation measured, because what it does
+// depends on transactions the simulation cannot see. The Verifiers of a round answer at about the
+// same time and their commits and results are relayed one after the other, each simulated against
+// the last committed state: none of the simulations sees the others, but the one the block
+// executes last also starts the reveal phase (commits: allSelectedVerifierCommitsAccepted ->
+// startRevealPhaseFromAssignment) or closes the round (results: AcceptedResultCount ==
+// SelectedVerifierCount -> closeRoundOnce). Measured with three Verifiers (D9, local chain,
+// gas_audit.py): a result 169,460 gas, the result that closes the round 291,124 (+121,664); a
+// commit 141,840, the commit that starts the reveal 201,832 (+59,992). The 200,000 a result was
+// signed with ran the last one out of gas (GPU1: 200,066 at Delete; D9 before: 82 results and
+// 129 commits refused), and the relay then failed the Verifier's submission. The reserves are
+// about 1.6 times the measured extra cost (more Verifiers in a round, a longer close), added to
+// the simulated gas before the margin.
+const (
+	verifyResultCloseGasReserve  = 200_000
+	verifyCommitRevealGasReserve = 100_000
+)
+
+// heartbeatClockGasReserve is the reserve of MsgBuilderHeartbeat (I5). A heartbeat's cost depends
+// on the V1 outage clock its block executes on: the one that clears an automatic infrastructure
+// outage (v1NoteBuilderTx: clock rewrite and EventAutoInfraOutageCleared) costs more than its
+// simulation on a state where the clock was already noted. I5 Run A: both Task Builders'
+// heartbeats of one block out of gas, simulated at about 43,100 gas, 76,167 / 78,560 used
+// (+33,073 beyond the simulation); about 1.3 times that.
+const heartbeatClockGasReserve = 45_000
+
+// attestMaterialGasReserve is the reserve of MsgBatchAttestMaterialReceipts (I5). An attestation
+// locks material and its cost follows the panel and clock state of the block it runs in, which
+// its simulation on the last committed state does not see: an attestation simulated at about
+// 43,000-45,000 gas can take a path about 115,000-137,000 gas dearer (I5 runs: 76,228 / 182,080
+// used against about 43,200 / 122,800 simulated, then, with an 80,000 reserve, 181,940 and
+// 180,357 used out of gas against about 44,500 simulated). I5 final Run A then saw a gap of
+// 164,010 (43,094 simulated, 207,105 used; not out of gas at 180,000). The reserve is the
+// largest gap seen (164,010) plus 30%, rounded up (I7).
+const attestMaterialGasReserve = 213_300
+
+// unsimulatedGasReserve is the reserve of kind (see above); 0 for a message whose simulation
+// covers what it does.
+func unsimulatedGasReserve(kind string) uint64 {
+	switch kind {
+	case "MsgBatchSubmitVerifyResult":
+		return verifyResultCloseGasReserve
+	case "MsgBatchSubmitVerifyCommit":
+		return verifyCommitRevealGasReserve
+	case "MsgBuilderHeartbeat":
+		return heartbeatClockGasReserve
+	case "MsgBatchAttestMaterialReceipts":
+		return attestMaterialGasReserve
+	default:
+		return 0
+	}
+}
+
+// gasFromSimulation is the gas limit for a message whose simulation returned sim: chain.gas_limit
+// when it was refused or reported nothing, otherwise the simulated gas plus the kind's reserve for
+// what the simulation could not see (unsimulatedGasReserve) with margin, never above
+// estimatedGasCap. A simulated message is signed with that gas even below chain.gas_limit: its
+// fee is gas × price, and a fixed floor made every transaction pay for chain.gas_limit (I3).
+func (s *defaultSubmitter) gasFromSimulation(kind string, sim chaincli.SimResult) uint64 {
+	configured := s.chainCfg.GasLimit
+	if !sim.OK || sim.GasEstimate == 0 {
+		return max(configured, unsimulatedFloor(kind))
+	}
+	estimate := uint64(float64(sim.GasEstimate+unsimulatedGasReserve(kind))*estimatedGasMargin) + estimatedGasHeadroom
+	estimate = min(estimate, uint64(estimatedGasCap))
+	if s.log != nil {
+		s.log.Debug("gas estimated", "kind", kind, "simulated", sim.GasEstimate, "estimate", estimate, "gas_limit", configured)
+	}
+	return estimate
 }
 
 // SubmitVerifierHandraises relays a Verifier-duty handraise proposal as
@@ -242,10 +402,27 @@ func (s *defaultSubmitter) SubmitSettle(ctx context.Context, tx chaincli.SettleT
 	if err != nil {
 		return chaincli.TxResult{}, prepareSubmissionError("MsgSettleTask: %v", err)
 	}
-	return s.submitMsg(ctx, "MsgSettleTask", chaincli.TypeURLMsgSettleTask, &taskv1.MsgSettleTask{
+	msgAny, err := chaincli.PackAny(chaincli.TypeURLMsgSettleTask, &taskv1.MsgSettleTask{
 		TaskId:           taskID,
 		SubmitterAddress: tx.Submitter,
 	})
+	if err != nil {
+		return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Definitive: true, Err: err}
+	}
+	s.seqMu.Lock()
+	defer s.seqMu.Unlock()
+	// The settlement was simulated right before (settlePassesSimulationLocked): sign with the gas
+	// that simulation measured. Without one (a caller that did not simulate), estimate as usual.
+	sim, simulated := s.settleSims[tx.TaskID]
+	delete(s.settleSims, tx.TaskID)
+	if !simulated {
+		return s.submitAnyLocked(ctx, "MsgSettleTask", chaincli.TypeURLMsgSettleTask, msgAny)
+	}
+	gas := s.gasFromSimulation("MsgSettleTask", sim)
+	build := func(p chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildSignedTx(s.signer, s.withGas(p, gas), msgAny)
+	}
+	return s.submitBuiltLocked(ctx, "MsgSettleTask", chaincli.TypeURLMsgSettleTask, build, nil)
 }
 
 // SettleSimulator dry-runs MsgSettleTask against the chain's current state: nothing is
@@ -280,7 +457,16 @@ func (s *defaultSubmitter) SimulateSettle(ctx context.Context, tx chaincli.Settl
 			return chaincli.SimResult{}, fmt.Errorf("simulate MsgSettleTask: account info: %w", err)
 		}
 	}
-	return s.simulateRetryingSequenceLocked(ctx, msgAny)
+	result, err := s.simulateRetryingSequenceLocked(ctx, msgAny)
+	if err == nil && result.OK {
+		if s.settleSims == nil {
+			s.settleSims = map[string]chaincli.SimResult{}
+		}
+		// Bounded: one entry per task between its simulation and its settle; a task that is not
+		// settled after a passing simulation leaves one small entry until the next simulation of it.
+		s.settleSims[tx.TaskID] = result
+	}
+	return result, err
 }
 
 // SubmitSweepDeadline runs one bounded deadline sweep as MsgSweepDeadline.
@@ -590,8 +776,18 @@ func (s *defaultSubmitter) submitLocked(ctx context.Context, kind, typeURL strin
 	return s.submitAnyLocked(ctx, kind, typeURL, msgAny)
 }
 
+// submitAnyLocked signs msgAny with the gas its simulation calls for (estimateGasLocked; the fixed
+// chain.gas_limit ran Verifier handraise proposals and receipts out of gas) and broadcasts it.
 func (s *defaultSubmitter) submitAnyLocked(ctx context.Context, kind, typeURL string, msgAny *anypb.Any) (chaincli.TxResult, error) {
-	build := func(p chaincli.TxParams) ([]byte, error) { return chaincli.BuildSignedTx(s.signer, p, msgAny) }
+	if s.sequenceStale() {
+		if err := s.refreshSequence(ctx); err != nil {
+			return chaincli.TxResult{}, &SubmissionError{Phase: SubmissionPrepare, Err: fmt.Errorf("submit %s: account info: %w", kind, err)}
+		}
+	}
+	gas := s.estimateGasLocked(ctx, kind, msgAny)
+	build := func(p chaincli.TxParams) ([]byte, error) {
+		return chaincli.BuildSignedTx(s.signer, s.withGas(p, gas), msgAny)
+	}
 	return s.submitBuiltLocked(ctx, kind, typeURL, build, nil)
 }
 
@@ -605,7 +801,7 @@ func (s *defaultSubmitter) submitBuiltLocked(ctx context.Context, kind, typeURL 
 		}
 	}
 
-	res, err := s.signAndBroadcast(ctx, kind, typeURL, build, persist)
+	res, err := s.signAndBroadcastFee(ctx, kind, typeURL, build, persist)
 	if err != nil {
 		// Broadcast failure (network/node unreachable): unknown whether the sequence was consumed -> mark dirty.
 		// A failure before the broadcast (signing refused, e.g. a revoked service key, or the
@@ -633,7 +829,7 @@ func (s *defaultSubmitter) submitBuiltLocked(ctx context.Context, kind, typeURL 
 	if err := s.refreshSequence(ctx); err != nil {
 		return res, &SubmissionError{Phase: SubmissionPrepare, Result: res, Err: fmt.Errorf("submit %s: refresh sequence: %w", kind, err)}
 	}
-	res, err = s.signAndBroadcast(ctx, kind, typeURL, build, persist)
+	res, err = s.signAndBroadcastFee(ctx, kind, typeURL, build, persist)
 	if err != nil {
 		if reachedBroadcast(err) {
 			s.seqValid = false
@@ -641,6 +837,9 @@ func (s *defaultSubmitter) submitBuiltLocked(ctx context.Context, kind, typeURL 
 		return res, err
 	}
 	if res.Code != 0 {
+		if isSequenceMismatch(res) {
+			s.seqValid = false
+		}
 		return res, definitiveSubmissionError(kind, res, "rejected after sequence refresh")
 	}
 	s.sequence++
@@ -705,8 +904,49 @@ func (s *defaultSubmitter) txParams() chaincli.TxParams {
 		Sequence:      s.sequence,
 		GasLimit:      s.chainCfg.GasLimit,
 		FeeDenom:      s.chainCfg.FeeDenom,
-		FeeAmount:     s.chainCfg.TxFee(s.chainCfg.GasLimit),
+		FeeAmount:     s.txFee(s.chainCfg.GasLimit),
 	}
+}
+
+// signAndBroadcastFee is signAndBroadcast with the V1 protocol fee exemption (product decision
+// 2026-12-15): on a chain that charges fees, a Task Builder V1 protocol transaction
+// (chaincli.ProtocolFeeExempt) is signed with no fee. A node that refuses it for its fee
+// (insufficient fee: the chain does not exempt this signer or message, the Builder is past its
+// per-block allowance, or the chain predates the exemption) consumed no sequence; the transaction
+// is signed again at the same sequence with gas × price and sent, and a warning is logged. Any
+// other transaction pays as before. Caller must hold seqMu.
+func (s *defaultSubmitter) signAndBroadcastFee(ctx context.Context, kind, typeURL string, build func(chaincli.TxParams) ([]byte, error), persist func([]byte) error) (chaincli.TxResult, error) {
+	if !chaincli.ProtocolFeeExempt(typeURL) || !s.chargesFee() {
+		return s.signAndBroadcast(ctx, kind, typeURL, build, persist)
+	}
+	s.zeroFee.Store(true)
+	res, err := s.signAndBroadcast(ctx, kind, typeURL, build, persist)
+	s.zeroFee.Store(false)
+	if err != nil || !chaincli.InsufficientFee(res) {
+		if err == nil && res.Code == 0 {
+			s.feeExempt.Add(1)
+		}
+		return res, err
+	}
+	s.feeFallbacks.Add(1)
+	if s.log != nil {
+		s.log.Warn("zero-fee protocol transaction refused for its fee; signing it again with the fee",
+			"kind", kind, "type_url", typeURL, "signer", s.signer.Address(), "sequence", s.sequence,
+			"code", res.Code, "codespace", res.Codespace, "raw_log", res.RawLog)
+	}
+	return s.signAndBroadcast(ctx, kind, typeURL, build, persist)
+}
+
+// chargesFee reports whether a transaction would pay a fee at all (the chain's price, or
+// chain.gas_price, above 0, or the fixed fee_amount while the price was never read).
+func (s *defaultSubmitter) chargesFee() bool {
+	return strings.Trim(strings.TrimSpace(s.txFee(1_000_000)), "0") != ""
+}
+
+// FeeExemptionStats reports how many V1 protocol transactions went out with no fee and how many
+// the chain refused for their fee and were sent again paying.
+func (s *defaultSubmitter) FeeExemptionStats() (exempt, fallbacks uint64) {
+	return s.feeExempt.Load(), s.feeFallbacks.Load()
 }
 
 // signAndBroadcast signs with build at the currently cached sequence, hands the bytes to persist

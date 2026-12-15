@@ -29,6 +29,7 @@ func (c *Coordinator) OnTakeover(_ context.Context, o types.Order) error {
 		return nil
 	}
 	fsm = c.newFSM(o)
+	c.clearAbandonedRecord(key)
 	fsm.heldForTakeover = true
 	c.tasks[key] = fsm
 	c.mu.Unlock()
