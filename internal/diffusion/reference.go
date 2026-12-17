@@ -30,21 +30,57 @@ type OrderInputSpec struct {
 	Form             string
 	GuidanceMilliMin int64
 	GuidanceMilliMax int64
+	// NegativePrompt is the registered negative_prompt rule: "empty", "any" or "nullable" (P1: a JSON
+	// null is allowed and means the entry's default_negative_prompt, which differs from "").
+	NegativePrompt string
 	// NegativePromptEmpty is true when the entry registers negative_prompt "empty".
 	NegativePromptEmpty bool
-	RefWidth            uint32
-	RefHeight           uint32
-	RefMaxBytes         int
+	// AllowNullNegativePrompt is allow_null_negative_prompt (P1).
+	AllowNullNegativePrompt bool
+	// AllowStrengthMilli is allow_strength_milli (P1): the input may carry strength_milli for an img2img order.
+	AllowStrengthMilli bool
+	// DefaultStrengthMilli is default_strength_milli (P1), in [0, 1000].
+	DefaultStrengthMilli uint64
+	// ReferenceRoles is reference_roles: [] / ["image"] / ["image", "mask"].
+	ReferenceRoles []string
+	// RefFormat is reference.format: "png-rgb8", or "image-10mb" (P1).
+	RefFormat   string
+	RefWidth    uint32
+	RefHeight   uint32
+	RefMaxBytes int
 	// Lora is the order_input.lora block; nil when the entry takes no LoRA (the five-member input).
 	Lora *LoraSpec
+}
+
+// IsP1Mode reports whether the block registers any of the P1 members (Cortex OrderInputSpec.isP1Mode).
+func (o *OrderInputSpec) IsP1Mode() bool {
+	if o == nil {
+		return false
+	}
+	return o.AllowNullNegativePrompt || o.AllowStrengthMilli || o.NegativePrompt == "nullable" || o.RefFormat == RefFormatImage10M
+}
+
+// AllowsNullNegativePrompt reports whether negative_prompt may be JSON null.
+func (o *OrderInputSpec) AllowsNullNegativePrompt() bool {
+	return o != nil && (o.AllowNullNegativePrompt || o.NegativePrompt == "nullable")
+}
+
+// allowsDefaultLoraScale reports whether a LoRA element may leave scale_milli out (or null).
+func (o *OrderInputSpec) allowsDefaultLoraScale() bool {
+	return o != nil && o.Lora != nil && (o.Lora.AllowDefaultScale || o.IsP1Mode())
 }
 
 // RefOrderInput is a validated imgvid-ref-v1 input.
 type RefOrderInput struct {
 	OrderInput
-	// References are the decoded PNG files, in input order.
+	// NegativePromptNull is true when negative_prompt was JSON null (entries that allow it); NegativePrompt is then "".
+	NegativePromptNull bool
+	// StrengthMilli is the input's strength_milli (entries with allow_strength_milli), 0 when absent.
+	StrengthMilli uint64
+	// References are the decoded reference image files, in input order.
 	References [][]byte
 	// Loras are the input's LoRA files in application order (entries with an order_input.lora block).
+	// An element that left scale_milli out has ScaleOmitted set (resolved by Entry.ResolveRefRequest).
 	Loras []LoRA
 }
 
@@ -77,28 +113,78 @@ func parseOrderInputSpec(v any) (*OrderInputSpec, error) {
 		return nil, errors.New("order_input.guidance_milli_max must be an integer >= guidance_milli_min")
 	}
 	neg, _ := m["negative_prompt"].(string)
-	if neg != "empty" && neg != "any" {
+	if neg != "empty" && neg != "any" && neg != "nullable" {
 		return nil, fmt.Errorf("order_input.negative_prompt %q is not supported", neg)
+	}
+	allowNull, err := optionalBool(m, "allow_null_negative_prompt")
+	if err != nil {
+		return nil, fmt.Errorf("order_input.%w", err)
+	}
+	allowStrength, err := optionalBool(m, "allow_strength_milli")
+	if err != nil {
+		return nil, fmt.Errorf("order_input.%w", err)
+	}
+	defStrength, err := optionalUint64(m, "default_strength_milli")
+	if err != nil || defStrength > 1000 {
+		return nil, errors.New("order_input.default_strength_milli must be an integer in [0, 1000]")
+	}
+	var roles []string
+	if raw, present := m["reference_roles"]; present && raw != nil {
+		list, ok := raw.([]any)
+		if !ok {
+			return nil, errors.New("order_input.reference_roles must be an array of strings")
+		}
+		for _, x := range list {
+			r, ok := x.(string)
+			if !ok {
+				return nil, errors.New("order_input.reference_roles must be an array of strings")
+			}
+			roles = append(roles, r)
+		}
 	}
 	ref, ok := m["reference"].(map[string]any)
 	if !ok {
 		return nil, errors.New("order_input.reference must be an object")
 	}
-	if format, _ := ref["format"].(string); format != "png-rgb8" {
+	format, _ := ref["format"].(string)
+	var w, h, maxBytes int64
+	switch format {
+	case RefFormatPNGRGB8:
+		var err1, err2, err3 error
+		w, err1 = parsePositiveInt64(ref["width"])
+		h, err2 = parsePositiveInt64(ref["height"])
+		maxBytes, err3 = parsePositiveInt64(ref["max_bytes"])
+		if err1 != nil || err2 != nil || err3 != nil || w > math.MaxUint16 || h > math.MaxUint16 || maxBytes > MaxDiffusionInputBytes {
+			return nil, errors.New("order_input.reference width, height and max_bytes must be positive integers in range")
+		}
+	case RefFormatImage10M:
+		// P1 flexible references: 0 means the default bound (2048 x 2048, 10 MiB).
+		var err1, err2, err3 error
+		w, err1 = optionalInt64(ref, "width")
+		h, err2 = optionalInt64(ref, "height")
+		maxBytes, err3 = optionalInt64(ref, "max_bytes")
+		if err1 != nil || err2 != nil || err3 != nil || w < 0 || h < 0 || maxBytes < 0 || w > math.MaxUint32 || h > math.MaxUint32 || maxBytes > math.MaxInt32 {
+			return nil, errors.New("order_input.reference width, height and max_bytes must be non-negative integers in range")
+		}
+	default:
 		return nil, fmt.Errorf("order_input.reference.format %q is not supported", format)
-	}
-	w, err1 := parsePositiveInt64(ref["width"])
-	h, err2 := parsePositiveInt64(ref["height"])
-	maxBytes, err3 := parsePositiveInt64(ref["max_bytes"])
-	if err1 != nil || err2 != nil || err3 != nil || w > math.MaxUint16 || h > math.MaxUint16 || maxBytes > MaxDiffusionInputBytes {
-		return nil, errors.New("order_input.reference width, height and max_bytes must be positive integers in range")
 	}
 	lora, err := parseLoraSpec(m["lora"])
 	if err != nil {
 		return nil, err
 	}
-	return &OrderInputSpec{Form: form, GuidanceMilliMin: gmin, GuidanceMilliMax: gmax, NegativePromptEmpty: neg == "empty",
-		RefWidth: uint32(w), RefHeight: uint32(h), RefMaxBytes: int(maxBytes), Lora: lora}, nil
+	spec := &OrderInputSpec{Form: form, GuidanceMilliMin: gmin, GuidanceMilliMax: gmax, NegativePrompt: neg, NegativePromptEmpty: neg == "empty",
+		AllowNullNegativePrompt: allowNull, AllowStrengthMilli: allowStrength, DefaultStrengthMilli: defStrength, ReferenceRoles: roles,
+		RefFormat: format, RefWidth: uint32(w), RefHeight: uint32(h), RefMaxBytes: int(maxBytes), Lora: lora}
+	if len(roles) > 0 {
+		if spec.IsP1Mode() && len(roles) > 1 {
+			return nil, errors.New("P1 order_input refuses mask reference_roles")
+		}
+		if len(roles) > 2 || roles[0] != "image" || (len(roles) == 2 && roles[1] != "mask") {
+			return nil, fmt.Errorf("order_input.reference_roles %v must be [\"image\"] or [\"image\", \"mask\"]", roles)
+		}
+	}
+	return spec, nil
 }
 
 func parseSpecReferences(v any) (uint64, error) {
@@ -121,6 +207,13 @@ func parseSpecReferences(v any) (uint64, error) {
 // member, loras (wire docs/ANCHOR_DIFFUSION_LORA_V1.md section 2): it counts for unknown_key and
 // missing_key, its type is checked with the other members' types, and its rules follow the
 // reference images.
+//
+// P1 entries (OrderInputSpec.IsP1Mode, Cortex imgvid ParseRefInput): a "mask" member is
+// mask_not_supported (before unknown_key); strength_milli is an allowed member when the entry
+// registers allow_strength_milli; negative_prompt may be JSON null when the entry allows it; a LoRA
+// element may leave scale_milli out (or null) to take the whitelist default. After
+// negative_prompt_not_empty: more than one reference is mask_not_supported, then strength_milli
+// needs a reference image and must be in (0, 1000].
 func ParseRefOrderInput(raw []byte, spec *OrderInputSpec) (RefOrderInput, error) {
 	if !utf8.Valid(raw) {
 		return RefOrderInput{}, &InputError{Code: "invalid_utf8", Detail: "input bytes are not valid UTF-8"}
@@ -149,7 +242,14 @@ func ParseRefOrderInput(raw []byte, spec *OrderInputSpec) (RefOrderInput, error)
 		}
 		members[m.key] = m
 	}
+	p1 := spec.IsP1Mode()
+	if _, hasMask := members["mask"]; p1 && hasMask {
+		return RefOrderInput{}, &InputError{Code: InputMaskNotSupported, Detail: "this model takes no mask"}
+	}
 	for _, m := range obj.members {
+		if spec.AllowStrengthMilli && m.key == "strength_milli" {
+			continue
+		}
 		if !containsString(keys, m.key) {
 			return RefOrderInput{}, &InputError{Code: "unknown_key", Detail: fmt.Sprintf("unknown member %q", m.key)}
 		}
@@ -161,16 +261,30 @@ func ParseRefOrderInput(raw []byte, spec *OrderInputSpec) (RefOrderInput, error)
 	}
 	promptStr, ok1 := members["prompt"].val.(jsonString)
 	negStr, ok2 := members["negative_prompt"].val.(jsonString)
+	negNull := false
+	if !ok2 && members["negative_prompt"].val == nil && spec.AllowsNullNegativePrompt() {
+		ok2, negNull = true, true
+	}
 	seedStr, ok3 := members["seed"].val.(jsonString)
 	guidanceNum, ok4 := members["guidance_milli"].val.(jsonNumber)
 	refArr, ok5 := members["reference_images"].val.([]any)
 	if !ok1 || !ok2 || !ok3 || !ok4 || !guidanceNum.isInteger() || !ok5 {
 		return RefOrderInput{}, &InputError{Code: "wrong_type", Detail: "member of the wrong type"}
 	}
+	strengthMember, hasStrength := members["strength_milli"]
+	var strengthNum jsonNumber
+	if hasStrength {
+		n, ok := strengthMember.val.(jsonNumber)
+		if !ok || !n.isInteger() {
+			return RefOrderInput{}, &InputError{Code: "wrong_type", Detail: "strength_milli must be a JSON integer"}
+		}
+		strengthNum = n
+	}
+	allowDefaultScale := spec.allowsDefaultLoraScale()
 	var loraEls []loraElement
 	if spec.Lora != nil {
 		var ok bool
-		if loraEls, ok = lorasElements(members["loras"].val); !ok {
+		if loraEls, ok = lorasElements(members["loras"].val, allowDefaultScale); !ok {
 			return RefOrderInput{}, &InputError{Code: "wrong_type", Detail: "loras must be an array of {sha256, scale_milli}"}
 		}
 	}
@@ -187,7 +301,7 @@ func ParseRefOrderInput(raw []byte, spec *OrderInputSpec) (RefOrderInput, error)
 			return RefOrderInput{}, &InputError{Code: "invalid_utf8", Detail: "unpaired surrogate in object key"}
 		}
 	}
-	if promptStr.badSurrogate || negStr.badSurrogate || seedStr.badSurrogate {
+	if promptStr.badSurrogate || (!negNull && negStr.badSurrogate) || seedStr.badSurrogate {
 		return RefOrderInput{}, &InputError{Code: "invalid_utf8", Detail: "unpaired surrogate in string value"}
 	}
 	if promptStr.value == "" {
@@ -205,12 +319,26 @@ func ParseRefOrderInput(raw []byte, spec *OrderInputSpec) (RefOrderInput, error)
 		return RefOrderInput{}, &InputError{Code: "guidance_range",
 			Detail: fmt.Sprintf("guidance_milli must be in [%d, %d]", spec.GuidanceMilliMin, spec.GuidanceMilliMax)}
 	}
-	if spec.NegativePromptEmpty && negStr.value != "" {
+	if spec.NegativePromptEmpty && (negNull || negStr.value != "") {
 		return RefOrderInput{}, &InputError{Code: InputNegativePromptNotEmpty, Detail: "this model takes no negative prompt"}
+	}
+	if p1 && len(refStrs) > 1 {
+		return RefOrderInput{}, &InputError{Code: InputMaskNotSupported, Detail: "this model takes at most one reference image and no mask"}
+	}
+	var strength uint64
+	if hasStrength {
+		if len(refStrs) == 0 {
+			return RefOrderInput{}, &InputError{Code: InputStrengthForbidden, Detail: "strength_milli needs a reference image"}
+		}
+		sm, err := strconv.ParseInt(strengthNum.raw, 10, 64)
+		if err != nil || sm <= 0 || sm > 1000 {
+			return RefOrderInput{}, &InputError{Code: InputStrengthRange, Detail: "strength_milli must be in (0, 1000]"}
+		}
+		strength = uint64(sm)
 	}
 	refs := make([][]byte, 0, len(refStrs))
 	for i, s := range refStrs {
-		png, err := decodeReference(s.value, spec)
+		img, err := decodeReference(s.value, spec)
 		if err != nil {
 			var ie *InputError
 			if errors.As(err, &ie) {
@@ -218,16 +346,20 @@ func ParseRefOrderInput(raw []byte, spec *OrderInputSpec) (RefOrderInput, error)
 			}
 			return RefOrderInput{}, err
 		}
-		refs = append(refs, png)
+		refs = append(refs, img)
 	}
 	var loras []LoRA
 	if spec.Lora != nil {
-		if loras, err = checkLoras(loraEls, spec.Lora); err != nil {
+		if loras, err = checkLoras(loraEls, spec.Lora, allowDefaultScale); err != nil {
 			return RefOrderInput{}, err
 		}
 	}
-	return RefOrderInput{OrderInput: OrderInput{Prompt: promptStr.value, NegativePrompt: negStr.value, Seed: int64(seedVal),
-		GuidanceMilli: guidanceVal}, References: refs, Loras: loras}, nil
+	neg := negStr.value
+	if negNull {
+		neg = ""
+	}
+	return RefOrderInput{OrderInput: OrderInput{Prompt: promptStr.value, NegativePrompt: neg, Seed: int64(seedVal),
+		GuidanceMilli: guidanceVal}, NegativePromptNull: negNull, StrengthMilli: strength, References: refs, Loras: loras}, nil
 }
 
 func containsString(list []string, s string) bool {
@@ -239,7 +371,8 @@ func containsString(list []string, s string) bool {
 	return false
 }
 
-// decodeReference applies section 3: canonical standard base64, then the PNG rules.
+// decodeReference applies section 3: canonical standard base64, then the PNG rules (or, for an
+// image-10mb entry, Cortex CheckReferenceImage10MB).
 func decodeReference(s string, spec *OrderInputSpec) ([]byte, error) {
 	encErr := &InputError{Code: InputReferenceEncoding, Detail: "not canonical standard base64"}
 	if s == "" || len(s)%4 != 0 {
@@ -255,6 +388,12 @@ func decodeReference(s string, spec *OrderInputSpec) ([]byte, error) {
 	b, err := base64.StdEncoding.Strict().DecodeString(s)
 	if err != nil || base64.StdEncoding.EncodeToString(b) != s {
 		return nil, encErr
+	}
+	if spec.RefFormat == RefFormatImage10M {
+		if err := CheckReferenceImage10MB(b, spec.RefWidth, spec.RefHeight, spec.RefMaxBytes); err != nil {
+			return nil, &InputError{Code: InputReferencePNG, Detail: err.Error()}
+		}
+		return b, nil
 	}
 	if err := CheckReferencePNG(b, spec.RefWidth, spec.RefHeight, spec.RefMaxBytes); err != nil {
 		return nil, &InputError{Code: InputReferencePNG, Detail: err.Error()}
@@ -383,19 +522,65 @@ func CheckReferencePNG(b []byte, width, height uint32, maxBytes int) error {
 }
 
 // CheckRefRequest is section 4: the spec W names must take as many references as the input has,
-// and (LoRA entries, wire docs/ANCHOR_DIFFUSION_LORA_V1.md section 4) as many LoRAs.
+// and (LoRA entries, wire docs/ANCHOR_DIFFUSION_LORA_V1.md section 4) as many LoRAs. See
+// ResolveRefRequest for the P1 rules it also applies.
 func (e Entry) CheckRefRequest(w uint64, taskType sharedv1.TaskType, input RefOrderInput) (Spec, error) {
+	spec, _, err := e.ResolveRefRequest(w, taskType, input)
+	return spec, err
+}
+
+// ResolveRefRequest is CheckRefRequest returning the request's LoRAs, as Cortex AssembleRefRequest
+// builds them: after the reference count (and reference_roles) and the LoRA count, an entry with a
+// lora_whitelist (or an element that left scale_milli out) checks each LoRA against the whitelist
+// and the lora block and resolves an omitted strength from the whitelist default
+// (Entry.ResolveOrderLora); last, an order left with fewer than 2 effective denoising steps is
+// effective_steps_too_few.
+func (e Entry) ResolveRefRequest(w uint64, taskType sharedv1.TaskType, input RefOrderInput) (Spec, []LoRA, error) {
 	spec, err := e.SpecByWorkUnits(w, taskType)
 	if err != nil {
-		return Spec{}, err
+		return Spec{}, nil, err
 	}
 	if uint64(len(input.References)) != spec.References {
-		return Spec{}, &RequestError{Code: RequestReferenceCount,
+		return Spec{}, nil, &RequestError{Code: RequestReferenceCount,
 			Detail: fmt.Sprintf("the spec of W=%d takes %d reference images, the input has %d", w, spec.References, len(input.References))}
 	}
-	if e.OrderInput != nil && e.OrderInput.Lora != nil && uint64(len(input.Loras)) != spec.Loras {
-		return Spec{}, &RequestError{Code: RequestLoraCount,
-			Detail: fmt.Sprintf("the spec of W=%d takes %d LoRAs, the input has %d", w, spec.Loras, len(input.Loras))}
+	if e.OrderInput != nil && len(e.OrderInput.ReferenceRoles) > 0 && len(input.References) > len(e.OrderInput.ReferenceRoles) {
+		return Spec{}, nil, &RequestError{Code: RequestReferenceCount,
+			Detail: fmt.Sprintf("the entry registers %d reference roles, the input has %d reference images", len(e.OrderInput.ReferenceRoles), len(input.References))}
 	}
-	return spec, nil
+	if len(input.References) == 0 && input.StrengthMilli > 0 {
+		return Spec{}, nil, &InputError{Code: InputStrengthForbidden, Detail: "strength_milli needs a reference image"}
+	}
+	loras := input.Loras
+	if e.OrderInput != nil && e.OrderInput.Lora != nil {
+		if uint64(len(input.Loras)) != spec.Loras {
+			return Spec{}, nil, &RequestError{Code: RequestLoraCount,
+				Detail: fmt.Sprintf("the spec of W=%d takes %d LoRAs, the input has %d", w, spec.Loras, len(input.Loras))}
+		}
+		resolve := e.HasLoraWhitelist
+		for _, l := range input.Loras {
+			if l.ScaleOmitted {
+				resolve = true
+			}
+		}
+		if resolve {
+			loras = make([]LoRA, len(input.Loras))
+			for i, l := range input.Loras {
+				requested := l.ScaleMilli
+				if l.ScaleOmitted {
+					requested = 0
+				}
+				scale, reason := e.ResolveOrderLora(l.SHA256, requested)
+				if reason != "" {
+					return Spec{}, nil, &RequestError{Code: reason, Detail: fmt.Sprintf("loras[%d] %s", i, l.SHA256)}
+				}
+				loras[i] = LoRA{SHA256: l.SHA256, ScaleMilli: scale}
+			}
+		}
+	}
+	if eff, err := e.EffectiveDenoiseSteps(spec, len(input.References), input.StrengthMilli); err != nil || eff < 2 {
+		return Spec{}, nil, &RequestError{Code: RequestEffectiveStepsTooFew,
+			Detail: fmt.Sprintf("the order leaves %d effective denoising steps, at least 2 are needed", eff)}
+	}
+	return spec, loras, nil
 }

@@ -348,7 +348,8 @@ func (c *DiffusionChecker) CheckInput(raw []byte) error {
 // takes the five-member input with reference images, and the spec W names must take as many references.
 // With an order_input.lora block (wire docs/ANCHOR_DIFFUSION_LORA_V1.md) the input also names LoRA
 // files, the spec must take as many, and the Builder's LoRA store must hold each file checked
-// against the profile's registration (section 5.2).
+// against the profile's registration (section 5.2) — unless the entry registers a lora_whitelist
+// (P1): its LoRAs are then checked against the whitelist and are not read from the store.
 func (c *DiffusionChecker) CheckOrderInput(ctx context.Context, order *taskv1.TaskOrderV3, raw []byte) error {
 	_, err := c.checkOrderInput(ctx, order, raw)
 	return err
@@ -508,8 +509,15 @@ func (c *DiffusionChecker) checkOrderInput(ctx context.Context, order *taskv1.Ta
 			return nil, err
 		}
 		w := order.GetGenerationParams().GetMaxOutputTokens()
-		if _, err = entry.CheckRefRequest(w, order.GetTaskType(), input); err != nil {
+		if _, _, err = entry.ResolveRefRequest(w, order.GetTaskType(), input); err != nil {
 			return nil, err
+		}
+		if entry.HasLoraWhitelist {
+			// The entry registers its LoRAs (lora_whitelist): ResolveRefRequest checked each against
+			// it, and the Worker and its Verifiers read them from their registered local catalog
+			// (Cortex mm7 stageMM7CatalogLorasIfNeeded), not from this Builder's LoRA store. There
+			// is no stored file to require, record or download.
+			return nil, nil
 		}
 		loraBytes, err := c.checkLoraFiles(ctx, order, input.Loras, registration)
 		if err != nil || len(input.Loras) == 0 {

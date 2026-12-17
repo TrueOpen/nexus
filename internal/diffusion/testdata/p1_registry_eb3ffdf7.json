@@ -1,0 +1,341 @@
+{
+  "env_class": {
+    "accelerate": "1.16.0",
+    "compute_capability": "12.0",
+    "diffusers": "0.43.0",
+    "gpu_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "hardware": {
+      "compute_capability": "12.0",
+      "cpu_arch": "x86_64",
+      "gpu_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+      "max_concurrency": 1,
+      "max_queue_depth": 8,
+      "min_free_vram_bps": 800,
+      "sm_arch": "sm_120",
+      "total_vram_mib_max": 99500,
+      "total_vram_mib_min": 96000,
+      "total_vram_mib_range": [
+        96000,
+        99500
+      ],
+      "vram_budget_mb": 20480
+    },
+    "image_digest": "ghcr.io/trueopen/llm-multimodal-worker-image-gpu@sha256:0d354ac3a39f649855ddafe5b9080d7d3c31b414c96f98e789d5622e9b587615",
+    "ivc_code_sha256": "ea3013e05a1ece2caaadad413061e38b8d54cd32a5aa6132326b176436767962",
+    "numpy": "2.5.4",
+    "nvidia_cublas_cu12": "12.8.4.1",
+    "nvidia_cudnn_cu12": "9.19.0.56",
+    "opencv_python_headless": "5.1.0.95",
+    "peft": "0.22.0",
+    "pillow": "13.0.0",
+    "pip_freeze_sha256": "9030e0325e0845f5c8c6ad52d61dda5f7fdd4f0974a56c10c6c9030d41494931",
+    "runtime_flags": {
+      "bf16_reduced_precision_reduction": true,
+      "cuda_matmul_allow_tf32": false,
+      "cudnn_allow_tf32": true,
+      "cudnn_benchmark": false,
+      "cudnn_deterministic": false,
+      "cudnn_enabled": true,
+      "cudnn_sdp_enabled": true,
+      "deterministic_algorithms": false,
+      "flash_sdp_enabled": true,
+      "forbidden_env_vars": [
+        "CUBLAS_WORKSPACE_CONFIG",
+        "PYTORCH_CUDA_ALLOC_CONF_FORCE",
+        "TORCH_ALLOW_TF32_CUBLAS_OVERRIDE",
+        "NVIDIA_TF32_OVERRIDE"
+      ],
+      "fp16_reduced_precision_reduction": true,
+      "math_sdp_enabled": true,
+      "mem_efficient_sdp_enabled": true
+    },
+    "safetensors": "0.8.0",
+    "software": {
+      "accelerate": "1.16.0",
+      "cuda": "12.8",
+      "cuda_toolkit": "12.8.1",
+      "diffusers": "0.43.0",
+      "numpy": "2.5.4",
+      "nvidia_cublas_cu12": "12.8.4.1",
+      "nvidia_cudnn_cu12": "9.19.0.56",
+      "opencv_python_headless": "5.1.0.95",
+      "peft": "0.22.0",
+      "pillow": "13.0.0",
+      "safetensors": "0.8.0",
+      "torch": "2.11.0+cu128",
+      "torchvision": "0.26.0+cu128",
+      "transformers": "5.27.1",
+      "triton": "3.6.0"
+    },
+    "torch": "2.11.0+cu128",
+    "torchvision": "0.26.0+cu128",
+    "total_vram_mib_range": [
+      96000,
+      99500
+    ],
+    "transformers": "5.27.1",
+    "triton": "3.6.0",
+    "worker_src_sha256": "9a19d854810f7a2197323f42c8ecad98188e481149139e00a1e555da926c24cf"
+  },
+  "env_class_id": "5bba45aef0bb4959511e3ccd69dbe27aa3ec85e4a9e4b055ed995c660600cd84",
+  "format": "ivc-registry-1",
+  "model_ids": {
+    "illustrious-xl": "dd414c618f62c210499898aa92837237653e74c92a0fe7138f3b852148d26319"
+  },
+  "models": {
+    "illustrious-xl": {
+      "anchor_tree_version": "ivc1_p1_v21",
+      "calibration_image_scope": "fp32 现状、仅适用于 0d354ac3 (ONLY_FOR_GHCR_0d354ac3a39f649855ddafe5b9080d7d3c31b414c96f98e789d5622e9b587615; recalibrate before deploying PR #18/#19)",
+      "calls_per_step": 2,
+      "default_negative_prompt": "lowres, bad anatomy, blurry, watermark",
+      "default_strength_milli": 750,
+      "dtype": "fp32",
+      "face_detailer": false,
+      "files": {
+        "Illustrious-XL-v2.0.safetensors": [
+          6938040674,
+          "c2a1a3eaa13d4c107dc7e00c3fe830cab427aa026362740ea094745b3422a331"
+        ],
+        "model_index.json": [
+          609,
+          "6d7b93508390ab91ac5bfbe4aeb4dc2d83f7bb1b05fb069d714b5b0c75f70d44"
+        ],
+        "scheduler/scheduler_config.json": [
+          479,
+          "af3e45a949aff8b8341ab8b811429ec03fee857a700a1d9477363e4fff9666e2"
+        ],
+        "text_encoder/config.json": [
+          565,
+          "39b8b2e4b1949e36969caa425b6c81c68bace99198dd9078ce05d16ad401fe7f"
+        ],
+        "text_encoder_2/config.json": [
+          575,
+          "a892d1c3a69a7e9247a24de2bc1d5891e3109a54696e53be20093af671072c34"
+        ],
+        "tokenizer/merges.txt": [
+          524619,
+          "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a"
+        ],
+        "tokenizer/special_tokens_map.json": [
+          472,
+          "c4864a9376a8401918425bed71fc14fc0e81f9b59ec45c1cf96cccb2df508eac"
+        ],
+        "tokenizer/tokenizer_config.json": [
+          737,
+          "19d7b034cb0cc3ce9766c2231373ab8aa8991fc72e2c8f76558bfaae3de0d563"
+        ],
+        "tokenizer/vocab.json": [
+          1059962,
+          "e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349"
+        ],
+        "tokenizer_2/merges.txt": [
+          524619,
+          "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a"
+        ],
+        "tokenizer_2/special_tokens_map.json": [
+          460,
+          "f118ab3a983206e4f32583448de6bd6aae4ee21869135cef1f5848a753cdaab6"
+        ],
+        "tokenizer_2/tokenizer_config.json": [
+          725,
+          "c9d23941f76a41cbd50eda9290f57be7828f0a7a677939e9ef181f7e12bd1bdf"
+        ],
+        "tokenizer_2/vocab.json": [
+          1059962,
+          "e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349"
+        ],
+        "unet/config.json": [
+          1680,
+          "30ebc70750223e59006f7f2b4e1e6c102570aa19a9c4ae3e1fbe7591332dbae6"
+        ],
+        "vae/config.json": [
+          642,
+          "0b331c8ac22ded5f9997a144a575c1d113d6169aff262c353f39015bd24a6264"
+        ]
+      },
+      "guidance_milli": 7000,
+      "guidance_milli_max": 7000,
+      "guidance_milli_min": 7000,
+      "kind": "image",
+      "lora_whitelist": [
+        {
+          "compatible_models": [
+            "illustrious-xl"
+          ],
+          "default_scale_milli": 850,
+          "filename": "illustrious/mg_sdxl_watercolor.safetensors",
+          "lora_id": "mg_sdxl_watercolor",
+          "max_scale_milli": 1500,
+          "sha256": "d375ae7e68e1377305c168b0550a0fda33925421f570f87870fb19278786e9ac"
+        },
+        {
+          "compatible_models": [
+            "illustrious-xl"
+          ],
+          "default_scale_milli": 850,
+          "filename": "illustrious/mg_sdxl_pixel_art.safetensors",
+          "lora_id": "mg_sdxl_pixel_art",
+          "max_scale_milli": 1500,
+          "sha256": "4234637cb80c998f41e348e6a6cb6bc20d8d038b2b0f256b6129b3b5e353eef7"
+        },
+        {
+          "compatible_models": [
+            "illustrious-xl"
+          ],
+          "default_scale_milli": 850,
+          "filename": "illustrious/mg_sdxl_toy_face.safetensors",
+          "lora_id": "mg_sdxl_toy_face",
+          "max_scale_milli": 1500,
+          "sha256": "ae0aa87c559a6deb32057a25806fd266b5e6bfd0b6816d02c70c9b86cb8a62a3"
+        },
+        {
+          "compatible_models": [
+            "illustrious-xl"
+          ],
+          "default_scale_milli": 850,
+          "filename": "illustrious/mg_sdxl_ikea_instructions.safetensors",
+          "lora_id": "mg_sdxl_ikea_instructions",
+          "max_scale_milli": 1500,
+          "sha256": "d0e5fcbe1e6e2a364011bf27a66e8a40c05d02195d3e422cc393436388b8da17"
+        }
+      ],
+      "max_batch_size": 1,
+      "max_opening_bytes": 50331648,
+      "max_stage_bundle_bytes": 75497472,
+      "max_steps": 24,
+      "model_number": "M14",
+      "order_input": {
+        "allow_null_negative_prompt": true,
+        "allow_strength_milli": false,
+        "default_strength_milli": 750,
+        "form": "imgvid-ref-v1",
+        "guidance_milli_max": 7000,
+        "guidance_milli_min": 7000,
+        "lora": {
+          "allow_default_scale": true,
+          "apply": "peft-isolated-per-order",
+          "file": {
+            "format": "safetensors-lora-v1",
+            "max_bytes": 536870912
+          },
+          "form": "imgvid-lora-v1",
+          "max_loras": 4,
+          "scale_milli_max": 1500,
+          "scale_milli_min": 50
+        },
+        "negative_prompt": "nullable",
+        "reference": {
+          "format": "image-10mb",
+          "height": 0,
+          "max_bytes": 0,
+          "width": 0
+        },
+        "reference_roles": []
+      },
+      "p1_thresholds": {
+        "den_cap": "0.200000",
+        "init_img2img_exact_equal": true,
+        "init_txt2img_exact_equal": true,
+        "px_cap_lsb": "16.000000",
+        "scheduler_rollout_exact_equal": true,
+        "tau_den_hard": "0.008000",
+        "tau_den_pass": "0.001000",
+        "tau_init_img2img_hard": "0.004000",
+        "tau_init_img2img_pass": "0.001000",
+        "tau_init_txt2img_hard": "0.002000",
+        "tau_init_txt2img_pass": "0.000500",
+        "tau_px_hard": "0.250000",
+        "tau_px_linf_hard": "3.000000",
+        "tau_px_outlier_frac_hard": "0.001000",
+        "tau_px_pass": "0.050000",
+        "tau_sched_rollout_hard": "0.002000",
+        "tau_sched_rollout_pass": "0.000500"
+      },
+      "pin_hard_ttl_sec": 237600,
+      "pipeline": "StableDiffusionXLPipeline",
+      "reference_roles": [],
+      "repo": "OnomaAIResearch/Illustrious-XL-v2.0",
+      "repo_id": "OnomaAIResearch/Illustrious-XL-v2.0",
+      "revision": "69459c1fe6f46db41ab31e6114f05acc0e06bcaa",
+      "scheduler": "dpmpp_2m_karras",
+      "specs": [
+        {
+          "batch_cap": 1,
+          "frames": null,
+          "height": 1024,
+          "loras": 0,
+          "n": 1,
+          "references": 0,
+          "steps": 24,
+          "width": 1024,
+          "work_units": 750
+        },
+        {
+          "batch_cap": 1,
+          "frames": null,
+          "height": 1024,
+          "loras": 1,
+          "n": 1,
+          "references": 0,
+          "steps": 24,
+          "width": 1024,
+          "work_units": 850
+        },
+        {
+          "batch_cap": 1,
+          "frames": null,
+          "height": 1024,
+          "loras": 2,
+          "n": 2,
+          "references": 0,
+          "steps": 24,
+          "width": 1024,
+          "work_units": 1500
+        },
+        {
+          "batch_cap": 1,
+          "frames": null,
+          "height": 1024,
+          "loras": 4,
+          "n": 4,
+          "references": 0,
+          "steps": 24,
+          "width": 1024,
+          "work_units": 3000
+        }
+      ],
+      "startup_lora_warmup": {
+        "adapter_name": "__p1_startup_warmup__",
+        "enabled": true,
+        "lora_id": "mg_sdxl_watercolor",
+        "lora_sha256": "d375ae7e68e1377305c168b0550a0fda33925421f570f87870fb19278786e9ac",
+        "scale_milli": 850,
+        "sequence": [
+          "load_lora_weights",
+          "set_adapters",
+          "unload_lora_weights"
+        ]
+      },
+      "step_slot_thresholds": [
+        {
+          "hard_reject_min_fp_1e6": 1000000,
+          "metric_name": "den_crmse_step0",
+          "pass_max_fp_1e6": 1000,
+          "slot_index": 0
+        },
+        {
+          "hard_reject_min_fp_1e6": 1000000,
+          "metric_name": "den_crmse_step1",
+          "pass_max_fp_1e6": 1000,
+          "slot_index": 1
+        }
+      ],
+      "strength_milli": 750,
+      "vae_slicing": false,
+      "vae_tiling": false,
+      "weights_path": "/models/illustrious/Illustrious-XL-v2.0.safetensors",
+      "weights_sha256": "c2a1a3eaa13d4c107dc7e00c3fe830cab427aa026362740ea094745b3422a331",
+      "worker_model": "illustrious-xl"
+    }
+  }
+}
