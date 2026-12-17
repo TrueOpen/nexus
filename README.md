@@ -148,9 +148,12 @@ Connect serves gRPC, gRPC-Web, HTTP/JSON and `/healthz` on a **single port `:808
 # Health check (plain HTTP, hit it with curl)
 curl localhost:8080/healthz                       # {"status":"ok"}
 curl localhost:8080/readyz                        # 200 {"ready":true} or 503 naming the failed checks
-curl localhost:8080/v1/dispatch/stats             # public dispatch statistics (RTT admission threshold, timeout/reject rates, skips)
+curl localhost:8080/v1/dispatch/stats             # public dispatch statistics (RTT admission threshold, timeout/reject rates, skips, capacity)
 # The statistics are this Builder's local observations since its start, per Cortex operator; they
-# are not chain facts and are no basis for an SLA. They carry no per-order or per-model data.
+# are not chain facts and are no basis for an SLA. They carry no per-order data. Their capacity
+# section counts, per profile of the current epoch's candidate pool, the dispatch pool's Workers and
+# how many of them have a dispatch stream bound to this Builder now (0 while it drains): gateways
+# list a model as available from it.
 
 # Option 1: HTTP/JSON (Connect protocol, no grpcurl needed). Orders go through the OpenTask
 # client stream, which the SDK builds and signs; a unary JSON call shows the endpoint is up.

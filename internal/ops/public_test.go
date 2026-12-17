@@ -105,6 +105,18 @@ func TestPublicStatsContent(t *testing.T) {
 	}
 }
 
+// The capacity is passed through as built.
+func TestPublicStatsCarryTheCapacity(t *testing.T) {
+	capacity := &PublicCapacity{Epoch: 23, AcceptingOrders: true, Profiles: []PublicProfileCapacity{{ModelID: "0x09", ProfileVersion: 1, PoolWorkers: 1, DispatchableWorkers: 1}}}
+	s := BuildPublicStats(PublicSources{Builder: "trueopen1builder", Metrics: opsmetrics.New(), Capacity: func() *PublicCapacity { return capacity }}, time.Now())
+	if s.Capacity != capacity {
+		t.Fatalf("capacity = %+v", s.Capacity)
+	}
+	if s := BuildPublicStats(PublicSources{Builder: "trueopen1builder", Metrics: opsmetrics.New()}, time.Now()); s.Capacity != nil {
+		t.Fatalf("no capacity source: %+v", s.Capacity)
+	}
+}
+
 // The handler serves the statistics of the last tick, and nothing before the first.
 func TestPublicStatsHandler(t *testing.T) {
 	m := New(Config{DataDir: t.TempDir(), Public: func(now time.Time) PublicStats {
