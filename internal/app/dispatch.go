@@ -43,6 +43,9 @@ type directDispatch struct {
 	Epochs   *dispatchdraw.ChainEpochs
 	Pools    *dispatchdraw.PoolCache
 	Drawer   *dispatchdraw.Drawer
+	// Capacity counts, per profile, the pool members with a bound stream (the public statistics'
+	// capacity); Start refreshes its pools.
+	Capacity *dispatchdraw.Capacity
 	Groups   taskgroup.Source
 	// Height is the chain height roots and handraises are judged at (dispatchFloor).
 	Height handraise.ChainHeight
@@ -72,7 +75,47 @@ func (d *directDispatch) Start(context.Context) error {
 		defer d.wg.Done()
 		_ = d.Registry.Run(ctx, func(issued *handraise.IssuedRoot) { d.pushRoot(ctx, issued, d.streams.Operators()) })
 	}()
+	if d.Capacity != nil {
+		d.wg.Add(1)
+		go func() {
+			defer d.wg.Done()
+			d.runCapacity(ctx)
+		}()
+	}
 	return nil
+}
+
+// capacityRefreshInterval is how often the capacity pools are checked against the chain's current
+// epoch; the pools are read once per epoch, so a check is one cached height and epoch lookup.
+const capacityRefreshInterval = 5 * time.Second
+
+// capacityReadTimeout bounds one capacity refresh (an epoch's first one reads every pool member).
+const capacityReadTimeout = 30 * time.Second
+
+// runCapacity refreshes the capacity pools until ctx ends, logging when a read starts or stops
+// failing.
+func (d *directDispatch) runCapacity(ctx context.Context) {
+	ticker := time.NewTicker(capacityRefreshInterval)
+	defer ticker.Stop()
+	failing := ""
+	for {
+		readCtx, cancel := context.WithTimeout(ctx, capacityReadTimeout)
+		err := d.Capacity.Refresh(readCtx)
+		cancel()
+		switch {
+		case err != nil && err.Error() != failing:
+			failing = err.Error()
+			d.log.Warn("dispatch capacity not read; the public counts use the pools last read", "err", err)
+		case err == nil && failing != "":
+			failing = ""
+			d.log.Info("dispatch capacity read again")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 // Stop ends the root loop.
@@ -249,6 +292,7 @@ func newDirectDispatch(d *directDispatch, deps directDispatchDeps) error {
 	}
 	d.Registry, d.Streams, d.streams = registry, deps.Streams, deps.Streams
 	d.VRF, d.Epochs, d.Pools, d.Drawer = vrf, epochs, pools, drawer
+	d.Capacity = dispatchdraw.NewCapacity(epochs, dispatchdraw.ChainPools{Chain: deps.Chain}, pools, height.LatestHeight, deps.Streams.Connected)
 	d.Groups, d.Height = deps.Groups, height
 	return nil
 }

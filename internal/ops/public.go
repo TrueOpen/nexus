@@ -35,6 +35,35 @@ type PublicSources struct {
 	// WorkerQuota lists the Worker quota and pause states this Builder holds; nil when the check
 	// is off.
 	WorkerQuota func() []workerquota.View
+	// Capacity counts the Workers this Builder can dispatch to now, per profile; nil serves none.
+	Capacity func() *PublicCapacity
+}
+
+// PublicCapacity is, per profile of the current epoch's candidate pool, how many Workers this
+// Builder can dispatch an order to now: the members of the profile's dispatch pool (inference
+// capable for it with fresh support, enough bond and no jail; reference Verifiers are never in it)
+// whose dispatch stream to this Builder is bound, while the Builder takes new orders. A Worker that
+// is stopped or cut off stops counting once its stream ends (keepalive: three missed probes). It is
+// the live online signal a gateway lists models by; the per-order gates (quota, pauses, the offer
+// gate) can still pass a counted Worker over.
+type PublicCapacity struct {
+	// Epoch is the epoch the pools are of; PoolsReadAt when the epoch was last confirmed.
+	Epoch       uint64    `json:"epoch"`
+	PoolsReadAt time.Time `json:"pools_read_at"`
+	// AcceptingOrders is false while this Builder drains: every count is then 0.
+	AcceptingOrders bool `json:"accepting_orders"`
+	// Stale is set while the last chain read failed; the counts are then over the pools last read.
+	Stale    bool                    `json:"stale,omitempty"`
+	Profiles []PublicProfileCapacity `json:"profiles"`
+}
+
+// PublicProfileCapacity is one profile's count.
+type PublicProfileCapacity struct {
+	ModelID        string `json:"model_id"`
+	ProfileVersion uint32 `json:"profile_version"`
+	// PoolWorkers counts the profile's dispatch pool, DispatchableWorkers its members reachable now.
+	PoolWorkers         int `json:"pool_workers"`
+	DispatchableWorkers int `json:"dispatchable_workers"`
 }
 
 // PublicStats are this Builder's public dispatch statistics: the RTT admission threshold it
@@ -74,6 +103,8 @@ type PublicStats struct {
 	Workers map[string]PublicWorker `json:"workers"`
 	// Root is the admission of the latest handraise root, nil before the first.
 	Root *PublicRoot `json:"latest_handraise_root,omitempty"`
+	// Capacity is the Workers this Builder can dispatch to now, nil when not read yet.
+	Capacity *PublicCapacity `json:"capacity,omitempty"`
 }
 
 // RTTAdmit is the public RTT admission threshold.
@@ -165,6 +196,9 @@ func BuildPublicStats(src PublicSources, now time.Time) PublicStats {
 	}
 	if src.WorkerQuota != nil {
 		s.WorkerQuota = src.WorkerQuota()
+	}
+	if src.Capacity != nil {
+		s.Capacity = src.Capacity()
 	}
 	var received, timeouts uint64
 	for operator, w := range snap.Workers {

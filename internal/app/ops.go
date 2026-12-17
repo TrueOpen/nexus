@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/TrueOpen/nexus/internal/config"
+	"github.com/TrueOpen/nexus/internal/dispatchdraw"
 	"github.com/TrueOpen/nexus/internal/dispatchstream"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/ops"
@@ -62,6 +63,7 @@ func newOpsMonitor(deps opsDeps) *ops.Monitor {
 			return ops.BuildPublicStats(ops.PublicSources{
 				Builder: deps.BuilderAddress, Dispatch: deps.Dispatch, Metrics: deps.Metrics, Handraises: deps.Direct.Registry,
 				Height: deps.Orders.Sessions.Head, WorkerQuota: deps.Orders.workerQuotaViews(),
+				Capacity: func() *ops.PublicCapacity { return publicCapacity(deps.Direct.Capacity, deps.Orders.draining) },
 			}, now)
 		}
 	}
@@ -146,4 +148,27 @@ func vrfDiagnostics(ctx context.Context, direct *directDispatch, height uint64, 
 	}
 	d.VRFPubKey = hex.EncodeToString(pub)
 	return nil
+}
+
+// publicCapacity is the public form of the dispatch capacity: nil before its pools were first read;
+// every count 0 while this Builder drains, since it then takes no new order.
+func publicCapacity(c *dispatchdraw.Capacity, draining func() bool) *ops.PublicCapacity {
+	if c == nil {
+		return nil
+	}
+	v := c.View()
+	if !v.Known {
+		return nil
+	}
+	accepting := draining == nil || !draining()
+	out := &ops.PublicCapacity{Epoch: v.Epoch, PoolsReadAt: v.ReadAt, AcceptingOrders: accepting, Stale: v.Err != nil,
+		Profiles: make([]ops.PublicProfileCapacity, 0, len(v.Profiles))}
+	for _, p := range v.Profiles {
+		pc := ops.PublicProfileCapacity{ModelID: "0x" + hex.EncodeToString(p.Profile.ModelID[:]), ProfileVersion: p.Profile.Version, PoolWorkers: p.PoolMembers}
+		if accepting {
+			pc.DispatchableWorkers = p.Reachable
+		}
+		out.Profiles = append(out.Profiles, pc)
+	}
+	return out
 }
