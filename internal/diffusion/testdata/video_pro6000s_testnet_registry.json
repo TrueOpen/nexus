@@ -1,0 +1,129 @@
+{
+ "env_class": {
+  "code_sha256": "01213de542c5a82f5983e65c7a472cd75e83120ca6d68eeaf0c82910c46ca101",
+  "comfyui_commit": "4bfb6f835adb046b3759a8cf7d1049f1bd07eb66",
+  "comfyui_flags": [
+   "--disable-auto-launch",
+   "--highvram",
+   "--cache-lru",
+   "8",
+   "--reserve-vram",
+   "22"
+  ],
+  "cuda": "13.0",
+  "custom_nodes": [
+   "ivc_trace"
+  ],
+  "format": "ivcw-env-1",
+  "gpu": {
+   "memory_total_mib": 97887,
+   "name": "NVIDIA RTX PRO 6000 Blackwell Server Edition"
+  },
+  "node_sha256": "e014ce4e22246616e947e57a27f141206df326c815bc60a13251f06ec16576c0",
+  "packages": {
+   "av": "19.1.0",
+   "comfy-aimdo": "0.6.2",
+   "comfy-kitchen": "0.2.43",
+   "torch": "2.14.1+cu130",
+   "triton": "3.8.0"
+  },
+  "python": "3.12"
+ },
+ "env_class_id": "df8b488f7b0a1a05bfbdd5770f8bdcb175e10f9671adffa4bdaf728044386095",
+ "format": "ivc-registry-1",
+ "model_ids": {
+  "wan22-i2v-a14b": "2afc28f4af264b9731d7c965b265c4e22a9c615e4fdc11b40526b088024d3c52"
+ },
+ "models": {
+  "wan22-i2v-a14b": {
+   "calls_per_step": 1,
+   "file_check": {
+    "bytes_reproducible": false,
+    "min_psnr_db": 25
+   },
+   "kind": "video",
+   "order_input": {
+    "form": "imgvid-ref-v1",
+    "guidance_milli_max": 1000,
+    "guidance_milli_min": 1000,
+    "negative_prompt": "empty",
+    "reference": {
+     "format": "png-rgb8",
+     "height": 480,
+     "max_bytes": 2900000,
+     "width": 832
+    }
+   },
+   "pipeline": "wan22-i2v-a14b-comfyui-v1",
+   "source": {
+    "repo": "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+    "revision": "5df3a4a3ed0628002308022198249dbbbd045d09"
+   },
+   "sparse": {
+    "keep_percent": 20,
+    "min_tokens": 40000
+   },
+   "specs": [
+    {
+     "batch_cap": 1,
+     "fps": 16,
+     "frames": 81,
+     "height": 480,
+     "loras": 0,
+     "references": 1,
+     "steps": 4,
+     "width": 832,
+     "work_units": 2493
+    },
+    {
+     "batch_cap": 1,
+     "fps": 16,
+     "frames": 81,
+     "height": 480,
+     "loras": 0,
+     "references": 1,
+     "steps": 6,
+     "width": 832,
+     "work_units": 3428
+    }
+   ],
+   "template": {
+    "file": "worker_comfy.py",
+    "origin": "TrueOpen/llm-multimodal-worker@2b90ff5 src/video_worker/comfy.py",
+    "sha256": "ffd661acaf60b3c8b79e282d075f06e73870804802586a97c807cc119f173f6e"
+   },
+   "weights": {
+    "accel_lora_high": {
+     "bytes": 1226977424,
+     "file": "loras/wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+     "sha256": "d176c808d6fc461999b68e321efcb7501b20b8c3797523ed0df14f7d1deff11e"
+    },
+    "accel_lora_low": {
+     "bytes": 1226977424,
+     "file": "loras/wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+     "sha256": "024f21de095bc8fad9809ded3e9e49a2e170dcf27075da8145ba7d60d8aab7f9"
+    },
+    "text_encoder": {
+     "bytes": 6735906897,
+     "file": "text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+     "sha256": "c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68"
+    },
+    "unet_high": {
+     "bytes": 14294742832,
+     "file": "diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+     "sha256": "6122e79d55e0f235698d11d657f3b196c5273c830da00b2b013c5a048d5e6a42"
+    },
+    "unet_low": {
+     "bytes": 14294742832,
+     "file": "diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+     "sha256": "5471a457b6ac404202a5fbe6c11595a3d5641fc766b00f38763f72303fffc21e"
+    },
+    "vae": {
+     "bytes": 253815318,
+     "file": "vae/wan_2.1_vae.safetensors",
+     "sha256": "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b"
+    }
+   }
+  }
+ }
+}

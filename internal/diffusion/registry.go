@@ -75,6 +75,19 @@ type Entry struct {
 	GuidanceMilliMin uint64
 	// GuidanceMilliMax is the optional entry-level maximum guidance_milli (e.g. 20000 for ivc4).
 	GuidanceMilliMax uint64
+	// WorkerModel is the optional worker_model name (P1 entries, e.g. "illustrious-xl"); LoRA
+	// whitelist items' compatible_models are matched against it and the entry name.
+	WorkerModel string
+	// HasLoraWhitelist is true when the entry registers lora_whitelist (or registered_lora_whitelist),
+	// even an empty one: its orders' LoRAs are then picked from LoraWhitelist by SHA-256 and the
+	// Worker reads them from its registered local catalog, not from the Builders' LoRA store.
+	HasLoraWhitelist bool
+	LoraWhitelist    []LoraWhitelistItem
+	// StrengthMilli, Strength and MaxSteps are the optional img2img members strength_milli,
+	// strength and max_steps (P1), read for the effective denoising step count.
+	StrengthMilli uint64
+	Strength      float64
+	MaxSteps      uint64
 }
 
 // IsIVC4 reports whether the entry uses the ivc4 distilled chunked-3D-VAE video protocol.
@@ -310,6 +323,10 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 	if err != nil {
 		return Entry{}, fmt.Errorf("registry entry %q: %w", name, err)
 	}
+	p1, err := extractP1Members(entryMap)
+	if err != nil {
+		return Entry{}, fmt.Errorf("registry entry %q: %w", name, err)
+	}
 	rawSpecs, ok := entryMap["specs"].([]any)
 	if !ok || len(rawSpecs) == 0 {
 		return Entry{}, fmt.Errorf("registry entry %q specs must be a non-empty array", name)
@@ -324,6 +341,9 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 		references, err := parseSpecReferences(m["references"])
 		if err != nil || (references > 0 && orderInput == nil) {
 			return Entry{}, fmt.Errorf("registry entry %q specs[%d].references must be a non-negative integer, and needs an order_input block", name, i)
+		}
+		if orderInput != nil && len(orderInput.ReferenceRoles) > 0 && references > uint64(len(orderInput.ReferenceRoles)) {
+			return Entry{}, fmt.Errorf("registry entry %q specs[%d] registers %d references, exceeding reference_roles %v", name, i, references, orderInput.ReferenceRoles)
 		}
 		loras, err := parseSpecReferences(m["loras"])
 		if err != nil || (loras > 0 && (orderInput == nil || orderInput.Lora == nil)) {
@@ -395,7 +415,47 @@ func extractEntry(name, envClassID, modelID string, entryMap map[string]any) (En
 		WWarmup:          wWarmup,
 		GuidanceMilliMin: gmin,
 		GuidanceMilliMax: gmax,
+		WorkerModel:      p1.WorkerModel,
+		HasLoraWhitelist: p1.HasLoraWhitelist,
+		LoraWhitelist:    p1.LoraWhitelist,
+		StrengthMilli:    p1.StrengthMilli,
+		Strength:         p1.Strength,
+		MaxSteps:         p1.MaxSteps,
 	}, nil
+}
+
+// extractP1Members reads the optional members of an image entry that P1 orders are checked
+// against (Cortex imgvid Entry): worker_model, lora_whitelist (or registered_lora_whitelist),
+// strength_milli, strength and max_steps. Each is read only when present and refused only when it
+// has the wrong type.
+func extractP1Members(m map[string]any) (Entry, error) {
+	var out Entry
+	var err error
+	if out.WorkerModel, err = optionalString(m, "worker_model"); err != nil {
+		return Entry{}, err
+	}
+	wl, present, err := parseLoraWhitelist(m["lora_whitelist"], "lora_whitelist")
+	if err != nil {
+		return Entry{}, err
+	}
+	if !present {
+		if wl, present, err = parseLoraWhitelist(m["registered_lora_whitelist"], "registered_lora_whitelist"); err != nil {
+			return Entry{}, err
+		}
+	}
+	out.HasLoraWhitelist, out.LoraWhitelist = present, wl
+	if out.StrengthMilli, err = optionalUint64(m, "strength_milli"); err != nil {
+		return Entry{}, err
+	}
+	if raw, ok := m["strength"]; ok && raw != nil {
+		if out.Strength, err = parseNonNegativeFloat(raw); err != nil {
+			return Entry{}, fmt.Errorf("strength %w", err)
+		}
+	}
+	if out.MaxSteps, err = optionalUint64(m, "max_steps"); err != nil {
+		return Entry{}, err
+	}
+	return out, nil
 }
 
 func parsePositiveInt64(v any) (int64, error) {
