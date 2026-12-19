@@ -293,6 +293,9 @@ func newDirectDispatch(d *directDispatch, deps directDispatchDeps) error {
 	d.Registry, d.Streams, d.streams = registry, deps.Streams, deps.Streams
 	d.VRF, d.Epochs, d.Pools, d.Drawer = vrf, epochs, pools, drawer
 	d.Capacity = dispatchdraw.NewCapacity(epochs, dispatchdraw.ChainPools{Chain: deps.Chain}, pools, height.LatestHeight, deps.Streams.Connected)
+	// A connected Worker without a live standing handraise for a profile is in no roster of it
+	// and gets no ticket: it is not capacity (a Worker that drains stays connected).
+	d.Capacity.RequireStanding(registry.Current)
 	d.Groups, d.Height = deps.Groups, height
 	return nil
 }
