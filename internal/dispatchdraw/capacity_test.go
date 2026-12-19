@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	hubv1 "github.com/TrueOpen/nexus/gen/trueopen/hub/v1"
+	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 )
 
@@ -185,5 +186,66 @@ func TestChainPoolsSnapshotProfiles(t *testing.T) {
 		if key.ModelID != nil || key.ProfileVersion != 0 {
 			t.Fatalf("member read with a profile selector: %+v", key)
 		}
+	}
+}
+
+// With RequireStanding a connected member counts only while it holds a live standing handraise
+// naming the profile: a Worker that drains stays connected, stops re-signing, and stops counting
+// when its last handraise lapses. A handraise with no free slot still counts (a busy Worker).
+func TestCapacityRequiresALiveStandingHandraise(t *testing.T) {
+	src := vectorPoolSource()
+	reach := &reachableSet{ops: map[string]bool{vectorOp1: true, vectorOp7: true}}
+	c := NewCapacity(&fakeEpochs{byHeight: map[uint64]Epoch{150: vectorEpoch}}, &fakeProfiles{profiles: []Profile{vectorProfile}},
+		NewPoolCache(vectorChainID, src), fixedHeight(150), reach.reachable)
+	other := Profile{ModelID: [32]byte{0xee}, Version: 1}
+	handraiseFor := func(p Profile, free uint32) *taskv1.StandingHandraiseV1 {
+		return &taskv1.StandingHandraiseV1{FreeSlotCount: free,
+			Profiles: []*taskv1.DispatchProfileV1{{ModelId: p.ModelID[:], ProfileVersion: p.Version}}}
+	}
+	var mu sync.Mutex
+	standing := map[string]*taskv1.StandingHandraiseV1{
+		vectorOp1: handraiseFor(vectorProfile, 2),
+		vectorOp7: handraiseFor(vectorProfile, 0), // every slot taken: still a Worker of the profile
+		vectorOp3: handraiseFor(vectorProfile, 2), // a handraise but no stream
+	}
+	c.RequireStanding(func(op string) (*taskv1.StandingHandraiseV1, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		h, ok := standing[op]
+		return h, ok
+	})
+	if err := c.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	count := func() int {
+		pc, ok := capacityOf(c.View(), vectorProfile)
+		if !ok || pc.PoolMembers != 3 {
+			t.Fatalf("view = %+v", c.View())
+		}
+		return pc.Reachable
+	}
+	set := func(op string, h *taskv1.StandingHandraiseV1) {
+		mu.Lock()
+		defer mu.Unlock()
+		if h == nil {
+			delete(standing, op)
+			return
+		}
+		standing[op] = h
+	}
+	if got := count(); got != 2 {
+		t.Fatalf("reachable = %d, want the 2 connected members with a handraise", got)
+	}
+	set(vectorOp1, nil) // it drained: its handraise lapsed, its stream is still bound
+	if got := count(); got != 1 {
+		t.Fatalf("reachable = %d after a connected member's handraise lapsed, want 1", got)
+	}
+	set(vectorOp7, handraiseFor(other, 2)) // connected and offering, but another profile
+	if got := count(); got != 0 {
+		t.Fatalf("reachable = %d, want 0: no connected member offers this profile", got)
+	}
+	set(vectorOp1, handraiseFor(vectorProfile, 1)) // it reopened
+	if got := count(); got != 1 {
+		t.Fatalf("reachable = %d after the member reopened, want 1", got)
 	}
 }
