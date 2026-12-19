@@ -61,7 +61,8 @@ type PublicCapacity struct {
 type PublicProfileCapacity struct {
 	ModelID        string `json:"model_id"`
 	ProfileVersion uint32 `json:"profile_version"`
-	// PoolWorkers counts the profile's dispatch pool, DispatchableWorkers its members reachable now.
+	// PoolWorkers counts the profile's dispatch pool, DispatchableWorkers its members reachable now:
+	// a bound dispatch stream and a live standing handraise naming the profile.
 	PoolWorkers         int `json:"pool_workers"`
 	DispatchableWorkers int `json:"dispatchable_workers"`
 }

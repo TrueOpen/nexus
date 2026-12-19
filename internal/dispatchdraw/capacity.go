@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 )
 
@@ -62,7 +63,8 @@ type ProfileCapacity struct {
 	// it with fresh support, enough bond and no jail (BuildPool). Reference Verifiers, which
 	// declare no inference capability, are never in it.
 	PoolMembers int
-	// Reachable counts the pool members reachable now (Capacity's reachable).
+	// Reachable counts the pool members reachable now (Capacity's reachable) that, once
+	// RequireStanding was called, also hold a live standing handraise naming the profile.
 	Reachable int
 }
 
@@ -82,12 +84,19 @@ type CapacityView struct {
 // Builder can reach now. The pools are the ones orders of the epoch are drawn from, read from the
 // chain once per epoch (and shared with the dispatcher through the PoolCache); reachability is
 // asked live at every View, so a Worker whose dispatch stream ends stops counting at once.
+//
+// With RequireStanding a member counts only while it also holds a live standing handraise that
+// names the profile: a Worker that stays connected but has stopped offering (it drains, or its
+// handraise was refused) gets no ticket, since rosters are built from handraises, and so must not
+// be counted as one an order can reach. The handraise's free_slot_count is not looked at: a Worker
+// whose slots are all taken keeps re-signing its handraise and stays counted, as before.
 type Capacity struct {
 	epochs    EpochSource
 	profiles  ProfileLister
 	pools     *PoolCache
 	height    func(context.Context) (uint64, error)
 	reachable func(operator string) bool
+	standing  func(operator string) (*taskv1.StandingHandraiseV1, bool)
 	now       func() time.Time
 
 	mu    sync.Mutex
@@ -102,6 +111,13 @@ type Capacity struct {
 // Builder: it has a bound dispatch stream and the Builder takes new orders).
 func NewCapacity(epochs EpochSource, profiles ProfileLister, pools *PoolCache, height func(context.Context) (uint64, error), reachable func(operator string) bool) *Capacity {
 	return &Capacity{epochs: epochs, profiles: profiles, pools: pools, height: height, reachable: reachable, now: time.Now}
+}
+
+// RequireStanding makes View count a reachable member only while standing returns a live handraise
+// of it that names the profile (for a Builder: handraise.Registry.Current, which leaves out a
+// handraise past its TTL). Call it before the first View.
+func (c *Capacity) RequireStanding(standing func(operator string) (*taskv1.StandingHandraiseV1, bool)) {
+	c.standing = standing
 }
 
 // Refresh resolves the epoch at the chain head and, when it is not the one held, reads its
@@ -159,9 +175,15 @@ func (c *Capacity) View() CapacityView {
 	for _, pool := range pools {
 		pc := ProfileCapacity{Profile: pool.Profile, PoolMembers: len(pool.Members)}
 		for _, m := range pool.Members {
-			if c.reachable(m.OperatorAddress) {
-				pc.Reachable++
+			if !c.reachable(m.OperatorAddress) {
+				continue
 			}
+			if c.standing != nil {
+				if h, ok := c.standing(m.OperatorAddress); !ok || !servesProfile(h, pool.Profile) {
+					continue
+				}
+			}
+			pc.Reachable++
 		}
 		v.Profiles = append(v.Profiles, pc)
 	}
