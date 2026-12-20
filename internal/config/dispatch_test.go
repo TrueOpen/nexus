@@ -246,6 +246,7 @@ func TestExampleDispatchSettings(t *testing.T) {
 		got.GPUHardBlockMinCandidates != want.GPUHardBlockMinCandidates ||
 		got.HandraiseIssuedHeightToleranceBlocks != want.HandraiseIssuedHeightToleranceBlocks ||
 		got.RecordBatchIntervalMs != want.RecordBatchIntervalMs ||
+		got.RecordIdleFlush != want.RecordIdleFlush ||
 		got.EnableNonblockingSticky != want.EnableNonblockingSticky ||
 		got.EnablePrefixAffinity != want.EnablePrefixAffinity ||
 		got.QuotaEstimate != want.QuotaEstimate ||

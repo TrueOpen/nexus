@@ -244,6 +244,10 @@ dispatch:
   # record_batch_max_entries / record_batch_max_bytes (0 = chain limits) cap one batch and wake
   # packing immediately when reached before the timer tick.
   record_batch_interval_ms: 200
+  # true: an entry accepted while no batch went out (and none was left waiting) for a whole
+  # record_batch_interval_ms is sent at once instead of at the next tick; the timer restarts with
+  # it, so a burst is still batched and the transaction rate is as with false.
+  record_idle_flush: false
   record_batch_max_entries: 0
   record_batch_max_bytes: 0
   # Offers out to one Worker at a time (0 = 1, negative = no bound): an order whose candidate has
