@@ -720,6 +720,10 @@ func (s *service) UploadTaskResultObject(
 			return nil, mapTaskDataError(err)
 		}
 		committed = true
+		if s.committedOutputs != nil {
+			// Never refuses the upload: a mismatch with the inline delivery is recorded as evidence.
+			s.committedOutputs.ObserveCommittedOutput(header.Key.SessionID, header.Key.TaskID, header.Key.ContentHash)
+		}
 		if s.billingCheck != nil && s.billingCheck.Enabled() {
 			switch header.MediaType {
 			case "audio/wav":

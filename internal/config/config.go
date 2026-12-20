@@ -102,6 +102,19 @@ func (c BillingCheckConfig) Validate() error {
 type InlineMediaConfig struct {
 	MaxOutputBytes uint64        `yaml:"max_output_bytes"`
 	RetentionTTL   time.Duration `yaml:"retention_ttl"`
+	// UploadTimeout bounds one Worker upload end to end (authentication and body); 0 means 10s.
+	// Inline delivery is only an accelerator, so a slow upload is dropped rather than waited for.
+	UploadTimeout time.Duration `yaml:"upload_timeout"`
+	// MaxRetainedBytes caps the output bytes the relay holds in memory across all tasks; 0 means
+	// 256 MiB. A full relay answers uploads 503 and the Worker's normal upload path carries on.
+	MaxRetainedBytes uint64 `yaml:"max_retained_bytes"`
+	// ConflictRetention is how long the signed material of an output hash mismatch (inline
+	// delivery vs committed output) is kept for evidence; 0 means 24h.
+	ConflictRetention time.Duration `yaml:"conflict_retention"`
+	// RequireOutputChunkSignature refuses inline uploads that do not carry the Worker's
+	// output-chunk signature (the on-chain equivocation evidence). Off by default so Workers that
+	// predate the header keep working; the API decides whether it serves a delivery without it.
+	RequireOutputChunkSignature bool `yaml:"require_output_chunk_signature"`
 }
 
 // Validate checks InlineMediaConfig limits.
@@ -111,6 +124,15 @@ func (c InlineMediaConfig) Validate() error {
 	}
 	if c.RetentionTTL < 0 {
 		return fmt.Errorf("inline_media.retention_ttl must not be negative")
+	}
+	if c.UploadTimeout < 0 {
+		return fmt.Errorf("inline_media.upload_timeout must not be negative")
+	}
+	if c.ConflictRetention < 0 {
+		return fmt.Errorf("inline_media.conflict_retention must not be negative")
+	}
+	if c.MaxRetainedBytes != 0 && c.MaxRetainedBytes < c.MaxOutputBytes {
+		return fmt.Errorf("inline_media.max_retained_bytes %d must be at least max_output_bytes %d", c.MaxRetainedBytes, c.MaxOutputBytes)
 	}
 	return nil
 }
@@ -1163,6 +1185,10 @@ func applyEnv(cfg *Config) {
 	cfg.BillingCheck.AudioStoreBaseURL = env("NEXUS_BILLING_AUDIO_STORE_BASE_URL", cfg.BillingCheck.AudioStoreBaseURL)
 	cfg.InlineMedia.MaxOutputBytes = envUint64("NEXUS_INLINE_OUTPUT_MAX_BYTES", cfg.InlineMedia.MaxOutputBytes)
 	cfg.InlineMedia.RetentionTTL = envDuration("NEXUS_INLINE_MEDIA_RETENTION_TTL", cfg.InlineMedia.RetentionTTL)
+	cfg.InlineMedia.UploadTimeout = envDuration("NEXUS_INLINE_MEDIA_UPLOAD_TIMEOUT", cfg.InlineMedia.UploadTimeout)
+	cfg.InlineMedia.MaxRetainedBytes = envUint64("NEXUS_INLINE_MEDIA_MAX_RETAINED_BYTES", cfg.InlineMedia.MaxRetainedBytes)
+	cfg.InlineMedia.ConflictRetention = envDuration("NEXUS_INLINE_MEDIA_CONFLICT_RETENTION", cfg.InlineMedia.ConflictRetention)
+	cfg.InlineMedia.RequireOutputChunkSignature = envBool("NEXUS_INLINE_REQUIRE_OUTPUT_CHUNK_SIGNATURE", cfg.InlineMedia.RequireOutputChunkSignature)
 	if value, ok := nonEmptyEnv("NEXUS_API_KEYS"); ok {
 		cfg.Ingress.APIKeys = splitNonEmpty(value)
 	}

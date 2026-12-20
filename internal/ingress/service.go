@@ -170,6 +170,19 @@ type service struct {
 	diffusion *DiffusionChecker
 	// billingCheck performs optional D5 async off-chain token/audio billing verification (nil = off).
 	billingCheck *billingcheck.Service
+	// committedOutputs is told the content hash of every diffusion output committed with its
+	// receipt, so the inline media relay can notice a Worker that delivered a different file
+	// inline (nil = inline media off).
+	committedOutputs committedOutputObserver
+}
+
+// committedOutputObserver is the inline media relay's view of committed diffusion outputs.
+type committedOutputObserver interface {
+	ObserveCommittedOutput(sessionID, taskID, contentHash string)
+}
+
+func withCommittedOutputObserver(o committedOutputObserver) serviceOption {
+	return func(s *service) { s.committedOutputs = o }
 }
 
 type serviceOption func(*service)

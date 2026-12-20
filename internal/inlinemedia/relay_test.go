@@ -82,7 +82,7 @@ func TestInlineMediaRelayCutThroughStreamingAndTamperAbort(t *testing.T) {
 		},
 	}
 	metrics := opsmetrics.New()
-	var observedAudioBytes int
+	observedAudio := make(chan int, 4)
 	user := sdkauthtest.NewUser(0x31, "trueopen")
 	// signedGet downloads with a fresh per-request signature of the task's owner (Issue 7).
 	signedGet := func(url, sNorm, tNorm string) (*http.Response, error) {
@@ -106,7 +106,7 @@ func TestInlineMediaRelayCutThroughStreamingAndTamperAbort(t *testing.T) {
 		Attempts:      attempts,
 		ServiceKeys:   keys,
 		OnVerifiedAudio: func(_ string, _ string, _ dispatch.InlineMediaDeliveryProofV1, audio []byte) {
-			observedAudioBytes = len(audio)
+			observedAudio <- len(audio)
 		},
 		RequestAuth: RequestAuthConfig{
 			Chain:       sdkauthtest.Chain{Height: 100, Keys: map[string][]byte{user.Address: user.PubKey}},
@@ -221,8 +221,14 @@ func TestInlineMediaRelayCutThroughStreamingAndTamperAbort(t *testing.T) {
 		if getVerifyTrailer != dispatch.InlineMediaVerifyStatusOK {
 			t.Fatalf("expected trailer %s=ok, got %q", dispatch.InlineMediaVerifyTrailer, getVerifyTrailer)
 		}
-		if observedAudioBytes != len(ttsPayload) {
-			t.Fatalf("expected OnVerifiedAudio callback with %d bytes, got %d", len(ttsPayload), observedAudioBytes)
+		// The observer runs after the Worker has its answer, so wait for it.
+		select {
+		case observedAudioBytes := <-observedAudio:
+			if observedAudioBytes != len(ttsPayload) {
+				t.Fatalf("expected OnVerifiedAudio callback with %d bytes, got %d", len(ttsPayload), observedAudioBytes)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("OnVerifiedAudio was not called")
 		}
 	})
 
