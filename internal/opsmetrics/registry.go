@@ -68,7 +68,9 @@ const (
 	// CounterBillingAlerts counts structured ops alerts raised for suspected billing inflation/mismatches.
 	CounterBillingAlerts = "billing_alerts"
 	// CounterInlineMedia counts D5 zero-chain-wait inline multimedia streaming outcomes:
-	// "streamed_verified", "hash_mismatch_aborted", "fallback_oversize".
+	// "streamed_verified", "hash_mismatch_aborted", "fallback_oversize", "upload_aborted",
+	// "upload_auth_timeout", "busy_rejected", "chunk_signature_rejected", "output_conflict",
+	// "receipt_output_match".
 	CounterInlineMedia = "inline_media"
 )
 

@@ -291,6 +291,9 @@ func (s *Server) handler() http.Handler {
 	if s.billingCheck != nil {
 		serviceOptions = append(serviceOptions, withBillingCheck(s.billingCheck))
 	}
+	if s.inlineMedia != nil {
+		serviceOptions = append(serviceOptions, withCommittedOutputObserver(s.inlineMedia))
+	}
 	service := newService(s.h, s.auth, serviceOptions...)
 	path, legacyHandler := nexusv1connect.NewIngressAPIHandler(service, legacyHandlerOptions...)
 	// The request body of a dispatch stream is the whole uplink of a long-lived connection, so it

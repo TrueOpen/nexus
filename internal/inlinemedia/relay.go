@@ -30,11 +30,48 @@ import (
 )
 
 const (
-	defaultRetentionTTL  = 2 * time.Minute
-	defaultWaitTimeout   = 30 * time.Second
-	maxRetainedEntries   = 256
-	streamReadChunkBytes = 16 << 10
+	defaultRetentionTTL      = 2 * time.Minute
+	defaultWaitTimeout       = 30 * time.Second
+	defaultUploadTimeout     = 10 * time.Second
+	defaultMaxRetainedBytes  = 256 << 20
+	defaultConflictRetention = 24 * time.Hour
+	maxRetainedEntries       = 256
+	maxConflictRecords       = 1024
+	maxReceiptObservations   = 4096
+	streamReadChunkBytes     = 16 << 10
 )
+
+// OutputChunkSignatureHeader carries the Worker's service-key signature over
+// dispatch.OutputChunkDigest(chain_id, task_hash, dispatch_ticket_hash, seq 0, output_hash) as 64
+// raw bytes (r||s, low-S) in hex. It is the same statement the chain's output-chunk-equivocation
+// evidence verifies: for a single-file output the receipt has one leaf and its root is the file's
+// SHA-256, so this signature over hash A plus an accepted receipt for hash B is on-chain evidence.
+// It travels beside the delivery proof, not inside it, because the proof decoder rejects unknown
+// fields. Optional on upload unless RequireOutputChunkSignature is set; relayed verbatim on download.
+const OutputChunkSignatureHeader = "Trueopen-Inline-Output-Chunk-Signature"
+
+// Conflict kinds of a ConflictRecord.
+const (
+	// ConflictReceiptOutput: the output the Worker committed with its receipt on this Builder has a
+	// different hash than the one it signed for inline delivery.
+	ConflictReceiptOutput = "receipt_output"
+	// ConflictInlineReupload: the Worker signed two inline deliveries with different hashes.
+	ConflictInlineReupload = "inline_reupload"
+)
+
+// ConflictRecord is what this Builder keeps when one task's Worker put its service signature on
+// two different output hashes. Everything in it is Worker-signed or public; none of it is the file.
+type ConflictRecord struct {
+	SessionID            string
+	TaskID               string
+	Kind                 string
+	InlineOutputHash     string // 0x-prefixed hash the Worker signed for inline delivery
+	OtherOutputHash      string // 0x-prefixed hash of the committed output or of the later inline upload
+	ProofHeader          string // the signed InlineMediaDeliveryProofV1, header-encoded
+	OutputChunkSignature string // hex, empty when the Worker sent none
+	InlineVerified       bool   // the inline bytes matched the signed hash and were servable
+	ObservedAt           time.Time
+}
 
 // AttemptLookup resolves the current dispatch attempt of a task on this Builder.
 type AttemptLookup interface {
@@ -83,7 +120,9 @@ type Deps struct {
 type inlineStreamEntry struct {
 	key         string
 	proof       dispatch.InlineMediaDeliveryProofV1
+	chunkSig    string // verified output-chunk signature (hex, no prefix); empty when none was sent
 	outputHash  [32]byte
+	reserved    uint64 // bytes charged against the retained-bytes budget
 	createdAt   time.Time
 	completedAt time.Time
 
@@ -103,10 +142,27 @@ type Relay struct {
 	apiKeys map[string]struct{}
 	ttl     time.Duration
 
-	mu      sync.Mutex
-	entries map[string]*inlineStreamEntry
-	order   []string
-	waiters map[string][]chan struct{}
+	uploadTimeout     time.Duration
+	maxRetainedBytes  uint64
+	conflictRetention time.Duration
+
+	mu            sync.Mutex
+	entries       map[string]*inlineStreamEntry
+	order         []*inlineStreamEntry
+	retainedBytes uint64
+	waiters       map[string][]chan struct{}
+	// receipts remembers the hash of the output a Worker committed with its receipt, so an inline
+	// upload that arrives after it is still compared; conflicts keeps the signed material of every
+	// mismatch for conflictRetention.
+	receipts      map[string]receiptObservation
+	receiptOrder  []string
+	conflicts     map[string]ConflictRecord
+	conflictOrder []string
+}
+
+type receiptObservation struct {
+	hash [32]byte
+	at   time.Time
 }
 
 // New constructs an inline multimedia Relay.
@@ -134,14 +190,34 @@ func New(cfg config.InlineMediaConfig, deps Deps) *Relay {
 			keys[trimmed] = struct{}{}
 		}
 	}
+	uploadTimeout := cfg.UploadTimeout
+	if uploadTimeout <= 0 {
+		uploadTimeout = defaultUploadTimeout
+	}
+	maxRetained := cfg.MaxRetainedBytes
+	if maxRetained == 0 {
+		maxRetained = defaultMaxRetainedBytes
+	}
+	if maxRetained < cfg.MaxOutputBytes {
+		maxRetained = cfg.MaxOutputBytes
+	}
+	conflictRetention := cfg.ConflictRetention
+	if conflictRetention <= 0 {
+		conflictRetention = defaultConflictRetention
+	}
 	return &Relay{
-		cfg:     cfg,
-		deps:    deps,
-		log:     log,
-		apiKeys: keys,
-		ttl:     ttl,
-		entries: make(map[string]*inlineStreamEntry),
-		waiters: make(map[string][]chan struct{}),
+		cfg:               cfg,
+		deps:              deps,
+		log:               log,
+		apiKeys:           keys,
+		ttl:               ttl,
+		uploadTimeout:     uploadTimeout,
+		maxRetainedBytes:  maxRetained,
+		conflictRetention: conflictRetention,
+		entries:           make(map[string]*inlineStreamEntry),
+		waiters:           make(map[string][]chan struct{}),
+		receipts:          make(map[string]receiptObservation),
+		conflicts:         make(map[string]ConflictRecord),
 	}
 }
 
@@ -182,92 +258,290 @@ func (r *Relay) verifyDownloadRequestAuth(ctx context.Context, req *http.Request
 	}, owner)
 }
 
+// sweepExpiredLocked drops entries past the retention TTL, entries a later upload of the same
+// task replaced, and - beyond maxRetainedEntries - the oldest finished entries. Uploads still in
+// progress are never dropped here; their own deadline ends them.
 func (r *Relay) sweepExpiredLocked(now time.Time) {
-	for len(r.order) > 0 {
-		k := r.order[0]
-		ent, ok := r.entries[k]
-		if !ok {
-			r.order = r.order[1:]
-			continue
+	kept := r.order[:0]
+	for _, ent := range r.order {
+		if r.entries[ent.key] != ent {
+			continue // replaced; its bytes were released then
 		}
 		ent.mu.Lock()
 		expired := ent.done && !ent.completedAt.IsZero() && now.Sub(ent.completedAt) > r.ttl
 		ent.mu.Unlock()
-		if !expired && len(r.order) <= maxRetainedEntries {
+		if expired {
+			r.removeLocked(ent)
+			continue
+		}
+		kept = append(kept, ent)
+	}
+	for i := len(kept); i < len(r.order); i++ {
+		r.order[i] = nil
+	}
+	r.order = kept
+	for len(r.order) > maxRetainedEntries {
+		if !r.evictOldestDoneLocked() {
 			break
 		}
-		if !expired && len(r.order) > maxRetainedEntries {
-			ent.mu.Lock()
-			isDone := ent.done
-			ent.mu.Unlock()
-			if !isDone {
-				break
-			}
+	}
+	for len(r.receiptOrder) > 0 {
+		k := r.receiptOrder[0]
+		obs, ok := r.receipts[k]
+		if ok && now.Sub(obs.at) <= r.conflictRetention && len(r.receiptOrder) <= maxReceiptObservations {
+			break
 		}
-		delete(r.entries, k)
-		r.order = r.order[1:]
+		delete(r.receipts, k)
+		r.receiptOrder = r.receiptOrder[1:]
+	}
+	for len(r.conflictOrder) > 0 {
+		k := r.conflictOrder[0]
+		rec, ok := r.conflicts[k]
+		if ok && now.Sub(rec.ObservedAt) <= r.conflictRetention && len(r.conflictOrder) <= maxConflictRecords {
+			break
+		}
+		delete(r.conflicts, k)
+		r.conflictOrder = r.conflictOrder[1:]
 	}
 }
 
-func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proof dispatch.InlineMediaDeliveryProofV1) ([32]byte, error) {
+func (r *Relay) removeLocked(ent *inlineStreamEntry) {
+	if r.entries[ent.key] != ent {
+		return
+	}
+	delete(r.entries, ent.key)
+	if r.retainedBytes >= ent.reserved {
+		r.retainedBytes -= ent.reserved
+	} else {
+		r.retainedBytes = 0
+	}
+}
+
+// evictOldestDoneLocked removes the oldest finished entry and reports whether there was one.
+func (r *Relay) evictOldestDoneLocked() bool {
+	for i, ent := range r.order {
+		if r.entries[ent.key] != ent {
+			continue
+		}
+		ent.mu.Lock()
+		done := ent.done
+		ent.mu.Unlock()
+		if !done {
+			continue
+		}
+		r.removeLocked(ent)
+		r.order = append(r.order[:i], r.order[i+1:]...)
+		return true
+	}
+	return false
+}
+
+// reserveLocked makes room for need bytes, evicting finished entries oldest first, and reports
+// whether the retained-bytes budget now covers them.
+func (r *Relay) reserveLocked(need uint64) bool {
+	for r.retainedBytes+need > r.maxRetainedBytes {
+		if !r.evictOldestDoneLocked() {
+			return false
+		}
+	}
+	r.retainedBytes += need
+	return true
+}
+
+// recordConflictLocked keeps the Worker-signed material of an output hash mismatch and raises it
+// to the operator. The first record of a task wins: it is the one closest to what a user was served.
+func (r *Relay) recordConflictLocked(kind string, ent *inlineStreamEntry, other [32]byte, now time.Time) {
+	if ent == nil || ent.outputHash == other {
+		return
+	}
+	ent.mu.Lock()
+	verified := ent.done && ent.verified
+	chunkSig := ent.chunkSig
+	ent.mu.Unlock()
+	proofHdr, _ := dispatch.EncodeInlineMediaProofHeader(ent.proof)
+	rec := ConflictRecord{
+		SessionID:            hash32text.FromInternal(strings.SplitN(ent.key, "|", 2)[0]),
+		TaskID:               hash32text.FromInternal(strings.SplitN(ent.key, "|", 2)[1]),
+		Kind:                 kind,
+		InlineOutputHash:     "0x" + hex.EncodeToString(ent.outputHash[:]),
+		OtherOutputHash:      "0x" + hex.EncodeToString(other[:]),
+		ProofHeader:          proofHdr,
+		OutputChunkSignature: chunkSig,
+		InlineVerified:       verified,
+		ObservedAt:           now,
+	}
+	r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "output_conflict")
+	r.log.Warn("inline_media_output_conflict",
+		"kind", kind, "session_id", rec.SessionID, "task_id", rec.TaskID,
+		"worker", ent.proof.WorkerOperatorAddress,
+		"inline_output_hash", rec.InlineOutputHash, "other_output_hash", rec.OtherOutputHash,
+		"inline_verified", verified,
+		"inline_media_proof", proofHdr, "output_chunk_signature", chunkSig)
+	if _, exists := r.conflicts[ent.key]; exists {
+		return
+	}
+	r.conflicts[ent.key] = rec
+	r.conflictOrder = append(r.conflictOrder, ent.key)
+}
+
+// ObserveCommittedOutput is told the content hash of the output a Worker committed together with
+// its receipt on this Builder. A task whose inline delivery was signed for a different hash is
+// recorded as a conflict; the committed upload itself is never refused here. Safe on a nil Relay.
+func (r *Relay) ObserveCommittedOutput(sessionID, taskID, contentHash string) {
+	if !r.Enabled() {
+		return
+	}
+	sNorm, okS := normalizeHash32(sessionID)
+	tNorm, okT := normalizeHash32(taskID)
+	hash, err := dispatch.ParseHexHash32(contentHash)
+	if !okS || !okT || err != nil {
+		return
+	}
+	k := entryKey(sNorm, tNorm)
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sweepExpiredLocked(now)
+	if _, seen := r.receipts[k]; !seen {
+		r.receiptOrder = append(r.receiptOrder, k)
+	}
+	r.receipts[k] = receiptObservation{hash: hash, at: now}
+	if ent, ok := r.entries[k]; ok {
+		if ent.outputHash == hash {
+			r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "receipt_output_match")
+			return
+		}
+		r.recordConflictLocked(ConflictReceiptOutput, ent, hash, now)
+	}
+}
+
+// Conflict returns the retained record of an output hash mismatch for a task, if any.
+func (r *Relay) Conflict(sessionID, taskID string) (ConflictRecord, bool) {
+	if r == nil {
+		return ConflictRecord{}, false
+	}
+	sNorm, okS := normalizeHash32(sessionID)
+	tNorm, okT := normalizeHash32(taskID)
+	if !okS || !okT {
+		return ConflictRecord{}, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	rec, ok := r.conflicts[entryKey(sNorm, tNorm)]
+	return rec, ok
+}
+
+// normalizeHash32 accepts the IngressAPI (0x-prefixed) or the internal spelling of a Hash32.
+func normalizeHash32(value string) (string, bool) {
+	if norm, ok := hash32text.ToInternal(value); ok {
+		return norm, true
+	}
+	if norm, ok := hash32text.ToInternal(hash32text.FromInternal(value)); ok && value != "" {
+		return norm, true
+	}
+	return "", false
+}
+
+// verifyOutputChunkSignature checks the optional Worker signature that turns an inline delivery
+// into on-chain equivocation evidence. It returns the canonical hex signature, or "" when the
+// Worker sent none.
+func (r *Relay) verifyOutputChunkSignature(raw string, proof dispatch.InlineMediaDeliveryProofV1, outputHash [32]byte, pubKey []byte) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		if r.cfg.RequireOutputChunkSignature {
+			return "", errors.New("INLINE_OUTPUT_CHUNK_SIGNATURE_REQUIRED: missing " + OutputChunkSignatureHeader + " header")
+		}
+		return "", nil
+	}
+	sig, err := hex.DecodeString(strings.TrimPrefix(raw, "0x"))
+	if err != nil || len(sig) != 64 {
+		return "", errors.New("invalid " + OutputChunkSignatureHeader + " header: want 64 bytes hex")
+	}
+	if len(pubKey) == 0 {
+		// No key authority wired (tests only): an unverified signature is never stored or relayed.
+		return "", nil
+	}
+	taskHash, err := dispatch.ParseHexHash32(proof.TaskHash)
+	if err != nil {
+		return "", err
+	}
+	ticketHash, err := dispatch.ParseHexHash32(proof.DispatchTicketHash)
+	if err != nil {
+		return "", err
+	}
+	digest := dispatch.OutputChunkDigest(r.deps.ChainID, taskHash, ticketHash, 0, outputHash)
+	if !signer.VerifyDigestSig(pubKey, digest[:], sig) {
+		return "", errors.New("invalid worker output chunk signature")
+	}
+	return hex.EncodeToString(sig), nil
+}
+
+func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proof dispatch.InlineMediaDeliveryProofV1) ([32]byte, []byte, error) {
 	pSession, okPS := hash32text.ToInternal(proof.SessionID)
 	pTask, okPT := hash32text.ToInternal(proof.TaskID)
 	if !okPS || !okPT || pSession != sNorm || pTask != tNorm {
-		return [32]byte{}, errors.New("proof session_id or task_id does not match URL path")
+		return [32]byte{}, nil, errors.New("proof session_id or task_id does not match URL path")
 	}
 	if proof.ChainID != r.deps.ChainID {
-		return [32]byte{}, fmt.Errorf("proof chain_id %q != %q", proof.ChainID, r.deps.ChainID)
+		return [32]byte{}, nil, fmt.Errorf("proof chain_id %q != %q", proof.ChainID, r.deps.ChainID)
 	}
 	digest, err := proof.SigningDigest()
 	if err != nil {
-		return [32]byte{}, err
+		return [32]byte{}, nil, err
 	}
 	outputHash32, err := dispatch.ParseHexHash32(proof.OutputHash)
 	if err != nil {
-		return [32]byte{}, err
+		return [32]byte{}, nil, err
 	}
 	if r.deps.Attempts != nil {
 		won, ok := r.deps.Attempts.Current(tNorm)
 		if !ok || !won.Live() {
-			return [32]byte{}, errors.New("task has no live dispatch attempt on this Builder")
+			return [32]byte{}, nil, errors.New("task has no live dispatch attempt on this Builder")
 		}
 		if won.SessionID != "" && won.SessionID != sNorm {
-			return [32]byte{}, errors.New("attempt session_id mismatch")
+			return [32]byte{}, nil, errors.New("attempt session_id mismatch")
 		}
 		pTicket, okTick := hash32text.ToInternal(proof.DispatchTicketHash)
 		pTaskHash, okTH := hash32text.ToInternal(proof.TaskHash)
 		if !okTick || !okTH || pTicket != hex.EncodeToString(won.TicketHash[:]) ||
 			proof.WorkerOperatorAddress != won.Worker || pTaskHash != won.TaskHash {
-			return [32]byte{}, errors.New("proof worker, ticket, or task_hash does not match live attempt")
+			return [32]byte{}, nil, errors.New("proof worker, ticket, or task_hash does not match live attempt")
 		}
 	}
+	var workerPubKey []byte
 	if r.deps.ServiceKeys != nil {
 		pubKey, keyState, kErr := servicekey.Current(
 			ctx, r.deps.ServiceKeys, r.deps.AddressPrefix, servicekey.ParticipantCortex, proof.WorkerOperatorAddress,
 		)
 		if kErr != nil {
-			return [32]byte{}, fmt.Errorf("resolve worker service key: %w", kErr)
+			return [32]byte{}, nil, fmt.Errorf("resolve worker service key: %w", kErr)
 		}
 		if proof.ServiceAuthorizationNonce != keyState.AuthorizationNonce {
-			return [32]byte{}, fmt.Errorf("service_authorization_nonce %d != active %d",
+			return [32]byte{}, nil, fmt.Errorf("service_authorization_nonce %d != active %d",
 				proof.ServiceAuthorizationNonce, keyState.AuthorizationNonce)
 		}
 		sigBytes, sErr := hex.DecodeString(strings.TrimPrefix(proof.ServiceSignature, "0x"))
 		if sErr != nil || !signer.VerifyDigestSig(pubKey, digest[:], sigBytes) {
-			return [32]byte{}, errors.New("invalid worker inline media service signature")
+			return [32]byte{}, nil, errors.New("invalid worker inline media service signature")
 		}
+		workerPubKey = pubKey
 	}
 	if r.deps.VerifyAuditPath != nil {
 		if err := r.deps.VerifyAuditPath(ctx, proof); err != nil {
-			return [32]byte{}, fmt.Errorf("verify inline output_file_path: %w", err)
+			return [32]byte{}, nil, fmt.Errorf("verify inline output_file_path: %w", err)
 		}
 	}
-	return outputHash32, nil
+	return outputHash32, workerPubKey, nil
 }
 
 // UploadHandler handles POST /v1/media/inline/{session_id}/{task_id} from Cortex Workers.
 // Worker upload authenticates strictly via the worker's cryptographic service key signature
 // (never gateway api_keys), and maps transient chain query errors to 503 Service Unavailable.
+//
+// The whole exchange is bounded by the upload timeout: inline delivery is only an accelerator, and
+// a Worker that is kept waiting here is a Worker whose receipt is late. Authentication that does
+// not finish in time answers 503, a body that does not arrive in time fails the entry, and a relay
+// with no room answers 503 at once; in every case the Worker's normal upload path is unaffected.
 func (r *Relay) UploadHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if !r.Enabled() {
@@ -290,12 +564,27 @@ func (r *Relay) UploadHandler() http.Handler {
 			http.Error(w, `{"error":"INLINE_OUTPUT_MAX_BYTES_EXCEEDED"}`, http.StatusRequestEntityTooLarge)
 			return
 		}
-		outputHash32, err := r.authenticateProof(req.Context(), sNorm, tNorm, proof)
+		deadline := time.Now().Add(r.uploadTimeout)
+		authCtx, cancelAuth := context.WithDeadline(req.Context(), deadline)
+		outputHash32, workerPubKey, err := r.authenticateProof(authCtx, sNorm, tNorm, proof)
+		authTimedOut := authCtx.Err() != nil && req.Context().Err() == nil
+		cancelAuth()
 		if err != nil {
+			if authTimedOut {
+				r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "upload_auth_timeout")
+				http.Error(w, `{"error":"INLINE_RELAY_AUTH_TIMEOUT"}`, http.StatusServiceUnavailable)
+				return
+			}
 			if errors.Is(err, servicekey.ErrAuthority) {
 				http.Error(w, err.Error(), http.StatusServiceUnavailable)
 				return
 			}
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+		chunkSig, err := r.verifyOutputChunkSignature(req.Header.Get(OutputChunkSignatureHeader), proof, outputHash32, workerPubKey)
+		if err != nil {
+			r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "chunk_signature_rejected")
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
@@ -308,6 +597,10 @@ func (r *Relay) UploadHandler() http.Handler {
 			existing.mu.Lock()
 			alreadyVerified := existing.done && existing.verified && existing.outputHash == outputHash32
 			inProgress := !existing.done
+			if alreadyVerified && existing.chunkSig == "" && chunkSig != "" {
+				// A retry that adds the evidence signature upgrades the retained entry.
+				existing.chunkSig = chunkSig
+			}
 			existing.mu.Unlock()
 			if alreadyVerified {
 				r.mu.Unlock()
@@ -320,22 +613,45 @@ func (r *Relay) UploadHandler() http.Handler {
 				http.Error(w, "inline stream already in progress", http.StatusConflict)
 				return
 			}
+			// Two signed inline deliveries with different hashes for one task: keep the first as
+			// evidence before the new one takes its place.
+			r.recordConflictLocked(ConflictInlineReupload, existing, outputHash32, now)
+			r.removeLocked(existing)
+		}
+		if !r.reserveLocked(proof.OutputSizeBytes) {
+			r.mu.Unlock()
+			r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "busy_rejected")
+			http.Error(w, `{"error":"INLINE_RELAY_BUSY"}`, http.StatusServiceUnavailable)
+			return
 		}
 		ent := &inlineStreamEntry{
 			key:        k,
 			proof:      proof,
+			chunkSig:   chunkSig,
 			outputHash: outputHash32,
+			reserved:   proof.OutputSizeBytes,
 			createdAt:  now,
 			buf:        make([]byte, 0, int(proof.OutputSizeBytes)),
 		}
 		ent.cond = sync.NewCond(&ent.mu)
 		r.entries[k] = ent
-		r.order = append(r.order, k)
+		r.order = append(r.order, ent)
+		if obs, seen := r.receipts[k]; seen && obs.hash != outputHash32 {
+			r.recordConflictLocked(ConflictReceiptOutput, ent, obs.hash, now)
+		}
 		for _, ch := range r.waiters[k] {
 			close(ch)
 		}
 		delete(r.waiters, k)
 		r.mu.Unlock()
+
+		// Bound the body read: a stalled upload must not hold the entry (and every reader of it)
+		// open. Not every transport supports per-request deadlines; where it does not, the
+		// server's own timeouts apply.
+		rc := http.NewResponseController(w)
+		if dErr := rc.SetReadDeadline(deadline); dErr == nil {
+			defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
+		}
 
 		verifier, err := dispatch.NewStreamingSHA256Verifier(
 			req.Body, outputHash32, proof.OutputSizeBytes, r.cfg.MaxOutputBytes,
@@ -362,6 +678,10 @@ func (r *Relay) UploadHandler() http.Handler {
 				r.failEntry(k, ent, rErr)
 				r.log.Warn("inline_media_verification_failed",
 					"session_id", sNorm, "task_id", tNorm, "err", rErr)
+				if !isContentMismatch(rErr) {
+					http.Error(w, fmt.Sprintf(`{"error":%q,"detail":%q}`, errUploadAborted, rErr.Error()), http.StatusRequestTimeout)
+					return
+				}
 				http.Error(w, fmt.Sprintf(`{"error":"DATA_OUTPUT_HASH_MISMATCH","detail":%q}`, rErr.Error()), http.StatusUnprocessableEntity)
 				return
 			}
@@ -371,18 +691,37 @@ func (r *Relay) UploadHandler() http.Handler {
 		ent.done = true
 		ent.verified = true
 		ent.completedAt = time.Now()
-		audioSnapshot := append([]byte(nil), ent.buf...)
+		var audioSnapshot []byte
+		observeAudio := r.deps.OnVerifiedAudio != nil && (proof.MediaType == "audio/wav" || proof.MeasuredAudioDurationMS > 0)
+		if observeAudio {
+			audioSnapshot = append([]byte(nil), ent.buf...)
+		}
 		ent.cond.Broadcast()
 		ent.mu.Unlock()
 
 		r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "streamed_verified")
-		if r.deps.OnVerifiedAudio != nil && (proof.MediaType == "audio/wav" || proof.MeasuredAudioDurationMS > 0) {
-			r.deps.OnVerifiedAudio(sNorm, tNorm, proof, audioSnapshot)
-		}
 
+		// Answer the Worker before any local follow-up work: nothing on this Builder may delay
+		// the Worker's receipt.
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"accepted":true,"verified":true}`))
+		_ = rc.Flush()
+		if observeAudio {
+			r.deps.OnVerifiedAudio(sNorm, tNorm, proof, audioSnapshot)
+		}
 	})
+}
+
+// errUploadAborted is the error code of an inline upload that ended without a verdict on its
+// content (the Worker's connection stalled or broke). It is not a hash mismatch.
+const errUploadAborted = "INLINE_MEDIA_UPLOAD_ABORTED"
+
+// isContentMismatch reports whether an upload failed because its bytes contradict the signed
+// proof, as opposed to the transfer breaking off.
+func isContentMismatch(err error) bool {
+	return errors.Is(err, dispatch.ErrInlineOutputHashMismatch) ||
+		errors.Is(err, dispatch.ErrInlineOutputSizeExceeded) ||
+		errors.Is(err, dispatch.ErrInlineOutputSizeMismatch)
 }
 
 func (r *Relay) failEntry(_ string, ent *inlineStreamEntry, err error) {
@@ -391,11 +730,26 @@ func (r *Relay) failEntry(_ string, ent *inlineStreamEntry, err error) {
 	ent.verified = false
 	ent.err = err
 	ent.completedAt = time.Now()
+	ent.buf = nil // nothing of a failed upload is ever served
 	ent.cond.Broadcast()
 	ent.mu.Unlock()
 	// Retain the failed entry until RetentionTTL (or an honest Worker retry) so any reader
-	// reconnecting after a mid-stream abort immediately receives 502 DATA_OUTPUT_HASH_MISMATCH.
-	r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "hash_mismatch_aborted")
+	// reconnecting after a mid-stream abort immediately receives 502; its bytes are released.
+	r.mu.Lock()
+	if r.entries[ent.key] == ent {
+		if r.retainedBytes >= ent.reserved {
+			r.retainedBytes -= ent.reserved
+		} else {
+			r.retainedBytes = 0
+		}
+		ent.reserved = 0
+	}
+	r.mu.Unlock()
+	if isContentMismatch(err) {
+		r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "hash_mismatch_aborted")
+	} else {
+		r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "upload_aborted")
+	}
 }
 
 func (r *Relay) awaitEntry(ctx context.Context, key string, wait time.Duration) (*inlineStreamEntry, error) {
@@ -421,10 +775,31 @@ func (r *Relay) awaitEntry(ctx context.Context, key string, wait time.Duration) 
 		r.mu.Unlock()
 		return ent, nil
 	case <-timer.C:
+		r.dropWaiter(key, ch)
 		return nil, nil
 	case <-ctx.Done():
+		r.dropWaiter(key, ch)
 		return nil, ctx.Err()
 	}
+}
+
+// dropWaiter forgets a download that stopped waiting, so waits on a task that is never uploaded
+// do not accumulate.
+func (r *Relay) dropWaiter(key string, ch chan struct{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	list := r.waiters[key]
+	for i, c := range list {
+		if c == ch {
+			list = append(list[:i], list[i+1:]...)
+			break
+		}
+	}
+	if len(list) == 0 {
+		delete(r.waiters, key)
+		return
+	}
+	r.waiters[key] = list
 }
 
 // DownloadHandler handles GET /v1/media/inline/{session_id}/{task_id}?wait_ms=<0..60000> for API gateways.
@@ -470,6 +845,9 @@ func (r *Relay) DownloadHandler() http.Handler {
 		flusher, canFlush := w.(http.Flusher)
 		headersWritten := false
 		sent := 0
+		ent.mu.Lock()
+		chunkSig := ent.chunkSig
+		ent.mu.Unlock()
 
 		commitHeaders := func() {
 			if headersWritten {
@@ -483,6 +861,10 @@ func (r *Relay) DownloadHandler() http.Handler {
 			if proofHdr, pErr := dispatch.EncodeInlineMediaProofHeader(ent.proof); pErr == nil {
 				w.Header().Set(dispatch.InlineMediaProofHeader, proofHdr)
 			}
+			if chunkSig != "" {
+				w.Header().Set(OutputChunkSignatureHeader, chunkSig)
+			}
+			w.Header().Set("Cache-Control", "no-store")
 			w.WriteHeader(http.StatusOK)
 			headersWritten = true
 		}
@@ -533,20 +915,24 @@ func (r *Relay) DownloadHandler() http.Handler {
 			ent.mu.Unlock()
 
 			if done && (!verified || streamErr != nil) {
-				errMsg := "DATA_OUTPUT_HASH_MISMATCH"
+				errCode, trailer := "DATA_OUTPUT_HASH_MISMATCH", "hash_mismatch"
+				errMsg := errCode
 				if streamErr != nil {
 					errMsg = streamErr.Error()
+					if !isContentMismatch(streamErr) {
+						errCode, trailer = errUploadAborted, "upload_aborted"
+					}
 				}
 				if !headersWritten {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusBadGateway)
 					_ = json.NewEncoder(w).Encode(map[string]string{
-						"error":  "DATA_OUTPUT_HASH_MISMATCH",
+						"error":  errCode,
 						"detail": errMsg,
 					})
 					return
 				}
-				w.Header().Set(dispatch.InlineMediaVerifyTrailer, "hash_mismatch")
+				w.Header().Set(dispatch.InlineMediaVerifyTrailer, trailer)
 				panic(http.ErrAbortHandler)
 			}
 
