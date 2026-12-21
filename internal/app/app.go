@@ -1149,6 +1149,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if loraGC != nil {
 		modules = append(modules, loraGC.module())
 	}
+	modules = append(modules, diffusionWarmModule(diffusionChecker))
 	// C4 audit material plane and heartbeat (built before ingress, see above).
 	modules = append(modules, c4.modules...)
 	if dispatchModule != nil {
