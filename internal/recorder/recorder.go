@@ -180,6 +180,11 @@ type Config struct {
 	// trigger an immediate flush as soon as waiting entries reach the effective cap.
 	BatchMaxEntries uint32
 	BatchMaxBytes   uint64
+	// IdleFlush sends an entry handed over while the Recorder is idle at once, without waiting
+	// for the next BatchInterval tick: idle is no batch sent, and nothing left waiting at a tick,
+	// for a whole BatchInterval. The timer restarts with that flush, so entries that follow it
+	// are still batched and at most one timed batch goes out per BatchInterval, as without it.
+	IdleFlush bool
 	// Metrics takes the record stage timings and outcomes; nil keeps none.
 	Metrics *opsmetrics.Registry
 	Log     *slog.Logger
@@ -235,6 +240,7 @@ type Recorder struct {
 	packMu   sync.Mutex
 	wake     chan struct{}
 	packWake chan struct{}
+	idleWake chan struct{}
 	stop     chan struct{}
 	wg       sync.WaitGroup
 }
@@ -260,7 +266,7 @@ func New(cfg Config, params Params) (*Recorder, error) {
 		admittedNext: map[string]uint64{}, queuedAt: map[string]time.Time{}, sentAt: map[string]time.Time{},
 		stopWarn:     lograte.Limiter{Every: packWarnInterval},
 		belowMinWarn: lograte.Limiter{Every: packWarnInterval},
-		wake:         make(chan struct{}, 1), packWake: make(chan struct{}, 1), stop: make(chan struct{}),
+		wake:         make(chan struct{}, 1), packWake: make(chan struct{}, 1), idleWake: make(chan struct{}, 1), stop: make(chan struct{}),
 	}
 	if r.log == nil {
 		r.log = slog.New(slog.DiscardHandler)
@@ -343,6 +349,9 @@ func (r *Recorder) Start(context.Context) error {
 		defer ticker.Stop()
 		// Flush any entries already waiting in the outbox at startup without waiting for the first tick.
 		r.pack(ctx, r.latest.Load())
+		// lastBusy is when a pack last had entries to look at (zero: not since the startup flush);
+		// only this goroutine reads it.
+		var lastBusy time.Time
 		for {
 			select {
 			case <-ctx.Done():
@@ -350,8 +359,20 @@ func (r *Recorder) Start(context.Context) error {
 			case <-r.wake:
 				r.onBlock(ctx, r.latest.Load())
 			case <-r.packWake:
+				lastBusy = time.Now()
 				r.pack(ctx, r.latest.Load())
+			case <-r.idleWake:
+				// Config.IdleFlush: an entry arrived. Idle for a whole interval, it goes out now
+				// and the timer starts over; otherwise the tick due within the interval takes it.
+				if now := time.Now(); now.Sub(lastBusy) >= interval {
+					lastBusy = now
+					ticker.Reset(interval)
+					r.pack(ctx, r.latest.Load())
+				}
 			case <-ticker.C:
+				if r.hasWaiting() {
+					lastBusy = time.Now()
+				}
 				r.pack(ctx, r.latest.Load())
 			}
 		}
@@ -431,7 +452,27 @@ func (r *Recorder) Record(_ context.Context, b *dispatcher.Bundle) error {
 	r.queuedAt[e.ObjectID] = time.Now()
 	r.syncWaitingLocked(e)
 	r.maybeWakePackLocked()
+	r.wakeIdleLocked()
 	return nil
+}
+
+// wakeIdleLocked tells the batch loop that an entry was handed over, for Config.IdleFlush; the
+// loop decides whether the Recorder was idle. Caller holds r.mu.
+func (r *Recorder) wakeIdleLocked() {
+	if !r.cfg.IdleFlush || !r.started.Load() {
+		return
+	}
+	select {
+	case r.idleWake <- struct{}{}:
+	default:
+	}
+}
+
+// hasWaiting reports whether an entry waits to be packed (the count maybeWakePackLocked uses).
+func (r *Recorder) hasWaiting() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.waitingCount > 0
 }
 
 func entryApproxBytes(e *entry) uint64 {

@@ -145,6 +145,10 @@ type DispatchConfig struct {
 	// dispatch entries into MsgRecordDispatch transactions without waiting for a new-block event;
 	// 0 takes DefaultRecordBatchIntervalMs (200 ms).
 	RecordBatchIntervalMs uint64 `yaml:"record_batch_interval_ms"`
+	// RecordIdleFlush sends a dispatch entry accepted while the Recorder is idle (no batch sent
+	// and nothing left waiting for a whole record_batch_interval_ms) at once instead of at the
+	// next timer tick; the timer restarts with it, so a burst is still batched. Off by default.
+	RecordIdleFlush bool `yaml:"record_idle_flush"`
 	// MaxOffersOutPerWorker bounds the offers this Builder has out to one Worker at a time: an
 	// order whose candidate already has that many unanswered offers waits, and its ticket (and
 	// with it the accept window) is stamped once one of them is answered or times out. A Worker
@@ -676,6 +680,7 @@ func applyDispatchEnv(c *DispatchConfig) {
 	c.InputRefusalLimit = envUint32Clamped("NEXUS_DISPATCH_INPUT_REFUSAL_LIMIT", c.InputRefusalLimit)
 	c.HandraiseIssuedHeightToleranceBlocks = envUint64("NEXUS_DISPATCH_HANDRAISE_ISSUED_HEIGHT_TOLERANCE_BLOCKS", c.HandraiseIssuedHeightToleranceBlocks)
 	c.RecordBatchIntervalMs = envUint64("NEXUS_DISPATCH_RECORD_BATCH_INTERVAL_MS", c.RecordBatchIntervalMs)
+	c.RecordIdleFlush = envBool("NEXUS_DISPATCH_RECORD_IDLE_FLUSH", c.RecordIdleFlush)
 	c.RecordBatchMaxEntries = envUint32Clamped("NEXUS_DISPATCH_RECORD_BATCH_MAX_ENTRIES", c.RecordBatchMaxEntries)
 	c.RecordBatchMaxBytes = envUint64("NEXUS_DISPATCH_RECORD_BATCH_MAX_BYTES", c.RecordBatchMaxBytes)
 	c.EnableNonblockingSticky = envBool("NEXUS_DISPATCH_ENABLE_NONBLOCKING_STICKY", c.EnableNonblockingSticky)
