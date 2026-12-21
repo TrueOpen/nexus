@@ -20,6 +20,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/diffusion"
 	"github.com/TrueOpen/nexus/internal/lorastore"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
+	"github.com/TrueOpen/nexus/internal/stagetiming"
 	"github.com/TrueOpen/nexus/internal/taskdata"
 	"github.com/TrueOpen/nexus/internal/types"
 )
@@ -49,6 +50,10 @@ type DiffusionChecker struct {
 	timeouts    DiffusionTimeoutQuerier
 	loader      *diffusion.Loader
 	loras       LoraMetaReader
+
+	// panelCache keeps panelParams' answer (nil without panelParams); timeouts reads through a
+	// timeoutBucketCache. See diffusion_chaincache.go.
+	panelCache *panelParamsCache
 
 	profileMu    sync.Mutex
 	profileCache map[profileCacheKey]chaincli.ProfileState
@@ -170,13 +175,17 @@ func NewDiffusionChecker(
 	if loader == nil {
 		loader = diffusion.NewLoader(nil)
 	}
-	return &DiffusionChecker{
+	c := &DiffusionChecker{
 		profiles:     profiles,
 		panelParams:  panelParams,
-		timeouts:     timeouts,
+		panelCache:   newPanelParamsCache(panelParams),
 		loader:       loader,
 		profileCache: make(map[profileCacheKey]chaincli.ProfileState),
 	}
+	if timeouts != nil {
+		c.timeouts = newTimeoutBucketCache(timeouts)
+	}
+	return c
 }
 
 func (c *DiffusionChecker) loadProfile(ctx context.Context, modelID string, version uint32) (chaincli.ProfileState, error) {
@@ -213,7 +222,10 @@ func (c *DiffusionChecker) CheckHeader(ctx context.Context, order *taskv1.TaskOr
 		return false, nil
 	}
 	modelID := hex.EncodeToString(order.GetModelId())
+	timing := stagetiming.From(ctx)
+	stageStart := time.Now()
 	profile, err := c.loadProfile(ctx, modelID, order.GetProfileVersion())
+	timing.Since("diffusion_profile", stageStart)
 	if err != nil {
 		// If profile query fails on a non-diffusion task type, let the normal chain precheck
 		// report it; for explicit IMAGE_GENERATION / VIDEO_GENERATION / SPEECH_GENERATION orders,
@@ -235,6 +247,7 @@ func (c *DiffusionChecker) CheckHeader(ctx context.Context, order *taskv1.TaskOr
 		return true, err
 	}
 
+	stageStart = time.Now()
 	entry, err := c.loader.LoadEntry(ctx, diffusion.ProfileRef{
 		ModelID:          modelID,
 		ProfileVersion:   order.GetProfileVersion(),
@@ -242,6 +255,7 @@ func (c *DiffusionChecker) CheckHeader(ctx context.Context, order *taskv1.TaskOr
 		ManifestHash:     profile.ManifestHash,
 		RegistrationHash: profile.AnchorRegistrationHash,
 	})
+	timing.Since("diffusion_registry", stageStart)
 	if err != nil {
 		return true, err
 	}
@@ -249,8 +263,8 @@ func (c *DiffusionChecker) CheckHeader(ctx context.Context, order *taskv1.TaskOr
 		return true, err
 	}
 
-	if c.panelParams != nil {
-		params, err := c.panelParams.QueryAnchorPanelParams(ctx)
+	if c.panelCache != nil {
+		params, err := c.panelCache.get(ctx)
 		if err != nil {
 			return true, fmt.Errorf("%w: query anchor panel params: %v", diffusion.ErrUnavailable, err)
 		}
