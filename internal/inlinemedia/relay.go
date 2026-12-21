@@ -1,6 +1,8 @@
 // Package inlinemedia implements Nexus's zero-chain-wait direct cut-through streaming relay
-// for small multimedia outputs (<= InlineOutputMaxBytes, default 2 MiB when enabled, 0 off)
-// with on-the-fly SHA-256 verification (dev/D5/TASK.md:13-14, dev/TASKS.md:47).
+// for small multimedia outputs (<= InlineOutputMaxBytes; 0, the default, is off; the protocol
+// ceiling is 16 MiB) with on-the-fly SHA-256 verification (dev/D5/TASK.md:13-14, dev/TASKS.md:47).
+// Images, speech and video outputs are relayed alike: the relay does not look at the media type
+// beyond handing verified audio to the billing observer.
 package inlinemedia
 
 import (
@@ -142,6 +144,7 @@ type Relay struct {
 	apiKeys map[string]struct{}
 	ttl     time.Duration
 
+	allowedWorkers    map[string]struct{}
 	uploadTimeout     time.Duration
 	maxRetainedBytes  uint64
 	conflictRetention time.Duration
@@ -205,8 +208,15 @@ func New(cfg config.InlineMediaConfig, deps Deps) *Relay {
 	if conflictRetention <= 0 {
 		conflictRetention = defaultConflictRetention
 	}
+	allowed := make(map[string]struct{}, len(cfg.AllowedWorkers))
+	for _, op := range cfg.AllowedWorkers {
+		if op = strings.TrimSpace(op); op != "" {
+			allowed[op] = struct{}{}
+		}
+	}
 	return &Relay{
 		cfg:               cfg,
+		allowedWorkers:    allowed,
 		deps:              deps,
 		log:               log,
 		apiKeys:           keys,
@@ -232,6 +242,17 @@ func (r *Relay) MaxOutputBytes() uint64 {
 		return 0
 	}
 	return r.cfg.MaxOutputBytes
+}
+
+// workerAllowed reports whether a Worker may use the relay. With no allowlist configured every
+// Worker whose proof authenticates may; with one, only the listed operators. The check runs after
+// authentication, so the address is the one the live dispatch attempt and the signature vouch for.
+func (r *Relay) workerAllowed(operator string) bool {
+	if len(r.allowedWorkers) == 0 {
+		return true
+	}
+	_, ok := r.allowedWorkers[operator]
+	return ok
 }
 
 func entryKey(sessionNorm, taskNorm string) string {
@@ -582,6 +603,11 @@ func (r *Relay) UploadHandler() http.Handler {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
+		if !r.workerAllowed(proof.WorkerOperatorAddress) {
+			r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "worker_not_allowed")
+			http.Error(w, `{"error":"INLINE_WORKER_NOT_ALLOWED"}`, http.StatusForbidden)
+			return
+		}
 		chunkSig, err := r.verifyOutputChunkSignature(req.Header.Get(OutputChunkSignatureHeader), proof, outputHash32, workerPubKey)
 		if err != nil {
 			r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "chunk_signature_rejected")
@@ -707,7 +733,9 @@ func (r *Relay) UploadHandler() http.Handler {
 		_, _ = w.Write([]byte(`{"accepted":true,"verified":true}`))
 		_ = rc.Flush()
 		if observeAudio {
-			r.deps.OnVerifiedAudio(sNorm, tNorm, proof, audioSnapshot)
+			// Off the handler: a client that reads the response to its end (the Worker's does)
+			// is only released when this handler returns, so the observer must not run on it.
+			go r.deps.OnVerifiedAudio(sNorm, tNorm, proof, audioSnapshot)
 		}
 	})
 }

@@ -98,7 +98,8 @@ func (c BillingCheckConfig) Validate() error {
 
 // InlineMediaConfig controls zero-chain-wait direct streaming of small multimedia
 // outputs (<= MaxOutputBytes) with on-the-fly SHA-256 verification (dev/D5/TASK.md:13-14).
-// MaxOutputBytes defaults to 0 (off); 2097152 (2 MiB) is recommended when enabled.
+// MaxOutputBytes defaults to 0 (off). 8388608 (8 MiB) covers images, speech and the video outputs
+// seen so far (largest 4.3 MB); the protocol ceiling is 16 MiB. Larger outputs take the normal path.
 type InlineMediaConfig struct {
 	MaxOutputBytes uint64        `yaml:"max_output_bytes"`
 	RetentionTTL   time.Duration `yaml:"retention_ttl"`
@@ -115,6 +116,11 @@ type InlineMediaConfig struct {
 	// output-chunk signature (the on-chain equivocation evidence). Off by default so Workers that
 	// predate the header keep working; the API decides whether it serves a delivery without it.
 	RequireOutputChunkSignature bool `yaml:"require_output_chunk_signature"`
+	// AllowedWorkers, when not empty, limits the relay to these Worker operator addresses; an
+	// inline upload from any other Worker is answered 403 and that Worker's normal upload path
+	// carries on. Empty (the default) puts no limit here: whether a delivery is served to a user
+	// is the API's decision, which keeps its own allowlist.
+	AllowedWorkers []string `yaml:"allowed_workers"`
 }
 
 // Validate checks InlineMediaConfig limits.
@@ -130,6 +136,11 @@ func (c InlineMediaConfig) Validate() error {
 	}
 	if c.ConflictRetention < 0 {
 		return fmt.Errorf("inline_media.conflict_retention must not be negative")
+	}
+	for _, op := range c.AllowedWorkers {
+		if _, err := dispatch.AddressBytes(strings.TrimSpace(op)); err != nil {
+			return fmt.Errorf("inline_media.allowed_workers: %q is not a canonical operator address: %v", op, err)
+		}
 	}
 	if c.MaxRetainedBytes != 0 && c.MaxRetainedBytes < c.MaxOutputBytes {
 		return fmt.Errorf("inline_media.max_retained_bytes %d must be at least max_output_bytes %d", c.MaxRetainedBytes, c.MaxOutputBytes)
@@ -1189,6 +1200,9 @@ func applyEnv(cfg *Config) {
 	cfg.InlineMedia.MaxRetainedBytes = envUint64("NEXUS_INLINE_MEDIA_MAX_RETAINED_BYTES", cfg.InlineMedia.MaxRetainedBytes)
 	cfg.InlineMedia.ConflictRetention = envDuration("NEXUS_INLINE_MEDIA_CONFLICT_RETENTION", cfg.InlineMedia.ConflictRetention)
 	cfg.InlineMedia.RequireOutputChunkSignature = envBool("NEXUS_INLINE_REQUIRE_OUTPUT_CHUNK_SIGNATURE", cfg.InlineMedia.RequireOutputChunkSignature)
+	if v, ok := os.LookupEnv("NEXUS_INLINE_ALLOWED_WORKERS"); ok {
+		cfg.InlineMedia.AllowedWorkers = splitNonEmpty(v)
+	}
 	if value, ok := nonEmptyEnv("NEXUS_API_KEYS"); ok {
 		cfg.Ingress.APIKeys = splitNonEmpty(value)
 	}
