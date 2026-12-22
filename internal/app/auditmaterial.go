@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -459,16 +461,109 @@ func (k c4Keys) VerifyRequest(ctx context.Context, participant, operator string,
 // certificate (DER) that the confirmation also signed (H5). No CA is
 // consulted: the pin is the identity.
 type c4KeyFetcher struct {
-	ring     servicekey.Signer
-	chainID  string
-	operator string
-	// dial overrides the client (tests).
+	ring          servicekey.Signer
+	chainID       string
+	operator      string
+	allowLoopback bool
+	lookupIP      func(ctx context.Context, host string) ([]netip.Addr, error)
+	// client overrides the HTTP client (tests).
 	client func(target auditmat.KeyTarget) *http.Client
 }
 
+type pinnedTLSOptions struct {
+	allowLoopback bool
+	lookupIP      func(ctx context.Context, host string) ([]netip.Addr, error)
+}
+
+var blockedIPv4Prefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+var blockedIPv6Prefixes = []netip.Prefix{
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/23"),
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("3fff::/20"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("fec0::/10"),
+	netip.MustParsePrefix("ff00::/8"),
+}
+
+var (
+	nat64WellKnownPrefix = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFourPrefix      = netip.MustParsePrefix("2002::/16")
+)
+
+func isPublicIPv4(addr netip.Addr) bool {
+	if !addr.Is4() || !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return false
+	}
+	for _, p := range blockedIPv4Prefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	return true
+}
+
+// isPublicUnicastAddr reports whether addr is a globally routable public unicast IP.
+func isPublicUnicastAddr(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	addr = addr.WithZone("").Unmap()
+	if addr.Is4() {
+		return isPublicIPv4(addr)
+	}
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return false
+	}
+	for _, p := range blockedIPv6Prefixes {
+		if p.Contains(addr) {
+			return false
+		}
+	}
+	raw := addr.As16()
+	if nat64WellKnownPrefix.Contains(addr) {
+		return isPublicIPv4(netip.AddrFrom4([4]byte{raw[12], raw[13], raw[14], raw[15]}))
+	}
+	if sixToFourPrefix.Contains(addr) {
+		return isPublicIPv4(netip.AddrFrom4([4]byte{raw[2], raw[3], raw[4], raw[5]}))
+	}
+	return true
+}
+
+func isAllowedKeyServiceAddr(addr netip.Addr, allowLoopback bool) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	unmapped := addr.WithZone("").Unmap()
+	if allowLoopback && unmapped.IsLoopback() {
+		return true
+	}
+	return isPublicUnicastAddr(unmapped)
+}
+
 // pinnedTLSClient accepts exactly the leaf certificate whose DER hashes to
-// pin.
-func pinnedTLSClient(pin []byte) *http.Client {
+// pin, refuses all HTTP redirects, and dials only validated public unicast IPs.
+func pinnedTLSClient(pin []byte, opts pinnedTLSOptions) *http.Client {
 	cfg := &tls.Config{
 		MinVersion:         tls.VersionTLS12,
 		InsecureSkipVerify: true, // replaced by the pin check below
@@ -482,7 +577,59 @@ func pinnedTLSClient(pin []byte) *http.Client {
 			return nil
 		},
 	}
-	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: cfg, ForceAttemptHTTP2: true}}
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	lookup := opts.lookupIP
+	if lookup == nil {
+		lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		}
+	}
+	transport := &http.Transport{
+		TLSClientConfig:   cfg,
+		ForceAttemptHTTP2: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, fmt.Errorf("invalid key service address %q: %w", addr, err)
+			}
+			var addrs []netip.Addr
+			if literal, pErr := netip.ParseAddr(host); pErr == nil {
+				addrs = []netip.Addr{literal}
+			} else {
+				addrs, err = lookup(ctx, host)
+				if err != nil {
+					return nil, fmt.Errorf("resolve key service host %q: %w", host, err)
+				}
+			}
+			if len(addrs) == 0 {
+				return nil, fmt.Errorf("key service host %q resolved to no addresses", host)
+			}
+			validated := make([]netip.Addr, 0, len(addrs))
+			for _, ip := range addrs {
+				clean := ip.WithZone("").Unmap()
+				if !isAllowedKeyServiceAddr(clean, opts.allowLoopback) {
+					return nil, fmt.Errorf("key service address %s is not a permitted public unicast IP", ip.String())
+				}
+				validated = append(validated, clean)
+			}
+			var lastErr error
+			for _, ip := range validated {
+				conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+				if dErr == nil {
+					return conn, nil
+				}
+				lastErr = dErr
+			}
+			return nil, lastErr
+		},
+	}
+	return &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 func (f *c4KeyFetcher) FetchAuditKey(ctx context.Context, target auditmat.KeyTarget, taskID []byte) (auditmaterial.Key, error) {
@@ -506,7 +653,10 @@ func (f *c4KeyFetcher) FetchAuditKey(ctx context.Context, target auditmat.KeyTar
 	if req.ServiceSignature, err = key.Signer.SignDigest(digest); err != nil {
 		return auditmaterial.Key{}, err
 	}
-	httpClient := pinnedTLSClient(target.CertSHA256)
+	httpClient := pinnedTLSClient(target.CertSHA256, pinnedTLSOptions{
+		allowLoopback: f.allowLoopback,
+		lookupIP:      f.lookupIP,
+	})
 	if f.client != nil {
 		httpClient = f.client(target)
 	}

@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -221,7 +223,12 @@ func TestC4KeyFetchPinsTheWorkerCertificate(t *testing.T) {
 	defer srv.Close()
 	pin := sha256.Sum256(srv.Certificate().Raw)
 	s, _ := signer.NewFromHex(strings.Repeat("09", 32), "trueopen")
-	f := &c4KeyFetcher{ring: servicekey.Static(s, 3), chainID: "c4-chain", operator: "trueopen1rfjz7r3u8t65teavh5utquj3kwvsj983p3jclz"}
+	f := &c4KeyFetcher{
+		ring:          servicekey.Static(s, 3),
+		chainID:       "c4-chain",
+		operator:      "trueopen1rfjz7r3u8t65teavh5utquj3kwvsj983p3jclz",
+		allowLoopback: true,
+	}
 	task := bytes.Repeat([]byte{1}, 32)
 	got, err := f.FetchAuditKey(context.Background(), auditmat.KeyTarget{Worker: "w", Endpoint: srv.URL, CertSHA256: pin[:]}, task)
 	if err != nil || got != key {
@@ -237,4 +244,118 @@ func TestC4KeyFetchPinsTheWorkerCertificate(t *testing.T) {
 	if _, err := f.FetchAuditKey(context.Background(), auditmat.KeyTarget{Worker: "w", Endpoint: plain.URL, CertSHA256: pin[:]}, task); err == nil {
 		t.Fatal("a plaintext endpoint was accepted")
 	}
+}
+
+func TestC4KeyFetchBlocksRedirectsAndDefaultLoopback(t *testing.T) {
+	var firstHopHits atomic.Int32
+	var secondHopHits atomic.Int32
+	secondHop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		secondHopHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer secondHop.Close()
+
+	redirectSrv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstHopHits.Add(1)
+		http.Redirect(w, r, secondHop.URL+"/redirected", http.StatusFound)
+	}))
+	redirectSrv.StartTLS()
+	defer redirectSrv.Close()
+
+	pin := sha256.Sum256(redirectSrv.Certificate().Raw)
+	s, _ := signer.NewFromHex(strings.Repeat("09", 32), "trueopen")
+	task := bytes.Repeat([]byte{1}, 32)
+
+	t.Run("default policy blocks loopback before dialing", func(t *testing.T) {
+		defaultFetcher := &c4KeyFetcher{
+			ring:     servicekey.Static(s, 3),
+			chainID:  "c4-chain",
+			operator: "trueopen1rfjz7r3u8t65teavh5utquj3kwvsj983p3jclz",
+		}
+		_, err := defaultFetcher.FetchAuditKey(
+			context.Background(),
+			auditmat.KeyTarget{Worker: "w", Endpoint: redirectSrv.URL, CertSHA256: pin[:]},
+			task,
+		)
+		if err == nil {
+			t.Fatal("default fetcher accepted loopback endpoint")
+		}
+		if firstHopHits.Load() != 0 || secondHopHits.Load() != 0 {
+			t.Fatalf("unexpected requests sent: first=%d second=%d", firstHopHits.Load(), secondHopHits.Load())
+		}
+	})
+
+	t.Run("client refuses 302 redirect without following second hop", func(t *testing.T) {
+		loopbackTestFetcher := &c4KeyFetcher{
+			ring:          servicekey.Static(s, 3),
+			chainID:       "c4-chain",
+			operator:      "trueopen1rfjz7r3u8t65teavh5utquj3kwvsj983p3jclz",
+			allowLoopback: true,
+		}
+		_, err := loopbackTestFetcher.FetchAuditKey(
+			context.Background(),
+			auditmat.KeyTarget{Worker: "w", Endpoint: redirectSrv.URL, CertSHA256: pin[:]},
+			task,
+		)
+		if err == nil {
+			t.Fatal("302 redirect response was accepted as a valid audit key response")
+		}
+		if firstHopHits.Load() != 1 {
+			t.Fatalf("first hop hits = %d, want 1", firstHopHits.Load())
+		}
+		if secondHopHits.Load() != 0 {
+			t.Fatalf("redirect target received %d request(s), want 0", secondHopHits.Load())
+		}
+	})
+
+	t.Run("default policy blocks private link-local CGNAT ULA and mixed DNS answers", func(t *testing.T) {
+		rejectedSets := [][]string{
+			{"127.0.0.1"},
+			{"::1"},
+			{"::ffff:127.0.0.1"},
+			{"10.0.0.5"},
+			{"172.16.12.1"},
+			{"192.168.1.10"},
+			{"169.254.169.254"},
+			{"fe80::1"},
+			{"100.64.0.10"},
+			{"fd00::1"},
+			{"fc00::1"},
+			{"0.0.0.0"},
+			{"::"},
+			{"224.0.0.1"},
+			{"ff02::1"},
+			{"64:ff9b::a00:1"},
+			{"2002:7f00:1::1"},
+			{"93.184.216.34", "127.0.0.1"},
+		}
+		for _, rawSet := range rejectedSets {
+			addrs := make([]netip.Addr, 0, len(rawSet))
+			for _, item := range rawSet {
+				addrs = append(addrs, netip.MustParseAddr(item))
+			}
+			fetcher := &c4KeyFetcher{
+				ring:     servicekey.Static(s, 3),
+				chainID:  "c4-chain",
+				operator: "trueopen1rfjz7r3u8t65teavh5utquj3kwvsj983p3jclz",
+				lookupIP: func(context.Context, string) ([]netip.Addr, error) {
+					return addrs, nil
+				},
+			}
+			_, err := fetcher.FetchAuditKey(
+				context.Background(),
+				auditmat.KeyTarget{Worker: "w", Endpoint: "https://worker-key.example:8443", CertSHA256: pin[:]},
+				task,
+			)
+			if err == nil || !strings.Contains(err.Error(), "not a permitted public unicast IP") {
+				t.Fatalf("resolved set %v: got err=%v, want public unicast rejection", rawSet, err)
+			}
+		}
+
+		for _, pub := range []string{"93.184.216.34", "1.1.1.1", "2606:2800:220:1:248:1893:25c8:1946"} {
+			if !isPublicUnicastAddr(netip.MustParseAddr(pub)) {
+				t.Fatalf("expected %s to be accepted as public unicast", pub)
+			}
+		}
+	})
 }
