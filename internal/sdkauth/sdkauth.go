@@ -173,13 +173,14 @@ type VerifyOpts struct {
 	// MaxTTLMS bounds a Unix-millisecond request expiry above NowMS (ExpiryHeightOrTime <= NowMS + MaxTTLMS).
 	// When zero, DefaultMaxTTLMS (5 minutes) applies; negative values return ErrMisconfigured.
 	MaxTTLMS int64
-	// MaxTTLBlocks bounds a chain-height request expiry above current height when HeightExpiry is set
-	// (ExpiryHeightOrTime <= CurrentHeight + MaxTTLBlocks). When zero, DefaultMaxTTLBlocks (300) applies.
+	// MaxTTLBlocks bounds a chain-height request expiry window [CurrentHeight, CurrentHeight + MaxTTLBlocks]
+	// when HeightExpiry is set. When zero, DefaultMaxTTLBlocks (300) applies.
 	MaxTTLBlocks uint64
 	// DeferHeightExpiry, valid only with HeightExpiry, defers reading CurrentHeight solely for the
-	// height horizon check when the caller enforces a tighter height window immediately afterward
+	// height window check when the caller enforces a tighter height window immediately afterward
 	// (Ingress.OpenTask -> taskdata.Authorizer.AuthorizeOpenTaskRequest). Whenever a height was already
-	// resolved (Height != 0, SessionGrant, or registered key), MaxTTLBlocks is still enforced.
+	// resolved (Height != 0, SessionGrant, or registered key), [resolvedHeight, resolvedHeight + MaxTTLBlocks]
+	// is still enforced.
 	DeferHeightExpiry bool
 }
 
@@ -512,7 +513,7 @@ func Verify(ctx context.Context, e *Envelope, opts VerifyOpts) error {
 			}
 			resolvedHeight = h
 		}
-		if resolvedHeight != 0 && resolvedHeight <= math.MaxUint64-maxBlocks && uint64(e.ExpiryHeightOrTime) > resolvedHeight+maxBlocks {
+		if resolvedHeight != 0 && (e.ExpiryHeightOrTime <= 0 || uint64(e.ExpiryHeightOrTime) < resolvedHeight || (resolvedHeight <= math.MaxUint64-maxBlocks && uint64(e.ExpiryHeightOrTime) > resolvedHeight+maxBlocks)) {
 			return ErrExpired
 		}
 	} else {

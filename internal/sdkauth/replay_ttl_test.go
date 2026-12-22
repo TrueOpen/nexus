@@ -81,6 +81,26 @@ func TestVerifyEnforcesMaxExpiryHorizon(t *testing.T) {
 			return e, opts
 		}
 
+		// One block below CurrentHeight is rejected as expired.
+		ePast, optsPast := build(int64(currentHeight - 1))
+		if err := Verify(context.Background(), ePast, optsPast); !errors.Is(err, ErrExpired) {
+			t.Fatalf("Verify(CurrentHeight-1) = %v, want %v", err, ErrExpired)
+		}
+
+		// Exact lower edge CurrentHeight is accepted.
+		eAtHeight, optsAtHeight := build(int64(currentHeight))
+		if err := Verify(context.Background(), eAtHeight, optsAtHeight); err != nil {
+			t.Fatalf("Verify(CurrentHeight) = %v, want nil", err)
+		}
+
+		// DeferHeightExpiry still enforces the lower bound when Height is already resolved.
+		eDeferredPast, optsDeferredPast := build(int64(currentHeight - 1))
+		optsDeferredPast.DeferHeightExpiry = true
+		optsDeferredPast.Height = currentHeight
+		if err := Verify(context.Background(), eDeferredPast, optsDeferredPast); !errors.Is(err, ErrExpired) {
+			t.Fatalf("Verify(DeferHeightExpiry with resolved Height, CurrentHeight-1) = %v, want %v", err, ErrExpired)
+		}
+
 		// Exact upper edge CurrentHeight + DefaultMaxTTLBlocks is accepted.
 		eEdge, optsEdge := build(int64(currentHeight + DefaultMaxTTLBlocks))
 		if err := Verify(context.Background(), eEdge, optsEdge); err != nil {

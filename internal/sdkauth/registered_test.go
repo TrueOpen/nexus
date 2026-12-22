@@ -100,13 +100,14 @@ func TestRegisteredKeyRequestMatchesWire(t *testing.T) {
 		t.Fatalf("lookups %d at %v, want one at the current height 1000", keys.calls, keys.heights)
 	}
 	// A height the caller already read is used instead of reading one.
-	opts.Height = 1100
+	keys.state.ExpiryHeight = 1010
+	opts.Height = 1010
 	opts.Chain.(*fakeChain).heightE = errors.New("CurrentHeight must not be called")
 	if err := Verify(context.Background(), e, opts); err != nil {
 		t.Fatalf("Verify at the inclusive expiry: %v", err)
 	}
-	if keys.heights[1] != 1100 {
-		t.Fatalf("lookup height %d, want the caller's 1100", keys.heights[1])
+	if keys.heights[1] != 1010 {
+		t.Fatalf("lookup height %d, want the caller's 1010", keys.heights[1])
 	}
 }
 
@@ -152,7 +153,9 @@ func TestWalletRequestDoesNotReadSessionKeys(t *testing.T) {
 	f := loadAccountSigning(t)
 	v := f.SDKRequest
 	keys := &fakeSessionKeys{err: errors.New("must not be called")}
-	opts := optsFor(t, f, v, chainFor(t, f))
+	chain := chainFor(t, f)
+	chain.height = 1000
+	opts := optsFor(t, f, v, chain)
 	opts.SessionKeys = keys
 	opts.HeightExpiry = true // the OpenTask vector carries a chain-height expiry
 	if err := Verify(context.Background(), envelopeFrom(t, v), opts); err != nil {
