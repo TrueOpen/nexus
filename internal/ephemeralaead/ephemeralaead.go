@@ -6,8 +6,11 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -30,8 +33,17 @@ const (
 	// FileMagic prefixes encrypted transient blob/spool files.
 	FileMagic = "\x89TOTD_AEAD_V1\r\n\x1a"
 
+	// StreamMagic prefixes per-record encrypted active stream and attachment spool files.
+	StreamMagic = "\x89TOOS_AEAD_V1\r\n\x1a"
+
 	// FileHeaderSize is len(FileMagic) (16) + NonceSize (12) = 28 bytes.
 	FileHeaderSize = 16 + NonceSize
+
+	// StreamHeaderSize is len(StreamMagic) (16) + NonceSize (12) = 28 bytes.
+	StreamHeaderSize = 16 + NonceSize
+
+	// StreamFrameOverhead is uint32be(plainLen) (4) + GCMTagSize (16) = 20 bytes.
+	StreamFrameOverhead = 4 + GCMTagSize
 
 	// FramePlainBytes is the plaintext chunk size per authenticated file frame.
 	FramePlainBytes = 64 * 1024
@@ -50,6 +62,7 @@ var (
 type Key struct {
 	mu     sync.RWMutex
 	raw    [KeySize]byte
+	id     string
 	zeroed bool
 }
 
@@ -58,12 +71,20 @@ var (
 	processKeyInst *Key
 )
 
+func computeKeyID(raw [KeySize]byte) string {
+	mac := hmac.New(sha256.New, raw[:])
+	_, _ = mac.Write([]byte("ephemeralaead:key_id:v1"))
+	sum := mac.Sum(nil)
+	return hex.EncodeToString(sum[:16])
+}
+
 // NewKey generates a fresh 32-byte key from crypto/rand in memory.
 func NewKey() (*Key, error) {
 	k := &Key{}
 	if _, err := io.ReadFull(rand.Reader, k.raw[:]); err != nil {
 		return nil, fmt.Errorf("ephemeralaead: generate random key: %w", err)
 	}
+	k.id = computeKeyID(k.raw)
 	return k, nil
 }
 
@@ -100,6 +121,49 @@ func (k *Key) IsZeroed() bool {
 	k.mu.RLock()
 	defer k.mu.RUnlock()
 	return k.zeroed
+}
+
+// ID returns an opaque non-secret identifier for this ephemeral key instance,
+// or empty string when k is nil or zeroed.
+func (k *Key) ID() string {
+	if k == nil {
+		return ""
+	}
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	if k.zeroed {
+		return ""
+	}
+	return k.id
+}
+
+// DeriveSubkey derives an independent in-memory 256-bit key scoped to (domain, streamID).
+func (k *Key) DeriveSubkey(domain, streamID string) (*Key, error) {
+	if k == nil {
+		return nil, ErrKeyZeroed
+	}
+	k.mu.RLock()
+	if k.zeroed {
+		k.mu.RUnlock()
+		return nil, ErrKeyZeroed
+	}
+	var copyKey [KeySize]byte
+	copy(copyKey[:], k.raw[:])
+	k.mu.RUnlock()
+	defer clearBytes(copyKey[:])
+
+	mac := hmac.New(sha256.New, copyKey[:])
+	_, _ = mac.Write([]byte("ephemeralaead:subkey:v1\x00"))
+	_, _ = mac.Write([]byte(domain))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte(streamID))
+	sum := mac.Sum(nil)
+	defer clearBytes(sum)
+
+	sub := &Key{}
+	copy(sub.raw[:], sum[:KeySize])
+	sub.id = computeKeyID(sub.raw)
+	return sub, nil
 }
 
 func (k *Key) newGCM() (cipher.AEAD, error) {
@@ -177,6 +241,226 @@ func OpenRecord(k *Key, aad, raw []byte) ([]byte, error) {
 // HasFileMagic reports whether header starts with FileMagic.
 func HasFileMagic(header []byte) bool {
 	return len(header) >= len(FileMagic) && string(header[:len(FileMagic)]) == FileMagic
+}
+
+// HasStreamMagic reports whether header starts with StreamMagic.
+func HasStreamMagic(header []byte) bool {
+	return len(header) >= len(StreamMagic) && string(header[:len(StreamMagic)]) == StreamMagic
+}
+
+// FileHasStreamMagic reports whether path exists and begins with a complete StreamMagic + nonce header.
+func FileHasStreamMagic(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	_, err = ReadStreamFileHeader(f)
+	return err == nil
+}
+
+// InitStreamFile writes a fresh StreamMagic + random 12-byte baseNonce header at offset 0 of f.
+func InitStreamFile(f *os.File) ([NonceSize]byte, error) {
+	var baseNonce [NonceSize]byte
+	if f == nil {
+		return baseNonce, fmt.Errorf("ephemeralaead: nil stream file")
+	}
+	if _, err := io.ReadFull(rand.Reader, baseNonce[:]); err != nil {
+		return baseNonce, fmt.Errorf("ephemeralaead: generate stream nonce: %w", err)
+	}
+	var hdr [StreamHeaderSize]byte
+	copy(hdr[:len(StreamMagic)], StreamMagic)
+	copy(hdr[len(StreamMagic):], baseNonce[:])
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return baseNonce, err
+	}
+	if _, err := f.Write(hdr[:]); err != nil {
+		return baseNonce, err
+	}
+	return baseNonce, nil
+}
+
+// ReadStreamFileHeader reads and validates the 28-byte StreamMagic + baseNonce header at offset 0.
+func ReadStreamFileHeader(f *os.File) ([NonceSize]byte, error) {
+	var baseNonce [NonceSize]byte
+	if f == nil {
+		return baseNonce, ErrDecrypt
+	}
+	var hdr [StreamHeaderSize]byte
+	n, err := f.ReadAt(hdr[:], 0)
+	if n < StreamHeaderSize || (err != nil && !errors.Is(err, io.EOF)) || !HasStreamMagic(hdr[:len(StreamMagic)]) {
+		return baseNonce, ErrDecrypt
+	}
+	copy(baseNonce[:], hdr[len(StreamMagic):StreamHeaderSize])
+	return baseNonce, nil
+}
+
+func buildStreamFrameAAD(domain, streamID string, seq uint64, plainLen uint32) []byte {
+	aad := make([]byte, 0, 14+len(domain)+1+len(streamID)+1+8+4)
+	aad = append(aad, "TOOS_AEAD_V1\x00"...)
+	aad = append(aad, domain...)
+	aad = append(aad, 0)
+	aad = append(aad, streamID...)
+	aad = append(aad, 0)
+	aad = binary.BigEndian.AppendUint64(aad, seq)
+	aad = binary.BigEndian.AppendUint32(aad, plainLen)
+	return aad
+}
+
+// SealStreamFrame encrypts one stream record with subkey, per-stream baseNonce, monotonic seq,
+// and AAD binding (domain, streamID, seq, len(plain)), returning uint32be(len(plain)) || ciphertext || tag.
+func SealStreamFrame(subkey *Key, baseNonce [NonceSize]byte, domain, streamID string, seq uint64, plain []byte) ([]byte, error) {
+	if uint64(len(plain)) > uint64(^uint32(0)) {
+		return nil, fmt.Errorf("ephemeralaead: stream frame exceeds uint32 length")
+	}
+	aead, err := subkey.newGCM()
+	if err != nil {
+		return nil, err
+	}
+	plainLen := uint32(len(plain))
+	nonce := deriveFrameNonce(baseNonce, seq)
+	aad := buildStreamFrameAAD(domain, streamID, seq, plainLen)
+	out := make([]byte, 4, 4+len(plain)+GCMTagSize)
+	binary.BigEndian.PutUint32(out[:4], plainLen)
+	out = aead.Seal(out, nonce[:], plain, aad)
+	return out, nil
+}
+
+// ReadStreamFrameAt reads and authenticates one encrypted stream record at diskOffset in f.
+func ReadStreamFrameAt(f *os.File, masterKey *Key, domain, streamID string, diskOffset uint64, seq uint64, expectedPlainLen uint32) ([]byte, error) {
+	baseNonce, err := ReadStreamFileHeader(f)
+	if err != nil {
+		return nil, err
+	}
+	subkey, err := masterKey.DeriveSubkey(domain, streamID)
+	if err != nil {
+		return nil, err
+	}
+	defer subkey.Zero()
+	aead, err := subkey.newGCM()
+	if err != nil {
+		return nil, err
+	}
+	totalLen := int(expectedPlainLen) + StreamFrameOverhead
+	buf := make([]byte, totalLen)
+	if _, err := io.ReadFull(io.NewSectionReader(f, int64(diskOffset), int64(totalLen)), buf); err != nil {
+		return nil, err
+	}
+	if binary.BigEndian.Uint32(buf[:4]) != expectedPlainLen {
+		return nil, ErrDecrypt
+	}
+	nonce := deriveFrameNonce(baseNonce, seq)
+	aad := buildStreamFrameAAD(domain, streamID, seq, expectedPlainLen)
+	plain, err := aead.Open(nil, nonce[:], buf[4:], aad)
+	if err != nil {
+		return nil, ErrDecrypt
+	}
+	return plain, nil
+}
+
+// HashStreamFrames sequentially decrypts and authenticates frameCount records from f into dst,
+// verifying the cumulative plaintext byte count equals expectedTotalPlain.
+func HashStreamFrames(f *os.File, masterKey *Key, domain, streamID string, frameCount, expectedTotalPlain uint64, dst io.Writer) error {
+	baseNonce, err := ReadStreamFileHeader(f)
+	if err != nil {
+		return err
+	}
+	subkey, err := masterKey.DeriveSubkey(domain, streamID)
+	if err != nil {
+		return err
+	}
+	defer subkey.Zero()
+	aead, err := subkey.newGCM()
+	if err != nil {
+		return err
+	}
+	off := int64(StreamHeaderSize)
+	var totalPlain uint64
+	var lenBuf [4]byte
+	for seq := uint64(0); seq < frameCount; seq++ {
+		if _, err := io.ReadFull(io.NewSectionReader(f, off, 4), lenBuf[:]); err != nil {
+			return err
+		}
+		plainLen := binary.BigEndian.Uint32(lenBuf[:])
+		cipherLen := int64(plainLen) + GCMTagSize
+		cipherBuf := make([]byte, cipherLen)
+		if _, err := io.ReadFull(io.NewSectionReader(f, off+4, cipherLen), cipherBuf); err != nil {
+			return err
+		}
+		nonce := deriveFrameNonce(baseNonce, seq)
+		aad := buildStreamFrameAAD(domain, streamID, seq, plainLen)
+		plain, openErr := aead.Open(nil, nonce[:], cipherBuf, aad)
+		if openErr != nil {
+			return ErrDecrypt
+		}
+		if dst != nil {
+			_, wErr := dst.Write(plain)
+			clearBytes(plain)
+			if wErr != nil {
+				return wErr
+			}
+		} else {
+			clearBytes(plain)
+		}
+		totalPlain += uint64(plainLen)
+		off += 4 + cipherLen
+	}
+	if totalPlain != expectedTotalPlain {
+		return ErrDecrypt
+	}
+	return nil
+}
+
+// TranscodeStreamToBlobFile streams authenticated frames from an encrypted StreamMagic spool file
+// directly in memory into a 64 KiB-framed FileMagic encrypted blob file without writing plaintext to disk.
+func TranscodeStreamToBlobFile(
+	srcPath, dstPath string,
+	masterKey *Key,
+	domain, streamID string,
+	frameCount, expectedTotalPlain uint64,
+	syncFn func(*os.File) error,
+) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			_ = dst.Close()
+			_ = SecureRemoveFile(dstPath)
+		}
+	}()
+
+	fw, err := NewFileWriter(dst, masterKey)
+	if err != nil {
+		return err
+	}
+	if err := HashStreamFrames(src, masterKey, domain, streamID, frameCount, expectedTotalPlain, fw); err != nil {
+		fw.Discard()
+		return err
+	}
+	if err := fw.Close(); err != nil {
+		return err
+	}
+	if syncFn != nil {
+		if err := syncFn(dst); err != nil {
+			return err
+		}
+	} else if err := dst.Sync(); err != nil {
+		return err
+	}
+	if err := dst.Close(); err != nil {
+		return err
+	}
+	ok = true
+	return nil
 }
 
 // ExpectedEncryptedFileSize returns the exact on-disk byte size for an encrypted file

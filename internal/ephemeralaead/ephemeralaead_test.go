@@ -121,3 +121,116 @@ func TestChunkedFileRandomAccessAndSecureRemove(t *testing.T) {
 		t.Fatalf("SecureRemoveFile on missing file = %v, want os.ErrNotExist", err)
 	}
 }
+
+func TestStreamFrameEncryptionAndTranscodeToBlob(t *testing.T) {
+	master, err := NewKey()
+	if err != nil {
+		t.Fatalf("NewKey: %v", err)
+	}
+	defer master.Zero()
+	if master.ID() == "" {
+		t.Fatal("expected non-empty key ID")
+	}
+
+	dir := t.TempDir()
+	streamPath := filepath.Join(dir, "active.stream")
+	blobPath := filepath.Join(dir, "sealed.blob")
+
+	sf, err := os.OpenFile(streamPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	baseNonce, err := InitStreamFile(sf)
+	if err != nil {
+		_ = sf.Close()
+		t.Fatalf("InitStreamFile: %v", err)
+	}
+	sub, err := master.DeriveSubkey("stream", "spool-01")
+	if err != nil {
+		_ = sf.Close()
+		t.Fatalf("DeriveSubkey: %v", err)
+	}
+	defer sub.Zero()
+
+	const marker = "ACTIVE_STREAM_TOKEN_MARKER_99887766"
+	records := [][]byte{
+		[]byte(marker + "_PART_0|"),
+		[]byte(marker + "_PART_1|"),
+		[]byte(marker + "_PART_2"),
+	}
+	offsets := make([]uint64, len(records))
+	curOff := uint64(StreamHeaderSize)
+	var totalPlain uint64
+	for i, rec := range records {
+		sealed, sErr := SealStreamFrame(sub, baseNonce, "stream", "spool-01", uint64(i), rec)
+		if sErr != nil {
+			_ = sf.Close()
+			t.Fatalf("SealStreamFrame(%d): %v", i, sErr)
+		}
+		if _, wErr := sf.Write(sealed); wErr != nil {
+			_ = sf.Close()
+			t.Fatalf("Write(%d): %v", i, wErr)
+		}
+		offsets[i] = curOff
+		curOff += uint64(len(sealed))
+		totalPlain += uint64(len(rec))
+	}
+	if err := sf.Sync(); err != nil {
+		_ = sf.Close()
+		t.Fatalf("Sync: %v", err)
+	}
+
+	rawStream, err := os.ReadFile(streamPath)
+	if err != nil {
+		_ = sf.Close()
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if bytes.Contains(rawStream, []byte(marker)) {
+		_ = sf.Close()
+		t.Fatal("active stream file leaked plaintext bytes on disk")
+	}
+
+	for i, want := range records {
+		got, rErr := ReadStreamFrameAt(sf, master, "stream", "spool-01", offsets[i], uint64(i), uint32(len(want)))
+		if rErr != nil || !bytes.Equal(got, want) {
+			_ = sf.Close()
+			t.Fatalf("ReadStreamFrameAt(%d) = %q, %v", i, got, rErr)
+		}
+	}
+	// Wrong streamID or wrong sequence must fail authentication.
+	if _, err := ReadStreamFrameAt(sf, master, "stream", "other-spool", offsets[0], 0, uint32(len(records[0]))); !errors.Is(err, ErrDecrypt) {
+		_ = sf.Close()
+		t.Fatalf("wrong streamID err = %v, want ErrDecrypt", err)
+	}
+	if _, err := ReadStreamFrameAt(sf, master, "stream", "spool-01", offsets[1], 0, uint32(len(records[1]))); !errors.Is(err, ErrDecrypt) {
+		_ = sf.Close()
+		t.Fatalf("wrong seq err = %v, want ErrDecrypt", err)
+	}
+	_ = sf.Close()
+
+	if err := TranscodeStreamToBlobFile(streamPath, blobPath, master, "stream", "spool-01", uint64(len(records)), totalPlain, nil); err != nil {
+		t.Fatalf("TranscodeStreamToBlobFile: %v", err)
+	}
+	rawBlob, err := os.ReadFile(blobPath)
+	if err != nil {
+		t.Fatalf("ReadFile blob: %v", err)
+	}
+	if bytes.Contains(rawBlob, []byte(marker)) {
+		t.Fatal("transcoded blob file leaked plaintext bytes on disk")
+	}
+	bf, err := os.Open(blobPath)
+	if err != nil {
+		t.Fatalf("Open blob: %v", err)
+	}
+	rc, err := OpenFileReadCloser(bf, master, totalPlain, 0, totalPlain)
+	if err != nil {
+		_ = bf.Close()
+		t.Fatalf("OpenFileReadCloser: %v", err)
+	}
+	gotAll, err := io.ReadAll(rc)
+	_ = rc.Close()
+	wantAll := bytes.Join(records, nil)
+	if err != nil || !bytes.Equal(gotAll, wantAll) {
+		t.Fatalf("transcoded blob read = %q, want %q, err=%v", gotAll, wantAll, err)
+	}
+}
