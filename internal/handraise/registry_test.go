@@ -81,7 +81,7 @@ func TestAcceptRejectsMalformedWithoutTrace(t *testing.T) {
 		"other builder":         func(h *taskv1.StandingHandraiseV1) { h.BuilderAddress = other.operator() },
 		"member is not sender":  func(h *taskv1.StandingHandraiseV1) { h.Member.OperatorAddress = other.operator() },
 		"schema version":        func(h *taskv1.StandingHandraiseV1) { h.SchemaVersion = 2 },
-		"no profiles":           func(h *taskv1.StandingHandraiseV1) { h.Profiles = nil },
+		"no profiles":           func(h *taskv1.StandingHandraiseV1) { h.Profiles = nil }, // free slots without profiles
 		"unsorted profiles":     func(h *taskv1.StandingHandraiseV1) { h.Profiles = append(h.Profiles, testProfile()) },
 		"bad model id":          func(h *taskv1.StandingHandraiseV1) { h.Profiles[0].ModelId = []byte{1} },
 		"expired":               func(h *taskv1.StandingHandraiseV1) { h.IssuedHeight, h.ExpiryHeight = 90, 99 },

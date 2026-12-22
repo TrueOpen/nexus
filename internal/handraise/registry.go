@@ -164,6 +164,9 @@ type Registry struct {
 	// operator. It outlives the current handraise's TTL, so an old handraise cannot be replayed
 	// once the newer one expired.
 	watermark map[string]order
+	// withdrawn is the digest of the withdrawal that took each operator out, until it is current
+	// again: a stream replaying that withdrawal is answered like a resend of the current handraise.
+	withdrawn map[string][32]byte
 	invalid   map[string]*held // operator -> latest invalid handraise awaiting its trace leaf
 	rtt       map[string]uint64
 	outcomes  map[string][]outcome
@@ -236,6 +239,7 @@ func New(opts Options) (*Registry, error) {
 		log:       opts.Log,
 		current:   map[string]*held{},
 		watermark: map[string]order{},
+		withdrawn: map[string][32]byte{},
 		invalid:   map[string]*held{},
 		rtt:       map[string]uint64{},
 		outcomes:  map[string][]outcome{},
@@ -261,6 +265,14 @@ func New(opts Options) (*Registry, error) {
 // eligibility is refused with ErrInvalid or ErrNotEligible and becomes an INVALID_HANDRAISE leaf of
 // the next root; it never replaces the operator's current handraise. Resending the current
 // handraise is accepted without effect.
+//
+// A handraise with no profiles and no free slot is the Cortex's withdrawal (cortex detailed design
+// §4.2.0 and §5.1: a profile that fails the handraise prechecks leaves the servable list, and
+// §15.3: a Cortex leaving a Builder re-signs with zero free slots). It passes the same shape,
+// order, re-sign rate and signature checks, but not the pool eligibility check, since losing
+// eligibility is one reason to withdraw. Accepting it takes the operator out like Withdraw: it is
+// no longer current, so later roots leave its leaf out and the Cortex's next handraise is a fresh
+// offer, not a re-sign held to the minimum change interval.
 func (r *Registry) Accept(ctx context.Context, operator string, h *taskv1.StandingHandraiseV1) error {
 	got, err := r.checkShape(operator, h)
 	if err != nil {
@@ -292,7 +304,11 @@ func (r *Registry) Accept(ctx context.Context, operator string, h *taskv1.Standi
 		}
 		return err
 	}
-	if err := r.store(operator, got); err != nil {
+	store := r.store
+	if isWithdrawal(got.msg) {
+		store = r.exit
+	}
+	if err := store(operator, got); err != nil {
 		return err
 	}
 	r.mu.Lock()
@@ -376,8 +392,8 @@ func (r *Registry) checkShape(operator string, h *taskv1.StandingHandraiseV1) (*
 		return nil, fmt.Errorf("%w: handraise without service_authorization_nonce", ErrInvalid)
 	case len(h.GetServiceSignature()) != signatureLen:
 		return nil, fmt.Errorf("%w: service_signature must be %d bytes", ErrInvalid, signatureLen)
-	case len(h.GetProfiles()) == 0:
-		return nil, fmt.Errorf("%w: handraise without profiles", ErrInvalid)
+	case len(h.GetProfiles()) == 0 && h.GetFreeSlotCount() != 0:
+		return nil, fmt.Errorf("%w: handraise without profiles offers free slots; only a withdrawal (free_slot_count 0) has no profiles", ErrInvalid)
 	}
 	for i := 1; i < len(h.GetProfiles()); i++ {
 		if compareProfiles(h.GetProfiles()[i-1], h.GetProfiles()[i]) >= 0 {
@@ -404,6 +420,9 @@ func (r *Registry) checkOrder(operator string, got *held) (done bool, err error)
 	if ok && cur.digest == got.digest {
 		return true, nil
 	}
+	if d, out := r.withdrawn[operator]; !ok && out && d == got.digest {
+		return true, nil
+	}
 	if mark, seen := r.watermark[operator]; seen && !orderOf(got.msg).after(mark) {
 		return false, fmt.Errorf("%w: handraise (%d, %d) is not newer than the newest accepted (%d, %d)", ErrInvalid,
 			got.msg.GetIssuedHeight(), got.msg.GetHandraiseNonce(), mark.issued, mark.nonce)
@@ -419,7 +438,9 @@ func (r *Registry) checkOrder(operator string, got *held) (done bool, err error)
 	return false, nil
 }
 
-// verify checks the signature under the operator's current CORTEX key and pool eligibility.
+// verify checks the signature under the operator's current CORTEX key and pool eligibility. A
+// withdrawal is not checked for eligibility: it offers nothing, and a Cortex withdraws when it
+// stops being eligible.
 func (r *Registry) verify(ctx context.Context, operator string, got *held) error {
 	pub, nonce, err := r.opts.Keys.CurrentCortexKey(ctx, operator)
 	if errors.Is(err, servicekey.ErrUnavailable) {
@@ -434,6 +455,9 @@ func (r *Registry) verify(ctx context.Context, operator string, got *held) error
 	}
 	if err := dispatch.VerifyDigestSignature(pub, got.digest[:], got.msg.GetServiceSignature()); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if isWithdrawal(got.msg) {
+		return nil
 	}
 	member, err := r.opts.Pool.IsEligibleMember(ctx, got.msg.GetMember())
 	if errors.Is(err, ErrInvalidSnapshot) || errors.Is(err, ErrVerifierLocked) {
@@ -473,9 +497,37 @@ func (r *Registry) store(operator string, got *held) error {
 	}
 	r.current[operator] = got
 	r.watermark[operator] = orderOf(got.msg)
+	delete(r.withdrawn, operator)
 	r.last[operator] = LastStanding{
 		ReceivedAt: got.receivedAt, Profiles: got.msg.GetProfiles(), FreeSlotCount: got.msg.GetFreeSlotCount(),
 	}
+	return nil
+}
+
+// isWithdrawal reports whether h is a Cortex's withdrawal: no profiles and no free slot.
+func isWithdrawal(h *taskv1.StandingHandraiseV1) bool {
+	return len(h.GetProfiles()) == 0 && h.GetFreeSlotCount() == 0
+}
+
+// exit takes the operator out on its verified withdrawal got, unless a newer handraise won
+// meanwhile: its current handraise is dropped and got's order becomes the watermark, so neither
+// the withdrawn handraise nor the withdrawal can be replayed.
+func (r *Registry) exit(operator string, got *held) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if mark, seen := r.watermark[operator]; seen && !orderOf(got.msg).after(mark) {
+		return fmt.Errorf("%w: a newer handraise was accepted meanwhile", ErrInvalid)
+	}
+	if err := r.opts.Store.WriteBatch(
+		kv.WriteOp{NS: kv.NSHandraise, Key: currentKey(operator), Delete: true},
+		kv.WriteOp{NS: kv.NSHandraise, Key: watermarkKey(operator), Val: encodeOrder(orderOf(got.msg))},
+	); err != nil {
+		return fmt.Errorf("%w: %w", ErrStorage, err)
+	}
+	delete(r.current, operator)
+	r.watermark[operator] = orderOf(got.msg)
+	r.withdrawn[operator] = got.digest
+	r.last[operator] = LastStanding{ReceivedAt: got.receivedAt}
 	return nil
 }
 
