@@ -9,12 +9,14 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/TrueOpen/nexus/internal/ephemeralaead"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/types"
 )
@@ -93,6 +95,16 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
+// WithEphemeralKey overrides the in-memory AES-256-GCM key used to encrypt
+// transient output records persisted in NSOutputDelivery.
+func WithEphemeralKey(key *ephemeralaead.Key) Option {
+	return func(m *manager) {
+		if key != nil {
+			m.cipherKey = key
+		}
+	}
+}
+
 type outputRecord struct {
 	OutputID  string `json:"output_id"`
 	SessionID string `json:"session_id"`
@@ -125,10 +137,11 @@ type terminalSignal struct {
 }
 
 type manager struct {
-	log   *slog.Logger
-	store kv.Store
-	cfg   Config
-	now   func() time.Time
+	log       *slog.Logger
+	store     kv.Store
+	cfg       Config
+	now       func() time.Time
+	cipherKey *ephemeralaead.Key
 
 	mu         sync.Mutex
 	records    map[string]outputRecord
@@ -159,15 +172,16 @@ func New(log *slog.Logger, store kv.Store, cfg Config, opts ...Option) (Manager,
 		log = slog.Default()
 	}
 	m := &manager{
-		log:     log,
-		store:   store,
-		cfg:     cfg,
-		now:     time.Now,
-		records: make(map[string]outputRecord),
-		tombs:   make(map[string]outputTombstone),
-		waiters: make(map[string]map[uint64]chan terminalSignal),
-		stop:    make(chan struct{}),
-		pending: make(map[string]pendingTermination),
+		log:       log,
+		store:     store,
+		cfg:       cfg,
+		now:       time.Now,
+		cipherKey: ephemeralaead.ProcessKey(),
+		records:   make(map[string]outputRecord),
+		tombs:     make(map[string]outputTombstone),
+		waiters:   make(map[string]map[uint64]chan terminalSignal),
+		stop:      make(chan struct{}),
+		pending:   make(map[string]pendingTermination),
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -176,6 +190,34 @@ func New(log *slog.Logger, store kv.Store, cfg Config, opts ...Option) (Manager,
 }
 
 func deliveryKey(sessionID, taskID string) string { return sessionID + "|" + taskID }
+
+func recordAAD(key string) []byte {
+	return []byte("NSOutputDelivery\x00" + key)
+}
+
+func (m *manager) encodeRecord(key string, rec outputRecord) ([]byte, error) {
+	plain, err := json.Marshal(rec)
+	if err != nil {
+		return nil, err
+	}
+	return ephemeralaead.SealRecord(m.cipherKey, recordAAD(key), plain)
+}
+
+func decodeRecordBytes(cipherKey *ephemeralaead.Key, key string, raw []byte) (outputRecord, error) {
+	payload := raw
+	if ephemeralaead.HasRecordMagic(raw) {
+		plain, err := ephemeralaead.OpenRecord(cipherKey, recordAAD(key), raw)
+		if err != nil {
+			return outputRecord{}, err
+		}
+		payload = plain
+	}
+	var rec outputRecord
+	if err := json.Unmarshal(payload, &rec); err != nil {
+		return outputRecord{}, err
+	}
+	return rec, nil
+}
 
 // outputID is a local delivery identifier: sha256 over the fields, each with a 4-byte big-endian
 // length prefix. It is never signed and has no wire contract; it only has to stay stable.
@@ -242,7 +284,7 @@ func (m *manager) Prepare(sub Submission) (string, bool, error) {
 		Hash: append([]byte(nil), sub.OutputHash...), State: statePrepared,
 		CreatedAt: now.UnixMilli(), ExpiresAt: now.Add(m.cfg.PlaintextTTL).UnixMilli(),
 	}
-	raw, err := json.Marshal(rec)
+	raw, err := m.encodeRecord(key, rec)
 	if err != nil {
 		return "", false, fmt.Errorf("%w: encode prepared output: %v", ErrDeliveryFailure, err)
 	}
@@ -278,7 +320,7 @@ func (m *manager) Commit(sessionID, taskID, id string) error {
 
 func (m *manager) promoteReadyLocked(key string, rec outputRecord) error {
 	rec.State = stateReady
-	raw, err := json.Marshal(rec)
+	raw, err := m.encodeRecord(key, rec)
 	if err != nil {
 		return fmt.Errorf("%w: encode ready output: %v", ErrDeliveryFailure, err)
 	}
@@ -739,8 +781,15 @@ func (m *manager) loadRecords(
 			}
 			return true
 		}
-		var rec outputRecord
-		if err := json.Unmarshal(raw, &rec); err != nil {
+		rec, err := decodeRecordBytes(m.cipherKey, key, raw)
+		if err != nil {
+			if ephemeralaead.HasRecordMagic(raw) && (errors.Is(err, ephemeralaead.ErrDecrypt) || errors.Is(err, ephemeralaead.ErrKeyZeroed)) {
+				m.log.Info("dropping transient encrypted output record from prior process key", "key", key)
+				if delErr := m.store.Delete(kv.NSOutputDelivery, key); delErr != nil {
+					m.log.Error("prior process encrypted output cleanup failed", "key", key, "err", delErr)
+				}
+				return true
+			}
 			scanErr = fmt.Errorf("%w: decode output %q: %v", ErrDeliveryFailure, key, err)
 			return false
 		}
@@ -775,7 +824,7 @@ func (m *manager) loadRecords(
 				return true
 			}
 			rec.State = stateReady
-			readyRaw, err := json.Marshal(rec)
+			readyRaw, err := m.encodeRecord(key, rec)
 			if err != nil {
 				scanErr = fmt.Errorf("%w: encode recovered output: %v", ErrDeliveryFailure, err)
 				return false

@@ -6,6 +6,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/TrueOpen/nexus/internal/ephemeralaead"
 )
 
 // blobWatch records the blob hashes that metadata writes referenced while one blob collection ran
@@ -102,7 +104,7 @@ func (s *Store) collectBlobs(watch *blobWatch, records map[string]metadataRecord
 		if s.watched(watch, hash) {
 			continue
 		}
-		if err := os.Remove(s.blobPath(hash)); err != nil {
+		if err := ephemeralaead.SecureRemoveFile(s.blobPath(hash)); err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}

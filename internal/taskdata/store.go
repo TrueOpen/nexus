@@ -18,6 +18,7 @@ import (
 	"sync"
 
 	"github.com/TrueOpen/nexus/internal/diffusion"
+	"github.com/TrueOpen/nexus/internal/ephemeralaead"
 	"github.com/TrueOpen/nexus/internal/kv"
 )
 
@@ -114,6 +115,16 @@ func WithFileSync(syncFn func(*os.File) error) Option {
 	}
 }
 
+// WithEphemeralKey overrides the in-memory AES-256-GCM key used to encrypt
+// transient spool and content-addressed blob files on disk.
+func WithEphemeralKey(key *ephemeralaead.Key) Option {
+	return func(s *Store) {
+		if key != nil {
+			s.cipherKey = key
+		}
+	}
+}
+
 type Store struct {
 	log           *slog.Logger
 	root          string
@@ -122,9 +133,12 @@ type Store struct {
 	diskUsage     diskUsageFunc
 	directorySync func(string) error
 	fileSync      func(*os.File) error
+	cipherKey     *ephemeralaead.Key
 
-	mu           sync.Mutex
-	maintenance  sync.RWMutex
+	mu          sync.Mutex
+	maintenance sync.RWMutex
+	spoolRefsMu sync.Mutex
+	spoolRefs   map[string]*spoolReadRef
 	reservations map[string]*reservationState
 	activeKeys   map[string]string
 	reserved     uint64
@@ -167,6 +181,7 @@ type Upload struct {
 	id        string
 	spoolPath string
 	file      *os.File
+	encWriter *ephemeralaead.FileWriter
 	// hash computes the content_hash: SHA256(bytes) for INPUT / OUTPUT / EVIDENCE_ARTIFACT, and
 	// evidence_bundle_hash for EVIDENCE_MANIFEST — the H_V1 preimage has only one variable-length
 	// segment whose length is already known from the header, so it can be fed chunk by chunk too.
@@ -218,7 +233,8 @@ func NewStore(log *slog.Logger, root string, backend kv.Store, cfg Config, optio
 	}
 	store := &Store{
 		log: log, root: root, backend: backend, cfg: cfg, diskUsage: filesystemUsage, directorySync: syncDirectory,
-		fileSync: (*os.File).Sync, reservations: make(map[string]*reservationState), activeKeys: make(map[string]string),
+		fileSync: (*os.File).Sync, cipherKey: ephemeralaead.ProcessKey(),
+		reservations: make(map[string]*reservationState), activeKeys: make(map[string]string),
 		outputStreams: make(map[string]*OutputStream),
 	}
 	for _, option := range options {
@@ -279,21 +295,28 @@ func (s *Store) Begin(_ context.Context, header UploadHeader) (*Upload, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: create spool: %v", ErrStorage, err)
 	}
+	encWriter, err := ephemeralaead.NewFileWriter(file, s.cipherKey)
+	if err != nil {
+		_ = file.Close()
+		_ = ephemeralaead.SecureRemoveFile(spoolPath)
+		return nil, fmt.Errorf("%w: init spool cipher: %v", ErrStorage, err)
+	}
 	record := reservationRecord{ID: id, Header: header, SpoolPath: spoolPath}
 	raw, err := json.Marshal(record)
 	if err == nil {
 		err = kv.WriteDeferred(s.backend, kv.WriteOp{NS: kv.NSTaskDataReservation, Key: id, Val: raw})
 	}
 	if err != nil {
+		encWriter.Discard()
 		_ = file.Close()
-		_ = os.Remove(spoolPath)
+		_ = ephemeralaead.SecureRemoveFile(spoolPath)
 		return nil, fmt.Errorf("%w: persist reservation: %v", ErrStorage, err)
 	}
 	s.reservations[id] = &reservationState{record: record}
 	s.activeKeys[key] = id
 	s.reserved += header.SizeBytes
 	return &Upload{
-		store: s, header: header, id: id, spoolPath: spoolPath, file: file,
+		store: s, header: header, id: id, spoolPath: spoolPath, file: file, encWriter: encWriter,
 		hash: newContentHasher(header.Key.Kind, header.SizeBytes), idempotent: idempotent,
 	}, nil
 }
@@ -325,7 +348,7 @@ func (u *Upload) WriteChunk(chunk []byte) error {
 			return fmt.Errorf("%w: object does not begin with the required header", ErrMalformed)
 		}
 	}
-	if _, err := u.file.Write(chunk); err != nil {
+	if _, err := u.encWriter.Write(chunk); err != nil {
 		u.abortLocked()
 		return fmt.Errorf("%w: write spool: %v", ErrStorage, err)
 	}
@@ -405,6 +428,12 @@ func (u *Upload) prepare(_ context.Context, deferMetadata bool) (Metadata, error
 		}
 	}
 	u.manifest = manifest
+	if err := u.encWriter.Close(); err != nil {
+		u.encWriter = nil
+		u.abortLocked()
+		return Metadata{}, fmt.Errorf("%w: finalize encrypted spool: %v", ErrStorage, err)
+	}
+	u.encWriter = nil
 	if err := u.store.fileSync(u.file); err != nil {
 		u.abortLocked()
 		return Metadata{}, fmt.Errorf("%w: sync spool: %v", ErrStorage, err)
@@ -426,7 +455,7 @@ func (u *Upload) prepare(_ context.Context, deferMetadata bool) (Metadata, error
 	}
 	if u.idempotent {
 		// A spool file that comes back after a crash is removed by recovery.
-		_ = os.Remove(u.spoolPath)
+		_ = ephemeralaead.SecureRemoveFile(u.spoolPath)
 		u.done = true
 		u.store.releaseReservation(u.id, u.header)
 		meta, err := u.store.metadataLocked(u.header.Key)
@@ -438,14 +467,24 @@ func (u *Upload) prepare(_ context.Context, deferMetadata bool) (Metadata, error
 		u.abortLocked()
 		return Metadata{}, fmt.Errorf("%w: create blob directory: %v", ErrStorage, err)
 	}
-	if info, err := os.Stat(blobPath); err == nil {
-		if uint64(info.Size()) != u.header.SizeBytes {
+	if _, err := os.Stat(blobPath); err == nil {
+		validSameKey, sizeConflict, matchErr := ephemeralaead.MatchesBlobFile(blobPath, u.header.SizeBytes, u.store.cipherKey)
+		if matchErr != nil {
+			u.abortLocked()
+			return Metadata{}, fmt.Errorf("%w: inspect blob: %v", ErrStorage, matchErr)
+		}
+		if sizeConflict {
 			u.abortLocked()
 			return Metadata{}, fmt.Errorf("%w: content-addressed blob size conflict", ErrConflict)
 		}
-		if err := os.Remove(u.spoolPath); err != nil {
+		if validSameKey {
+			if err := ephemeralaead.SecureRemoveFile(u.spoolPath); err != nil {
+				u.abortLocked()
+				return Metadata{}, fmt.Errorf("%w: remove deduplicated spool: %v", ErrStorage, err)
+			}
+		} else if err := os.Rename(u.spoolPath, blobPath); err != nil {
 			u.abortLocked()
-			return Metadata{}, fmt.Errorf("%w: remove deduplicated spool: %v", ErrStorage, err)
+			return Metadata{}, fmt.Errorf("%w: refresh encrypted blob: %v", ErrStorage, err)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		u.abortLocked()
@@ -519,11 +558,15 @@ func (u *Upload) abortLocked() {
 		return
 	}
 	u.done = true
+	if u.encWriter != nil {
+		u.encWriter.Discard()
+		u.encWriter = nil
+	}
 	if u.file != nil {
 		_ = u.file.Close()
 		u.file = nil
 	}
-	if err := os.Remove(u.spoolPath); err == nil || errors.Is(err, os.ErrNotExist) {
+	if err := ephemeralaead.SecureRemoveFile(u.spoolPath); err == nil || errors.Is(err, os.ErrNotExist) {
 		if err := u.store.directorySync(filepath.Dir(u.spoolPath)); err != nil {
 			u.store.log.Error("task data spool directory sync failed", "reservation_id", u.id, "err", err)
 		}
@@ -840,7 +883,12 @@ func (s *Store) OpenRange(_ context.Context, key ObjectKey, offset, length uint6
 	if err != nil {
 		return nil, fmt.Errorf("%w: open blob: %v", ErrStorage, err)
 	}
-	return &sectionReadCloser{Reader: io.NewSectionReader(file, int64(offset), int64(length)), closer: file}, nil
+	rc, err := ephemeralaead.OpenFileReadCloser(file, s.cipherKey, record.Metadata.SizeBytes, offset, length)
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("%w: open blob section: %v", ErrStorage, err)
+	}
+	return rc, nil
 }
 
 // OpenStored opens the whole blob of a STORED or READY object for Finalize's own checks. Unlike
@@ -866,7 +914,12 @@ func (s *Store) OpenStored(_ context.Context, key ObjectKey) (io.ReadCloser, err
 	if err != nil {
 		return nil, fmt.Errorf("%w: open blob: %v", ErrStorage, err)
 	}
-	return file, nil
+	rc, err := ephemeralaead.OpenFileReadCloser(file, s.cipherKey, record.Metadata.SizeBytes, 0, record.Metadata.SizeBytes)
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("%w: open stored blob: %v", ErrStorage, err)
+	}
+	return rc, nil
 }
 
 // OpenStoredRange is OpenRange for a Builder's own checks of an object it has just stored: a STORED
@@ -902,7 +955,12 @@ func (s *Store) OpenStoredRange(_ context.Context, key ObjectKey, offset, length
 	if err != nil {
 		return nil, fmt.Errorf("%w: open blob: %v", ErrStorage, err)
 	}
-	return &sectionReadCloser{Reader: io.NewSectionReader(file, int64(offset), int64(length)), closer: file}, nil
+	rc, err := ephemeralaead.OpenFileReadCloser(file, s.cipherKey, record.Metadata.SizeBytes, offset, length)
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("%w: open stored blob section: %v", ErrStorage, err)
+	}
+	return rc, nil
 }
 
 // OpenPreparedInput opens the INPUT object of key once its bytes are prepared: PrepareInput has
@@ -937,15 +995,13 @@ func (s *Store) OpenPreparedInput(_ context.Context, key ObjectKey) (io.ReadClos
 	if err != nil {
 		return nil, 0, fmt.Errorf("%w: open blob: %v", ErrStorage, err)
 	}
-	return file, record.Metadata.SizeBytes, nil
+	rc, err := ephemeralaead.OpenFileReadCloser(file, s.cipherKey, record.Metadata.SizeBytes, 0, record.Metadata.SizeBytes)
+	if err != nil {
+		_ = file.Close()
+		return nil, 0, fmt.Errorf("%w: open prepared input blob: %v", ErrStorage, err)
+	}
+	return rc, record.Metadata.SizeBytes, nil
 }
-
-type sectionReadCloser struct {
-	io.Reader
-	closer io.Closer
-}
-
-func (r *sectionReadCloser) Close() error { return r.closer.Close() }
 
 func (s *Store) metadataRecord(key string) (metadataRecord, bool, error) {
 	raw, found, err := s.backend.GetWithError(kv.NSTaskDataMetadata, key)

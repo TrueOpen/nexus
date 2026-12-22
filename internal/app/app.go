@@ -26,6 +26,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/coordinator"
 	"github.com/TrueOpen/nexus/internal/diffusion"
 	"github.com/TrueOpen/nexus/internal/dispatchstream"
+	"github.com/TrueOpen/nexus/internal/ephemeralaead"
 	"github.com/TrueOpen/nexus/internal/fasttrack"
 	"github.com/TrueOpen/nexus/internal/handraise"
 	"github.com/TrueOpen/nexus/internal/hash32text"
@@ -198,6 +199,7 @@ type App struct {
 	cfg              config.Config
 	log              *slog.Logger
 	kv               kv.Store
+	transientKey     *ephemeralaead.Key
 	modules          []module
 	beginIngressStop func(context.Context) error
 	// dispatch is nil when direct dispatch is not configured.
@@ -273,7 +275,7 @@ func newChainEventOptions(store kv.Store, mode config.AuthorityMode, heightPoll 
 }
 
 // New wires up every module (dependency order: chain -> builder-registration -> relay -> coordinator -> ingress).
-func New(cfg config.Config, log *slog.Logger) (*App, error) {
+func New(cfg config.Config, log *slog.Logger) (_ *App, retErr error) {
 	if err := cfg.TaskData.Validate(); err != nil {
 		return nil, err
 	}
@@ -400,6 +402,16 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	keyCache := servicekey.NewCache(registrationChain, servicekey.DefaultCacheTTL)
 	keyEvents.cache.Store(keyCache)
 	rl := relay.NewKV(log, store) // the credential store is written through to disk so restart recovery still holds the credentials
+	transientKey, err := ephemeralaead.NewKey()
+	if err != nil {
+		_ = store.Close()
+		return nil, fmt.Errorf("transient payload key: %w", err)
+	}
+	defer func() {
+		if retErr != nil {
+			transientKey.Zero()
+		}
+	}()
 	taskStore, err := taskdata.NewStore(log, taskDataRoot(cfg.DataDir), store, taskdata.Config{
 		InlineMaxBytes: cfg.TaskData.InlineMaxBytes, ChunkSizeBytes: cfg.TaskData.ChunkSizeBytes,
 		MaxRangeBytes: cfg.TaskData.MaxRangeBytes, MaxBlobBytes: cfg.TaskData.MaxBlobBytes,
@@ -407,7 +419,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		DiskAcceptWatermarkPercent: cfg.TaskData.DiskAcceptWatermarkPercent,
 		TombstoneRetentionBlocks:   cfg.TaskData.TombstoneRetentionBlocks,
 		MaxOutputStreamBytes:       cfg.TaskData.OutputStream.EffectiveMaxStreamBytes(cfg.TaskData.MaxBlobBytes),
-	})
+	}, taskdata.WithEphemeralKey(transientKey))
 	if err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("task data: %w", err)
@@ -419,7 +431,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		PlaintextTTL:     cfg.OutputDelivery.PlaintextTTL,
 		TombstoneTTL:     cfg.OutputDelivery.TombstoneTTL,
 		SweepInterval:    cfg.OutputDelivery.SweepInterval,
-	})
+	}, outputdelivery.WithEphemeralKey(transientKey))
 	if err != nil {
 		_ = store.Close()
 		return nil, fmt.Errorf("output delivery: %w", err)
@@ -1209,6 +1221,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		cfg:              cfg,
 		log:              log,
 		kv:               store,
+		transientKey:     transientKey,
 		modules:          modules,
 		beginIngressStop: beginIngressStop,
 		chainReset:       chainResetMonitor,
@@ -1391,6 +1404,9 @@ func (a *App) Start(ctx context.Context) error {
 			for j := i - 1; j >= 0; j-- {
 				_ = a.modules[j].stop(ctx)
 			}
+			if a.transientKey != nil {
+				a.transientKey.Zero()
+			}
 			_ = a.kv.Close() // release the pebble file lock so the caller can retry the wiring
 			return fmt.Errorf("start %s: %w", m.name, err)
 		}
@@ -1404,6 +1420,9 @@ func (a *App) Stop(ctx context.Context) error {
 	stopRuntimeModules(ctx, a.modules, a.beginIngressStop, func(name string, err error) {
 		a.log.Warn("module stop error", "module", name, "err", err)
 	})
+	if a.transientKey != nil {
+		a.transientKey.Zero()
+	}
 	_ = a.kv.Close()
 	a.log.Info("nexus stopped")
 	return nil

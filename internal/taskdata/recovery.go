@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TrueOpen/nexus/internal/ephemeralaead"
 	"github.com/TrueOpen/nexus/internal/kv"
 )
 
@@ -492,7 +493,7 @@ func (s *Store) recoverReservations() error {
 			return fmt.Errorf("%w: invalid persisted spool path", ErrStorage)
 		}
 		reservedPaths[record.SpoolPath] = struct{}{}
-		if err := os.Remove(record.SpoolPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := ephemeralaead.SecureRemoveFile(record.SpoolPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%w: remove abandoned spool: %v", ErrStorage, err)
 		}
 		if err := s.backend.Delete(kv.NSTaskDataReservation, record.ID); err != nil {
@@ -512,7 +513,7 @@ func (s *Store) recoverReservations() error {
 		if _, wasReserved := reservedPaths[path]; wasReserved {
 			continue
 		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := ephemeralaead.SecureRemoveFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%w: remove orphan spool: %v", ErrStorage, err)
 		}
 	}
@@ -588,7 +589,7 @@ func (s *Store) removeUnreferencedBlobs(records map[string]metadataRecord) error
 		return err
 	}
 	for _, hash := range unreferenced {
-		if err := os.Remove(s.blobPath(hash)); err != nil {
+		if err := ephemeralaead.SecureRemoveFile(s.blobPath(hash)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%w: reconcile blobs: %v", ErrStorage, err)
 		}
 	}
