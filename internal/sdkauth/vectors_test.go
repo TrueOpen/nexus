@@ -145,7 +145,7 @@ func optsFor(t *testing.T, f accountSigning, v signedTypedData, chain *fakeChain
 	t.Helper()
 	return VerifyOpts{
 		ChainID: v.Message["chainId"], Method: v.Message["method"],
-		NowMS: 1_700_000_000_000, Body: hash32(t, v.Message["bodyDigest"]), Bech32Prefix: "trueopen",
+		NowMS: 1_789_999_940_000, Body: hash32(t, v.Message["bodyDigest"]), Bech32Prefix: "trueopen",
 		Chain: chain, MaxSessionGrantBlocks: mustUint(t, f.SessionGrant.Context.MaxBlocks),
 	}
 }

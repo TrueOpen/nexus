@@ -95,7 +95,7 @@ func VerifyHTTPRequest(ctx context.Context, r *http.Request, sessionID, taskID s
 		return http.StatusUnauthorized, err
 	}
 	if err := Verify(ctx, env, opts); err != nil {
-		if errors.Is(err, ErrUnavailable) {
+		if errors.Is(err, ErrUnavailable) || errors.Is(err, ErrReplayCacheSaturated) {
 			return http.StatusServiceUnavailable, err
 		}
 		return http.StatusUnauthorized, err

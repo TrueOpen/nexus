@@ -598,3 +598,33 @@ func TestWorkerIsAnsweredBeforeLocalFollowUp(t *testing.T) {
 		t.Fatal("audio observer was not called")
 	}
 }
+
+func TestDownloadAcceptsSessionGrantAuth(t *testing.T) {
+	f := newRelayFixture(t, config.InlineMediaConfig{}, func(d *Deps) {
+		d.RequestAuth.MaxSessionGrantBlocks = 400
+	})
+	payload := []byte("inline-media-session-grant-download")
+	task := f.task(0xc1)
+	f.mustPost(task, payload, "", http.StatusOK)
+
+	sessionSigner := sdkauthtest.NewUser(0x61, "trueopen")
+	sid, _ := dispatch.ParseHexHash32(f.session)
+	tid, _ := dispatch.ParseHexHash32(task)
+	authHdr, err := f.owner.SignHTTPRequestAuthWithGrant(
+		fixtureChainID,
+		dispatch.MethodFetchInlineMedia,
+		"0x"+f.session,
+		"0x"+task,
+		dispatch.FetchInlineMediaBodyDigest(sid, tid),
+		time.Now().Add(time.Minute).UnixMilli(),
+		sessionSigner,
+		200,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, body := f.get(task, authHdr, 0)
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, payload) {
+		t.Fatalf("session-grant download: status=%d body=%q", resp.StatusCode, string(body))
+	}
+}

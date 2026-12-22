@@ -27,6 +27,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/middleware"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
+	"github.com/TrueOpen/nexus/internal/sdkauth"
 	"github.com/TrueOpen/nexus/internal/shieldrelay"
 	"github.com/TrueOpen/nexus/internal/taskdata"
 )
@@ -82,6 +83,15 @@ func WithInlineMediaRelay(relay *inlinemedia.Relay) Option {
 			route{pattern: "POST /v1/media/inline/{session_id}/{task_id}", handler: relay.UploadHandler()},
 			route{pattern: "GET /v1/media/inline/{session_id}/{task_id}", handler: relay.DownloadHandler()},
 		)
+	}
+}
+
+// WithReplayCache configures the ReplayCache used for SDK request envelope verification.
+func WithReplayCache(cache sdkauth.ReplayCache) Option {
+	return func(s *Server) {
+		if cache != nil {
+			s.replayCache = cache
+		}
 	}
 }
 
@@ -153,6 +163,7 @@ type Server struct {
 	diffusion            *DiffusionChecker
 	billingCheck         *billingcheck.Service
 	inlineMedia          *inlinemedia.Relay
+	replayCache          sdkauth.ReplayCache
 	routes               []route
 
 	tlsCertificate *tls.Certificate
@@ -293,6 +304,9 @@ func (s *Server) handler() http.Handler {
 	}
 	if s.inlineMedia != nil {
 		serviceOptions = append(serviceOptions, withCommittedOutputObserver(s.inlineMedia))
+	}
+	if s.replayCache != nil {
+		serviceOptions = append(serviceOptions, withReplayCache(s.replayCache))
 	}
 	service := newService(s.h, s.auth, serviceOptions...)
 	path, legacyHandler := nexusv1connect.NewIngressAPIHandler(service, legacyHandlerOptions...)

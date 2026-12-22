@@ -114,7 +114,6 @@ type Deps struct {
 	VerifyAuditPath AuditPathVerifier
 	OnVerifiedAudio VerifiedAudioObserver
 	RequestAuth     RequestAuthConfig
-	APIKeys         []string
 	Metrics         *opsmetrics.Registry
 	Log             *slog.Logger
 }
@@ -138,11 +137,10 @@ type inlineStreamEntry struct {
 
 // Relay streams small verified multimedia outputs directly from Cortex to API with zero chain wait.
 type Relay struct {
-	cfg     config.InlineMediaConfig
-	deps    Deps
-	log     *slog.Logger
-	apiKeys map[string]struct{}
-	ttl     time.Duration
+	cfg  config.InlineMediaConfig
+	deps Deps
+	log  *slog.Logger
+	ttl  time.Duration
 
 	allowedWorkers    map[string]struct{}
 	uploadTimeout     time.Duration
@@ -187,12 +185,6 @@ func New(cfg config.InlineMediaConfig, deps Deps) *Relay {
 	if deps.RequestAuth.Now == nil {
 		deps.RequestAuth.Now = time.Now
 	}
-	keys := make(map[string]struct{}, len(deps.APIKeys))
-	for _, k := range deps.APIKeys {
-		if trimmed := strings.TrimSpace(k); trimmed != "" {
-			keys[trimmed] = struct{}{}
-		}
-	}
 	uploadTimeout := cfg.UploadTimeout
 	if uploadTimeout <= 0 {
 		uploadTimeout = defaultUploadTimeout
@@ -219,7 +211,6 @@ func New(cfg config.InlineMediaConfig, deps Deps) *Relay {
 		allowedWorkers:    allowed,
 		deps:              deps,
 		log:               log,
-		apiKeys:           keys,
 		ttl:               ttl,
 		uploadTimeout:     uploadTimeout,
 		maxRetainedBytes:  maxRetained,
@@ -273,6 +264,7 @@ func (r *Relay) verifyDownloadRequestAuth(ctx context.Context, req *http.Request
 		Body:                  dispatch.FetchInlineMediaBodyDigest(sid, tid),
 		Bech32Prefix:          r.deps.AddressPrefix,
 		ReplayCache:           r.deps.RequestAuth.ReplayCache,
+		SessionAllowed:        true,
 		Chain:                 r.deps.RequestAuth.Chain,
 		MaxSessionGrantBlocks: r.deps.RequestAuth.MaxSessionGrantBlocks,
 		SessionKeys:           r.deps.RequestAuth.SessionKeys,

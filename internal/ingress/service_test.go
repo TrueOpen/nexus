@@ -751,7 +751,7 @@ func signedTaskEnvelope(
 	pb := &nexusv1.SDKRequestEnvelopeV2{
 		RequestDomain: sdkauth.RequestDomain, ChainId: "trueopen-localnet", Method: method,
 		Endpoint: endpoint, SessionId: sessionID, TaskId: taskID,
-		RequestNonce: testNonce(nonce), ExpiryHeightOrTime: time.Now().Add(time.Hour).UnixMilli(),
+		RequestNonce: testNonce(nonce), ExpiryHeightOrTime: time.Now().Add(time.Minute).UnixMilli(),
 		BodyDigest: append([]byte(nil), body...), SignerAddress: sg.Address(),
 		SignatureChainId: testSignatureChainID,
 	}

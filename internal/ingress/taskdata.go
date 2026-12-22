@@ -498,7 +498,7 @@ func (s *service) validateOpenTaskHeader(
 	wireTaskID := hash32text.FromInternal(order.TaskID)
 	envelopeStart := time.Now()
 	requester, err := s.checkTaskEnvelope(ctx, header.GetRequestEnvelope(), header.GetSessionId(), wireTaskID, envelopeCheck{
-		method: "OpenTask", body: body, heightExpiry: true, sessionAllowed: true, orderUser: order.User,
+		method: "OpenTask", body: body, heightExpiry: true, deferHeightExpiry: true, sessionAllowed: true, orderUser: order.User,
 		height: precheck.Height,
 	})
 	stagetiming.From(ctx).Since("envelope", envelopeStart)

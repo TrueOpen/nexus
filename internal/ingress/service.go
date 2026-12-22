@@ -203,6 +203,14 @@ func withServiceLogger(log *slog.Logger) serviceOption {
 	}
 }
 
+func withReplayCache(cache sdkauth.ReplayCache) serviceOption {
+	return func(s *service) {
+		if cache != nil {
+			s.replay = cache
+		}
+	}
+}
+
 func newService(h Handler, auth AuthParams, options ...serviceOption) *service {
 	s := &service{
 		log:    slog.New(slog.DiscardHandler),
@@ -261,7 +269,8 @@ type envelopeCheck struct {
 	heightExpiry bool
 	replay       sdkauth.ReplayCache
 	// height, when non-zero, is the current height the caller already read (sdkauth.VerifyOpts.Height).
-	height uint64
+	height            uint64
+	deferHeightExpiry bool
 }
 
 // verifyEnvelope runs sdkauth.Verify and maps its result to a connect error. It returns the user the
@@ -276,6 +285,7 @@ func (s *service) verifyEnvelope(ctx context.Context, pb *nexusv1.SDKRequestEnve
 		Bech32Prefix:          s.auth.Bech32Prefix,
 		ReplayCache:           c.replay,
 		HeightExpiry:          c.heightExpiry,
+		DeferHeightExpiry:     c.deferHeightExpiry,
 		SessionAllowed:        c.sessionAllowed,
 		OrderUser:             c.orderUser,
 		Chain:                 s.auth.Chain,
@@ -299,6 +309,8 @@ func mapEnvelopeErr(err error) error {
 		return connect.NewError(connect.CodeDeadlineExceeded, err)
 	case errors.Is(err, sdkauth.ErrSessionKeySpendCapExceeded):
 		return connect.NewError(connect.CodeFailedPrecondition, err)
+	case errors.Is(err, sdkauth.ErrReplayCacheSaturated):
+		return connect.NewError(connect.CodeResourceExhausted, err)
 	case errors.Is(err, sdkauth.ErrUnavailable):
 		return connect.NewError(connect.CodeUnavailable, err)
 	case errors.Is(err, sdkauth.ErrMisconfigured):

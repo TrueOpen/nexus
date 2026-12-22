@@ -932,7 +932,18 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	} else {
 		log.Warn("node inventory reports NOT served (node_inventory.enabled is false)")
 	}
-	sharedD5ReplayCache := sdkauth.NewMemoryReplayCache()
+	sharedD5ReplayCache, err := sdkauth.NewPebbleReplayCache(store, sdkauth.ReplayCacheConfig{})
+	if err != nil {
+		if fastTrackHandler != nil {
+			fastTrackHandler.Close()
+		}
+		if closeShieldRelay != nil {
+			closeShieldRelay()
+		}
+		_ = store.Close()
+		return nil, fmt.Errorf("sdkauth replay cache: %w", err)
+	}
+	ingressOpts = append(ingressOpts, ingress.WithReplayCache(sharedD5ReplayCache))
 	var billingSvc *billingcheck.Service
 	if cfg.BillingCheck.Enabled {
 		audioFetcher := billingcheck.NewCompositeRangeFetcher(nil, billingcheck.TaskDataObjectCallbacks{
@@ -1077,7 +1088,6 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 				ReplayCache:           sharedD5ReplayCache,
 				TaskOwner:             coord.TaskOwner,
 			},
-			APIKeys: cfg.Ingress.APIKeys,
 			Metrics: metrics,
 			Log:     log,
 		})
