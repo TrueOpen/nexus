@@ -136,7 +136,10 @@ func (r taskDataRuntime) FinalizeVerifierEvidence(
 // (input_stream_ms - input_write_ms). Some stages nest: header_validate contains envelope and,
 // with registered session keys enabled, order_precheck. chain_*_ms are chain reads made inside
 // those stages (chain_account_key_ms in envelope, chain_session_state_ms in envelope or
-// order_precheck).
+// order_precheck). An image, video or speech order adds diffusion_header_ms (profile, registry
+// entry, panel params and timeout bucket; it contains diffusion_profile_ms, diffusion_registry_ms
+// and, when they were not kept, chain_panel_params_ms and chain_timeout_bucket_ms) and
+// diffusion_input_ms (the strict input check; with LoRA files it may read the timeout bucket too).
 func (s *service) OpenTask(ctx context.Context, stream *connect.ClientStream[nexusv1.OpenTaskRequest]) (*connect.Response[nexusv1.OpenTaskResponse], error) {
 	ctx, timing := stagetiming.With(ctx)
 	var order types.Order
@@ -261,7 +264,9 @@ func (s *service) openTask(
 			}
 			return nil, mapTaskDataError(fmt.Errorf("%w: order_envelope: %v", taskdata.ErrRequestMalformed, err))
 		}
+		stageStart = time.Now()
 		isDiffusionOrder, err = s.diffusion.CheckHeader(ctx, signed.GetOrder())
+		timing.Since("diffusion_header", stageStart)
 		if err != nil {
 			for stream.Receive() {
 			}
@@ -335,7 +340,10 @@ func (s *service) openTask(
 	}
 	prepared = true
 	if isDiffusionOrder {
-		if err := s.diffusion.CheckOrderInputFor(ctx, signed.GetOrder(), diffusionInputBuf, order.SessionID, order.TaskID); err != nil {
+		stageStart = time.Now()
+		err := s.diffusion.CheckOrderInputFor(ctx, signed.GetOrder(), diffusionInputBuf, order.SessionID, order.TaskID)
+		timing.Since("diffusion_input", stageStart)
+		if err != nil {
 			return nil, mapDiffusionErr(err)
 		}
 	}
