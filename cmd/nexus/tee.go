@@ -98,8 +98,8 @@ func newTEEPubkeysCmd() *cobra.Command {
 				if vrfErr != nil {
 					return vrfErr
 				}
-				latest := vrfKeys[len(vrfKeys)-1]
-				out.VRFPubKeyHex = hex.EncodeToString(latest.Public().(ed25519.PublicKey))
+				active := vrfKeys[0]
+				out.VRFPubKeyHex = hex.EncodeToString(active.Public().(ed25519.PublicKey))
 				for i := range vrfKeys {
 					clear(vrfKeys[i])
 				}

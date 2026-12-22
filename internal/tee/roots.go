@@ -206,19 +206,71 @@ func ParseCertChainPEM(productLine string, pemBytes []byte) (*AMDRootChain, erro
 		// Fallback positional order from AMD KDS cert_chain: ASK first, ARK second.
 		ask, ark = certs[0], certs[1]
 	}
+	if !ark.BasicConstraintsValid || !ark.IsCA {
+		return nil, fmt.Errorf("ARK certificate %q must have BasicConstraints CA=true", ark.Subject.CommonName)
+	}
+	if !ask.BasicConstraintsValid || !ask.IsCA {
+		return nil, fmt.Errorf("ASK certificate %q must have BasicConstraints CA=true", ask.Subject.CommonName)
+	}
+	if ark.KeyUsage != 0 && (ark.KeyUsage&x509.KeyUsageCertSign) == 0 {
+		return nil, fmt.Errorf("ARK certificate %q lacks KeyUsageCertSign", ark.Subject.CommonName)
+	}
+	if ask.KeyUsage != 0 && (ask.KeyUsage&x509.KeyUsageCertSign) == 0 {
+		return nil, fmt.Errorf("ASK certificate %q lacks KeyUsageCertSign", ask.Subject.CommonName)
+	}
 	if err := ark.CheckSignatureFrom(ark); err != nil {
 		return nil, fmt.Errorf("ARK self-signature invalid: %w", err)
 	}
 	if err := ask.CheckSignatureFrom(ark); err != nil {
 		return nil, fmt.Errorf("ASK signature under ARK invalid: %w", err)
 	}
+
+	arkProd := productLineFromCertCN(ark.Subject.CommonName)
+	askProd := productLineFromCertCN(ask.Subject.CommonName)
+	if arkProd != "" && askProd != "" && arkProd != askProd {
+		return nil, fmt.Errorf("ARK product line %q mismatches ASK product line %q", arkProd, askProd)
+	}
+	inferredProd := arkProd
+	if inferredProd == "" {
+		inferredProd = askProd
+	}
+	resolvedProd := strings.TrimSpace(productLine)
+	if resolvedProd == "" {
+		if inferredProd == "" {
+			return nil, fmt.Errorf("cannot infer AMD product line from certificate CNs (%q / %q); specify --product-line",
+				ark.Subject.CommonName, ask.Subject.CommonName)
+		}
+		resolvedProd = inferredProd
+	} else {
+		canon, err := CanonicalProductLine(resolvedProd)
+		if err != nil {
+			return nil, err
+		}
+		if inferredProd != "" && inferredProd != canon {
+			return nil, fmt.Errorf("certificate chain CN product %q mismatches expected product line %q", inferredProd, canon)
+		}
+		resolvedProd = canon
+	}
+
 	return &AMDRootChain{
-		ProductLine: productLine,
+		ProductLine: resolvedProd,
 		ARK:         ark,
 		ASK:         ask,
 		ARKDER:      append([]byte(nil), ark.Raw...),
 		ASKDER:      append([]byte(nil), ask.Raw...),
 	}, nil
+}
+
+func productLineFromCertCN(cn string) string {
+	upper := strings.ToUpper(strings.TrimSpace(cn))
+	for _, prefix := range []string{"ARK-", "SEV-", "ASK-"} {
+		if strings.HasPrefix(upper, prefix) {
+			if prod, err := CanonicalProductLine(strings.TrimPrefix(upper, prefix)); err == nil {
+				return prod
+			}
+		}
+	}
+	return ""
 }
 
 // OfficialAMDRootChain returns the embedded official AMD ARK+ASK chain for Milan or Genoa.

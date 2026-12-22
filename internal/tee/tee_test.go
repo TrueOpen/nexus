@@ -262,6 +262,8 @@ func makeHardenedTestConfig(chainID string) config.Config {
 	cfg := config.Load()
 	cfg.Security.Mode = config.SecurityProduction
 	cfg.TEE.Enabled = true
+	cfg.TEE.AutoGenerateKeys = true
+	cfg.TEE.SealFile = "/var/lib/trueopen-tee/sealed_keys.bin"
 	cfg.TEE.CacheDir = ""
 	cfg.Chain.ChainID = chainID
 	cfg.Chain.GRPCAddr = "https://node.trueopen.example:9090"
@@ -540,6 +542,14 @@ func TestBootstrapProtectedStorageKeyGenAndHardwareSealing(t *testing.T) {
 	unprotectedDir := filepath.Join(realRoot, "host-ext4")
 	sealFile := filepath.Join(realRoot, "host-seal", "keys.sealed")
 
+	sysfsDir := filepath.Join(realRoot, "sys")
+	if err := os.MkdirAll(filepath.Join(sysfsDir, "dev", "block", "253:0", "dm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sysfsDir, "dev", "block", "253:0", "dm", "uuid"), []byte("CRYPT-PLAIN-nexus_ephemeral\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	mountsFile := filepath.Join(realRoot, "mounts")
 	mountsBody := fmt.Sprintf(
 		"/dev/sda1 / ext4 rw,relatime 0 0\n"+
@@ -551,13 +561,25 @@ func TestBootstrapProtectedStorageKeyGenAndHardwareSealing(t *testing.T) {
 	if err := os.WriteFile(mountsFile, []byte(mountsBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	mountOpts := config.ProtectedMountOptions{
+		MountsFile: mountsFile,
+		SysfsRoot:  sysfsDir,
+		ResolveBlockDev: func(dev string) (uint32, uint32, error) {
+			if dev == "/dev/mapper/nexus_ephemeral" {
+				return 253, 0, nil
+			}
+			return 0, 0, fmt.Errorf("unexpected block device %s", dev)
+		},
+	}
 
 	// 1. Unprotected ext4 data_dir MUST be rejected in TEE mode.
 	badCfg := makeHardenedTestConfig("trueopen-localnet-1")
 	badCfg.DataDir = unprotectedDir
 	badCfg.TEE.KeyDir = filepath.Join(ramDir, "keys")
 	badCfg.TEE.CacheDir = filepath.Join(ramDir, "cache")
-	if _, err := Bootstrap(&badCfg, nil, nil, mountsFile); err == nil || !strings.Contains(err.Error(), "unprotected host disk") {
+	badCfg.Identity.KeystoreFile = ""
+	badCfg.Identity.KeystorePasswordFile = ""
+	if _, err := BootstrapWithOptions(&badCfg, nil, nil, mountOpts); err == nil || !strings.Contains(err.Error(), "unprotected host disk") {
 		t.Fatalf("expected unprotected host disk rejection, got %v", err)
 	}
 
@@ -574,7 +596,7 @@ func TestBootstrapProtectedStorageKeyGenAndHardwareSealing(t *testing.T) {
 	cfg1.Diffusion.LoraStore.Dir = filepath.Join(cryptDataDir, "loras")
 
 	sealerV1 := fakeHardwareSealer{measurementSeed: 1}
-	sum1, err := Bootstrap(&cfg1, nil, sealerV1, mountsFile)
+	sum1, err := BootstrapWithOptions(&cfg1, nil, sealerV1, mountOpts)
 	if err != nil {
 		t.Fatalf("Bootstrap first boot failed: %v", err)
 	}
@@ -593,7 +615,8 @@ func TestBootstrapProtectedStorageKeyGenAndHardwareSealing(t *testing.T) {
 	cfg2.Identity.KeystoreFile = ""
 	cfg2.Identity.KeystorePasswordFile = ""
 
-	sum2, err := Bootstrap(&cfg2, nil, sealerV1, mountsFile)
+	cfg3Base := cfg2
+	sum2, err := BootstrapWithOptions(&cfg2, nil, sealerV1, mountOpts)
 	if err != nil {
 		t.Fatalf("Bootstrap hardware unseal failed: %v", err)
 	}
@@ -605,10 +628,10 @@ func TestBootstrapProtectedStorageKeyGenAndHardwareSealing(t *testing.T) {
 	}
 
 	// 4. Modified guest image (different MEASUREMENT -> different PSP derived key) CANNOT unseal the keys!
-	cfg3 := cfg2
+	cfg3 := cfg3Base
 	cfg3.TEE.KeyDir = filepath.Join(ramDir, "keys3-tampered")
 	sealerTampered := fakeHardwareSealer{measurementSeed: 2}
-	if _, err := Bootstrap(&cfg3, nil, sealerTampered, mountsFile); err == nil || !strings.Contains(err.Error(), "decrypt hardware-sealed key bundle") {
+	if _, err := BootstrapWithOptions(&cfg3, nil, sealerTampered, mountOpts); err == nil || !strings.Contains(err.Error(), "decrypt hardware-sealed key bundle") {
 		t.Fatalf("tampered measurement unexpectedly unsealed keys: %v", err)
 	}
 }

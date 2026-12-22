@@ -32,15 +32,29 @@ import (
 	"github.com/TrueOpen/nexus/internal/servicekey"
 	"github.com/TrueOpen/nexus/internal/signer"
 	"github.com/TrueOpen/nexus/internal/tee"
+	"github.com/TrueOpen/nexus/internal/types"
 )
 
 type fakeOnChainRegistry struct {
-	builder    string
-	endpoint   string
-	tlsPinHex  string
-	servicePub string
-	serviceAdr string
-	vrfPub     []byte
+	builder       string
+	endpoint      string
+	tlsPinHex     string
+	servicePub    string
+	serviceAdr    string
+	vrfPub        []byte
+	pendingVRFPub []byte
+	inactive      bool
+}
+
+func (f fakeOnChainRegistry) LatestHeight(_ context.Context) (uint64, error) {
+	return 100, nil
+}
+
+func (f fakeOnChainRegistry) QueryBuilderSetAtHeight(_ context.Context, _ uint64) (chaincli.BuilderSet, error) {
+	if f.inactive {
+		return chaincli.BuilderSet{Epoch: 1, ActiveBuilderCount: 1, Members: []types.BuilderRef{{Address: "trueopen1otherbuilder", Rank: 1}}}, nil
+	}
+	return chaincli.BuilderSet{Epoch: 1, ActiveBuilderCount: 1, Members: []types.BuilderRef{{Address: f.builder, Endpoint: f.endpoint, Rank: 1}}}, nil
 }
 
 func (f fakeOnChainRegistry) QueryBuilder(_ context.Context, addr string) (chaincli.BuilderState, error) {
@@ -75,7 +89,7 @@ func (f fakeOnChainRegistry) QueryCurrentServiceKey(_ context.Context, participa
 }
 
 func (f fakeOnChainRegistry) QueryVrfKey(_ context.Context, _, _ string) (chaincli.VrfKey, error) {
-	return chaincli.VrfKey{ActivePubKey: f.vrfPub, ActiveFromEpoch: 1}, nil
+	return chaincli.VrfKey{ActivePubKey: f.vrfPub, ActiveFromEpoch: 1, PendingPubKey: f.pendingVRFPub, PendingFromEpoch: 2}, nil
 }
 
 type testLiveSNPProvider struct {
@@ -125,7 +139,7 @@ func TestVerifierCLILiveHTTPSWithChainDiscoveryAndTamperDetection(t *testing.T) 
 	arkTpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "ARK-Milan"},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
-		KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign, BasicConstraintsValid: true, IsCA: true,
 		SignatureAlgorithm: x509.SHA384WithRSAPSS,
 	}
 	arkDER, err := x509.CreateCertificate(rand.Reader, arkTpl, arkTpl, &arkPriv.PublicKey, arkPriv)
@@ -204,6 +218,8 @@ func TestVerifierCLILiveHTTPSWithChainDiscoveryAndTamperDetection(t *testing.T) 
 	cfg := config.Load()
 	cfg.Security.Mode = config.SecurityProduction
 	cfg.TEE.Enabled = true
+	cfg.TEE.AutoGenerateKeys = true
+	cfg.TEE.SealFile = filepath.Join(tmpDir, "sealed_keys.bin")
 	cfg.TEE.VCEKCertFile = vcekFile
 	cfg.TEE.CertChainFile = rootPEMFile
 	cfg.TEE.CacheDir = filepath.Join(tmpDir, "cache")
@@ -253,6 +269,7 @@ func TestVerifierCLILiveHTTPSWithChainDiscoveryAndTamperDetection(t *testing.T) 
 		MeasurementHex:   hex.EncodeToString(meas[:]),
 		BinarySHA256Hex:  hex.EncodeToString(binHash[:]),
 		RootCertChainPEM: rootPEMFile,
+		AllowPrivateIP:   true,
 		Timeout:          10 * time.Second,
 	}, chain)
 	if err != nil {
@@ -260,6 +277,9 @@ func TestVerifierCLILiveHTTPSWithChainDiscoveryAndTamperDetection(t *testing.T) 
 	}
 	if res.NonceHex == "" || len(res.NonceHex) != 64 {
 		t.Fatalf("expected fresh 32-byte challenge nonce to be verified, got %q", res.NonceHex)
+	}
+	if !res.OnChainActiveBuilder || res.MatchedVRFSlot != "active" {
+		t.Fatalf("expected OnChainActiveBuilder=true and MatchedVRFSlot=active, got %+v", res)
 	}
 
 	// 4. Changing 1 byte of expected binary hash or rotating TLS pin on chain without TEE MUST fail.
@@ -271,6 +291,7 @@ func TestVerifierCLILiveHTTPSWithChainDiscoveryAndTamperDetection(t *testing.T) 
 		MeasurementHex:   hex.EncodeToString(meas[:]),
 		BinarySHA256Hex:  hex.EncodeToString(badBin[:]),
 		RootCertChainPEM: rootPEMFile,
+		AllowPrivateIP:   true,
 		Timeout:          10 * time.Second,
 	}, chain); err == nil {
 		t.Fatal("verification unexpectedly succeeded with 1-byte altered binary hash")
@@ -282,6 +303,7 @@ func TestVerifierCLILiveHTTPSWithChainDiscoveryAndTamperDetection(t *testing.T) 
 		ChainID:          "trueopen-testnet-1",
 		BuilderAddress:   opSG.Address(),
 		RootCertChainPEM: rootPEMFile,
+		AllowPrivateIP:   true,
 		Timeout:          10 * time.Second,
 	}, tamperedChain); err == nil || !strings.Contains(err.Error(), "TLS SPKI pin mismatch") {
 		t.Fatalf("expected TLS SPKI pin mismatch on HTTPS handshake, got %v", err)

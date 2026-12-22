@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"strconv"
 	"strings"
 )
 
@@ -126,6 +127,86 @@ func (p TCBParts) MeetsFloor(floor TCBParts) bool {
 		p.UcodeSPL >= floor.UcodeSPL
 }
 
+// ParseMinTCB parses a comma-separated minimum TCB floor specification such as
+// "bl=4,tee=0,snp=31,ucode=225" into TCBParts and validates SEV-SNP SPL bounds.
+func ParseMinTCB(spec string) (TCBParts, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return TCBParts{}, fmt.Errorf("empty min-tcb specification")
+	}
+	var out TCBParts
+	seen := make(map[string]bool)
+	for _, token := range strings.Split(spec, ",") {
+		token = strings.TrimSpace(token)
+		if token == "" {
+			return TCBParts{}, fmt.Errorf("empty component in min-tcb %q", spec)
+		}
+		kv := strings.SplitN(token, "=", 2)
+		if len(kv) != 2 {
+			return TCBParts{}, fmt.Errorf("invalid min-tcb component %q (expected key=value)", token)
+		}
+		key := strings.ToLower(strings.TrimSpace(kv[0]))
+		valStr := strings.TrimSpace(kv[1])
+		num, err := strconv.ParseUint(valStr, 10, 8)
+		if err != nil {
+			return TCBParts{}, fmt.Errorf("invalid min-tcb integer for %q: %w", key, err)
+		}
+		v := uint8(num)
+		var canonKey string
+		switch key {
+		case "bl", "bl_spl", "blspl":
+			canonKey = "bl"
+			out.BlSPL = v
+		case "tee", "tee_spl", "teespl":
+			canonKey = "tee"
+			out.TeeSPL = v
+		case "snp", "snp_spl", "snpspl":
+			canonKey = "snp"
+			out.SnpSPL = v
+		case "ucode", "ucode_spl", "ucodespl":
+			canonKey = "ucode"
+			out.UcodeSPL = v
+		case "spl4":
+			canonKey = "spl4"
+			out.SPL4 = v
+		case "spl5":
+			canonKey = "spl5"
+			out.SPL5 = v
+		case "spl6":
+			canonKey = "spl6"
+			out.SPL6 = v
+		case "spl7":
+			canonKey = "spl7"
+			out.SPL7 = v
+		default:
+			return TCBParts{}, fmt.Errorf("unknown min-tcb component %q (supported: bl, tee, snp, ucode, spl4..spl7)", key)
+		}
+		if seen[canonKey] {
+			return TCBParts{}, fmt.Errorf("duplicate min-tcb component %q", canonKey)
+		}
+		seen[canonKey] = true
+	}
+	if _, err := ComposeTCB(out); err != nil {
+		return TCBParts{}, err
+	}
+	return out, nil
+}
+
+// CanonicalProductLine normalizes AMD SEV-SNP processor product names (e.g. "Milan-B0" -> "Milan").
+func CanonicalProductLine(raw string) (string, error) {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	switch {
+	case lower == "milan" || strings.HasPrefix(lower, "milan-"):
+		return "Milan", nil
+	case lower == "genoa" || strings.HasPrefix(lower, "genoa-"):
+		return "Genoa", nil
+	case lower == "turin" || strings.HasPrefix(lower, "turin-"):
+		return "Turin", nil
+	default:
+		return "", fmt.Errorf("unsupported AMD SEV-SNP product line %q", raw)
+	}
+}
+
 // SNPReport is the parsed representation of a 1,184-byte AMD SEV-SNP ATTESTATION_REPORT.
 type SNPReport struct {
 	Version         uint32
@@ -173,21 +254,30 @@ func (r *SNPReport) SigningKeyKind() uint32 { return (r.SignerInfo >> 2) & 0x7 }
 // ProductLine resolves "Milan", "Genoa", or "Turin" from v3+ CPUID fields, defaulting to "Milan"
 // (GCP N2D EPYC 7B13 Milan) when v2 omits CPUID fields.
 func (r *SNPReport) ProductLine() string {
-	if r.Version < 3 || (r.CPUIDFamID == 0 && r.CPUIDModID == 0) {
-		return "Milan"
+	if prod, ok, err := r.StrictProductLine(); ok && err == nil {
+		return prod
+	}
+	return "Milan"
+}
+
+// StrictProductLine resolves the exact processor family from v3+ CPUID fields, failing if a v3+
+// report carries missing or unrecognized CPUID values. For v2 reports (which omit CPUID), ok=false.
+func (r *SNPReport) StrictProductLine() (product string, hasCPUID bool, err error) {
+	if r.Version < 3 {
+		return "", false, nil
 	}
 	switch r.CPUIDFamID {
 	case 0x19:
 		if (r.CPUIDModID >> 4) == 0 {
-			return "Milan"
+			return "Milan", true, nil
 		}
 		if (r.CPUIDModID >> 4) == 1 || (r.CPUIDModID >= 0x10 && r.CPUIDModID <= 0x1f) {
-			return "Genoa"
+			return "Genoa", true, nil
 		}
 	case 0x1A:
-		return "Turin"
+		return "Turin", true, nil
 	}
-	return "Milan"
+	return "", true, fmt.Errorf("sevsnp: unrecognized v%d CPUID family=0x%02x model=0x%02x", r.Version, r.CPUIDFamID, r.CPUIDModID)
 }
 
 // ParseSNPReport parses and structurally validates a 1,184-byte AMD SEV-SNP ATTESTATION_REPORT.
@@ -214,6 +304,12 @@ func ParseSNPReport(data []byte) (*SNPReport, error) {
 	r.CurrentTCB = binary.LittleEndian.Uint64(data[0x38:0x40])
 	r.PlatformInfo = binary.LittleEndian.Uint64(data[0x40:0x48])
 	r.SignerInfo = binary.LittleEndian.Uint32(data[0x48:0x4C])
+	if (r.SignerInfo & 0x2) != 0 {
+		return nil, fmt.Errorf("sevsnp: SignerInfo MASK_CHIP_KEY (bit 1) must be 0, got 0x%x", r.SignerInfo)
+	}
+	if (r.SignerInfo >> 5) != 0 {
+		return nil, fmt.Errorf("sevsnp: SignerInfo reserved bits [31:5] must be zero, got 0x%x", r.SignerInfo)
+	}
 	if err := checkZeroRange(data, 0x4C, 0x50, "reserved[0x4c:0x50]"); err != nil {
 		return nil, err
 	}
@@ -252,6 +348,11 @@ func ParseSNPReport(data []byte) (*SNPReport, error) {
 	}
 	r.LaunchTCB = binary.LittleEndian.Uint64(data[0x1F0:0x1F8])
 
+	if r.Version < 5 {
+		if err := checkZeroRange(data, 0x1F8, 0x208, "reserved_v2_v4[0x1f8:0x208]"); err != nil {
+			return nil, err
+		}
+	}
 	if err := checkZeroRange(data, 0x208, SNPSignedBodySize, "reserved[0x208:0x2a0]"); err != nil {
 		return nil, err
 	}

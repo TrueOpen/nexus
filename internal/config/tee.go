@@ -49,17 +49,22 @@ type TEEConfig struct {
 	// AutoGenerateKeys generates missing service, next-service, VRF, ingress TLS, and MediaCAS master
 	// keys inside KeyDir on first start so private keys never originate outside the TEE.
 	AutoGenerateKeys bool `yaml:"auto_generate_keys"`
+	// AllowUnsealedEphemeralKeys permits running with an empty SealFile (pure-RAM ephemeral keys that
+	// vanish on power-off without persistent hardware-sealed storage).
+	AllowUnsealedEphemeralKeys bool `yaml:"allow_unsealed_ephemeral_keys"`
 	// GenerateAccountKey also generates the Builder account/operator keystore inside KeyDir when
 	// AutoGenerateKeys is true and identity.keystore_file is empty.
 	GenerateAccountKey bool `yaml:"generate_account_key"`
 	// RequireProtectedStorage enforces that data_dir, tee.key_dir, audit_material.key_dir, and
-	// diffusion.lora_store.dir reside on ramfs, tmpfs, or a dm-crypt (/dev/mapper/*) volume.
+	// diffusion.lora_store.dir reside on ramfs, tmpfs, or a transient dm-crypt volume.
 	// Defaults to true when tee.enabled=true and cannot be disabled in TEE mode.
 	RequireProtectedStorage *bool `yaml:"require_protected_storage"`
 	// NonceRatePerSecond and NonceBurst bound live ?nonce=<hex> hardware quote queries so external
 	// callers cannot saturate /dev/sev-guest; static cached quotes are served from memory at 0 ms cost.
 	NonceRatePerSecond int `yaml:"nonce_rate_per_second"`
 	NonceBurst         int `yaml:"nonce_burst"`
+
+	mountOpts ProtectedMountOptions `yaml:"-"`
 }
 
 func defaultTEEConfig() TEEConfig {
@@ -210,6 +215,17 @@ func (c Config) ValidateTEE() error {
 	if strings.EqualFold(strings.TrimSpace(c.Log.Level), "debug") {
 		problems = append(problems, "log.level=debug is not allowed in TEE mode (use info, warn, or error)")
 	}
+	if !c.TEE.AutoGenerateKeys {
+		problems = append(problems, "tee.auto_generate_keys must be true in TEE mode")
+	}
+	if strings.TrimSpace(c.TEE.SealFile) == "" && !c.TEE.AllowUnsealedEphemeralKeys {
+		problems = append(problems, "tee.seal_file must be configured for hardware sealing in TEE mode (or set tee.allow_unsealed_ephemeral_keys=true)")
+	}
+	if logFile := strings.TrimSpace(c.Log.File); logFile != "" {
+		if _, err := VerifyProtectedFilePath("log.file", logFile, false, c.TEE.mountOpts); err != nil {
+			problems = append(problems, err.Error())
+		}
+	}
 	if len(problems) > 0 {
 		return fmt.Errorf("tee.enabled=true security gate: %s", strings.Join(problems, "; "))
 	}
@@ -236,6 +252,8 @@ type TEESecurityPolicySnapshot struct {
 	FastTrackEnabled               bool   `json:"fast_track_enabled"`
 	GRPCReflectionDisabled         bool   `json:"grpc_reflection_disabled"`
 	ProtectedStorageRequired       bool   `json:"protected_storage_required"`
+	AutoGenerateKeys               bool   `json:"auto_generate_keys"`
+	HardwareSealingEnabled         bool   `json:"hardware_sealing_enabled"`
 	LogLevel                       string `json:"log_level"`
 }
 
@@ -259,6 +277,8 @@ func (c Config) CanonicalTEESecurityPolicy() (TEESecurityPolicySnapshot, []byte,
 		FastTrackEnabled:               c.FastTrack.Enabled,
 		GRPCReflectionDisabled:         c.TEE.Enabled,
 		ProtectedStorageRequired:       c.TEE.ProtectedStorageRequired(),
+		AutoGenerateKeys:               c.TEE.AutoGenerateKeys,
+		HardwareSealingEnabled:         strings.TrimSpace(c.TEE.SealFile) != "",
 		LogLevel:                       strings.ToLower(strings.TrimSpace(c.Log.Level)),
 	}
 	raw, err := json.Marshal(snap)
@@ -280,6 +300,7 @@ func applyTEEEnv(cfg *TEEConfig) {
 	cfg.CertChainFile = env("NEXUS_TEE_CERT_CHAIN_FILE", cfg.CertChainFile)
 	cfg.KDSBaseURL = env("NEXUS_TEE_KDS_BASE_URL", cfg.KDSBaseURL)
 	cfg.AutoGenerateKeys = envBool("NEXUS_TEE_AUTO_GENERATE_KEYS", cfg.AutoGenerateKeys)
+	cfg.AllowUnsealedEphemeralKeys = envBool("NEXUS_TEE_ALLOW_UNSEALED_EPHEMERAL_KEYS", cfg.AllowUnsealedEphemeralKeys)
 	cfg.GenerateAccountKey = envBool("NEXUS_TEE_GENERATE_ACCOUNT_KEY", cfg.GenerateAccountKey)
 	if v, ok := nonEmptyEnv("NEXUS_TEE_REQUIRE_PROTECTED_STORAGE"); ok {
 		if b, err := strconvParseBoolStrict(v); err == nil {

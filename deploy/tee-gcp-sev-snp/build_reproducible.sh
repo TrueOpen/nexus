@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Deterministically builds `nexus` and `nexus-tee-verify` from source and verifies byte-for-byte
-# reproducibility across two independent output paths. Anyone running the same Go toolchain version
-# on the same git commit obtains the exact `binary_sha256_hex` attested in SEV-SNP REPORT_DATA[32:64].
+# reproducibility across two independent output paths. Anyone running the locked Go toolchain version
+# on a clean checkout of the same git commit obtains the exact `binary_sha256_hex` attested in
+# SEV-SNP REPORT_DATA[32:64].
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/dist/tee-linux-amd64}"
 VERSION="${VERSION:-v0.1.0-tee}"
-COMMIT_ID="${COMMIT_ID:-$(git -C "${REPO_ROOT}" rev-parse HEAD)}"
+EXPECTED_GOVERSION="${EXPECTED_GOVERSION:-go1.26.0}"
 FIXED_BUILD_TIME="1970-01-01T00:00:00Z"
 
 export SOURCE_DATE_EPOCH=0
@@ -16,7 +17,25 @@ export LC_ALL=C
 export CGO_ENABLED=0
 export GOOS=linux
 export GOARCH=amd64
+export GOAMD64=v1
+export GOWORK=off
+export GOFLAGS=""
 
+ACTUAL_GOVERSION="$(go env GOVERSION)"
+if [[ "${ACTUAL_GOVERSION}" != "${EXPECTED_GOVERSION}" ]]; then
+  echo "ERROR: Go toolchain version mismatch: got ${ACTUAL_GOVERSION}, require ${EXPECTED_GOVERSION} for reproducible binary hash" >&2
+  exit 1
+fi
+
+if [[ "${ALLOW_DIRTY:-0}" != "1" ]]; then
+  DIRTY_STATUS="$(git -C "${REPO_ROOT}" status --porcelain)"
+  if [[ -n "${DIRTY_STATUS}" ]]; then
+    echo "ERROR: git working tree at ${REPO_ROOT} has uncommitted changes; commit or clean before building (or set ALLOW_DIRTY=1 for local dev)" >&2
+    exit 1
+  fi
+fi
+
+COMMIT_ID="${COMMIT_ID:-$(git -C "${REPO_ROOT}" rev-parse HEAD)}"
 LDFLAGS="-s -w -buildid= -X main.version=${VERSION} -X main.commitID=${COMMIT_ID} -X main.buildTime=${FIXED_BUILD_TIME}"
 GOFLAGS_ARR=(-trimpath -buildvcs=false -mod=readonly)
 
@@ -52,7 +71,7 @@ cmp -s "${OUT_DIR}/nexus-tee-verify" "${VERIFY_TMP}/nexus-tee-verify" || {
   sha256sum nexus nexus-tee-verify > SHA256SUMS
 )
 
-echo "[3/3] Reproducible build verified (commit=${COMMIT_ID}, go=$(go env GOVERSION)):"
+echo "[3/3] Reproducible build verified (commit=${COMMIT_ID}, go=${ACTUAL_GOVERSION}, GOAMD64=${GOAMD64}):"
 cat "${OUT_DIR}/SHA256SUMS"
 
 # Optional: compute expected SEV-SNP launch MEASUREMENT if sev-snp-measure and OVMF.fd are provided.

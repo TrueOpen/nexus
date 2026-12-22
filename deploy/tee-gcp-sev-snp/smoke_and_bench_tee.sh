@@ -29,9 +29,12 @@ if [[ "${BUNDLE_BYTES}" -ge 16384 ]]; then
   exit 1
 fi
 
-EXTRA_MEAS=()
+EXTRA_VERIFY_ARGS=()
 if [[ -n "${MEASUREMENT}" ]]; then
-  EXTRA_MEAS=(--measurement "${MEASUREMENT}")
+  EXTRA_VERIFY_ARGS+=(--measurement "${MEASUREMENT}")
+fi
+if [[ "${BUILDER_URL}" == https://127.* || "${BUILDER_URL}" == https://localhost* || "${BUILDER_URL}" == https://\[::1\]* ]]; then
+  EXTRA_VERIFY_ARGS+=(--allow-private-ip)
 fi
 
 echo "=== [2/4] Verifying live HTTPS attestation + fresh 32B hardware challenge nonce + TLS SPKI pin ==="
@@ -43,7 +46,7 @@ echo "=== [2/4] Verifying live HTTPS attestation + fresh 32B hardware challenge 
   --service-pubkey "${SERVICE_PUB}" \
   --vrf-pubkey "${VRF_PUB}" \
   --binary-sha256 "${BINARY_SHA256}" \
-  "${EXTRA_MEAS[@]}"
+  "${EXTRA_VERIFY_ARGS[@]}"
 
 echo "=== [3/4] Running negative tamper checks (must all FAIL verification) ==="
 BAD_BIN_HASH="ffffffff${BINARY_SHA256:8}"
@@ -69,7 +72,8 @@ if "${VERIFY_BIN}" \
   --tls-pubkey-hash "${BAD_TLS_PIN}" \
   --service-pubkey "${SERVICE_PUB}" \
   --vrf-pubkey "${VRF_PUB}" \
-  --binary-sha256 "${BINARY_SHA256}" >/dev/null 2>&1; then
+  --binary-sha256 "${BINARY_SHA256}" \
+  "${EXTRA_VERIFY_ARGS[@]}" >/dev/null 2>&1; then
   echo "FAIL: verifier accepted mismatched TLS SPKI pin!" >&2
   exit 1
 fi

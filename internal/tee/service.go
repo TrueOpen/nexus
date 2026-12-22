@@ -1,7 +1,9 @@
 package tee
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -11,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,15 +35,16 @@ type ServiceDeps struct {
 	ServicePubKey  []byte
 	ServiceAddress string
 	VRFPubKey      []byte
-	// ExecutablePath overrides os.Executable() in unit tests; empty hashes os.Executable().
+	// ExecutablePath overrides /proc/self/exe (or os.Executable()) in unit tests.
 	ExecutablePath string
 	Now            func() time.Time
 	Log            *slog.Logger
 }
 
 type cachedStaticQuote struct {
-	bundle *AttestationBundle
-	raw    []byte
+	generation uint64
+	bundle     *AttestationBundle
+	raw        []byte
 }
 
 // Service serves cached static SEV-SNP attestations at 0 ms hot-path cost and rate-limited live
@@ -51,7 +55,6 @@ type Service struct {
 	collateral      *CollateralResolver
 	builderAddress  string
 	tlsPubKeySPKI   []byte
-	vrfPubKey       []byte
 	binarySHA256    [32]byte
 	policySnapshot  config.TEESecurityPolicySnapshot
 	canonicalPolicy []byte
@@ -61,7 +64,15 @@ type Service struct {
 	mu             sync.Mutex
 	servicePubKey  []byte
 	serviceAddress string
+	vrfPubKey      []byte
+	keyGeneration  uint64
+	staticDirty    bool
+	retryRunning   bool
 	staticQuote    atomic.Pointer[cachedStaticQuote]
+
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	retryWG  sync.WaitGroup
 
 	rateMu     sync.Mutex
 	ratePerSec float64
@@ -70,8 +81,8 @@ type Service struct {
 	lastRefill time.Time
 }
 
-// NewService initializes the attestation service, hashes the running nexus binary and canonical
-// security policy, and pre-generates + self-verifies the initial static attestation bundle.
+// NewService initializes the attestation service, hashes the running nexus binary (/proc/self/exe
+// on Linux) and canonical security policy, and pre-generates the initial static attestation bundle.
 func NewService(ctx context.Context, deps ServiceDeps) (*Service, error) {
 	if deps.Provider == nil {
 		return nil, fmt.Errorf("tee service: QuoteProvider is required")
@@ -89,10 +100,14 @@ func NewService(ctx context.Context, deps ServiceDeps) (*Service, error) {
 	}
 	exePath := strings.TrimSpace(deps.ExecutablePath)
 	if exePath == "" {
-		var err error
-		exePath, err = os.Executable()
-		if err != nil {
-			return nil, fmt.Errorf("tee service: resolve executable path: %w", err)
+		if runtime.GOOS == "linux" {
+			exePath = "/proc/self/exe"
+		} else {
+			var err error
+			exePath, err = os.Executable()
+			if err != nil {
+				return nil, fmt.Errorf("tee service: resolve executable path: %w", err)
+			}
 		}
 	}
 	binHash, err := HashFileSHA256(exePath)
@@ -111,7 +126,6 @@ func NewService(ctx context.Context, deps ServiceDeps) (*Service, error) {
 		collateral:      deps.Collateral,
 		builderAddress:  strings.TrimSpace(deps.BuilderAddress),
 		tlsPubKeySPKI:   append([]byte(nil), deps.TLSPubKeySPKI...),
-		vrfPubKey:       append([]byte(nil), deps.VRFPubKey...),
 		binarySHA256:    binHash,
 		policySnapshot:  snap,
 		canonicalPolicy: canonicalJSON,
@@ -119,6 +133,10 @@ func NewService(ctx context.Context, deps ServiceDeps) (*Service, error) {
 		log:             log,
 		servicePubKey:   append([]byte(nil), deps.ServicePubKey...),
 		serviceAddress:  strings.TrimSpace(deps.ServiceAddress),
+		vrfPubKey:       append([]byte(nil), deps.VRFPubKey...),
+		keyGeneration:   1,
+		staticDirty:     true,
+		stopCh:          make(chan struct{}),
 		ratePerSec:      float64(rateInt),
 		burst:           float64(burstInt),
 		tokens:          float64(burstInt),
@@ -131,40 +149,212 @@ func NewService(ctx context.Context, deps ServiceDeps) (*Service, error) {
 	return svc, nil
 }
 
-// RefreshStaticQuote generates and caches a new static (no-nonce) attestation bundle.
+// Stop terminates any background static-quote retry loop.
+func (s *Service) Stop() {
+	s.stopOnce.Do(func() {
+		close(s.stopCh)
+	})
+	s.retryWG.Wait()
+}
+
+// CurrentServicePubKey returns a copy of the currently bound 33-byte compressed service public key.
+func (s *Service) CurrentServicePubKey() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]byte(nil), s.servicePubKey...)
+}
+
+// CurrentServiceAddress returns the currently bound service key address.
+func (s *Service) CurrentServiceAddress() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.serviceAddress
+}
+
+// CurrentVRFPubKey returns a copy of the currently bound 32-byte Ed25519 VRF public key.
+func (s *Service) CurrentVRFPubKey() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]byte(nil), s.vrfPubKey...)
+}
+
+// RefreshStaticQuote generates and atomically caches a static (no-nonce) attestation bundle for the
+// current key generation.
 func (s *Service) RefreshStaticQuote(ctx context.Context) error {
 	s.mu.Lock()
+	gen := s.keyGeneration
 	svcPub := append([]byte(nil), s.servicePubKey...)
 	svcAddr := s.serviceAddress
+	vrfPub := append([]byte(nil), s.vrfPubKey...)
 	s.mu.Unlock()
 
-	bundle, raw, err := s.buildBundle(ctx, svcPub, svcAddr, nil)
+	bundle, raw, err := s.buildBundle(ctx, svcPub, svcAddr, vrfPub, nil)
 	if err != nil {
 		return err
 	}
-	s.staticQuote.Store(&cachedStaticQuote{bundle: bundle, raw: raw})
+
+	s.mu.Lock()
+	if gen != s.keyGeneration {
+		s.mu.Unlock()
+		return fmt.Errorf("tee static quote superseded by newer key generation (%d -> %d)", gen, s.keyGeneration)
+	}
+	s.staticQuote.Store(&cachedStaticQuote{generation: gen, bundle: bundle, raw: raw})
+	s.staticDirty = false
+	s.mu.Unlock()
+
 	s.log.Info("tee static SEV-SNP attestation cached",
 		"provider", bundle.Provider,
 		"product", bundle.ProductLine,
 		"measurement", bundle.MeasurementHex,
 		"tls_pubkey_hash", bundle.TLSPubKeyHash,
 		"service_pubkey", bundle.ServicePubKeyHex,
+		"vrf_pubkey", bundle.VRFPubKeyHex,
 		"bundle_bytes", len(raw))
 	return nil
 }
 
-// UpdateServiceKey refreshes the cached static attestation when servicekey.Ring rotates to next_service_key.
+// UpdateServiceKey atomically rotates the bound service key, invalidates any stale static bundle
+// immediately, and refreshes the hardware quote (scheduling background retries on transient failure).
 func (s *Service) UpdateServiceKey(ctx context.Context, newServicePubKey []byte, newServiceAddr string) error {
+	if len(newServicePubKey) != Secp256k1CompressedPubKeyBytes {
+		return fmt.Errorf("tee update service key: expected %d-byte compressed secp256k1 pubkey, got %d",
+			Secp256k1CompressedPubKeyBytes, len(newServicePubKey))
+	}
+	cleanAddr := strings.TrimSpace(newServiceAddr)
+
 	s.mu.Lock()
-	s.servicePubKey = append([]byte(nil), newServicePubKey...)
-	s.serviceAddress = strings.TrimSpace(newServiceAddr)
+	sameKey := bytes.Equal(s.servicePubKey, newServicePubKey) && s.serviceAddress == cleanAddr
+	if sameKey && !s.staticDirty && s.staticQuote.Load() != nil {
+		s.mu.Unlock()
+		return nil
+	}
+	if !sameKey {
+		s.servicePubKey = append([]byte(nil), newServicePubKey...)
+		s.serviceAddress = cleanAddr
+		s.keyGeneration++
+		s.staticDirty = true
+		s.staticQuote.Store(nil)
+	}
 	s.mu.Unlock()
-	return s.RefreshStaticQuote(ctx)
+
+	if err := s.RefreshStaticQuote(ctx); err != nil {
+		s.ensureBackgroundRefresh()
+		return err
+	}
+	return nil
 }
 
-// StaticBundle returns the currently cached static AttestationBundle and its serialized JSON bytes.
-func (s *Service) StaticBundle() (*AttestationBundle, []byte) {
+// UpdateVRFKey atomically rotates the bound Ed25519 VRF public key on epoch transitions,
+// invalidates any stale static bundle immediately, and refreshes the hardware quote.
+func (s *Service) UpdateVRFKey(ctx context.Context, newVRFPubKey []byte) error {
+	if len(newVRFPubKey) != ed25519.PublicKeySize {
+		return fmt.Errorf("tee update VRF key: expected %d-byte Ed25519 pubkey, got %d",
+			ed25519.PublicKeySize, len(newVRFPubKey))
+	}
+
+	s.mu.Lock()
+	sameKey := bytes.Equal(s.vrfPubKey, newVRFPubKey)
+	if sameKey && !s.staticDirty && s.staticQuote.Load() != nil {
+		s.mu.Unlock()
+		return nil
+	}
+	if !sameKey {
+		s.vrfPubKey = append([]byte(nil), newVRFPubKey...)
+		s.keyGeneration++
+		s.staticDirty = true
+		s.staticQuote.Store(nil)
+	}
+	s.mu.Unlock()
+
+	if err := s.RefreshStaticQuote(ctx); err != nil {
+		s.ensureBackgroundRefresh()
+		return err
+	}
+	return nil
+}
+
+func (s *Service) currentFreshStaticQuote() *cachedStaticQuote {
+	s.mu.Lock()
+	gen := s.keyGeneration
+	dirty := s.staticDirty
+	s.mu.Unlock()
+	if dirty {
+		return nil
+	}
 	cur := s.staticQuote.Load()
+	if cur == nil || cur.generation != gen {
+		return nil
+	}
+	return cur
+}
+
+func (s *Service) ensureBackgroundRefresh() {
+	s.mu.Lock()
+	if s.retryRunning || !s.staticDirty {
+		s.mu.Unlock()
+		return
+	}
+	select {
+	case <-s.stopCh:
+		s.mu.Unlock()
+		return
+	default:
+	}
+	s.retryRunning = true
+	s.retryWG.Add(1)
+	s.mu.Unlock()
+
+	go func() {
+		defer s.retryWG.Done()
+		backoff := 200 * time.Millisecond
+		const maxBackoff = 5 * time.Second
+		for {
+			timer := time.NewTimer(backoff)
+			select {
+			case <-s.stopCh:
+				timer.Stop()
+				s.mu.Lock()
+				s.retryRunning = false
+				s.mu.Unlock()
+				return
+			case <-timer.C:
+			}
+
+			s.mu.Lock()
+			stillDirty := s.staticDirty
+			s.mu.Unlock()
+			if !stillDirty {
+				s.mu.Lock()
+				s.retryRunning = false
+				s.mu.Unlock()
+				return
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := s.RefreshStaticQuote(ctx)
+			cancel()
+			if err == nil {
+				s.mu.Lock()
+				if !s.staticDirty {
+					s.retryRunning = false
+					s.mu.Unlock()
+					return
+				}
+				s.mu.Unlock()
+			} else {
+				s.log.Warn("tee background static quote refresh failed; will retry", "backoff", backoff.String(), "err", err)
+			}
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
+	}()
+}
+
+// StaticBundle returns the currently cached fresh static AttestationBundle and its serialized JSON bytes.
+func (s *Service) StaticBundle() (*AttestationBundle, []byte) {
+	cur := s.currentFreshStaticQuote()
 	if cur == nil {
 		return nil, nil
 	}
@@ -180,9 +370,19 @@ func (s *Service) Handler() http.Handler {
 		}
 		nonceParam := strings.TrimSpace(r.URL.Query().Get("nonce"))
 		if nonceParam == "" {
-			cur := s.staticQuote.Load()
+			cur := s.currentFreshStaticQuote()
 			if cur == nil {
-				writeJSONError(w, http.StatusServiceUnavailable, "tee attestation not initialized")
+				reqCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+				err := s.RefreshStaticQuote(reqCtx)
+				cancel()
+				if err != nil {
+					s.log.Warn("tee lazy static quote refresh failed", "err", err)
+					s.ensureBackgroundRefresh()
+				}
+				cur = s.currentFreshStaticQuote()
+			}
+			if cur == nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "tee static attestation refresh pending")
 				return
 			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -205,11 +405,12 @@ func (s *Service) Handler() http.Handler {
 		s.mu.Lock()
 		svcPub := append([]byte(nil), s.servicePubKey...)
 		svcAddr := s.serviceAddress
+		vrfPub := append([]byte(nil), s.vrfPubKey...)
 		s.mu.Unlock()
 
 		reqCtx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		_, raw, err := s.buildBundle(reqCtx, svcPub, svcAddr, nonceBytes)
+		_, raw, err := s.buildBundle(reqCtx, svcPub, svcAddr, vrfPub, nonceBytes)
 		if err != nil {
 			s.log.Warn("tee live challenge quote failed", "err", err)
 			writeJSONError(w, http.StatusInternalServerError, "failed to generate live SEV-SNP attestation quote")
@@ -222,11 +423,11 @@ func (s *Service) Handler() http.Handler {
 	})
 }
 
-func (s *Service) buildBundle(ctx context.Context, servicePubKey []byte, serviceAddr string, nonce []byte) (*AttestationBundle, []byte, error) {
+func (s *Service) buildBundle(ctx context.Context, servicePubKey []byte, serviceAddr string, vrfPubKey []byte, nonce []byte) (*AttestationBundle, []byte, error) {
 	id := IdentityBinding{
 		TLSPubKeySPKI:  s.tlsPubKeySPKI,
 		ServicePubKey:  servicePubKey,
-		VRFPubKey:      s.vrfPubKey,
+		VRFPubKey:      vrfPubKey,
 		ChainID:        s.cfg.Chain.ChainID,
 		BuilderAddress: s.builderAddress,
 	}
@@ -265,7 +466,7 @@ func (s *Service) buildBundle(ctx context.Context, servicePubKey []byte, service
 		TLSSPKIDERBase64: base64.StdEncoding.EncodeToString(s.tlsPubKeySPKI),
 		ServicePubKeyHex: hex.EncodeToString(servicePubKey),
 		ServiceAddress:   serviceAddr,
-		VRFPubKeyHex:     hex.EncodeToString(s.vrfPubKey),
+		VRFPubKeyHex:     hex.EncodeToString(vrfPubKey),
 		MeasurementHex:   hex.EncodeToString(parsed.Measurement[:]),
 		ReportedTCB:      parsed.ReportedTCB,
 		ReportedTCBParts: DecomposeTCB(parsed.ReportedTCB),

@@ -9,6 +9,8 @@ import (
 func hardenedTEEConfig() Config {
 	cfg := productionConfig()
 	cfg.TEE.Enabled = true
+	cfg.TEE.AutoGenerateKeys = true
+	cfg.TEE.SealFile = "/var/lib/trueopen-tee/sealed_keys.bin"
 	cfg.Log.Level = "info"
 	return cfg
 }
@@ -29,7 +31,7 @@ func TestValidateTEEAcceptsHardenedProductionConfig(t *testing.T) {
 	if !bytes.Equal(raw1, raw2) {
 		t.Fatalf("canonical policy JSON is not deterministic: %s vs %s", raw1, raw2)
 	}
-	if !snap1.GRPCReflectionDisabled || !snap1.ProtectedStorageRequired || !snap1.IngressTLSEnabled {
+	if !snap1.GRPCReflectionDisabled || !snap1.ProtectedStorageRequired || !snap1.IngressTLSEnabled || !snap1.AutoGenerateKeys || !snap1.HardwareSealingEnabled {
 		t.Fatalf("unexpected policy snapshot flags: %+v", snap1)
 	}
 }
@@ -98,6 +100,16 @@ func TestValidateTEEEnforcesAllSevenSecurityGates(t *testing.T) {
 			name:   "non-https kds url forbidden",
 			mutate: func(c *Config) { c.TEE.KDSBaseURL = "http://kdsintf.amd.com" },
 			want:   "tee.kds_base_url",
+		},
+		{
+			name:   "auto_generate_keys disabled forbidden",
+			mutate: func(c *Config) { c.TEE.AutoGenerateKeys = false },
+			want:   "tee.auto_generate_keys",
+		},
+		{
+			name:   "missing seal_file without ephemeral opt-in forbidden",
+			mutate: func(c *Config) { c.TEE.SealFile = "" },
+			want:   "tee.seal_file",
 		},
 	}
 

@@ -116,6 +116,16 @@ func loadCommandConfig(explicitPath string, explicit bool, overrides configOverr
 	if err := validateLog(cfg.Log); err != nil {
 		return config.Config{}, "", err
 	}
+	if cfg.TEE.Enabled {
+		if strings.EqualFold(strings.TrimSpace(cfg.Log.Level), "debug") {
+			return config.Config{}, "", fmt.Errorf("tee.enabled=true security gate: log.level=debug is not allowed in TEE mode")
+		}
+		if logFile := strings.TrimSpace(cfg.Log.File); logFile != "" {
+			if _, err := config.VerifyProtectedFilePath("log.file", logFile, false, config.ProtectedMountOptions{}); err != nil {
+				return config.Config{}, "", err
+			}
+		}
+	}
 	return cfg, path, nil
 }
 

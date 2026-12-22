@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"strings"
 	"time"
@@ -74,7 +75,8 @@ type VCEKExtensions struct {
 	TCBVersion    uint64
 }
 
-// ParseVCEKExtensions extracts and validates AMD KDS OID extensions from a VCEK certificate.
+// ParseVCEKExtensions extracts and validates AMD KDS OID extensions from a VCEK certificate,
+// rejecting duplicate OIDs, missing required extensions, and unrecognized critical extensions.
 // Note: AMD KDS encodes OIDHWID (1.3.6.1.4.1.3704.1.4) either as raw 64 untagged bytes or as an
 // ASN.1 OCTET STRING; both encodings are supported per AMD KDS / go-sev-guest specification.
 func ParseVCEKExtensions(cert *x509.Certificate) (*VCEKExtensions, error) {
@@ -82,22 +84,36 @@ func ParseVCEKExtensions(cert *x509.Certificate) (*VCEKExtensions, error) {
 		return nil, fmt.Errorf("vcek certificate is nil")
 	}
 	var out VCEKExtensions
-	var hasBl, hasTee, hasSnp, hasUcode bool
+	var hasStructVer, hasProdName, hasBl, hasTee, hasSnp, hasUcode bool
+	seenOIDs := make(map[string]bool, len(cert.Extensions))
 
 	for _, ext := range cert.Extensions {
+		oidKey := ext.Id.String()
+		if seenOIDs[oidKey] {
+			return nil, fmt.Errorf("vcek certificate contains duplicate X.509 extension OID %s", oidKey)
+		}
+		seenOIDs[oidKey] = true
+
+		recognizedAMD := true
 		switch {
 		case ext.Id.Equal(OIDStructVersion):
 			v, err := decodeASN1Uint8(ext, "structVersion")
 			if err != nil {
 				return nil, err
 			}
-			out.StructVersion = v
+			if v > 1 {
+				return nil, fmt.Errorf("unsupported VCEK structVersion %d", v)
+			}
+			out.StructVersion, hasStructVer = v, true
 		case ext.Id.Equal(OIDProductName):
 			s, err := decodeASN1String(ext, "productName")
 			if err != nil {
 				return nil, err
 			}
-			out.ProductName = s
+			if strings.TrimSpace(s) == "" {
+				return nil, fmt.Errorf("vcek productName extension is empty")
+			}
+			out.ProductName, hasProdName = strings.TrimSpace(s), true
 		case ext.Id.Equal(OIDBlSPL):
 			v, err := decodeASN1Uint8(ext, "blSPL")
 			if err != nil {
@@ -153,7 +169,23 @@ func ParseVCEKExtensions(cert *x509.Certificate) (*VCEKExtensions, error) {
 			}
 			out.HWID = hwid
 			out.HasHWID = true
+		default:
+			recognizedAMD = false
 		}
+		if ext.Critical && !recognizedAMD && !isStandardHandledCertCriticalOID(ext.Id) {
+			return nil, fmt.Errorf("vcek certificate contains unhandled critical X.509 extension %s", oidKey)
+		}
+	}
+	for _, unhandled := range cert.UnhandledCriticalExtensions {
+		if !isRecognizedAMDKDSOID(unhandled) {
+			return nil, fmt.Errorf("vcek certificate contains unhandled critical X.509 extension %s", unhandled.String())
+		}
+	}
+	if !hasStructVer {
+		return nil, fmt.Errorf("vcek certificate missing AMD structVersion extension (1.3.6.1.4.1.3704.1.1)")
+	}
+	if !hasProdName {
+		return nil, fmt.Errorf("vcek certificate missing AMD productName extension (1.3.6.1.4.1.3704.1.2)")
 	}
 	if !hasBl || !hasTee || !hasSnp || !hasUcode {
 		return nil, fmt.Errorf("vcek certificate missing required AMD TCB SPL extensions (bl=%v tee=%v snp=%v ucode=%v)",
@@ -173,11 +205,13 @@ func ParseVCEKExtensions(cert *x509.Certificate) (*VCEKExtensions, error) {
 // ExpectedPolicy specifies the on-chain identity and expected reproducible build measurements against
 // which an AttestationBundle is verified offline.
 type ExpectedPolicy struct {
-	ChainID          string
-	BuilderAddress   string
-	TLSPubKeyHashHex string // 64-char lowercase hex sha256(SubjectPublicKeyInfo DER) from chain ServiceDescriptor
-	ServicePubKeyHex string // 66-char hex compressed secp256k1 pubkey from chain ServiceKeyBinding
-	VRFPubKeyHex     string // 64-char hex Ed25519 pubkey from chain VrfKey
+	ChainID             string
+	BuilderAddress      string
+	TLSPubKeyHashHex    string // 64-char lowercase hex sha256(SubjectPublicKeyInfo DER) from chain ServiceDescriptor
+	ServicePubKeyHex    string // 66-char hex compressed secp256k1 pubkey from chain ServiceKeyBinding
+	VRFPubKeyHex        string // 64-char hex Ed25519 pubkey from chain VrfKey (active or explicit)
+	PendingVRFPubKeyHex string // optional 64-char hex Ed25519 pending VRF pubkey allowed during epoch transition
+	VRFSlotHint         string // "active" or "pending" for VRFPubKeyHex when populated from chain
 
 	// ExpectedNonceHex (optional, 64-char hex): when set, requires dynamic challenge mode matching this 32-byte nonce.
 	// When empty, requires static mode unless AllowAnyNonce is true.
@@ -189,45 +223,63 @@ type ExpectedPolicy struct {
 	// BinarySHA256Hex (optional, 64-char hex = 32 bytes): expected reproducible SHA-256 of the nexus binary.
 	BinarySHA256Hex string
 
-	// LivePeerTLSSPKI (optional): raw SubjectPublicKeyInfo DER of the TLS peer certificate observed
-	// on the HTTPS connection to the Builder, proving live TLS channel possession.
+	// ProductLine (optional, e.g. "Milan" or "Genoa"): required when MinTCBParts is set.
+	ProductLine string
+
+	// RequireLivePeerTLS forces LivePeerTLSSPKI to be non-empty and match bundle.TLSSPKIDERBase64.
+	RequireLivePeerTLS bool
+	// LivePeerTLSSPKI: raw SubjectPublicKeyInfo DER of the TLS peer certificate observed on the
+	// HTTPS connection to the Builder, proving live TLS channel possession.
 	LivePeerTLSSPKI []byte
 
-	// MinTCBParts (optional): minimum acceptable firmware/microcode SPLs.
+	// MinTCBParts (optional): minimum acceptable firmware/microcode SPLs (requires ProductLine to be pinned).
 	MinTCBParts *TCBParts
+
+	// CRLBytes (optional): PEM or DER X.509 Certificate Revocation List(s) signed by ARK or ASK.
+	CRLBytes []byte
 
 	// AllowMigrateMA allows POLICY.MIGRATE_MA == 1 when true (false by default).
 	AllowMigrateMA bool
 
+	// AllowUnsealedKeys allows security_policy.hardware_sealing_enabled == false when true (false by default).
+	AllowUnsealedKeys bool
+
+	// OnChainActiveBuilder records whether on-chain BuilderSet check confirmed active status.
+	OnChainActiveBuilder bool
+
 	// TrustedRootChain overrides the embedded official AMD ARK+ASK root anchor (for synthetic unit tests only).
 	TrustedRootChain *AMDRootChain
 
-	// VerifyAt (optional): reference time for X.509 certificate validity checks (defaults to time.Now()).
+	// VerifyAt (optional): reference time for X.509 certificate and CRL validity checks (defaults to time.Now()).
 	VerifyAt time.Time
 }
 
 // VerificationResult summarizes a verified SEV-SNP Builder attestation.
 type VerificationResult struct {
-	TEEType          string   `json:"tee_type"`
-	ProductLine      string   `json:"product_line"`
-	ReportVersion    uint32   `json:"report_version"`
-	VMPL             uint32   `json:"vmpl"`
-	Policy           uint64   `json:"policy"`
-	DebugEnabled     bool     `json:"debug_enabled"`
-	MeasurementHex   string   `json:"measurement_hex"`
-	ChipIDHex        string   `json:"chip_id_hex"`
-	ReportedTCB      uint64   `json:"reported_tcb"`
-	ReportedTCBParts TCBParts `json:"reported_tcb_parts"`
-	ChainID          string   `json:"chain_id"`
-	BuilderAddress   string   `json:"builder_address"`
-	TLSPubKeyHash    string   `json:"tls_pubkey_hash"`
-	ServicePubKeyHex string   `json:"service_pubkey_hex"`
-	VRFPubKeyHex     string   `json:"vrf_pubkey_hex"`
-	BinarySHA256Hex  string   `json:"binary_sha256_hex"`
-	NonceHex         string   `json:"nonce_hex,omitempty"`
-	ARKSubject       string   `json:"ark_subject"`
-	ASKSubject       string   `json:"ask_subject"`
-	VCEKSubject      string   `json:"vcek_subject"`
+	TEEType                string   `json:"tee_type"`
+	ProductLine            string   `json:"product_line"`
+	ReportVersion          uint32   `json:"report_version"`
+	VMPL                   uint32   `json:"vmpl"`
+	Policy                 uint64   `json:"policy"`
+	DebugEnabled           bool     `json:"debug_enabled"`
+	MeasurementHex         string   `json:"measurement_hex"`
+	ChipIDHex              string   `json:"chip_id_hex"`
+	ReportedTCB            uint64   `json:"reported_tcb"`
+	ReportedTCBParts       TCBParts `json:"reported_tcb_parts"`
+	ChainID                string   `json:"chain_id"`
+	BuilderAddress         string   `json:"builder_address"`
+	TLSPubKeyHash          string   `json:"tls_pubkey_hash"`
+	ServicePubKeyHex       string   `json:"service_pubkey_hex"`
+	VRFPubKeyHex           string   `json:"vrf_pubkey_hex"`
+	MatchedVRFSlot         string   `json:"matched_vrf_slot,omitempty"`
+	OnChainActiveBuilder   bool     `json:"on_chain_active_builder"`
+	AutoGenerateKeys       bool     `json:"auto_generate_keys"`
+	HardwareSealingEnabled bool     `json:"hardware_sealing_enabled"`
+	BinarySHA256Hex        string   `json:"binary_sha256_hex"`
+	NonceHex               string   `json:"nonce_hex,omitempty"`
+	ARKSubject             string   `json:"ark_subject"`
+	ASKSubject             string   `json:"ask_subject"`
+	VCEKSubject            string   `json:"vcek_subject"`
 }
 
 // VerifyAttestationBundle performs complete, deterministic, 100% offline cryptographic verification
@@ -275,18 +327,52 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 		return nil, fmt.Errorf("tee verify: unsupported report signing key kind %d, want 0 (VCEK)", report.SigningKeyKind())
 	}
 
-	// 2. Trusted Root Anchor (ARK -> ASK -> VCEK) Offline Verification
-	productLine := strings.TrimSpace(bundle.ProductLine)
-	if productLine == "" {
-		productLine = report.ProductLine()
+	// Because Milan/Genoa/Turin SPL numbers have independent baselines, enforcing MinTCBParts
+	// requires locking the expected product line explicitly.
+	if expected.MinTCBParts != nil && strings.TrimSpace(expected.ProductLine) == "" {
+		return nil, fmt.Errorf("tee verify: ExpectedPolicy.ProductLine (--product-line) must be set when MinTCBParts (--min-tcb) is enforced")
 	}
+
+	// 2. Trusted Root Anchor (ARK -> ASK -> VCEK) & Product-Line Cross-Verification
+	reportProd, hasReportCPUID, err := report.StrictProductLine()
+	if err != nil {
+		return nil, fmt.Errorf("tee verify: %w", err)
+	}
+
+	var targetProduct string
+	switch {
+	case expected.TrustedRootChain != nil && strings.TrimSpace(expected.TrustedRootChain.ProductLine) != "":
+		targetProduct = expected.TrustedRootChain.ProductLine
+	case strings.TrimSpace(expected.ProductLine) != "":
+		targetProduct = expected.ProductLine
+	case hasReportCPUID:
+		targetProduct = reportProd
+	default:
+		targetProduct = strings.TrimSpace(bundle.ProductLine)
+	}
+	if targetProduct == "" {
+		targetProduct = "Milan"
+	}
+	canonTargetProd, err := CanonicalProductLine(targetProduct)
+	if err != nil {
+		return nil, fmt.Errorf("tee verify: %w", err)
+	}
+
+	verifyNow := expected.VerifyAt
+	if verifyNow.IsZero() {
+		verifyNow = time.Now().UTC()
+	}
+
 	trustedRoots := expected.TrustedRootChain
 	if trustedRoots == nil {
-		trustedRoots, err = OfficialAMDRootChain(productLine)
+		trustedRoots, err = OfficialAMDRootChain(canonTargetProd)
 		if err != nil {
 			return nil, fmt.Errorf("tee verify: resolve official AMD root chain: %w", err)
 		}
 	} else {
+		if trustedRoots.ARK == nil || trustedRoots.ASK == nil {
+			return nil, fmt.Errorf("tee verify: custom TrustedRootChain has nil ARK or ASK")
+		}
 		if err := trustedRoots.ARK.CheckSignatureFrom(trustedRoots.ARK); err != nil {
 			return nil, fmt.Errorf("tee verify: custom trusted ARK self-signature invalid: %w", err)
 		}
@@ -295,15 +381,47 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 		}
 	}
 
-	// Cross-check any ARK/ASK carried in the bundle against the pinned root anchor so an attacker
-	// cannot slip in a spoofed root CA.
+	trustedProd, err := CanonicalProductLine(trustedRoots.ProductLine)
+	if err != nil {
+		return nil, fmt.Errorf("tee verify: trusted root product line: %w", err)
+	}
+	if err := validateCACertificate(trustedRoots.ARK, "ARK", verifyNow); err != nil {
+		return nil, fmt.Errorf("tee verify: %w", err)
+	}
+	if err := validateCACertificate(trustedRoots.ASK, "ASK", verifyNow); err != nil {
+		return nil, fmt.Errorf("tee verify: %w", err)
+	}
+
+	if wantProd := strings.TrimSpace(expected.ProductLine); wantProd != "" {
+		canonWant, pErr := CanonicalProductLine(wantProd)
+		if pErr != nil {
+			return nil, fmt.Errorf("tee verify: %w", pErr)
+		}
+		if canonWant != trustedProd {
+			return nil, fmt.Errorf("tee verify: expected product_line %q mismatches trusted root chain %q", canonWant, trustedProd)
+		}
+	}
+	if bunProd := strings.TrimSpace(bundle.ProductLine); bunProd != "" {
+		canonBun, pErr := CanonicalProductLine(bunProd)
+		if pErr != nil {
+			return nil, fmt.Errorf("tee verify: bundle product_line: %w", pErr)
+		}
+		if canonBun != trustedProd {
+			return nil, fmt.Errorf("tee verify: bundle product_line %q mismatches trusted root chain %q", canonBun, trustedProd)
+		}
+	}
+	if hasReportCPUID && reportProd != trustedProd {
+		return nil, fmt.Errorf("tee verify: report CPUID product line %q mismatches trusted root chain %q", reportProd, trustedProd)
+	}
+
+	// Cross-check any ARK/ASK carried in the bundle against the pinned root anchor.
 	if bundle.ARKDERBase64 != "" {
 		arkDER, decErr := base64.StdEncoding.DecodeString(bundle.ARKDERBase64)
 		if decErr != nil {
 			return nil, fmt.Errorf("tee verify: decode ark_der_base64: %w", decErr)
 		}
 		if !bytes.Equal(arkDER, trustedRoots.ARK.Raw) {
-			return nil, fmt.Errorf("tee verify: bundle ARK certificate does not match trusted AMD %s ARK root anchor", trustedRoots.ProductLine)
+			return nil, fmt.Errorf("tee verify: bundle ARK certificate does not match trusted AMD %s ARK root anchor", trustedProd)
 		}
 	}
 	if bundle.ASKDERBase64 != "" {
@@ -312,7 +430,7 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 			return nil, fmt.Errorf("tee verify: decode ask_der_base64: %w", decErr)
 		}
 		if !bytes.Equal(askDER, trustedRoots.ASK.Raw) {
-			return nil, fmt.Errorf("tee verify: bundle ASK certificate does not match trusted AMD %s ASK intermediate", trustedRoots.ProductLine)
+			return nil, fmt.Errorf("tee verify: bundle ASK certificate does not match trusted AMD %s ASK intermediate", trustedProd)
 		}
 	}
 
@@ -324,16 +442,8 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 	if err != nil {
 		return nil, fmt.Errorf("tee verify: parse VCEK X.509 certificate: %w", err)
 	}
-	if vcek.SignatureAlgorithm != x509.SHA384WithRSAPSS {
-		return nil, fmt.Errorf("tee verify: VCEK signature algorithm is %v, want SHA384WithRSAPSS", vcek.SignatureAlgorithm)
-	}
-	verifyNow := expected.VerifyAt
-	if verifyNow.IsZero() {
-		verifyNow = time.Now().UTC()
-	}
-	if verifyNow.Before(vcek.NotBefore) || verifyNow.After(vcek.NotAfter) {
-		return nil, fmt.Errorf("tee verify: VCEK certificate expired or not yet valid (now=%s, valid=[%s, %s])",
-			verifyNow.Format(time.RFC3339), vcek.NotBefore.Format(time.RFC3339), vcek.NotAfter.Format(time.RFC3339))
+	if err := validateVCEKLeafCertificate(vcek, verifyNow); err != nil {
+		return nil, fmt.Errorf("tee verify: %w", err)
 	}
 	if err := vcek.CheckSignatureFrom(trustedRoots.ASK); err != nil {
 		return nil, fmt.Errorf("tee verify: VCEK signature invalid under trusted AMD ASK: %w", err)
@@ -343,10 +453,25 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 		return nil, fmt.Errorf("tee verify: VCEK public key is not ECDSA P-384")
 	}
 
-	// 3. VCEK AMD KDS OID Extension Cross-Check (ChipID & ReportedTCB)
+	// Optional offline X.509 CRL revocation verification against ARK/ASK.
+	if len(expected.CRLBytes) > 0 {
+		if err := verifyOfflineCRLs(expected.CRLBytes, trustedRoots, vcek, verifyNow); err != nil {
+			return nil, fmt.Errorf("tee verify: CRL check failed: %w", err)
+		}
+	}
+
+	// 3. VCEK AMD KDS OID Extension Cross-Check (ProductName, ChipID & ReportedTCB)
 	vcekExts, err := ParseVCEKExtensions(vcek)
 	if err != nil {
 		return nil, fmt.Errorf("tee verify: VCEK extensions: %w", err)
+	}
+	vcekProd, err := CanonicalProductLine(vcekExts.ProductName)
+	if err != nil {
+		return nil, fmt.Errorf("tee verify: VCEK productName %q: %w", vcekExts.ProductName, err)
+	}
+	if vcekProd != trustedProd {
+		return nil, fmt.Errorf("tee verify: VCEK productName %q (%s) mismatches trusted root chain %q",
+			vcekExts.ProductName, vcekProd, trustedProd)
 	}
 	if report.ChipID == ([64]byte{}) {
 		return nil, fmt.Errorf("tee verify: report CHIP_ID is all zeros (MASK_CHIP_KEY must not be set)")
@@ -399,7 +524,7 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 	}
 
 	// 6. Security Policy Invariant Verification
-	if err := validateAttestedSecurityPolicy(bundle.SecurityPolicy, bundle.ChainID); err != nil {
+	if err := validateAttestedSecurityPolicy(bundle.SecurityPolicy, bundle.ChainID, expected.AllowUnsealedKeys); err != nil {
 		return nil, fmt.Errorf("tee verify: security policy violation: %w", err)
 	}
 
@@ -408,7 +533,10 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 	if err != nil || len(tlsSPKI) == 0 {
 		return nil, fmt.Errorf("tee verify: decode tls_spki_der_base64: %v", err)
 	}
-	if len(expected.LivePeerTLSSPKI) > 0 && !bytes.Equal(tlsSPKI, expected.LivePeerTLSSPKI) {
+	if expected.RequireLivePeerTLS && len(expected.LivePeerTLSSPKI) == 0 {
+		return nil, fmt.Errorf("tee verify: live HTTPS peer TLS public key is required for online attestation verification")
+	}
+	if (expected.RequireLivePeerTLS || len(expected.LivePeerTLSSPKI) > 0) && !bytes.Equal(tlsSPKI, expected.LivePeerTLSSPKI) {
 		return nil, fmt.Errorf("tee verify: live HTTPS peer TLS public key does not match attested tls_spki_der")
 	}
 	computedTLSHash := sha256.Sum256(tlsSPKI)
@@ -435,9 +563,24 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 	if err != nil {
 		return nil, fmt.Errorf("tee verify: %w", err)
 	}
-	if wantVRF := normalizeHex(expected.VRFPubKeyHex); wantVRF != "" && !strings.EqualFold(hex.EncodeToString(vrfPub), wantVRF) {
-		return nil, fmt.Errorf("tee verify: vrf_pubkey %x mismatches on-chain vrf_pubkey %s",
-			vrfPub, wantVRF)
+	gotVRFHex := hex.EncodeToString(vrfPub)
+	matchedVRFSlot := ""
+	wantVRF := normalizeHex(expected.VRFPubKeyHex)
+	wantPendingVRF := normalizeHex(expected.PendingVRFPubKeyHex)
+	if wantVRF != "" || wantPendingVRF != "" {
+		switch {
+		case wantVRF != "" && strings.EqualFold(gotVRFHex, wantVRF):
+			matchedVRFSlot = expected.VRFSlotHint
+		case wantPendingVRF != "" && strings.EqualFold(gotVRFHex, wantPendingVRF):
+			matchedVRFSlot = "pending"
+		default:
+			if wantPendingVRF != "" {
+				return nil, fmt.Errorf("tee verify: vrf_pubkey %s mismatches on-chain active (%s) and pending (%s) VRF keys",
+					gotVRFHex, wantVRF, wantPendingVRF)
+			}
+			return nil, fmt.Errorf("tee verify: vrf_pubkey %s mismatches on-chain vrf_pubkey %s",
+				gotVRFHex, wantVRF)
+		}
 	}
 
 	if wantChain := strings.TrimSpace(expected.ChainID); wantChain != "" && bundle.ChainID != wantChain {
@@ -487,30 +630,186 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 	}
 
 	return &VerificationResult{
-		TEEType:          TEETypeAMDSEVSNP,
-		ProductLine:      trustedRoots.ProductLine,
-		ReportVersion:    report.Version,
-		VMPL:             report.VMPL,
-		Policy:           report.Policy,
-		DebugEnabled:     false,
-		MeasurementHex:   gotMeasurementHex,
-		ChipIDHex:        hex.EncodeToString(report.ChipID[:]),
-		ReportedTCB:      report.ReportedTCB,
-		ReportedTCBParts: reportedParts,
-		ChainID:          bundle.ChainID,
-		BuilderAddress:   bundle.BuilderAddress,
-		TLSPubKeyHash:    computedTLSHashHex,
-		ServicePubKeyHex: hex.EncodeToString(servicePub),
-		VRFPubKeyHex:     hex.EncodeToString(vrfPub),
-		BinarySHA256Hex:  hex.EncodeToString(binarySHA256[:]),
-		NonceHex:         hex.EncodeToString(nonceBytes),
-		ARKSubject:       trustedRoots.ARK.Subject.String(),
-		ASKSubject:       trustedRoots.ASK.Subject.String(),
-		VCEKSubject:      vcek.Subject.String(),
+		TEEType:                TEETypeAMDSEVSNP,
+		ProductLine:            trustedProd,
+		ReportVersion:          report.Version,
+		VMPL:                   report.VMPL,
+		Policy:                 report.Policy,
+		DebugEnabled:           false,
+		MeasurementHex:         gotMeasurementHex,
+		ChipIDHex:              hex.EncodeToString(report.ChipID[:]),
+		ReportedTCB:            report.ReportedTCB,
+		ReportedTCBParts:       reportedParts,
+		ChainID:                bundle.ChainID,
+		BuilderAddress:         bundle.BuilderAddress,
+		TLSPubKeyHash:          computedTLSHashHex,
+		ServicePubKeyHex:       hex.EncodeToString(servicePub),
+		VRFPubKeyHex:           gotVRFHex,
+		MatchedVRFSlot:         matchedVRFSlot,
+		OnChainActiveBuilder:   expected.OnChainActiveBuilder,
+		AutoGenerateKeys:       bundle.SecurityPolicy.AutoGenerateKeys,
+		HardwareSealingEnabled: bundle.SecurityPolicy.HardwareSealingEnabled,
+		BinarySHA256Hex:        hex.EncodeToString(binarySHA256[:]),
+		NonceHex:               hex.EncodeToString(nonceBytes),
+		ARKSubject:             trustedRoots.ARK.Subject.String(),
+		ASKSubject:             trustedRoots.ASK.Subject.String(),
+		VCEKSubject:            vcek.Subject.String(),
 	}, nil
 }
 
-func validateAttestedSecurityPolicy(p config.TEESecurityPolicySnapshot, chainID string) error {
+func validateCACertificate(cert *x509.Certificate, role string, verifyNow time.Time) error {
+	if verifyNow.Before(cert.NotBefore) || verifyNow.After(cert.NotAfter) {
+		return fmt.Errorf("%s certificate expired or not yet valid (now=%s, valid=[%s, %s])",
+			role, verifyNow.Format(time.RFC3339), cert.NotBefore.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
+	}
+	if !cert.BasicConstraintsValid || !cert.IsCA {
+		return fmt.Errorf("%s certificate must have BasicConstraintsValid=true and IsCA=true", role)
+	}
+	if cert.KeyUsage == 0 || (cert.KeyUsage&x509.KeyUsageCertSign) == 0 {
+		return fmt.Errorf("%s certificate must carry KeyUsageCertSign", role)
+	}
+	if len(cert.UnhandledCriticalExtensions) > 0 {
+		return fmt.Errorf("%s certificate carries unhandled critical X.509 extension %s", role, cert.UnhandledCriticalExtensions[0].String())
+	}
+	return nil
+}
+
+func validateVCEKLeafCertificate(vcek *x509.Certificate, verifyNow time.Time) error {
+	if vcek.SignatureAlgorithm != x509.SHA384WithRSAPSS {
+		return fmt.Errorf("VCEK signature algorithm is %v, want SHA384WithRSAPSS", vcek.SignatureAlgorithm)
+	}
+	if verifyNow.Before(vcek.NotBefore) || verifyNow.After(vcek.NotAfter) {
+		return fmt.Errorf("VCEK certificate expired or not yet valid (now=%s, valid=[%s, %s])",
+			verifyNow.Format(time.RFC3339), vcek.NotBefore.Format(time.RFC3339), vcek.NotAfter.Format(time.RFC3339))
+	}
+	if vcek.IsCA {
+		return fmt.Errorf("VCEK leaf certificate must not have IsCA=true")
+	}
+	if vcek.KeyUsage != 0 {
+		if (vcek.KeyUsage & (x509.KeyUsageCertSign | x509.KeyUsageCRLSign)) != 0 {
+			return fmt.Errorf("VCEK leaf certificate must not have CA or CRL signing KeyUsage")
+		}
+		if (vcek.KeyUsage & x509.KeyUsageDigitalSignature) == 0 {
+			return fmt.Errorf("VCEK leaf certificate KeyUsage must include DigitalSignature")
+		}
+	}
+	return nil
+}
+
+// ParseCRLs decodes one or more X.509 CRLs from PEM blocks or a single raw DER CRL.
+func ParseCRLs(raw []byte) ([]*x509.RevocationList, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("empty CRL input")
+	}
+	var crls []*x509.RevocationList
+	if bytes.Contains(trimmed, []byte("-----BEGIN")) {
+		rest := trimmed
+		for {
+			var block *pem.Block
+			block, rest = pem.Decode(rest)
+			if block == nil {
+				break
+			}
+			if !strings.Contains(block.Type, "CRL") {
+				return nil, fmt.Errorf("unexpected PEM block type %q in CRL file", block.Type)
+			}
+			rl, err := x509.ParseRevocationList(block.Bytes)
+			if err != nil {
+				return nil, fmt.Errorf("parse PEM CRL: %w", err)
+			}
+			crls = append(crls, rl)
+		}
+		if len(crls) == 0 {
+			return nil, fmt.Errorf("no X509 CRL PEM blocks found")
+		}
+		return crls, nil
+	}
+	rl, err := x509.ParseRevocationList(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("parse DER CRL: %w", err)
+	}
+	return []*x509.RevocationList{rl}, nil
+}
+
+func verifyOfflineCRLs(rawCRL []byte, roots *AMDRootChain, vcek *x509.Certificate, verifyNow time.Time) error {
+	crls, err := ParseCRLs(rawCRL)
+	if err != nil {
+		return err
+	}
+	for i, rl := range crls {
+		var issuer *x509.Certificate
+		var checkASK bool
+		switch {
+		case bytes.Equal(rl.RawIssuer, roots.ARK.RawSubject):
+			issuer = roots.ARK
+			checkASK = true
+		case bytes.Equal(rl.RawIssuer, roots.ASK.RawSubject):
+			issuer = roots.ASK
+		default:
+			return fmt.Errorf("CRL[%d] issuer %q matches neither trusted ARK nor ASK", i, rl.Issuer.String())
+		}
+		if issuer.KeyUsage != 0 && (issuer.KeyUsage&x509.KeyUsageCRLSign) == 0 {
+			return fmt.Errorf("CRL[%d] issuer %q lacks KeyUsageCRLSign", i, issuer.Subject.CommonName)
+		}
+		if err := rl.CheckSignatureFrom(issuer); err != nil {
+			return fmt.Errorf("CRL[%d] signature invalid under %s: %w", i, issuer.Subject.CommonName, err)
+		}
+		if verifyNow.Before(rl.ThisUpdate) {
+			return fmt.Errorf("CRL[%d] ThisUpdate (%s) is in the future (now=%s)",
+				i, rl.ThisUpdate.Format(time.RFC3339), verifyNow.Format(time.RFC3339))
+		}
+		if rl.NextUpdate.IsZero() || verifyNow.After(rl.NextUpdate) {
+			return fmt.Errorf("CRL[%d] expired or missing NextUpdate (now=%s, next_update=%s)",
+				i, verifyNow.Format(time.RFC3339), rl.NextUpdate.Format(time.RFC3339))
+		}
+		for _, ext := range rl.Extensions {
+			if ext.Critical && !isStandardHandledCRLCriticalOID(ext.Id) {
+				return fmt.Errorf("CRL[%d] contains unhandled critical extension %s", i, ext.Id.String())
+			}
+		}
+		for _, entry := range rl.RevokedCertificateEntries {
+			if entry.SerialNumber == nil {
+				continue
+			}
+			if checkASK && roots.ASK.SerialNumber != nil && entry.SerialNumber.Cmp(roots.ASK.SerialNumber) == 0 {
+				return fmt.Errorf("AMD intermediate ASK certificate (serial %s) is revoked in CRL[%d]",
+					roots.ASK.SerialNumber.Text(16), i)
+			}
+			if vcek.SerialNumber != nil && entry.SerialNumber.Cmp(vcek.SerialNumber) == 0 {
+				return fmt.Errorf("VCEK leaf certificate (serial %s) is revoked in CRL[%d]",
+					vcek.SerialNumber.Text(16), i)
+			}
+		}
+	}
+	return nil
+}
+
+func isRecognizedAMDKDSOID(id asn1.ObjectIdentifier) bool {
+	for _, known := range []asn1.ObjectIdentifier{
+		OIDStructVersion, OIDProductName, OIDBlSPL, OIDTeeSPL, OIDSnpSPL,
+		OIDSPL4, OIDSPL5, OIDSPL6, OIDSPL7, OIDUcodeSPL, OIDHWID,
+	} {
+		if id.Equal(known) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStandardHandledCertCriticalOID(id asn1.ObjectIdentifier) bool {
+	// BasicConstraints (2.5.29.19) and KeyUsage (2.5.29.15).
+	return id.Equal(asn1.ObjectIdentifier{2, 5, 29, 19}) ||
+		id.Equal(asn1.ObjectIdentifier{2, 5, 29, 15})
+}
+
+func isStandardHandledCRLCriticalOID(id asn1.ObjectIdentifier) bool {
+	// AuthorityKeyIdentifier (2.5.29.35) and CRLNumber (2.5.29.20).
+	return id.Equal(asn1.ObjectIdentifier{2, 5, 29, 35}) ||
+		id.Equal(asn1.ObjectIdentifier{2, 5, 29, 20})
+}
+
+func validateAttestedSecurityPolicy(p config.TEESecurityPolicySnapshot, chainID string, allowUnsealedKeys bool) error {
 	if p.SchemaVersion != "trueopen.tee.config.v1" {
 		return fmt.Errorf("unsupported security_policy.schema_version %q", p.SchemaVersion)
 	}
@@ -537,6 +836,12 @@ func validateAttestedSecurityPolicy(p config.TEESecurityPolicySnapshot, chainID 
 	}
 	if !p.ProtectedStorageRequired {
 		return fmt.Errorf("protected_storage_required must be true")
+	}
+	if !p.AutoGenerateKeys {
+		return fmt.Errorf("auto_generate_keys must be true")
+	}
+	if !p.HardwareSealingEnabled && !allowUnsealedKeys {
+		return fmt.Errorf("hardware_sealing_enabled must be true (or explicitly allow unsealed ephemeral mode)")
 	}
 	if strings.EqualFold(p.LogLevel, "debug") {
 		return fmt.Errorf("log_level=debug is forbidden")

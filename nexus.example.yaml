@@ -538,8 +538,9 @@ fast_track:
 
 # Confidential VM (AMD SEV-SNP) remote attestation, in-TEE key generation/sealing, and ZDR
 # protected-storage enforcement. Disabled by default; when enabled, security.mode must be
-# production, gRPC reflection and fast_track are locked off, and data_dir / key_dir must reside on
-# ramfs, tmpfs, or a dm-crypt volume.
+# production, auto_generate_keys must be true, seal_file must be set (unless
+# allow_unsealed_ephemeral_keys is true), gRPC reflection and fast_track are locked off, and
+# data_dir / key_dir must reside on ramfs, tmpfs, or a transient CRYPT-PLAIN dm-crypt volume.
 tee:
   enabled: false
   provider: auto
@@ -552,6 +553,7 @@ tee:
   cert_chain_file: ""
   kds_base_url: https://kdsintf.amd.com
   auto_generate_keys: false
+  allow_unsealed_ephemeral_keys: false
   generate_account_key: false
   nonce_rate_per_second: 2
   nonce_burst: 5

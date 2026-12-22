@@ -116,10 +116,13 @@ func (r *CollateralResolver) Resolve(ctx context.Context, report *SNPReport, raw
 		if doErr != nil {
 			return Collateral{}, fmt.Errorf("fetch VCEK from AMD KDS (%s): %w", url, doErr)
 		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxKDSResponseBytes))
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxKDSResponseBytes+1))
 		_ = resp.Body.Close()
 		if readErr != nil {
 			return Collateral{}, fmt.Errorf("read AMD KDS VCEK response: %w", readErr)
+		}
+		if len(body) > maxKDSResponseBytes {
+			return Collateral{}, fmt.Errorf("AMD KDS VCEK response size exceeds %d-byte limit", maxKDSResponseBytes)
 		}
 		if resp.StatusCode != http.StatusOK {
 			return Collateral{}, fmt.Errorf("AMD KDS returned HTTP %d for %s", resp.StatusCode, url)

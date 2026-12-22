@@ -41,6 +41,14 @@ func WithTLS(certificate tls.Certificate) Option {
 	}
 }
 
+// WithTLSMinVersion overrides the minimum TLS protocol version accepted by the ingress TLS listener
+// (defaults to TLS 1.2; hardened TEE mode enforces TLS 1.3).
+func WithTLSMinVersion(minVersion uint16) Option {
+	return func(s *Server) {
+		s.tlsMinVersion = minVersion
+	}
+}
+
 func WithBuilderDescriptor(body []byte) Option {
 	return func(s *Server) {
 		s.builderDescriptor = append([]byte(nil), body...)
@@ -164,6 +172,7 @@ type Server struct {
 	disableReflection    bool
 
 	tlsCertificate *tls.Certificate
+	tlsMinVersion  uint16
 
 	srv    *http.Server
 	listen func(network, address string) (net.Listener, error)
@@ -217,6 +226,10 @@ func (s *Server) Start(_ context.Context) error {
 	s.mu.Unlock()
 
 	if s.tlsCertificate != nil {
+		minVer := uint16(tls.VersionTLS12)
+		if s.tlsMinVersion != 0 {
+			minVer = s.tlsMinVersion
+		}
 		// TLS: HTTP/2 is negotiated via ALPN; HTTP/1.1 clients (curl, browsers) can still fall back.
 		s.srv = &http.Server{
 			Addr:              addr,
@@ -224,7 +237,7 @@ func (s *Server) Start(_ context.Context) error {
 			ReadHeaderTimeout: 5 * time.Second,
 			TLSConfig: &tls.Config{
 				Certificates: []tls.Certificate{*s.tlsCertificate},
-				MinVersion:   tls.VersionTLS12,
+				MinVersion:   minVer,
 				NextProtos:   []string{"h2", "http/1.1"},
 			},
 		}

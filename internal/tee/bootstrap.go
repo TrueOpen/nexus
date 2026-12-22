@@ -1,7 +1,6 @@
 package tee
 
 import (
-	"bufio"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ed25519"
@@ -48,10 +47,15 @@ type sealedKeyBundle struct {
 	Files map[string][]byte `json:"files"`
 }
 
-// Bootstrap hardens the process environment, verifies that every plaintext-bearing directory sits
-// on ramfs/tmpfs or a dm-crypt (/dev/mapper/*) encrypted volume, and auto-generates/unseals keys
-// inside the TEE when configured.
+// Bootstrap hardens the process environment, verifies that every plaintext-bearing directory and
+// configured secret file sits on ramfs/tmpfs or a verified transient CRYPT-PLAIN dm-crypt volume,
+// and auto-generates/unseals keys inside the TEE.
 func Bootstrap(cfg *config.Config, log *slog.Logger, sealer SealingKeyDeriver, mountsFile string) (*PublicIdentitySummary, error) {
+	return BootstrapWithOptions(cfg, log, sealer, config.ProtectedMountOptions{MountsFile: mountsFile})
+}
+
+// BootstrapWithOptions runs Bootstrap with custom mount/sysfs options (for testing).
+func BootstrapWithOptions(cfg *config.Config, log *slog.Logger, sealer SealingKeyDeriver, mountOpts config.ProtectedMountOptions) (*PublicIdentitySummary, error) {
 	if cfg == nil {
 		return nil, errors.New("tee bootstrap: nil config")
 	}
@@ -68,32 +72,29 @@ func Bootstrap(cfg *config.Config, log *slog.Logger, sealer SealingKeyDeriver, m
 	if err := cfg.TEE.Validate(); err != nil {
 		return nil, err
 	}
+	if !cfg.TEE.AutoGenerateKeys {
+		return nil, errors.New("tee.enabled=true security gate: tee.auto_generate_keys must be true in TEE mode")
+	}
+	if strings.TrimSpace(cfg.TEE.SealFile) == "" && !cfg.TEE.AllowUnsealedEphemeralKeys {
+		return nil, errors.New("tee.enabled=true security gate: tee.seal_file must be configured for hardware sealing in TEE mode (or set tee.allow_unsealed_ephemeral_keys=true)")
+	}
 
-	// Verify all plaintext/key storage roots reside on ramfs, tmpfs, or dm-crypt (/dev/mapper/*)
-	// BEFORE creating or unsealing any key material.
-	mountSummary, err := VerifyProtectedStorageMounts(*cfg, mountsFile)
+	// Verify all plaintext/key storage roots and configured secret files reside on ramfs, tmpfs,
+	// or verified transient CRYPT-PLAIN dm-crypt BEFORE creating or unsealing any key material.
+	mountSummary, err := VerifyProtectedStorageMountsWithOptions(*cfg, mountOpts)
 	if err != nil {
 		return nil, err
 	}
 	log.Info("tee protected storage verified", "mounts", mountSummary)
 
-	if !cfg.TEE.AutoGenerateKeys {
-		if err := cfg.ValidateTEE(); err != nil {
-			return nil, err
-		}
-		return &PublicIdentitySummary{
-			ChainID:               cfg.Chain.ChainID,
-			BuilderAddress:        cfg.Identity.BuilderAddress,
-			ProtectedMountSummary: mountSummary,
-		}, nil
-	}
-
 	summary, err := bootstrapKeys(cfg, log, sealer)
 	if err != nil {
 		return nil, err
 	}
-	// Run full production + TEE security validation after auto-generated key paths (such as
-	// diffusion.lora_store.master_key_file and ingress TLS files) are populated.
+	// Re-verify protected storage (including newly populated key paths) and full TEE config gates.
+	if _, err := VerifyProtectedStorageMountsWithOptions(*cfg, mountOpts); err != nil {
+		return nil, err
+	}
 	if err := cfg.ValidateTEE(); err != nil {
 		return nil, err
 	}
@@ -101,13 +102,16 @@ func Bootstrap(cfg *config.Config, log *slog.Logger, sealer SealingKeyDeriver, m
 	return summary, nil
 }
 
-// VerifyProtectedStorageMounts checks /proc/mounts (or mountsFile in tests) to ensure every
-// directory where Nexus writes user data or key material is backed by ramfs, tmpfs, or dm-crypt.
+// VerifyProtectedStorageMounts checks /proc/mounts (or mountsFile in tests) and sysfs dm/uuid to
+// ensure every directory and secret/log file path used by Nexus is backed by ramfs, tmpfs, or a
+// verified transient CRYPT-PLAIN dm-crypt volume, and rejects symbolic-link secret files.
 func VerifyProtectedStorageMounts(cfg config.Config, mountsFile string) (string, error) {
-	if mountsFile == "" {
-		mountsFile = "/proc/mounts"
-	}
-	targets := []struct {
+	return VerifyProtectedStorageMountsWithOptions(cfg, config.ProtectedMountOptions{MountsFile: mountsFile})
+}
+
+// VerifyProtectedStorageMountsWithOptions checks protected storage mounts with custom sysfs options.
+func VerifyProtectedStorageMountsWithOptions(cfg config.Config, opts config.ProtectedMountOptions) (string, error) {
+	dirTargets := []struct {
 		label       string
 		path        string
 		strictRAMFS bool
@@ -116,19 +120,26 @@ func VerifyProtectedStorageMounts(cfg config.Config, mountsFile string) (string,
 		{"tee.key_dir", cfg.TEE.EffectiveKeyDir(), false},
 		{"tee.cache_dir", cfg.TEE.EffectiveCacheDir(), false},
 	}
-	if cfg.AuditMaterial.Enabled {
+	if cfg.AuditMaterial.Enabled || strings.TrimSpace(cfg.AuditMaterial.KeyDir) != "" {
 		keyDir := strings.TrimSpace(cfg.AuditMaterial.KeyDir)
 		if keyDir == "" {
 			keyDir = "/mnt/trueopen-ramfs/nexus-keystore"
 		}
-		targets = append(targets, struct {
+		dirTargets = append(dirTargets, struct {
 			label       string
 			path        string
 			strictRAMFS bool
 		}{"audit_material.key_dir", keyDir, true})
 	}
+	if storeDir := strings.TrimSpace(cfg.AuditMaterial.StoreDir); storeDir != "" {
+		dirTargets = append(dirTargets, struct {
+			label       string
+			path        string
+			strictRAMFS bool
+		}{"audit_material.store_dir", storeDir, false})
+	}
 	if loraDir := strings.TrimSpace(cfg.Diffusion.LoraStore.Dir); loraDir != "" {
-		targets = append(targets, struct {
+		dirTargets = append(dirTargets, struct {
 			label       string
 			path        string
 			strictRAMFS bool
@@ -136,89 +147,55 @@ func VerifyProtectedStorageMounts(cfg config.Config, mountsFile string) (string,
 	}
 
 	var verified []string
-	for _, t := range targets {
-		abs, err := filepath.Abs(t.path)
+	for _, t := range dirTargets {
+		summary, _, err := config.VerifyProtectedDirectory(t.label, t.path, t.strictRAMFS, true, opts)
 		if err != nil {
-			return "", fmt.Errorf("tee storage check (%s): resolve %q: %w", t.label, t.path, err)
+			return "", err
 		}
-		if err := os.MkdirAll(abs, 0o700); err != nil {
-			return "", fmt.Errorf("tee storage check (%s): mkdir %q: %w", t.label, abs, err)
-		}
-		realPath, err := filepath.EvalSymlinks(abs)
-		if err != nil {
-			return "", fmt.Errorf("tee storage check (%s): eval symlinks %q: %w", t.label, abs, err)
-		}
-		dev, fstype, err := lookupMount(mountsFile, realPath)
-		if err != nil {
-			return "", fmt.Errorf("tee storage check (%s=%s): %w", t.label, realPath, err)
-		}
-		if t.strictRAMFS {
-			if fstype != "ramfs" {
-				return "", fmt.Errorf("tee storage gate: %s (%s) is on fstype=%q (dev=%s), must be ramfs",
-					t.label, realPath, fstype, dev)
-			}
-		} else if !isProtectedMount(dev, fstype) {
-			return "", fmt.Errorf("tee storage gate: %s (%s) is on unprotected host disk (fstype=%q dev=%s); mount tmpfs, ramfs, or ephemeral-key dm-crypt (/dev/mapper/*)",
-				t.label, realPath, fstype, dev)
-		}
-		verified = append(verified, fmt.Sprintf("%s=%s(%s)", t.label, fstype, dev))
+		verified = append(verified, summary)
 	}
-	return strings.Join(verified, ", "), nil
-}
 
-func isProtectedMount(device, fstype string) bool {
-	switch fstype {
-	case "ramfs", "tmpfs":
-		return true
+	fileTargets := []struct {
+		label string
+		path  string
+	}{
+		{"log.file", cfg.Log.File},
+		{"audit_material.runlog_path", cfg.AuditMaterial.RunlogPath},
+		{"identity.keystore_file", cfg.Identity.KeystoreFile},
+		{"identity.keystore_password_file", cfg.Identity.KeystorePasswordFile},
+		{"identity.private_key_file", cfg.Identity.PrivateKeyFile},
+		{"identity.service_keystore_file", cfg.Identity.ServiceKeystoreFile},
+		{"identity.service_keystore_password_file", cfg.Identity.ServiceKeystorePasswordFile},
+		{"identity.next_service_keystore_file", cfg.Identity.NextServiceKeystoreFile},
+		{"identity.next_service_keystore_password_file", cfg.Identity.NextServiceKeystorePasswordFile},
+		{"identity.vrf_key_password_file", cfg.Identity.VRFKeyPasswordFile},
+		{"ingress.tls.cert_file", cfg.Ingress.TLS.CertFile},
+		{"ingress.tls.key_file", cfg.Ingress.TLS.KeyFile},
+		{"v1.material.download_proxy.tls_cert_file", cfg.V1.Material.DownloadProxy.TLSCertFile},
+		{"v1.material.download_proxy.tls_key_file", cfg.V1.Material.DownloadProxy.TLSKeyFile},
+		{"diffusion.lora_store.master_key_file", cfg.Diffusion.LoraStore.MasterKeyFile},
+		{"diffusion.lora_store.upload_token_file", cfg.Diffusion.LoraStore.UploadTokenFile},
+		{"sublease.private_key_file", cfg.SubLease.PrivateKeyFile},
 	}
-	// Ephemeral or hardware-sealed LUKS2 / dm-crypt block device inside the guest.
-	if strings.HasPrefix(device, "/dev/mapper/") || strings.HasPrefix(device, "/dev/dm-") {
-		return true
+	for i, vf := range cfg.Identity.VRFKeyFiles {
+		fileTargets = append(fileTargets, struct {
+			label string
+			path  string
+		}{fmt.Sprintf("identity.vrf_key_files[%d]", i), vf})
 	}
-	return false
-}
-
-func lookupMount(mountsFile, targetPath string) (device, fstype string, err error) {
-	f, err := os.Open(mountsFile)
-	if err != nil {
-		return "", "", fmt.Errorf("open mount table %s: %w", mountsFile, err)
-	}
-	defer func() { _ = f.Close() }()
-
-	bestMount := ""
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		fields := strings.Fields(sc.Text())
-		if len(fields) < 3 {
+	for _, ft := range fileTargets {
+		if strings.TrimSpace(ft.path) == "" {
 			continue
 		}
-		mp := unescapeMountPath(fields[1])
-		if pathWithinMount(targetPath, mp) && len(mp) >= len(bestMount) {
-			bestMount = mp
-			device = fields[0]
-			fstype = fields[2]
+		summary, err := config.VerifyProtectedFilePath(ft.label, ft.path, false, opts)
+		if err != nil {
+			return "", err
+		}
+		if summary != "" {
+			verified = append(verified, summary)
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return "", "", fmt.Errorf("read mount table %s: %w", mountsFile, err)
-	}
-	if bestMount == "" {
-		return "", "", fmt.Errorf("no matching mount entry in %s for %s", mountsFile, targetPath)
-	}
-	return device, fstype, nil
-}
-
-func pathWithinMount(path, mount string) bool {
-	if mount == "/" {
-		return strings.HasPrefix(path, "/")
-	}
-	mount = strings.TrimRight(mount, "/")
-	return path == mount || strings.HasPrefix(path, mount+"/")
-}
-
-func unescapeMountPath(s string) string {
-	r := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
-	return r.Replace(s)
+	return strings.Join(verified, ", "), nil
 }
 
 func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDeriver) (*PublicIdentitySummary, error) {
@@ -229,21 +206,43 @@ func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDerive
 	if err := os.Chmod(keyDir, 0o700); err != nil {
 		return nil, fmt.Errorf("tee key bootstrap: chmod %s: %w", keyDir, err)
 	}
+	if err := config.VerifyNoSymlinksInTree("tee.key_dir", keyDir); err != nil {
+		return nil, err
+	}
+	realKeyDir, err := filepath.EvalSymlinks(keyDir)
+	if err != nil {
+		return nil, fmt.Errorf("tee key bootstrap: resolve key_dir %q: %w", keyDir, err)
+	}
+	if err := ensureConfiguredKeysInsideKeyDir(*cfg, realKeyDir); err != nil {
+		return nil, err
+	}
 
 	sealPath := strings.TrimSpace(cfg.TEE.SealFile)
 	unsealedFromHardware := false
 	if sealPath != "" {
-		if _, statErr := os.Stat(sealPath); statErr == nil {
-			if sealer == nil {
-				return nil, fmt.Errorf("tee.seal_file %q exists but no SEV-SNP hardware SealingKeyDeriver is available", sealPath)
+		if sealer == nil {
+			return nil, fmt.Errorf("tee.seal_file %q configured but no SEV-SNP hardware SealingKeyDeriver is available", sealPath)
+		}
+		info, statErr := os.Lstat(sealPath)
+		if statErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				return nil, fmt.Errorf("tee.seal_file %q must be a regular file, not a symbolic link", sealPath)
+			}
+			// Clear any unsealed files in keyDir prior to unsealing the hardware-authenticated bundle.
+			if err := clearDirectoryChildren(keyDir); err != nil {
+				return nil, fmt.Errorf("prepare tee.key_dir before unseal: %w", err)
 			}
 			if err := unsealDirectoryFromHardware(sealPath, keyDir, sealer); err != nil {
 				return nil, fmt.Errorf("tee hardware unseal %q: %w", sealPath, err)
 			}
 			unsealedFromHardware = true
 			log.Info("tee keys unsealed from hardware-derived SEV-SNP key into protected memory", "seal_file", sealPath)
-		} else if !errors.Is(statErr, fs.ErrNotExist) {
-			return nil, fmt.Errorf("stat tee.seal_file %q: %w", sealPath, statErr)
+		} else if errors.Is(statErr, fs.ErrNotExist) {
+			if hasExistingSecretFiles(keyDir) {
+				return nil, fmt.Errorf("tee.key_dir %q already contains pre-existing files while tee.seal_file %q does not exist; external key injection is forbidden", keyDir, sealPath)
+			}
+		} else {
+			return nil, fmt.Errorf("lstat tee.seal_file %q: %w", sealPath, statErr)
 		}
 	}
 
@@ -291,7 +290,14 @@ func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDerive
 		if err != nil {
 			return nil, err
 		}
+		rawKS, err := readRegularSecretFile(cfg.Identity.ServiceKeystoreFile)
+		if err != nil {
+			clear(pw)
+			return nil, err
+		}
+		_ = rawKS
 		serviceSG, err = signer.LoadKeystoreFile(cfg.Identity.ServiceKeystoreFile, pw, prefix)
+		clear(pw)
 		if err != nil {
 			return nil, err
 		}
@@ -313,7 +319,12 @@ func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDerive
 		if err != nil {
 			return nil, err
 		}
+		if _, err := readRegularSecretFile(cfg.Identity.NextServiceKeystoreFile); err != nil {
+			clear(pw)
+			return nil, err
+		}
 		nextServiceSG, err = signer.LoadKeystoreFile(cfg.Identity.NextServiceKeystoreFile, pw, prefix)
+		clear(pw)
 		if err != nil {
 			return nil, err
 		}
@@ -337,11 +348,13 @@ func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDerive
 		if err != nil {
 			return nil, err
 		}
-		armored, err := os.ReadFile(cfg.Identity.VRFKeyFiles[len(cfg.Identity.VRFKeyFiles)-1])
+		armored, err := readRegularSecretFile(cfg.Identity.VRFKeyFiles[0])
 		if err != nil {
+			clear(pw)
 			return nil, err
 		}
 		priv, err := signer.LoadEd25519KeystoreArmor(armored, pw)
+		clear(pw)
 		if err != nil {
 			return nil, err
 		}
@@ -357,8 +370,7 @@ func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDerive
 		targetKey = filepath.Join(keyDir, "tls", "key.pem")
 	}
 	var tlsMat ingresstls.Material
-	if _, statErr := os.Stat(targetCert); errors.Is(statErr, fs.ErrNotExist) {
-		// ingresstls.LoadOrCreate generates <baseDir>/tls/{cert.pem,key.pem} when CertFile is empty.
+	if _, statErr := os.Lstat(targetCert); errors.Is(statErr, fs.ErrNotExist) {
 		genStageDir := keyDir
 		defaultCert := filepath.Join(genStageDir, "tls", "cert.pem")
 		defaultKey := filepath.Join(genStageDir, "tls", "key.pem")
@@ -376,8 +388,8 @@ func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDerive
 			return nil, fmt.Errorf("tee ingress TLS generate: %w", err)
 		}
 		if genStageDir != keyDir {
-			certBytes, cErr := os.ReadFile(filepath.Join(genStageDir, "tls", "cert.pem"))
-			keyBytes, kErr := os.ReadFile(filepath.Join(genStageDir, "tls", "key.pem"))
+			certBytes, cErr := readRegularSecretFile(filepath.Join(genStageDir, "tls", "cert.pem"))
+			keyBytes, kErr := readRegularSecretFile(filepath.Join(genStageDir, "tls", "key.pem"))
 			_ = WipeDirectorySecurely(genStageDir)
 			if cErr != nil || kErr != nil {
 				return nil, fmt.Errorf("tee ingress TLS stage read: cert=%v key=%v", cErr, kErr)
@@ -392,7 +404,15 @@ func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDerive
 			}
 		}
 		createdNewMaterial = true
+	} else if statErr != nil {
+		return nil, fmt.Errorf("lstat ingress TLS cert %q: %w", targetCert, statErr)
 	} else {
+		if _, err := readRegularSecretFile(targetCert); err != nil {
+			return nil, err
+		}
+		if _, err := readRegularSecretFile(targetKey); err != nil {
+			return nil, err
+		}
 		var err error
 		tlsMat, err = ingresstls.Load(config.IngressTLSConfig{
 			Enabled:  true,
@@ -420,12 +440,13 @@ func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDerive
 		cfg.Diffusion.LoraStore.MasterKeyFile = casKeyPath
 	}
 
+	if err := config.VerifyNoSymlinksInTree("tee.key_dir", keyDir); err != nil {
+		return nil, err
+	}
+
 	// 6. Hardware-seal the key bundle if seal_file is configured and new material was generated.
 	hardwareSealed := unsealedFromHardware
 	if sealPath != "" && createdNewMaterial {
-		if sealer == nil {
-			return nil, fmt.Errorf("tee.seal_file %q configured but no SEV-SNP hardware SealingKeyDeriver is available", sealPath)
-		}
 		if err := sealDirectoryToHardware(keyDir, sealPath, sealer); err != nil {
 			return nil, fmt.Errorf("tee hardware seal %q: %w", sealPath, err)
 		}
@@ -451,7 +472,7 @@ func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDerive
 
 	pubJSON, err := json.MarshalIndent(summary, "", "  ")
 	if err == nil {
-		_ = os.WriteFile(filepath.Join(keyDir, publicIdentityFile), append(pubJSON, '\n'), 0o600)
+		_ = writeAtomic0600(filepath.Join(keyDir, publicIdentityFile), append(pubJSON, '\n'))
 	}
 	log.Info("tee in-enclave identity ready (public material only)",
 		"builder_address", summary.BuilderAddress,
@@ -463,22 +484,132 @@ func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDerive
 	return summary, nil
 }
 
-// WipeDirectorySecurely overwrites regular files with zeros before removing dir (used on chain reset
-// in TEE mode so reset archives never linger on storage).
+func ensureConfiguredKeysInsideKeyDir(cfg config.Config, realKeyDir string) error {
+	cleanRoot := strings.TrimRight(filepath.Clean(realKeyDir), string(filepath.Separator))
+	candidates := []struct {
+		label string
+		path  string
+	}{
+		{"identity.keystore_file", cfg.Identity.KeystoreFile},
+		{"identity.keystore_password_file", cfg.Identity.KeystorePasswordFile},
+		{"identity.private_key_file", cfg.Identity.PrivateKeyFile},
+		{"identity.service_keystore_file", cfg.Identity.ServiceKeystoreFile},
+		{"identity.service_keystore_password_file", cfg.Identity.ServiceKeystorePasswordFile},
+		{"identity.next_service_keystore_file", cfg.Identity.NextServiceKeystoreFile},
+		{"identity.next_service_keystore_password_file", cfg.Identity.NextServiceKeystorePasswordFile},
+		{"identity.vrf_key_password_file", cfg.Identity.VRFKeyPasswordFile},
+		{"ingress.tls.cert_file", cfg.Ingress.TLS.CertFile},
+		{"ingress.tls.key_file", cfg.Ingress.TLS.KeyFile},
+		{"diffusion.lora_store.master_key_file", cfg.Diffusion.LoraStore.MasterKeyFile},
+	}
+	for i, vf := range cfg.Identity.VRFKeyFiles {
+		candidates = append(candidates, struct {
+			label string
+			path  string
+		}{fmt.Sprintf("identity.vrf_key_files[%d]", i), vf})
+	}
+	for _, item := range candidates {
+		p := strings.TrimSpace(item.path)
+		if p == "" {
+			continue
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return fmt.Errorf("tee key boundary (%s): %w", item.label, err)
+		}
+		resolved := abs
+		// Resolve existing ancestor symlinks so aliases of keyDir match realKeyDir.
+		cur := abs
+		for {
+			if realCur, rErr := filepath.EvalSymlinks(cur); rErr == nil {
+				if rel, relErr := filepath.Rel(cur, abs); relErr == nil && rel != "." {
+					resolved = filepath.Join(realCur, rel)
+				} else {
+					resolved = realCur
+				}
+				break
+			}
+			next := filepath.Dir(cur)
+			if next == cur {
+				break
+			}
+			cur = next
+		}
+		resolved = filepath.Clean(resolved)
+		if resolved != cleanRoot && !strings.HasPrefix(resolved, cleanRoot+string(filepath.Separator)) {
+			return fmt.Errorf("tee key boundary: %s (%s) must reside inside tee.key_dir (%s) when tee.auto_generate_keys is true",
+				item.label, p, cleanRoot)
+		}
+	}
+	return nil
+}
+
+func hasExistingSecretFiles(keyDir string) bool {
+	found := false
+	_ = filepath.WalkDir(keyDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		if filepath.Base(path) == publicIdentityFile {
+			return nil
+		}
+		found = true
+		return fs.SkipAll
+	})
+	return found
+}
+
+func clearDirectoryChildren(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, ent := range entries {
+		child := filepath.Join(dir, ent.Name())
+		if err := WipeDirectorySecurely(child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// WipeDirectorySecurely overwrites regular files (including 0400 read-only key files) with zeros
+// before removing dir, so reset archives and staged secrets never linger on storage.
 func WipeDirectorySecurely(dir string) error {
 	if strings.TrimSpace(dir) == "" {
 		return nil
 	}
+	var firstOverwriteErr error
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
+		if walkErr != nil {
+			if !errors.Is(walkErr, fs.ErrNotExist) && firstOverwriteErr == nil {
+				firstOverwriteErr = walkErr
+			}
 			return nil
 		}
-		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
+		if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
 			return nil
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) && firstOverwriteErr == nil {
+				firstOverwriteErr = err
+			}
+			return nil
+		}
+		if !info.Mode().IsRegular() || info.Size() <= 0 {
+			return nil
+		}
+		if info.Mode().Perm()&0o200 == 0 {
+			if cErr := os.Chmod(path, 0o600); cErr != nil && !errors.Is(cErr, fs.ErrNotExist) && firstOverwriteErr == nil {
+				firstOverwriteErr = cErr
+			}
 		}
 		f, err := os.OpenFile(path, os.O_WRONLY, 0)
 		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) && firstOverwriteErr == nil {
+				firstOverwriteErr = err
+			}
 			return nil
 		}
 		zeros := make([]byte, 32<<10)
@@ -489,25 +620,45 @@ func WipeDirectorySecurely(dir string) error {
 				chunk = rem
 			}
 			n, wErr := f.Write(zeros[:chunk])
-			if wErr != nil || n == 0 {
+			if wErr != nil {
+				if firstOverwriteErr == nil {
+					firstOverwriteErr = wErr
+				}
+				break
+			}
+			if n == 0 {
 				break
 			}
 			rem -= int64(n)
 		}
-		_ = f.Sync()
+		if sErr := f.Sync(); sErr != nil && firstOverwriteErr == nil {
+			firstOverwriteErr = sErr
+		}
 		_ = f.Close()
 		return nil
 	})
-	return os.RemoveAll(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	return firstOverwriteErr
 }
 
 func ensureSecp256k1Keystore(ksPath, pwPath, prefix string) (signer.Signer, bool, error) {
-	if fileExistsRegular(ksPath) && fileExistsRegular(pwPath) {
+	ksOK, err := fileExistsRegularNoSymlink(ksPath)
+	if err != nil {
+		return nil, false, err
+	}
+	pwOK, err := fileExistsRegularNoSymlink(pwPath)
+	if err != nil {
+		return nil, false, err
+	}
+	if ksOK && pwOK {
 		pw, err := readTrimmedSecretFile(pwPath)
 		if err != nil {
 			return nil, false, err
 		}
 		sg, err := signer.LoadKeystoreFile(ksPath, pw, prefix)
+		clear(pw)
 		return sg, false, err
 	}
 	passphrase, err := randomHexBytes(32)
@@ -543,16 +694,26 @@ func ensureSecp256k1Keystore(ksPath, pwPath, prefix string) (signer.Signer, bool
 }
 
 func ensureEd25519VRFKeystore(ksPath, pwPath string) (ed25519.PublicKey, bool, error) {
-	if fileExistsRegular(ksPath) && fileExistsRegular(pwPath) {
+	ksOK, err := fileExistsRegularNoSymlink(ksPath)
+	if err != nil {
+		return nil, false, err
+	}
+	pwOK, err := fileExistsRegularNoSymlink(pwPath)
+	if err != nil {
+		return nil, false, err
+	}
+	if ksOK && pwOK {
 		pw, err := readTrimmedSecretFile(pwPath)
 		if err != nil {
 			return nil, false, err
 		}
-		armored, err := os.ReadFile(ksPath)
+		armored, err := readRegularSecretFile(ksPath)
 		if err != nil {
+			clear(pw)
 			return nil, false, err
 		}
 		priv, err := signer.LoadEd25519KeystoreArmor(armored, pw)
+		clear(pw)
 		if err != nil {
 			return nil, false, err
 		}
@@ -586,7 +747,11 @@ func ensureEd25519VRFKeystore(ksPath, pwPath string) (ed25519.PublicKey, bool, e
 }
 
 func ensureHexKeyFile(path string, numBytes int) (bool, error) {
-	if fileExistsRegular(path) {
+	ok, err := fileExistsRegularNoSymlink(path)
+	if err != nil {
+		return false, err
+	}
+	if ok {
 		return false, nil
 	}
 	hexBytes, err := randomHexBytes(numBytes)
@@ -598,6 +763,9 @@ func ensureHexKeyFile(path string, numBytes int) (bool, error) {
 }
 
 func sealDirectoryToHardware(keyDir, sealPath string, sealer SealingKeyDeriver) error {
+	if err := config.VerifyNoSymlinksInTree("tee.key_dir", keyDir); err != nil {
+		return err
+	}
 	hwKey, err := sealer.DeriveSealingKey(DefaultSealingFieldSelect)
 	if err != nil {
 		return err
@@ -612,6 +780,9 @@ func sealDirectoryToHardware(keyDir, sealPath string, sealer SealingKeyDeriver) 
 		if walkErr != nil {
 			return walkErr
 		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symbolic link %q inside tee.key_dir is forbidden", path)
+		}
 		if d.IsDir() {
 			return nil
 		}
@@ -619,7 +790,7 @@ func sealDirectoryToHardware(keyDir, sealPath string, sealer SealingKeyDeriver) 
 		if err != nil || rel == publicIdentityFile {
 			return err
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := readRegularSecretFile(path)
 		if err != nil {
 			return err
 		}
@@ -656,7 +827,7 @@ func sealDirectoryToHardware(keyDir, sealPath string, sealer SealingKeyDeriver) 
 }
 
 func unsealDirectoryFromHardware(sealPath, keyDir string, sealer SealingKeyDeriver) error {
-	sealed, err := os.ReadFile(sealPath)
+	sealed, err := readRegularSecretFile(sealPath)
 	if err != nil {
 		return err
 	}
@@ -692,7 +863,7 @@ func unsealDirectoryFromHardware(sealPath, keyDir string, sealer SealingKeyDeriv
 	}
 	for rel, content := range bundle.Files {
 		cleanRel := filepath.Clean(filepath.FromSlash(rel))
-		if strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
+		if cleanRel == "." || strings.HasPrefix(cleanRel, "..") || filepath.IsAbs(cleanRel) {
 			return fmt.Errorf("invalid relative path %q in sealed key bundle", rel)
 		}
 		dst := filepath.Join(keyDir, cleanRel)
@@ -728,10 +899,16 @@ func randomHexBytes(numBytes int) ([]byte, error) {
 }
 
 func writeAtomic0600(path string, content []byte) error {
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to write secret to symbolic link %q", path)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"
+	if info, err := os.Lstat(tmp); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to write secret to symbolic link %q", tmp)
+	}
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
@@ -753,15 +930,39 @@ func writeAtomic0600(path string, content []byte) error {
 	return os.Rename(tmp, path)
 }
 
+func readRegularSecretFile(path string) ([]byte, error) {
+	clean := strings.TrimSpace(path)
+	info, err := os.Lstat(clean)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("secret file %q must not be a symbolic link", clean)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("secret file %q is not a regular file", clean)
+	}
+	return os.ReadFile(clean)
+}
+
 func readTrimmedSecretFile(path string) ([]byte, error) {
-	raw, err := os.ReadFile(strings.TrimSpace(path))
+	raw, err := readRegularSecretFile(path)
 	if err != nil {
 		return nil, err
 	}
 	return []byte(strings.TrimRight(string(raw), "\r\n")), nil
 }
 
-func fileExistsRegular(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular()
+func fileExistsRegularNoSymlink(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return false, fmt.Errorf("secret file %q must not be a symbolic link", path)
+	}
+	return info.Mode().IsRegular(), nil
 }

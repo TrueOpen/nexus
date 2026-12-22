@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=simple
 User=root
 Group=root
-ExecStartPre=/opt/trueopen/setup_tee_storage.sh
+ExecStartPre=+/opt/trueopen/setup_tee_storage.sh
 ExecStart=/opt/trueopen/bin/nexus --config /etc/trueopen/nexus.tee.yaml start
 Restart=on-failure
 RestartSec=3s
@@ -18,10 +18,13 @@ LimitNOFILE=65536
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ReadWritePaths=/mnt/trueopen-ramfs /mnt/trueopen-tee-data /var/lib/trueopen-tee
+ReadWritePaths=-/mnt/trueopen-ramfs -/mnt/trueopen-tee-data -/var/lib/trueopen-tee
 DeviceAllow=/dev/sev-guest rw
 DeviceAllow=/dev/urandom r
 DeviceAllow=/dev/null rw
+DeviceAllow=block-loop rw
+DeviceAllow=block-blkext rw
+DeviceAllow=block-device-mapper rw
 
 [Install]
 WantedBy=multi-user.target

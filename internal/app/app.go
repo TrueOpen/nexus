@@ -1169,7 +1169,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		return nil, fmt.Errorf("v1: %w", err)
 	}
 	ingressOpts = append(ingressOpts, v1w.ingressOpts...)
-	teeSvc, teeIngressOpts, err := buildTEEService(cfg, log, teeRT, selfAddr, tlsMaterial, initialServiceKey)
+	teeSvc, teeIngressOpts, teeSyncMod, err := buildTEEService(cfg, log, teeRT, registrationChain, selfAddr, tlsMaterial, initialServiceKey)
 	if err != nil {
 		if fastTrackHandler != nil {
 			fastTrackHandler.Close()
@@ -1206,7 +1206,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		modules = append(modules, *registrationModule)
 	}
 	if serviceRing != nil {
-		modules = append(modules, serviceKeyModule(log, serviceRing))
+		modules = append(modules, serviceKeyModule(log, serviceRing, &teeSvcPtr))
 	}
 	outputModule := outputRecoveryLifecycle{
 		lifecycle: outputs,
@@ -1251,6 +1251,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	// V1 modules (event bus, package modules) start after the coordinator and before ingress.
 	for _, m := range v1w.modules {
 		modules = insertBefore(modules, "ingress", m)
+	}
+	if teeSyncMod != nil {
+		modules = insertBefore(modules, "ingress", *teeSyncMod)
 	}
 	beginIngressStop := ing.BeginStop
 	if fastTrackHandler != nil {
@@ -1390,15 +1393,21 @@ var (
 // start; the binding is read again in the background until it does, and nothing is signed until
 // then. A revoked current key does not stop the start either: nothing is signed until the ring
 // finds a replacement current, which the root registry's periodic key check reads.
-func serviceKeyModule(log *slog.Logger, ring *servicekey.Ring) module {
+func serviceKeyModule(log *slog.Logger, ring *servicekey.Ring, teeSvcPtrs ...*atomic.Pointer[tee.Service]) module {
 	var cancel context.CancelFunc = func() {}
 	done := make(chan struct{})
 	close(done)
+	syncTEE := func() {
+		for _, ptr := range teeSvcPtrs {
+			syncTEEServiceKey(log, ptr, ring)
+		}
+	}
 	start := func(ctx context.Context) error {
 		waitCtx, stop := context.WithTimeout(ctx, serviceKeyStartupWait)
 		err := ring.Await(waitCtx, serviceKeyRetry)
 		stop()
 		if err == nil {
+			syncTEE()
 			return nil
 		}
 		if errors.Is(err, servicekey.ErrRevoked) {
@@ -1413,6 +1422,7 @@ func serviceKeyModule(log *slog.Logger, ring *servicekey.Ring) module {
 			defer close(done)
 			if err := ring.Await(bg, serviceKeyRetry); err == nil {
 				log.Info("service key binding read; signing enabled", "nonce", ring.Key().Nonce)
+				syncTEE()
 			}
 		}(done)
 		return nil
