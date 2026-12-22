@@ -47,6 +47,9 @@ type Config struct {
 	// AuditMaterial is the V1 audit material plane and heartbeat (C4); both
 	// switches default to off.
 	AuditMaterial AuditMaterialConfig `yaml:"audit_material"`
+	// TEE configures AMD SEV-SNP Confidential VM attestation, in-TEE key bootstrap,
+	// and memory/encrypted-storage hardening; disabled by default.
+	TEE TEEConfig `yaml:"tee"`
 }
 
 // BillingCheckConfig controls Nexus's async off-chain token/audio billing verification
@@ -1134,6 +1137,7 @@ func defaults() Config {
 			DescriptorValidityBlocks:    100000,
 			DescriptorRenewBeforeBlocks: 10000,
 		},
+		TEE: defaultTEEConfig(),
 	}
 }
 
@@ -1186,6 +1190,7 @@ func applyEnv(cfg *Config) {
 	applyNodeInventoryEnv(&cfg.NodeInventory)
 	applyFastTrackEnv(&cfg.FastTrack)
 	applyADR0047Env(cfg)
+	applyTEEEnv(&cfg.TEE)
 	cfg.BillingCheck.Enabled = envBool("NEXUS_BILLING_CHECK_ENABLED", cfg.BillingCheck.Enabled)
 	cfg.BillingCheck.Workers = envInt("NEXUS_BILLING_CHECK_WORKERS", cfg.BillingCheck.Workers)
 	cfg.BillingCheck.QueueSize = envInt("NEXUS_BILLING_CHECK_QUEUE_SIZE", cfg.BillingCheck.QueueSize)

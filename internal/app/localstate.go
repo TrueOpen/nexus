@@ -13,6 +13,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/chainreset"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/localschema"
+	"github.com/TrueOpen/nexus/internal/tee"
 )
 
 // localStateCheckTimeout bounds the chain identity queries at startup.
@@ -27,7 +28,11 @@ const localStateCheckTimeout = 30 * time.Second
 // newly created one is stamped with it. Migrations may rewrite the task data directory too, so they
 // run here, before anything else opens the kv or task data files; keep it that way.
 func openLocalState(log *slog.Logger, dataDir, chainID string, src chainreset.Source) (kv.Store, *chainreset.Monitor, error) {
-	store, monitor, fresh, err := openChainState(log, dataDir, chainID, src)
+	return openLocalStateWithPolicy(log, dataDir, chainID, src, false)
+}
+
+func openLocalStateWithPolicy(log *slog.Logger, dataDir, chainID string, src chainreset.Source, wipeOnReset bool) (kv.Store, *chainreset.Monitor, error) {
+	store, monitor, fresh, err := openChainState(log, dataDir, chainID, src, wipeOnReset)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -46,7 +51,7 @@ func openLocalState(log *slog.Logger, dataDir, chainID string, src chainreset.So
 
 // openChainState opens the kv and handles a chain reset; fresh reports that the kv was created by
 // this call and holds no state from before.
-func openChainState(log *slog.Logger, dataDir, chainID string, src chainreset.Source) (kv.Store, *chainreset.Monitor, bool, error) {
+func openChainState(log *slog.Logger, dataDir, chainID string, src chainreset.Source, wipeOnReset bool) (kv.Store, *chainreset.Monitor, bool, error) {
 	kvDir := filepath.Join(dataDir, "kv")
 	_, statErr := os.Stat(kvDir)
 	if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
@@ -92,14 +97,24 @@ func openChainState(log *slog.Logger, dataDir, chainID string, src chainreset.So
 		if err := store.Close(); err != nil {
 			return nil, nil, false, fmt.Errorf("close kv of the previous chain: %w", err)
 		}
-		moved, err := chainreset.Archive([]string{kvDir, taskDataRoot(dataDir)}, time.Now().UTC().Format("20060102T150405Z"))
-		if err != nil {
-			return nil, nil, false, fmt.Errorf("move aside local state of the previous chain (moved %v): %w", moved, err)
+		if wipeOnReset {
+			for _, dir := range []string{kvDir, taskDataRoot(dataDir)} {
+				if err := tee.WipeDirectorySecurely(dir); err != nil {
+					return nil, nil, false, fmt.Errorf("tee wipe local state of reset chain (%s): %w", dir, err)
+				}
+			}
+			log.Error("chain was reset in TEE mode: previous local state securely wiped, starting with empty state",
+				"reason", decision.Reason, "previous", decision.Previous.String(), "current", decision.Current.String())
+		} else {
+			moved, err := chainreset.Archive([]string{kvDir, taskDataRoot(dataDir)}, time.Now().UTC().Format("20060102T150405Z"))
+			if err != nil {
+				return nil, nil, false, fmt.Errorf("move aside local state of the previous chain (moved %v): %w", moved, err)
+			}
+			log.Error("chain was reset: local state of the previous chain moved aside, starting with empty state; "+
+				"delete the moved directories by hand when they are no longer needed",
+				"reason", decision.Reason, "previous", decision.Previous.String(), "current", decision.Current.String(),
+				"moved", moved)
 		}
-		log.Error("chain was reset: local state of the previous chain moved aside, starting with empty state; "+
-			"delete the moved directories by hand when they are no longer needed",
-			"reason", decision.Reason, "previous", decision.Previous.String(), "current", decision.Current.String(),
-			"moved", moved)
 		store, err = kv.NewPebble(kvDir, log)
 		fresh = true
 		if err != nil {

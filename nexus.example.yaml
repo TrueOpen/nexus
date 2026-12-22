@@ -536,3 +536,24 @@ fast_track:
   allowed_models: []
   model_aliases: {}
 
+# Confidential VM (AMD SEV-SNP) remote attestation, in-TEE key generation/sealing, and ZDR
+# protected-storage enforcement. Disabled by default; when enabled, security.mode must be
+# production, gRPC reflection and fast_track are locked off, and data_dir / key_dir must reside on
+# ramfs, tmpfs, or a dm-crypt volume.
+tee:
+  enabled: false
+  provider: auto
+  device_path: /dev/sev-guest
+  tsm_path: /sys/kernel/config/tsm/report
+  key_dir: /mnt/trueopen-ramfs/nexus-tee-keys
+  cache_dir: /mnt/trueopen-ramfs/nexus-tee-cache
+  seal_file: ""
+  vcek_cert_file: ""
+  cert_chain_file: ""
+  kds_base_url: https://kdsintf.amd.com
+  auto_generate_keys: false
+  generate_account_key: false
+  nonce_rate_per_second: 2
+  nonce_burst: 5
+
+

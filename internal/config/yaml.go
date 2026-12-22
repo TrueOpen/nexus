@@ -88,6 +88,13 @@ type yamlPathFields struct {
 	SubLease struct {
 		PrivateKeyFile *string `yaml:"private_key_file"`
 	} `yaml:"sublease"`
+	TEE struct {
+		KeyDir        *string `yaml:"key_dir"`
+		CacheDir      *string `yaml:"cache_dir"`
+		SealFile      *string `yaml:"seal_file"`
+		VCEKCertFile  *string `yaml:"vcek_cert_file"`
+		CertChainFile *string `yaml:"cert_chain_file"`
+	} `yaml:"tee"`
 }
 
 func resolveYAMLPaths(path string, data []byte, cfg *Config) error {
@@ -158,6 +165,21 @@ func resolveYAMLPaths(path string, data []byte, cfg *Config) error {
 	}
 	if fields.SubLease.PrivateKeyFile != nil {
 		cfg.SubLease.PrivateKeyFile = resolveRelativePath(baseDir, cfg.SubLease.PrivateKeyFile)
+	}
+	if fields.TEE.KeyDir != nil {
+		cfg.TEE.KeyDir = resolveRelativePath(baseDir, cfg.TEE.KeyDir)
+	}
+	if fields.TEE.CacheDir != nil {
+		cfg.TEE.CacheDir = resolveRelativePath(baseDir, cfg.TEE.CacheDir)
+	}
+	if fields.TEE.SealFile != nil {
+		cfg.TEE.SealFile = resolveRelativePath(baseDir, cfg.TEE.SealFile)
+	}
+	if fields.TEE.VCEKCertFile != nil {
+		cfg.TEE.VCEKCertFile = resolveRelativePath(baseDir, cfg.TEE.VCEKCertFile)
+	}
+	if fields.TEE.CertChainFile != nil {
+		cfg.TEE.CertChainFile = resolveRelativePath(baseDir, cfg.TEE.CertChainFile)
 	}
 	return nil
 }

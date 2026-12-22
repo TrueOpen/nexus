@@ -47,6 +47,13 @@ func WithBuilderDescriptor(body []byte) Option {
 	}
 }
 
+// WithDisableReflection turns off gRPC server reflection on the ingress listener (enforced in TEE mode).
+func WithDisableReflection(disable bool) Option {
+	return func(s *Server) {
+		s.disableReflection = disable
+	}
+}
+
 func WithTaskDataService(service *taskdata.Service) Option {
 	return func(s *Server) {
 		if service != nil {
@@ -154,6 +161,7 @@ type Server struct {
 	billingCheck         *billingcheck.Service
 	inlineMedia          *inlinemedia.Relay
 	routes               []route
+	disableReflection    bool
 
 	tlsCertificate *tls.Certificate
 
@@ -344,14 +352,16 @@ func (s *Server) handler() http.Handler {
 		mux.Handle(shieldPath, shieldrelay.GRPCOnlyMiddleware(shieldRelayBodyReadTimeoutMiddleware(shieldRelayBodyReadTimeout, http.MaxBytesHandler(shieldHandler, 2*shieldRelayReadMaxBytes))))
 	}
 
-	// gRPC reflection (grpcurl debugging)
-	reflectedServices := []string{nexusv1connect.IngressAPIName}
-	if s.shieldRelay != nil {
-		reflectedServices = append(reflectedServices, nexusv1connect.ShieldRelayServiceName)
+	// gRPC reflection (grpcurl debugging); disabled in TEE hardened mode.
+	if !s.disableReflection {
+		reflectedServices := []string{nexusv1connect.IngressAPIName}
+		if s.shieldRelay != nil {
+			reflectedServices = append(reflectedServices, nexusv1connect.ShieldRelayServiceName)
+		}
+		reflector := grpcreflect.NewStaticReflector(reflectedServices...)
+		mux.Handle(grpcreflect.NewHandlerV1(reflector))
+		mux.Handle(grpcreflect.NewHandlerV1Alpha(reflector))
 	}
-	reflector := grpcreflect.NewStaticReflector(reflectedServices...)
-	mux.Handle(grpcreflect.NewHandlerV1(reflector))
-	mux.Handle(grpcreflect.NewHandlerV1Alpha(reflector))
 
 	// health check: plain HTTP on the same port, callable directly with curl
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {

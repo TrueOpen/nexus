@@ -1,0 +1,27 @@
+[Unit]
+Description=TrueOpen Nexus TEE Builder (AMD SEV-SNP Confidential VM)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStartPre=/opt/trueopen/setup_tee_storage.sh
+ExecStart=/opt/trueopen/bin/nexus --config /etc/trueopen/nexus.tee.yaml start
+Restart=on-failure
+RestartSec=3s
+
+# Zero core-dump & memory-protection hardening
+LimitCORE=0
+LimitNOFILE=65536
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/mnt/trueopen-ramfs /mnt/trueopen-tee-data /var/lib/trueopen-tee
+DeviceAllow=/dev/sev-guest rw
+DeviceAllow=/dev/urandom r
+DeviceAllow=/dev/null rw
+
+[Install]
+WantedBy=multi-user.target

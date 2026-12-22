@@ -1,0 +1,98 @@
+# Hardened AMD SEV-SNP TEE Builder configuration for GCP n2d-standard-4 (Ubuntu 24.04).
+# All user-data and key directories point to ramfs/tmpfs (or ephemeral-key dm-crypt) prepared by
+# setup_tee_storage.sh so zero plaintext ever touches persistent host disk.
+data_dir: /mnt/trueopen-tee-data/nexus
+
+security:
+  mode: production
+
+log:
+  level: info
+  format: json
+  file: ""
+
+ingress:
+  listen_addr: ":8080"
+  require_sdk_envelope: true
+  tls:
+    enabled: true
+    cert_file: /mnt/trueopen-ramfs/nexus-tee-keys/tls/cert.pem
+    key_file: /mnt/trueopen-ramfs/nexus-tee-keys/tls/key.pem
+
+payload_storage:
+  max_bytes: 16777216
+
+output_delivery:
+  require_plaintext_output: false
+  output_max_bytes: 1048576
+  plaintext_ttl: 4h
+  tombstone_ttl: 24h
+  sweep_interval: 1m
+
+task_data:
+  inline_max_bytes: 1048576
+  chunk_size_bytes: 262144
+  max_range_bytes: 8388608
+  max_blob_bytes: 1073741824
+  spool_reservation_bytes: 2147483648
+  disk_accept_watermark_percent: 85
+  request_ttl_blocks: 120
+  user_requests_per_minute: 600
+  retention_lease_blocks: 1000
+  sweep_interval: 1m
+  tombstone_retention_blocks: 120960
+  output_stream:
+    enabled: true
+    max_attachment_bytes: 65536
+    subscriber_buffer_frames: 256
+
+chain:
+  grpc_addr: 127.0.0.1:9090
+  chain_id: trueopen-localnet-1
+  gas_limit: 200000
+  fee_denom: uusdc
+  fee_amount: "0"
+  height_poll_interval: 500ms
+  tx_confirm:
+    block_interval: 500ms
+    wait_blocks: 30
+
+hub:
+  enabled: false
+  grpc_addr: ""
+  chain_id: ""
+
+identity:
+  bech32_prefix: trueopen
+  public_endpoint: https://127.0.0.1:8080
+
+fast_track:
+  enabled: false
+
+sublease:
+  enabled: false
+
+microbatch:
+  enabled: false
+
+aggregator:
+  enabled: false
+
+canary:
+  enabled: false
+
+tee:
+  enabled: true
+  provider: auto
+  device_path: /dev/sev-guest
+  tsm_path: /sys/kernel/config/tsm/report
+  key_dir: /mnt/trueopen-ramfs/nexus-tee-keys
+  cache_dir: /mnt/trueopen-ramfs/nexus-tee-cache
+  # Optional hardware-sealed key bundle encrypted under /dev/sev-guest SNP_GET_DERIVED_KEY
+  # (bound to CPU VCEK + guest MEASUREMENT + GUEST_POLICY):
+  seal_file: /var/lib/trueopen-tee/sealed_keys.bin
+  kds_base_url: https://kdsintf.amd.com
+  auto_generate_keys: true
+  generate_account_key: true
+  nonce_rate_per_second: 2
+  nonce_burst: 5

@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Deterministically builds `nexus` and `nexus-tee-verify` from source and verifies byte-for-byte
+# reproducibility across two independent output paths. Anyone running the same Go toolchain version
+# on the same git commit obtains the exact `binary_sha256_hex` attested in SEV-SNP REPORT_DATA[32:64].
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+OUT_DIR="${OUT_DIR:-${REPO_ROOT}/dist/tee-linux-amd64}"
+VERSION="${VERSION:-v0.1.0-tee}"
+COMMIT_ID="${COMMIT_ID:-$(git -C "${REPO_ROOT}" rev-parse HEAD)}"
+FIXED_BUILD_TIME="1970-01-01T00:00:00Z"
+
+export SOURCE_DATE_EPOCH=0
+export TZ=UTC
+export LC_ALL=C
+export CGO_ENABLED=0
+export GOOS=linux
+export GOARCH=amd64
+
+LDFLAGS="-s -w -buildid= -X main.version=${VERSION} -X main.commitID=${COMMIT_ID} -X main.buildTime=${FIXED_BUILD_TIME}"
+GOFLAGS_ARR=(-trimpath -buildvcs=false -mod=readonly)
+
+mkdir -p "${OUT_DIR}"
+VERIFY_TMP="$(mktemp -d)"
+trap 'rm -rf "${VERIFY_TMP}"' EXIT
+
+echo "[1/3] Building deterministic binaries (pass 1) -> ${OUT_DIR}"
+(
+  cd "${REPO_ROOT}"
+  go build "${GOFLAGS_ARR[@]}" -ldflags "${LDFLAGS}" -o "${OUT_DIR}/nexus" ./cmd/nexus
+  go build "${GOFLAGS_ARR[@]}" -ldflags "${LDFLAGS}" -o "${OUT_DIR}/nexus-tee-verify" ./cmd/nexus-tee-verify
+)
+
+echo "[2/3] Re-building in isolated temp path (pass 2) to verify byte-for-byte reproducibility"
+(
+  cd "${REPO_ROOT}"
+  go build "${GOFLAGS_ARR[@]}" -ldflags "${LDFLAGS}" -o "${VERIFY_TMP}/nexus" ./cmd/nexus
+  go build "${GOFLAGS_ARR[@]}" -ldflags "${LDFLAGS}" -o "${VERIFY_TMP}/nexus-tee-verify" ./cmd/nexus-tee-verify
+)
+
+cmp -s "${OUT_DIR}/nexus" "${VERIFY_TMP}/nexus" || {
+  echo "ERROR: nexus binary is NOT byte-for-byte reproducible across builds!" >&2
+  exit 1
+}
+cmp -s "${OUT_DIR}/nexus-tee-verify" "${VERIFY_TMP}/nexus-tee-verify" || {
+  echo "ERROR: nexus-tee-verify binary is NOT byte-for-byte reproducible across builds!" >&2
+  exit 1
+}
+
+(
+  cd "${OUT_DIR}"
+  sha256sum nexus nexus-tee-verify > SHA256SUMS
+)
+
+echo "[3/3] Reproducible build verified (commit=${COMMIT_ID}, go=$(go env GOVERSION)):"
+cat "${OUT_DIR}/SHA256SUMS"
+
+# Optional: compute expected SEV-SNP launch MEASUREMENT if sev-snp-measure and OVMF.fd are provided.
+if [[ -n "${OVMF_FD:-}" ]] && command -v sev-snp-measure >/dev/null 2>&1; then
+  VCPUS="${SNP_VCPUS:-4}"
+  VCPU_TYPE="${SNP_VCPU_TYPE:-EPYC-v4}"
+  echo "[optional] Computing expected AMD SEV-SNP LAUNCH_DIGEST (vcpus=${VCPUS}, type=${VCPU_TYPE}):"
+  EXTRA_ARGS=()
+  [[ -n "${KERNEL_IMG:-}" ]] && EXTRA_ARGS+=(--kernel "${KERNEL_IMG}")
+  [[ -n "${INITRD_IMG:-}" ]] && EXTRA_ARGS+=(--initrd "${INITRD_IMG}")
+  [[ -n "${KERNEL_CMDLINE:-}" ]] && EXTRA_ARGS+=(--append "${KERNEL_CMDLINE}")
+  sev-snp-measure --mode snp --vcpus "${VCPUS}" --vcpu-type "${VCPU_TYPE}" --ovmf "${OVMF_FD}" "${EXTRA_ARGS[@]}" \
+    | tee "${OUT_DIR}/EXPECTED_MEASUREMENT.txt"
+fi
