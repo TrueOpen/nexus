@@ -72,6 +72,9 @@ type fakeChain struct {
 	failHeight uint64
 	failures   int
 	reads      atomic.Int64
+	// noHeader makes the node one that does not serve /header.
+	noHeader bool
+	statuses atomic.Int64
 }
 
 func newFakeChain() *fakeChain {
@@ -82,7 +85,14 @@ func (f *fakeChain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch r.URL.Path {
+	case "/header":
+		if f.noHeader {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"result":{"header":{"chain_id":%q,"height":"%d"}}}`, f.chainID, f.tip+1)
 	case "/status":
+		f.statuses.Add(1)
 		fmt.Fprintf(w, `{"result":{"node_info":{"network":%q},"sync_info":{"latest_block_height":"%d"}}}`, f.chainID, f.tip+1)
 	case "/block_results":
 		h, _ := strconv.ParseUint(r.URL.Query().Get("height"), 10, 64)
@@ -451,3 +461,24 @@ func must(t testing.TB, err error) {
 }
 
 func base64Std(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+func TestTipComesFromHeaderAndFallsBackToStatus(t *testing.T) {
+	for _, noHeader := range []bool{false, true} {
+		chain := newFakeChain()
+		chain.tip, chain.noHeader = 41, noHeader
+		srv := httptest.NewServer(chain)
+		c := &cometReader{rpcURL: srv.URL, http: srv.Client(), concurrency: 1}
+		height, network, err := c.status(context.Background())
+		srv.Close()
+		if err != nil || height != 42 || network != testChainID {
+			t.Fatalf("noHeader %v: %d %q %v", noHeader, height, network, err)
+		}
+		if got := chain.statuses.Load(); (got != 0) != noHeader {
+			t.Fatalf("noHeader %v: %d /status", noHeader, got)
+		}
+		// An endpoint that does not answer is not asked twice.
+		if _, _, err := c.status(context.Background()); err == nil {
+			t.Fatal("no error from a closed endpoint")
+		}
+	}
+}
