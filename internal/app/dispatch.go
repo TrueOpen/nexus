@@ -268,6 +268,7 @@ func newDirectDispatch(d *directDispatch, deps directDispatchDeps) error {
 	if err != nil {
 		return err
 	}
+	drawer.LogSlowDraws(d.log)
 	var hardBlocker handraise.HardBlocker
 	if perf, ok := deps.Chain.(chaincli.PerformanceReader); ok {
 		hardBlocker = newPerformanceHardBlocker(deps.Config, perf, deps.Chain, time.Now)
