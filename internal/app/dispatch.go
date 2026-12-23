@@ -75,6 +75,11 @@ func (d *directDispatch) Start(context.Context) error {
 		defer d.wg.Done()
 		_ = d.Registry.Run(ctx, func(issued *handraise.IssuedRoot) { d.pushRoot(ctx, issued, d.streams.Operators()) })
 	}()
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+		_ = d.Registry.RunAhead(ctx)
+	}()
 	if d.Capacity != nil {
 		d.wg.Add(1)
 		go func() {

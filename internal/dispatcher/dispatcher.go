@@ -496,7 +496,7 @@ func New(cfg Config, params Params) (*Dispatcher, error) {
 	}
 	d.slots.used = map[string]slotUse{}
 	if obs, ok := cfg.Handraises.(interface {
-		Observe(func(string, *taskv1.StandingHandraiseV1))
+		Observe(func(string, *taskv1.StandingHandraiseV1, time.Time))
 	}); ok {
 		obs.Observe(d.observeHandraise)
 	}
@@ -542,9 +542,9 @@ func (d *Dispatcher) Stop(context.Context) error {
 }
 
 // observeHandraise switches operator's slot book to h as it arrives (D9 round-02): the tickets
-// unanswered at this point in the operator's stream are the ones h may not count.
-func (d *Dispatcher) observeHandraise(operator string, h *taskv1.StandingHandraiseV1) {
-	d.slots.observe(operator, h, d.clock.Now())
+// unanswered at receivedAt, its point in the operator's stream, are the ones h may not count.
+func (d *Dispatcher) observeHandraise(operator string, h *taskv1.StandingHandraiseV1, receivedAt time.Time) {
+	d.slots.observe(operator, h, receivedAt, d.clock.Now())
 }
 
 // errOfferDeferred is issue's answer for an order whose candidate already has
