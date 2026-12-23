@@ -45,8 +45,8 @@ mkdir -p -m 0700 \
 
 echo "[4/4] Mounting protected ZDR data volume (${DATA_MODE}) at ${DATA_MOUNT}..."
 mkdir -p -m 0700 "${DATA_MOUNT}"
-if mountpoint -q "${DATA_MOUNT}"; then
-  echo "  ${DATA_MOUNT} is already mounted."
+if awk -v mp="${DATA_MOUNT}" '$2 == mp && ($3 == "tmpfs" || $3 == "ramfs" || $1 ~ "^/dev/(mapper/trueopen_tee_|dm-)") {found=1} END {exit !found}' /proc/mounts; then
+  echo "  ${DATA_MOUNT} is already mounted on a protected volume."
 else
   case "${DATA_MODE}" in
     tmpfs)
