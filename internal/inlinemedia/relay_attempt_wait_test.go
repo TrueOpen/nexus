@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -259,14 +260,30 @@ func TestAttemptWaitersAreCapped(t *testing.T) {
 	}
 }
 
+// TestCancelledUploadStopsWaitingAndFreesItsSlot runs over HTTP/2, as a Worker's upload to a TLS
+// Builder does: the client's stream reset cancels the request context. Over HTTP/1.1 the server
+// sees a client go away only once it reads the body, which a waiting upload does not do, so there
+// the slot is held until the wait limit.
 func TestCancelledUploadStopsWaitingAndFreesItsSlot(t *testing.T) {
 	f, book := waitFixture(t, 5*time.Second, 1)
+	h2 := httptest.NewUnstartedServer(f.srv.Config.Handler)
+	h2.EnableHTTP2 = true
+	h2.StartTLS()
+	t.Cleanup(h2.Close)
 	task := f.unbookedTask(0x39)
 	payload := []byte("client gives up")
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
-	_, took, err := f.postTimed(ctx, task, payload, f.proofHeader(task, payload))
-	if err == nil || took > 2*time.Second {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, h2.URL+strings.TrimPrefix(f.url(task), f.srv.URL), bytes.NewReader(payload))
+	req.Header.Set(dispatch.InlineMediaProofHeader, f.proofHeader(task, payload))
+	start := time.Now()
+	resp, err := h2.Client().Do(req)
+	took := time.Since(start)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatalf("cancelled upload was answered %d (proto %s)", resp.StatusCode, resp.Proto)
+	}
+	if took > 2*time.Second {
 		t.Fatalf("cancelled upload: err %v after %v", err, took)
 	}
 	deadline := time.Now().Add(2 * time.Second)
