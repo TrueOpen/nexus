@@ -18,6 +18,9 @@ import (
 	"github.com/TrueOpen/nexus/internal/config"
 )
 
+// The Builder's attempt book is what the relay waits on.
+var _ AttemptWatcher = (*attempt.Book)(nil)
+
 // watchAttempts is an attempt book that announces changes, like attempt.Book.
 type watchAttempts struct {
 	mu       sync.Mutex
