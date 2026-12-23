@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/TrueOpen/wire/dispatch"
@@ -18,7 +19,14 @@ type Drawer struct {
 	pools   *PoolCache
 	log     *slog.Logger
 	now     func() time.Time
+
+	usedMu sync.Mutex
+	// used holds, per profile, the newest epoch an order of it was drawn in.
+	used map[Profile]uint64
 }
+
+// warmEpochs is how many epochs after its last order a profile's pool is still built ahead.
+const warmEpochs = 2
 
 // slowDraw is the duration above which a draw is logged. Draws normally read only caches; one that
 // had to read the chain (a new epoch's seed or key, or a profile's pool in it) can take seconds.
@@ -29,7 +37,7 @@ func NewDrawer(chainID string, epochs EpochSource, keys *VRFKeys, pools *PoolCac
 	if chainID == "" || epochs == nil || keys == nil || pools == nil {
 		return nil, fmt.Errorf("drawer needs the chain id, epoch source, VRF keys and pool cache")
 	}
-	return &Drawer{chainID: chainID, epochs: epochs, keys: keys, pools: pools, now: time.Now}, nil
+	return &Drawer{chainID: chainID, epochs: epochs, keys: keys, pools: pools, now: time.Now, used: map[Profile]uint64{}}, nil
 }
 
 // LogSlowDraws logs to log each draw that takes longer than slowDraw, with the time its steps
@@ -100,6 +108,48 @@ func (d *Drawer) CachedPool(ep Epoch, profile Profile) (*Pool, bool) {
 	return d.pools.Cached(ep, profile)
 }
 
+// WarmPools builds the pools of the epoch containing height for the profiles drawn in the last
+// warmEpochs epochs, unless they are built already, so the first order of an epoch does not wait
+// for the pool to be read from the chain. A pool belongs to its epoch, snapshot and profile and
+// never changes: Draw uses exactly what it would have built itself.
+func (d *Drawer) WarmPools(ctx context.Context, height uint64) error {
+	d.usedMu.Lock()
+	idle := len(d.used) == 0
+	d.usedMu.Unlock()
+	if idle {
+		return nil
+	}
+	ep, err := d.epochs.EpochOf(ctx, height)
+	if err != nil {
+		return err
+	}
+	var profiles []Profile
+	d.usedMu.Lock()
+	for profile, last := range d.used {
+		if last+warmEpochs < ep.Number {
+			delete(d.used, profile)
+			continue
+		}
+		profiles = append(profiles, profile)
+	}
+	d.usedMu.Unlock()
+	for _, profile := range profiles {
+		if _, ok := d.pools.Cached(ep, profile); ok {
+			continue
+		}
+		if _, poolErr := d.pools.Pool(ctx, ep, profile); poolErr != nil {
+			err = errors.Join(err, poolErr)
+		}
+	}
+	return err
+}
+
+func (d *Drawer) noteUsed(profile Profile, epoch uint64) {
+	d.usedMu.Lock()
+	defer d.usedMu.Unlock()
+	d.used[profile] = max(d.used[profile], epoch)
+}
+
 // Draw is the randomness context and full-pool order of one order, shared by all its tickets.
 type Draw struct {
 	Epoch Epoch
@@ -128,6 +178,7 @@ func (d *Drawer) Draw(ctx context.Context, sessionID [32]byte, sequence, earlies
 	if err != nil {
 		return nil, err
 	}
+	d.noteUsed(profile, ep.Number)
 	_, t.poolCached = d.pools.Cached(ep, profile)
 	pool, err := d.pools.Pool(ctx, ep, profile)
 	t.pool = d.now().Sub(keyDone)

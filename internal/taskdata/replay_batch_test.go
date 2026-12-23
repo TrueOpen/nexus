@@ -16,15 +16,15 @@ func TestConsumeNonceWritesOneConsistentBatch(t *testing.T) {
 	ctx := context.Background()
 	user := fx.user.Address()
 	nonceA, nonceB := bytes.Repeat([]byte{0xa}, 16), bytes.Repeat([]byte{0xb}, 16)
-	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, user, nonceA, 105, 1000); err != nil {
+	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, user, nonceA, 105, 1000, 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, user, nonceB, 106, 1000); err != nil {
+	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, user, nonceB, 106, 1000, 0); err != nil {
 		t.Fatal(err)
 	}
 	fx.authority.height = 107
 	// nonceA again: its old record expired (105 < 107) and is replaced; nonceB's (106) is pruned.
-	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, user, nonceA, 120, 1000); err != nil {
+	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, user, nonceA, 120, 1000, 0); err != nil {
 		t.Fatalf("reused expired nonce: %v", err)
 	}
 	records := map[string][]byte{}
@@ -48,7 +48,7 @@ func TestConsumeNonceWritesOneConsistentBatch(t *testing.T) {
 	if err != nil || expiry != 120 || records[replayKey] == nil {
 		t.Fatalf("index %q does not name the stored record at expiry 120", index[0])
 	}
-	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, user, nonceA, 120, 1000); !errors.Is(err, ErrReplay) {
+	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, user, nonceA, 120, 1000, 0); !errors.Is(err, ErrReplay) {
 		t.Fatalf("replay after the batch: %v, want ErrReplay", err)
 	}
 }
@@ -63,7 +63,7 @@ func TestConsumeNonceBatchFailureStoresNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := authorizer.AuthorizeOpenTaskRequest(context.Background(), fx.user.Address(), bytes.Repeat([]byte{1}, 16), 110, 1000); !errors.Is(err, ErrStorage) {
+	if err := authorizer.AuthorizeOpenTaskRequest(context.Background(), fx.user.Address(), bytes.Repeat([]byte{1}, 16), 110, 1000, 0); !errors.Is(err, ErrStorage) {
 		t.Fatalf("batch failure: %v, want ErrStorage", err)
 	}
 	found := false

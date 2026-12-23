@@ -63,7 +63,7 @@ type fakeTaskDataAPI struct {
 	fin               *taskdata.OutputFin
 }
 
-func (f *fakeTaskDataAPI) AuthorizeOpenTaskRequest(_ context.Context, requester string, nonce []byte, expiry, orderExpireHeight uint64) error {
+func (f *fakeTaskDataAPI) AuthorizeOpenTaskRequest(_ context.Context, requester string, nonce []byte, expiry, orderExpireHeight, knownHeight uint64) error {
 	f.openTaskRequester = requester
 	f.openTaskNonce = append([]byte(nil), nonce...)
 	f.openTaskExpiry = expiry

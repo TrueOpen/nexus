@@ -94,6 +94,10 @@ type AuthParams struct {
 	// prechecked.
 	SessionKeys sdkauth.SessionKeys
 	FeeDenom    string
+	// Head, when set, returns the newest height this Builder has seen committed, 0 for none,
+	// without reading the chain. With SessionKeys it lets an OpenTask read the session's state
+	// beside the current height.
+	Head func() uint64
 	// Precheck, when set, is the dispatching Builder's OpenTask precheck (inflight.Prechecker): it
 	// replaces the registered-key order precheck above and also judges expiry, binding,
 	// freshness, sequence, in-flight limits and funds. FeeDenom must then be set.

@@ -107,7 +107,7 @@ func TestOpenTaskNonceSyncCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.AuthorizeOpenTaskRequest(context.Background(), fx.user.Address(), bytes.Repeat([]byte{3}, 16), 110, 1000); err != nil {
+	if err := a.AuthorizeOpenTaskRequest(context.Background(), fx.user.Address(), bytes.Repeat([]byte{3}, 16), 110, 1000, 0); err != nil {
 		t.Fatal(err)
 	}
 	if backend.Synced() != 0 || backend.Deferred() != 1 {
@@ -127,7 +127,7 @@ func TestOpenTaskNonceCrashRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	nonce := bytes.Repeat([]byte{4}, 16)
-	if err := a.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 1000); err != nil {
+	if err := a.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 1000, 0); err != nil {
 		t.Fatal(err)
 	}
 	reopen := func(store kv.Store) *Authorizer {
@@ -138,16 +138,16 @@ func TestOpenTaskNonceCrashRecovery(t *testing.T) {
 		}
 		return reopened
 	}
-	if err := reopen(backend).AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 1000); !errors.Is(err, ErrReplay) {
+	if err := reopen(backend).AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 1000, 0); !errors.Is(err, ErrReplay) {
 		t.Fatalf("replay after a clean restart = %v", err)
 	}
-	if err := reopen(backend.Crash()).AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 1000); err != nil {
+	if err := reopen(backend.Crash()).AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 1000, 0); err != nil {
 		t.Fatalf("a request that left nothing durable is judged afresh after a crash: %v", err)
 	}
 	if err := backend.Set(kv.NSInflight, "order/commit", []byte("x")); err != nil {
 		t.Fatal(err)
 	}
-	if err := reopen(backend.Crash()).AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 1000); !errors.Is(err, ErrReplay) {
+	if err := reopen(backend.Crash()).AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 1000, 0); !errors.Is(err, ErrReplay) {
 		t.Fatalf("replay after a crash past the order's commit = %v", err)
 	}
 }

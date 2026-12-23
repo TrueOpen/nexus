@@ -48,6 +48,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
 	"github.com/TrueOpen/nexus/internal/servicekey"
+	"github.com/TrueOpen/nexus/internal/stagetiming"
 	"github.com/TrueOpen/nexus/internal/types"
 	"github.com/TrueOpen/nexus/internal/workerquota"
 )
@@ -223,6 +224,12 @@ type Drawer interface {
 	StartHeight(ctx context.Context, epoch uint64) (uint64, error)
 }
 
+// poolWarmer is a Drawer that can build the pools of an epoch ahead of its orders
+// (dispatchdraw.Drawer).
+type poolWarmer interface {
+	WarmPools(ctx context.Context, height uint64) error
+}
+
 // Sessions reads session states and the head (inflight.SessionCache).
 type Sessions interface {
 	Lookup(ctx context.Context, sessionID string) (inflight.Session, uint64, error)
@@ -393,6 +400,8 @@ type Dispatcher struct {
 	clock  Clock
 	params atomic.Pointer[Params]
 	slots  slotBook
+	// warming is set while a run of warmPools is under way.
+	warming atomic.Bool
 	// v1Pause is the V1 (model, environment class) dispatch pause gate (v1_pause.go); nil: none.
 	v1Pause v1PauseSlot
 	// offers bounds the offers out to one Worker at a time (dispatch.max_offers_out_per_worker).
@@ -447,6 +456,12 @@ type order struct {
 	takenAt  time.Time
 	waited   bool
 	ticketAt time.Time
+	// timing sums where the order's time went from being taken to its accept, refusals and earlier
+	// offers included; nil for an order resumed after a restart. offers counts the offers sent and
+	// refusals are the reject reasons it got, in order. They only feed the "dispatch accepted" line.
+	timing   *stagetiming.Recorder
+	offers   int
+	refusals []string
 	// eshWaitSince is when the order started waiting for the head to reach its
 	// earliest_submit_height minus one (zero while it does not wait).
 	eshWaitSince   time.Time
@@ -698,6 +713,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, o types.Order) error {
 		}
 		existing.signed, existing.roster = &signed, nil
 		existing.takenAt, existing.waited = d.clock.Now(), false
+		existing.timing, existing.offers, existing.refusals = stagetiming.New(), 0, nil
 		existing.mu.Unlock()
 		d.mu.Lock()
 		d.byTask[o.TaskID] = existing
@@ -711,7 +727,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, o types.Order) error {
 		if err := saveStateDeferred(d.cfg.Store, st); err != nil {
 			return err
 		}
-		existing = &order{st: st, signed: &signed, takenAt: d.clock.Now()}
+		existing = &order{st: st, signed: &signed, takenAt: d.clock.Now(), timing: stagetiming.New()}
 		d.register(existing)
 	}
 	if err := d.cfg.Ledger.Commit(&inflight.Reservation{SessionID: o.SessionID, Sequence: o.OrderSequence, TaskHash: o.TaskHash}); err != nil {
