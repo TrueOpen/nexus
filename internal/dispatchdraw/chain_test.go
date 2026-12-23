@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -364,6 +365,7 @@ func TestChainEpochsMatchTheWireSeedDerivation(t *testing.T) {
 }
 
 type poolPager struct {
+	mu      sync.Mutex
 	members []*hubv1.CandidatePoolMemberViewV1
 	asked   []chaincli.CandidatePoolMemberKey
 	views   map[string]*hubv1.CandidatePoolSnapshotMemberViewV1
@@ -377,6 +379,8 @@ func (p *poolPager) QueryCandidatePoolMembers(_ context.Context, _, token []byte
 }
 
 func (p *poolPager) QueryCandidatePoolSnapshotMember(_ context.Context, key chaincli.CandidatePoolMemberKey) (*hubv1.CandidatePoolSnapshotMemberViewV1, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.asked = append(p.asked, key)
 	return p.views[key.Operator], nil
 }
