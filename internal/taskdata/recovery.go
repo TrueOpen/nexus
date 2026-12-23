@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TrueOpen/nexus/internal/kv"
@@ -35,6 +37,16 @@ type RecoveryResolver interface {
 // still have an object.
 type cleanupCachePruner interface {
 	PruneCleanupCache(held map[string]struct{})
+}
+
+// indexCheckConcurrency bounds how many INPUT copies the start-up index check looks up at once.
+// A lookup reads the chain once the member record of the copy is pruned.
+const indexCheckConcurrency = 8
+
+// memberTaskReader is a resolver that says how long each chain read of HeldAsMember took since it
+// was last asked.
+type memberTaskReader interface {
+	TakeMemberTaskReads() []time.Duration
 }
 
 type tombstoneRecord struct {
@@ -122,11 +134,14 @@ func (s *Store) Recover(ctx context.Context, resolver RecoveryResolver) error {
 // of the task has the accepted order, the index moves to it, as a version turning READY takes it
 // (indexInput). Otherwise it is left and, unless it names a copy held as a group member, warned
 // about: a version whose order never reached the chain is released by retention once its retention
-// ends, and the index with it. An index naming a missing object is only reported. records are all
-// the metadata records; caller holds the exclusive maintenance lock.
+// ends, and the index with it. An index naming a missing object is only reported. The indexes left
+// are looked up as member copies last, indexCheckConcurrency at a time, because that may read the
+// chain for each of them; it decides nothing but the warning. records are all the metadata records;
+// caller holds the exclusive maintenance lock.
 func (s *Store) checkInputIndex(ctx context.Context, resolver RecoveryResolver, records map[string]metadataRecord) {
 	suffix := "|" + ObjectKindInput.String()
-	var refs []ObjectRef
+	started := time.Now()
+	var refs, left []ObjectRef
 	if err := s.backend.Scan(kv.NSTaskDataObjectIndex, func(indexKey string, raw []byte) bool {
 		if !strings.HasSuffix(indexKey, suffix) {
 			return true
@@ -162,14 +177,7 @@ func (s *Store) checkInputIndex(ctx context.Context, resolver RecoveryResolver, 
 			continue
 		}
 		if !found {
-			held, err := resolver.HeldAsMember(ctx, ref)
-			if err == nil && held {
-				s.log.Debug("task input index names a copy held as a group member",
-					"session_id", ref.SessionID, "task_id", ref.TaskID, "task_hash", ref.TaskHash)
-				continue
-			}
-			s.log.Warn("task input index names a version without an accepted order and no other version has one; left for retention",
-				"session_id", ref.SessionID, "task_id", ref.TaskID, "task_hash", ref.TaskHash, "content_hash", ref.ContentHash, "err", err)
+			left = append(left, ref)
 			continue
 		}
 		if err := s.indexInput(target, true); err != nil {
@@ -177,6 +185,48 @@ func (s *Store) checkInputIndex(ctx context.Context, resolver RecoveryResolver, 
 				"task_hash", target.TaskHash, "err", err)
 		}
 	}
+
+	if len(left) == 0 {
+		return
+	}
+	type answer struct {
+		held bool
+		err  error
+	}
+	answers := make([]answer, len(left))
+	slots := make(chan struct{}, indexCheckConcurrency)
+	var wg sync.WaitGroup
+	for i, ref := range left {
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			answers[i].held, answers[i].err = resolver.HeldAsMember(ctx, ref)
+		}()
+	}
+	wg.Wait()
+	for i, ref := range left {
+		if answers[i].err == nil && answers[i].held {
+			s.log.Debug("task input index names a copy held as a group member",
+				"session_id", ref.SessionID, "task_id", ref.TaskID, "task_hash", ref.TaskHash)
+			continue
+		}
+		s.log.Warn("task input index names a version without an accepted order and no other version has one; left for retention",
+			"session_id", ref.SessionID, "task_id", ref.TaskID, "task_hash", ref.TaskHash, "content_hash", ref.ContentHash, "err", answers[i].err)
+	}
+
+	attrs := []any{"indexes", len(refs), "member_lookups", len(left), "duration_ms", time.Since(started).Milliseconds()}
+	if reader, ok := resolver.(memberTaskReader); ok {
+		reads := reader.TakeMemberTaskReads()
+		attrs = append(attrs, "chain_reads", len(reads))
+		if len(reads) > 0 {
+			slices.Sort(reads)
+			attrs = append(attrs, "read_p50_ms", reads[len(reads)/2].Milliseconds(),
+				"read_p90_ms", reads[len(reads)*9/10].Milliseconds(), "read_max_ms", reads[len(reads)-1].Milliseconds())
+		}
+	}
+	s.log.Info("task input indexes checked", attrs...)
 }
 
 // acceptedReadyVersion is the only READY INPUT version of ref's task, other than ref, that the

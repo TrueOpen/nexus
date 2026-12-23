@@ -59,6 +59,11 @@ type RecoveryPolicy struct {
 	recheck        time.Duration
 	now            func() time.Time
 	jitter         func(time.Duration) time.Duration
+
+	// memberReadsMu guards memberReads, the durations of the chain reads HeldAsMember made since
+	// TakeMemberTaskReads was last called.
+	memberReadsMu sync.Mutex
+	memberReads   []time.Duration
 }
 
 // cleanupPending is one "not scheduled" answer: it holds for the height it was read at, so one
@@ -124,7 +129,11 @@ func (p *RecoveryPolicy) HeldAsMember(ctx context.Context, key ObjectKey) (bool,
 			return held, err
 		}
 	}
+	started := time.Now()
 	task, err := p.authority.QueryTask(ctx, chaincli.TaskKey{SessionID: key.SessionID, TaskID: key.TaskID})
+	p.memberReadsMu.Lock()
+	p.memberReads = append(p.memberReads, time.Since(started))
+	p.memberReadsMu.Unlock()
 	if errors.Is(err, chaincli.ErrNotFound) {
 		return false, nil
 	}
@@ -134,6 +143,15 @@ func (p *RecoveryPolicy) HeldAsMember(ctx context.Context, key ObjectKey) (bool,
 	accepted := task.Assignment
 	return accepted.AcceptedTaskHash != "" && accepted.AcceptedTaskHash == key.TaskHash &&
 		(accepted.AcceptedInputHash == "" || InputContentHash(accepted.AcceptedInputHash) == key.ContentHash), nil
+}
+
+// TakeMemberTaskReads returns how long each chain read of HeldAsMember took since the last call.
+func (p *RecoveryPolicy) TakeMemberTaskReads() []time.Duration {
+	p.memberReadsMu.Lock()
+	defer p.memberReadsMu.Unlock()
+	reads := p.memberReads
+	p.memberReads = nil
+	return reads
 }
 
 func (p *RecoveryPolicy) RevalidatePrepared(ctx context.Context, metadata Metadata) (bool, error) {
