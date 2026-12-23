@@ -177,6 +177,38 @@ type Relay struct {
 	receiptOrder  []string
 	conflicts     map[string]ConflictRecord
 	conflictOrder []string
+
+	uploads uploadGauge
+}
+
+// uploadTiming is what one upload spent on this Builder. key and attemptWait
+// are durations; the others count from startedAt, when the handler was entered,
+// so they do not include the time the request took to arrive.
+type uploadTiming struct {
+	startedAt          time.Time
+	key, attemptWait   time.Duration
+	checked, firstByte time.Duration
+}
+
+// uploadGauge counts the uploads whose file is being received.
+type uploadGauge struct {
+	mu    sync.Mutex
+	count int
+	bytes uint64
+}
+
+// enter counts an upload of size bytes until leave is called, and returns the
+// ones that were already being received.
+func (g *uploadGauge) enter(size uint64) (count int, bytes uint64, leave func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	count, bytes = g.count, g.bytes
+	g.count, g.bytes = g.count+1, g.bytes+size
+	return count, bytes, func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.count, g.bytes = g.count-1, g.bytes-size
+	}
 }
 
 type receiptObservation struct {
@@ -526,7 +558,7 @@ func (r *Relay) verifyOutputChunkSignature(raw string, proof dispatch.InlineMedi
 	return hex.EncodeToString(sig), nil
 }
 
-func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proof dispatch.InlineMediaDeliveryProofV1) ([32]byte, []byte, error) {
+func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proof dispatch.InlineMediaDeliveryProofV1, timing *uploadTiming) ([32]byte, []byte, error) {
 	pSession, okPS := hash32text.ToInternal(proof.SessionID)
 	pTask, okPT := hash32text.ToInternal(proof.TaskID)
 	if !okPS || !okPT || pSession != sNorm || pTask != tNorm {
@@ -565,9 +597,11 @@ func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proo
 	}
 	var workerPubKey []byte
 	if r.deps.ServiceKeys != nil {
+		keyAt := time.Now()
 		pubKey, keyState, kErr := servicekey.Current(
 			ctx, r.deps.ServiceKeys, r.deps.AddressPrefix, servicekey.ParticipantCortex, proof.WorkerOperatorAddress,
 		)
+		timing.key = time.Since(keyAt)
 		if kErr != nil {
 			return [32]byte{}, nil, fmt.Errorf("resolve worker service key: %w", kErr)
 		}
@@ -582,7 +616,10 @@ func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proo
 		workerPubKey = pubKey
 	}
 	if watcher != nil {
-		if err := r.awaitAttempt(ctx, watcher, sNorm, tNorm, proof); err != nil {
+		waitAt := time.Now()
+		err := r.awaitAttempt(ctx, watcher, sNorm, tNorm, proof)
+		timing.attemptWait = time.Since(waitAt)
+		if err != nil {
 			return [32]byte{}, nil, err
 		}
 	}
@@ -698,9 +735,10 @@ func (r *Relay) UploadHandler() http.Handler {
 			http.Error(w, `{"error":"INLINE_OUTPUT_MAX_BYTES_EXCEEDED"}`, http.StatusRequestEntityTooLarge)
 			return
 		}
-		deadline := time.Now().Add(r.uploadTimeout)
+		timing := &uploadTiming{startedAt: time.Now()}
+		deadline := timing.startedAt.Add(r.uploadTimeout)
 		authCtx, cancelAuth := context.WithDeadline(req.Context(), deadline)
-		outputHash32, workerPubKey, err := r.authenticateProof(authCtx, sNorm, tNorm, proof)
+		outputHash32, workerPubKey, err := r.authenticateProof(authCtx, sNorm, tNorm, proof, timing)
 		authTimedOut := authCtx.Err() != nil && req.Context().Err() == nil
 		cancelAuth()
 		if err != nil {
@@ -801,10 +839,16 @@ func (r *Relay) UploadHandler() http.Handler {
 			return
 		}
 
+		timing.checked = time.Since(timing.startedAt)
+		others, otherBytes, leave := r.uploads.enter(proof.OutputSizeBytes)
+		defer leave()
 		chunk := make([]byte, streamReadChunkBytes)
 		for {
 			n, rErr := verifier.Read(chunk)
 			if n > 0 {
+				if timing.firstByte == 0 {
+					timing.firstByte = time.Since(timing.startedAt)
+				}
 				ent.mu.Lock()
 				ent.buf = append(ent.buf, chunk[:n]...)
 				ent.cond.Broadcast()
@@ -826,10 +870,11 @@ func (r *Relay) UploadHandler() http.Handler {
 			}
 		}
 
+		verifiedAt := time.Now()
 		ent.mu.Lock()
 		ent.done = true
 		ent.verified = true
-		ent.completedAt = time.Now()
+		ent.completedAt = verifiedAt
 		var audioSnapshot []byte
 		observeAudio := r.deps.OnVerifiedAudio != nil && (proof.MediaType == "audio/wav" || proof.MeasuredAudioDurationMS > 0)
 		if observeAudio {
@@ -845,6 +890,12 @@ func (r *Relay) UploadHandler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"accepted":true,"verified":true}`))
 		_ = rc.Flush()
+		r.log.Info("inline_media_received", "session_id", sNorm, "task_id", tNorm, "size_bytes", proof.OutputSizeBytes,
+			"key_ms", timing.key.Milliseconds(), "attempt_wait_ms", timing.attemptWait.Milliseconds(),
+			"checked_ms", timing.checked.Milliseconds(), "first_byte_ms", timing.firstByte.Milliseconds(),
+			"verified_ms", verifiedAt.Sub(timing.startedAt).Milliseconds(),
+			"answered_ms", time.Since(timing.startedAt).Milliseconds(),
+			"other_uploads", others, "other_upload_bytes", otherBytes)
 		if observeAudio {
 			// Off the handler: a client that reads the response to its end (the Worker's does)
 			// is only released when this handler returns, so the observer must not run on it.
