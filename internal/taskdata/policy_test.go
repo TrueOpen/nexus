@@ -128,8 +128,8 @@ func TestRecoveryPolicyRetentionFollowsChainCleanup(t *testing.T) {
 	}
 }
 
-// One sweep asks the chain once per task, not once per object; a started cleanup is never asked
-// again; an outage is not cached.
+// Without a recheck interval one sweep asks the chain once per task, not once per object, and the
+// next height asks again; a started cleanup is read for every deletion; an outage is not cached.
 func TestRecoveryPolicyRetentionCachesCleanupQueries(t *testing.T) {
 	fx := newAuthorizerFixture(t)
 	cleanup := &fakeCleanup{status: chaincli.EvidenceCleanupNotScheduled}
@@ -156,9 +156,8 @@ func TestRecoveryPolicyRetentionCachesCleanupQueries(t *testing.T) {
 	}
 	cleanup.status = chaincli.EvidenceCleanupCompacted
 	sweep(152)
-	sweep(153)
-	if cleanup.calls != 3 {
-		t.Fatalf("a compacted task must not be asked again: %d calls", cleanup.calls)
+	if cleanup.calls != 2+len(objects) {
+		t.Fatalf("a started cleanup must be read for every object it deletes: %d calls", cleanup.calls)
 	}
 
 	outage := &fakeCleanup{err: errors.New("node offline")}

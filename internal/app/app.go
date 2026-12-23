@@ -779,6 +779,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("task data recovery: %w", err)
 	}
+	recoveryPolicy.SetCleanupRecheck(cfg.TaskData.CleanupRecheckInterval)
 	taskDataModule := &taskDataLifecycle{
 		log: log, store: taskStore, policy: recoveryPolicy, authority: taskAuthority,
 		interval: cfg.TaskData.SweepInterval,

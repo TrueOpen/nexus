@@ -31,6 +31,12 @@ type RecoveryResolver interface {
 	Retention(context.Context, Metadata, uint64) (RetentionDecision, error)
 }
 
+// cleanupCachePruner is a resolver that remembers answers per task; a sweep tells it which tasks
+// still have an object.
+type cleanupCachePruner interface {
+	PruneCleanupCache(held map[string]struct{})
+}
+
 type tombstoneRecord struct {
 	Key                 ObjectKey       `json:"key"`
 	SemanticHash        string          `json:"semantic_hash"`
@@ -353,6 +359,13 @@ func (s *Store) sweep(ctx context.Context, height uint64, resolver RecoveryResol
 	records, err := s.pruneFetchReceipts()
 	if err != nil {
 		return err
+	}
+	if pruner, ok := resolver.(cleanupCachePruner); ok {
+		held := make(map[string]struct{}, len(records))
+		for _, record := range records {
+			held[record.Metadata.Key.TaskID] = struct{}{}
+		}
+		pruner.PruneCleanupCache(held)
 	}
 	stats.blobs, err = s.collectBlobs(watch, records, nil)
 	return err
