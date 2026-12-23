@@ -160,7 +160,8 @@ type Relay struct {
 	maxRetainedBytes  uint64
 	conflictRetention time.Duration
 	// attemptWait bounds how long a signed upload waits for its attempt (0: no wait);
-	// attemptWaitSlots holds one token per upload waiting now.
+	// attemptWaitSlots holds one token per upload without an attempt, from before its service key
+	// is resolved until its wait ends.
 	attemptWait      time.Duration
 	attemptWaitSlots chan struct{}
 
@@ -543,15 +544,24 @@ func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proo
 		return [32]byte{}, nil, err
 	}
 	// An attempt that is booked but ended, or that is another session's, ticket's or Worker's,
-	// refuses the upload at once. Only a task with no attempt booked yet may wait for it, and only
-	// once the Worker's signature below has checked out.
-	unbooked := false
+	// refuses the upload at once. Only a task with no attempt booked yet may wait for it. Its slot
+	// is taken before the service key is resolved, so uploads that name no known task cost at most
+	// as many chain reads at a time as there are slots; the wait itself starts only once the
+	// Worker's signature has checked out.
+	var watcher AttemptWatcher
 	if r.deps.Attempts != nil {
 		missing, aErr := r.checkAttempt(sNorm, tNorm, proof)
 		if aErr != nil && !missing {
 			return [32]byte{}, nil, aErr
 		}
-		unbooked = missing
+		if missing {
+			w, release, ok := r.reserveAttemptWait(proof.WorkerOperatorAddress)
+			if !ok {
+				return [32]byte{}, nil, aErr
+			}
+			defer release()
+			watcher = w
+		}
 	}
 	var workerPubKey []byte
 	if r.deps.ServiceKeys != nil {
@@ -571,8 +581,8 @@ func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proo
 		}
 		workerPubKey = pubKey
 	}
-	if unbooked {
-		if err := r.awaitAttempt(ctx, sNorm, tNorm, proof, workerPubKey != nil); err != nil {
+	if watcher != nil {
+		if err := r.awaitAttempt(ctx, watcher, sNorm, tNorm, proof); err != nil {
 			return [32]byte{}, nil, err
 		}
 	}
@@ -606,24 +616,31 @@ func (r *Relay) checkAttempt(sNorm, tNorm string, proof dispatch.InlineMediaDeli
 	return false, nil
 }
 
-// awaitAttempt holds a signed upload whose task has no attempt booked yet until the attempt
-// appears, then runs the full attempt check again. The Worker starts computing once its accept
-// is on the stream, so with a fast model its upload can arrive before this Builder has handled
-// the accept. The wait is bounded (attemptWait), happens before any of the body is read, ends
-// with the request's context, and is refused at once when attemptWaitSlots is full, when the
-// Worker's signature was not checked (signed is false) or when the Worker is not allowed here.
-func (r *Relay) awaitAttempt(ctx context.Context, sNorm, tNorm string, proof dispatch.InlineMediaDeliveryProofV1, signed bool) error {
-	watcher, ok := r.deps.Attempts.(AttemptWatcher)
-	if !ok || !signed || r.attemptWait <= 0 || !r.workerAllowed(proof.WorkerOperatorAddress) {
-		return errNoLiveAttempt
+// reserveAttemptWait takes the slot of an upload whose task has no attempt booked. It reads nothing
+// from the chain. ok is false, and the upload is refused at once, when waiting is off, the attempt
+// book cannot be watched, there is no service key lookup to check the Worker's signature with, the
+// Worker is not allowed here, or every slot is taken.
+func (r *Relay) reserveAttemptWait(operator string) (watcher AttemptWatcher, release func(), ok bool) {
+	watcher, ok = r.deps.Attempts.(AttemptWatcher)
+	if !ok || r.attemptWait <= 0 || r.deps.ServiceKeys == nil || !r.workerAllowed(operator) {
+		return nil, nil, false
 	}
 	select {
 	case r.attemptWaitSlots <- struct{}{}:
+		return watcher, func() { <-r.attemptWaitSlots }, true
 	default:
 		r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "attempt_wait_busy")
-		return errNoLiveAttempt
+		return nil, nil, false
 	}
-	defer func() { <-r.attemptWaitSlots }()
+}
+
+// awaitAttempt holds a signed upload whose task has no attempt booked yet until the attempt
+// appears, then runs the full attempt check again. The Worker starts computing once its accept
+// is on the stream, so with a fast model its upload can arrive before this Builder has handled
+// the accept. The wait is bounded (attemptWait), happens before any of the body is read and ends
+// with the request's context. The caller has checked the Worker's signature and holds a slot
+// (reserveAttemptWait).
+func (r *Relay) awaitAttempt(ctx context.Context, watcher AttemptWatcher, sNorm, tNorm string, proof dispatch.InlineMediaDeliveryProofV1) error {
 	timer := time.NewTimer(r.attemptWait)
 	defer timer.Stop()
 	for {

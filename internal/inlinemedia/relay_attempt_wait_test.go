@@ -9,12 +9,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/TrueOpen/wire/dispatch"
 
 	"github.com/TrueOpen/nexus/internal/attempt"
+	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
 )
 
@@ -320,5 +322,96 @@ func TestAttemptWaitCanBeTurnedOff(t *testing.T) {
 	}
 	if code != http.StatusUnauthorized || took > time.Second {
 		t.Fatalf("got %d after %v, want 401 at once", code, took)
+	}
+}
+
+// countingKeys counts service key lookups. When hold is set, a lookup announces itself on entered
+// and blocks until hold is closed.
+type countingKeys struct {
+	ServiceKeyLookup
+	n       atomic.Int64
+	entered chan struct{}
+	hold    chan struct{}
+}
+
+func (k *countingKeys) QueryCurrentServiceKey(ctx context.Context, participantType, operator string) (chaincli.ServiceKeyState, error) {
+	k.n.Add(1)
+	if k.hold != nil {
+		k.entered <- struct{}{}
+		<-k.hold
+	}
+	return k.ServiceKeyLookup.QueryCurrentServiceKey(ctx, participantType, operator)
+}
+
+func TestUploadThatMayNotWaitReadsNoServiceKey(t *testing.T) {
+	stranger := makeSigner(t, 0x71).Address()
+	for name, tc := range map[string]struct {
+		cfg  config.InlineMediaConfig
+		tune func(*Deps)
+	}{
+		"wait turned off":        {cfg: config.InlineMediaConfig{AttemptWait: -1}},
+		"Worker not allowed":     {cfg: config.InlineMediaConfig{AttemptWait: time.Second, AllowedWorkers: []string{stranger}}},
+		"book cannot be watched": {cfg: config.InlineMediaConfig{AttemptWait: time.Second}, tune: func(d *Deps) { d.Attempts = mapAttempts{} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			keys := &countingKeys{}
+			f := newRelayFixture(t, tc.cfg, func(d *Deps) {
+				keys.ServiceKeyLookup, d.ServiceKeys = d.ServiceKeys, keys
+				d.Attempts = newWatchAttempts()
+				if tc.tune != nil {
+					tc.tune(d)
+				}
+			})
+			task := f.unbookedTask(0x3b)
+			payload := []byte("no attempt here")
+			code, took, err := f.postTimed(context.Background(), task, payload, f.proofHeader(task, payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if code != http.StatusUnauthorized || took > 500*time.Millisecond {
+				t.Fatalf("got %d after %v, want 401 at once", code, took)
+			}
+			if n := keys.n.Load(); n != 0 {
+				t.Fatalf("%d service key lookups, want 0", n)
+			}
+		})
+	}
+}
+
+// TestAttemptWaitSlotCoversTheServiceKeyLookup fills the only slot with an upload still resolving
+// its service key: a second one is refused without a lookup of its own.
+func TestAttemptWaitSlotCoversTheServiceKeyLookup(t *testing.T) {
+	keys := &countingKeys{entered: make(chan struct{}, 2), hold: make(chan struct{})}
+	book := newWatchAttempts()
+	f := newRelayFixture(t, config.InlineMediaConfig{AttemptWait: 2 * time.Second, MaxAttemptWaiters: 1}, func(d *Deps) {
+		keys.ServiceKeyLookup, d.ServiceKeys = d.ServiceKeys, keys
+		d.Attempts = book
+	})
+	first := f.unbookedTask(0x3c)
+	p1 := []byte("holds the slot")
+	h1 := f.proofHeader(first, p1)
+	done := make(chan int, 1)
+	go func() {
+		code, _, _ := f.postTimed(context.Background(), first, p1, h1)
+		done <- code
+	}()
+	<-keys.entered
+	second := f.unbookedTask(0x3d)
+	p2 := []byte("over the cap")
+	code, took, err := f.postTimed(context.Background(), second, p2, f.proofHeader(second, p2))
+	n := keys.n.Load()
+	book.set(f.liveAttempt(first))
+	close(keys.hold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != http.StatusUnauthorized || took > 500*time.Millisecond {
+		t.Fatalf("second upload: got %d after %v, want 401 at once", code, took)
+	}
+	if n != 1 || f.counter("attempt_wait_busy") != 1 {
+		t.Fatalf("lookups %d (want only the first upload's), busy %d", n, f.counter("attempt_wait_busy"))
+	}
+	if c := <-done; c != http.StatusOK {
+		t.Fatalf("first upload: got %d, want 200", c)
 	}
 }

@@ -127,8 +127,8 @@ type InlineMediaConfig struct {
 	// upload can arrive before this Builder has handled the accept; refusing it then sends the
 	// output down the slow path for no reason.
 	AttemptWait time.Duration `yaml:"attempt_wait"`
-	// MaxAttemptWaiters caps the uploads waiting for their attempt at once; 0 means 64. An upload
-	// past the cap is refused at once, as without the wait.
+	// MaxAttemptWaiters caps the uploads without an attempt being checked or waiting at once; 0
+	// means 64. An upload past the cap is refused at once, before any chain read.
 	MaxAttemptWaiters int `yaml:"max_attempt_waiters"`
 }
 
