@@ -698,13 +698,12 @@ func validateVCEKLeafCertificate(vcek *x509.Certificate, verifyNow time.Time) er
 
 // ParseCRLs decodes one or more X.509 CRLs from PEM blocks or a single raw DER CRL.
 func ParseCRLs(raw []byte) ([]*x509.RevocationList, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
+	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, fmt.Errorf("empty CRL input")
 	}
 	var crls []*x509.RevocationList
-	if bytes.Contains(trimmed, []byte("-----BEGIN")) {
-		rest := trimmed
+	if bytes.Contains(raw, []byte("-----BEGIN")) {
+		rest := raw
 		for {
 			var block *pem.Block
 			block, rest = pem.Decode(rest)
@@ -725,7 +724,7 @@ func ParseCRLs(raw []byte) ([]*x509.RevocationList, error) {
 		}
 		return crls, nil
 	}
-	rl, err := x509.ParseRevocationList(trimmed)
+	rl, err := x509.ParseRevocationList(raw)
 	if err != nil {
 		return nil, fmt.Errorf("parse DER CRL: %w", err)
 	}

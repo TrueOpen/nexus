@@ -363,6 +363,10 @@ func TestStrictSNPReportVCEKCRLTCPFloorAndLivePeerTLS(t *testing.T) {
 		if _, err := VerifyAttestationBundle(bundle, expClean); err != nil {
 			t.Fatalf("clean CRL rejected: %v", err)
 		}
+		// Ensure ParseCRLs passes raw DER bytes unaltered without trimming trailing 0x09..0x20 signature bytes.
+		if _, err := ParseCRLs(cleanCRL); err != nil {
+			t.Fatalf("ParseCRLs DER failed: %v", err)
+		}
 
 		// Revoke VCEK serial 100 (from issueTestVCEK).
 		revokedVCEKCRL, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
