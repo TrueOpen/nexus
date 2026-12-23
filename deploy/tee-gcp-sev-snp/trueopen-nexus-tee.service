@@ -13,14 +13,12 @@ Restart=on-failure
 RestartSec=3s
 
 # Zero core-dump & memory-protection hardening
-# Note: ReadWritePaths is omitted on /mnt/trueopen-ramfs and /mnt/trueopen-tee-data so systemd
-# does not pre-bind-mount host ext4 directories over those paths before ExecStartPre=+ mounts
-# ramfs/tmpfs/dm-crypt in the host mount namespace.
+# Note: ReadWritePaths and PrivateTmp/ProtectHome are intentionally avoided so systemd does not
+# allocate an isolated slave mount namespace before ExecStartPre=+ mounts /mnt/trueopen-ramfs
+# and /mnt/trueopen-tee-data in the host mount namespace.
 LimitCORE=0
 LimitNOFILE=65536
 NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectHome=yes
 DeviceAllow=/dev/sev-guest rw
 DeviceAllow=/dev/urandom r
 DeviceAllow=/dev/null rw
