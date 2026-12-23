@@ -37,6 +37,8 @@ const (
 	defaultUploadTimeout     = 10 * time.Second
 	defaultMaxRetainedBytes  = 256 << 20
 	defaultConflictRetention = 24 * time.Hour
+	defaultAttemptWait       = 2 * time.Second
+	defaultAttemptWaiters    = 64
 	maxRetainedEntries       = 256
 	maxConflictRecords       = 1024
 	maxReceiptObservations   = 4096
@@ -79,6 +81,15 @@ type ConflictRecord struct {
 type AttemptLookup interface {
 	Current(taskID string) (attempt.Attempt, bool)
 }
+
+// AttemptWatcher is implemented by an AttemptLookup that can announce changes of a task's
+// attempt (attempt.Book). Without it an upload is never held for its attempt.
+type AttemptWatcher interface {
+	Watch(taskID string) (<-chan struct{}, func())
+}
+
+// errNoLiveAttempt answers an upload whose task has no live dispatch attempt on this Builder.
+var errNoLiveAttempt = errors.New("task has no live dispatch attempt on this Builder")
 
 // ServiceKeyLookup resolves a participant's active service key on chain.
 type ServiceKeyLookup interface {
@@ -148,6 +159,10 @@ type Relay struct {
 	uploadTimeout     time.Duration
 	maxRetainedBytes  uint64
 	conflictRetention time.Duration
+	// attemptWait bounds how long a signed upload waits for its attempt (0: no wait);
+	// attemptWaitSlots holds one token per upload waiting now.
+	attemptWait      time.Duration
+	attemptWaitSlots chan struct{}
 
 	mu            sync.Mutex
 	entries       map[string]*inlineStreamEntry
@@ -208,6 +223,17 @@ func New(cfg config.InlineMediaConfig, deps Deps) *Relay {
 	if conflictRetention <= 0 {
 		conflictRetention = defaultConflictRetention
 	}
+	attemptWait := cfg.AttemptWait
+	if attemptWait == 0 {
+		attemptWait = defaultAttemptWait
+	}
+	if attemptWait < 0 {
+		attemptWait = 0
+	}
+	waiters := cfg.MaxAttemptWaiters
+	if waiters <= 0 {
+		waiters = defaultAttemptWaiters
+	}
 	allowed := make(map[string]struct{}, len(cfg.AllowedWorkers))
 	for _, op := range cfg.AllowedWorkers {
 		if op = strings.TrimSpace(op); op != "" {
@@ -224,6 +250,8 @@ func New(cfg config.InlineMediaConfig, deps Deps) *Relay {
 		uploadTimeout:     uploadTimeout,
 		maxRetainedBytes:  maxRetained,
 		conflictRetention: conflictRetention,
+		attemptWait:       attemptWait,
+		attemptWaitSlots:  make(chan struct{}, waiters),
 		entries:           make(map[string]*inlineStreamEntry),
 		waiters:           make(map[string][]chan struct{}),
 		receipts:          make(map[string]receiptObservation),
@@ -514,20 +542,16 @@ func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proo
 	if err != nil {
 		return [32]byte{}, nil, err
 	}
+	// An attempt that is booked but ended, or that is another session's, ticket's or Worker's,
+	// refuses the upload at once. Only a task with no attempt booked yet may wait for it, and only
+	// once the Worker's signature below has checked out.
+	unbooked := false
 	if r.deps.Attempts != nil {
-		won, ok := r.deps.Attempts.Current(tNorm)
-		if !ok || !won.Live() {
-			return [32]byte{}, nil, errors.New("task has no live dispatch attempt on this Builder")
+		missing, aErr := r.checkAttempt(sNorm, tNorm, proof)
+		if aErr != nil && !missing {
+			return [32]byte{}, nil, aErr
 		}
-		if won.SessionID != "" && won.SessionID != sNorm {
-			return [32]byte{}, nil, errors.New("attempt session_id mismatch")
-		}
-		pTicket, okTick := hash32text.ToInternal(proof.DispatchTicketHash)
-		pTaskHash, okTH := hash32text.ToInternal(proof.TaskHash)
-		if !okTick || !okTH || pTicket != hex.EncodeToString(won.TicketHash[:]) ||
-			proof.WorkerOperatorAddress != won.Worker || pTaskHash != won.TaskHash {
-			return [32]byte{}, nil, errors.New("proof worker, ticket, or task_hash does not match live attempt")
-		}
+		unbooked = missing
 	}
 	var workerPubKey []byte
 	if r.deps.ServiceKeys != nil {
@@ -547,12 +571,84 @@ func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proo
 		}
 		workerPubKey = pubKey
 	}
+	if unbooked {
+		if err := r.awaitAttempt(ctx, sNorm, tNorm, proof, workerPubKey != nil); err != nil {
+			return [32]byte{}, nil, err
+		}
+	}
 	if r.deps.VerifyAuditPath != nil {
 		if err := r.deps.VerifyAuditPath(ctx, proof); err != nil {
 			return [32]byte{}, nil, fmt.Errorf("verify inline output_file_path: %w", err)
 		}
 	}
 	return outputHash32, workerPubKey, nil
+}
+
+// checkAttempt matches proof against the task's current attempt. missing is set when no attempt
+// is booked for the task at all, the one case that may still change in the upload's favour.
+func (r *Relay) checkAttempt(sNorm, tNorm string, proof dispatch.InlineMediaDeliveryProofV1) (missing bool, err error) {
+	won, ok := r.deps.Attempts.Current(tNorm)
+	if !ok {
+		return true, errNoLiveAttempt
+	}
+	if !won.Live() {
+		return false, errNoLiveAttempt
+	}
+	if won.SessionID != "" && won.SessionID != sNorm {
+		return false, errors.New("attempt session_id mismatch")
+	}
+	pTicket, okTick := hash32text.ToInternal(proof.DispatchTicketHash)
+	pTaskHash, okTH := hash32text.ToInternal(proof.TaskHash)
+	if !okTick || !okTH || pTicket != hex.EncodeToString(won.TicketHash[:]) ||
+		proof.WorkerOperatorAddress != won.Worker || pTaskHash != won.TaskHash {
+		return false, errors.New("proof worker, ticket, or task_hash does not match live attempt")
+	}
+	return false, nil
+}
+
+// awaitAttempt holds a signed upload whose task has no attempt booked yet until the attempt
+// appears, then runs the full attempt check again. The Worker starts computing once its accept
+// is on the stream, so with a fast model its upload can arrive before this Builder has handled
+// the accept. The wait is bounded (attemptWait), happens before any of the body is read, ends
+// with the request's context, and is refused at once when attemptWaitSlots is full, when the
+// Worker's signature was not checked (signed is false) or when the Worker is not allowed here.
+func (r *Relay) awaitAttempt(ctx context.Context, sNorm, tNorm string, proof dispatch.InlineMediaDeliveryProofV1, signed bool) error {
+	watcher, ok := r.deps.Attempts.(AttemptWatcher)
+	if !ok || !signed || r.attemptWait <= 0 || !r.workerAllowed(proof.WorkerOperatorAddress) {
+		return errNoLiveAttempt
+	}
+	select {
+	case r.attemptWaitSlots <- struct{}{}:
+	default:
+		r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "attempt_wait_busy")
+		return errNoLiveAttempt
+	}
+	defer func() { <-r.attemptWaitSlots }()
+	timer := time.NewTimer(r.attemptWait)
+	defer timer.Stop()
+	for {
+		// Watch before reading the book: a change between the read and the select still wakes us.
+		changed, stop := watcher.Watch(tNorm)
+		missing, err := r.checkAttempt(sNorm, tNorm, proof)
+		if !missing {
+			stop()
+			if err == nil {
+				r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "attempt_wait_served")
+			}
+			return err
+		}
+		select {
+		case <-changed:
+			stop()
+		case <-timer.C:
+			stop()
+			r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "attempt_wait_timeout")
+			return errNoLiveAttempt
+		case <-ctx.Done():
+			stop()
+			return ctx.Err()
+		}
+	}
 }
 
 // UploadHandler handles POST /v1/media/inline/{session_id}/{task_id} from Cortex Workers.
