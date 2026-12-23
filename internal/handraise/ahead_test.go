@@ -3,10 +3,13 @@ package handraise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
+	"github.com/TrueOpen/nexus/internal/chaincli"
+	"github.com/TrueOpen/nexus/internal/servicekey"
 )
 
 func (e *env) judgeHeld() {
@@ -108,6 +111,44 @@ func TestHeldHandraiseIsCheckedWhenDue(t *testing.T) {
 			}
 			if len(e.reg.ahead) != 0 {
 				t.Fatal("still held")
+			}
+		})
+	}
+}
+
+// A handraise that was valid when it arrived and no longer is when it comes due leaves no
+// INVALID_HANDRAISE leaf: the wait is this Builder's. It is judged once. One refused on arrival still
+// leaves its leaf.
+func TestHeldHandraiseRefusedLeavesNoTrace(t *testing.T) {
+	for name, change := range map[string]func(e *env, c cortex){
+		"key replaced":      func(e *env, c cortex) { e.keys.mu.Lock(); e.keys.cortex[c.operator()].nonce++; e.keys.mu.Unlock() },
+		"not eligible":      func(e *env, c cortex) { e.pool.mu.Lock(); e.pool.members[c.operator()] = false; e.pool.mu.Unlock() },
+		"support withdrawn": func(e *env, c cortex) { e.pool.mu.Lock(); e.pool.support[c.operator()] = nil; e.pool.mu.Unlock() },
+		"binding malformed": func(e *env, _ cortex) {
+			e.keys.mu.Lock()
+			e.keys.err = fmt.Errorf("%w: %w", chaincli.ErrMalformedBinding, servicekey.ErrUnavailable)
+			e.keys.mu.Unlock()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			c := e.addCortex(0x11, 4)
+			wantCode(t, e.accept(c, e.handraise(c, 108, 1)), ErrAhead)
+			change(e, c)
+			e.height.set(108)
+			e.judgeHeld()
+			if len(e.reg.ahead) != 0 {
+				t.Fatal("still held after it was refused: it would be judged and logged again every interval")
+			}
+			if root := e.issue(); root != nil {
+				t.Fatalf("a held handraise refused when due left leaves: %v", root.Leaves)
+			}
+			if err := e.accept(c, e.handraise(c, 108, 2)); err == nil || errors.Is(err, ErrAhead) {
+				t.Fatalf("err = %v, want a refusal on arrival", err)
+			}
+			root := e.mustIssue()
+			if len(root.Leaves) != 1 || root.Leaves[0].GetAdmitted() {
+				t.Fatalf("a handraise refused on arrival left leaves %v, want one not admitted", root.Leaves)
 			}
 		})
 	}

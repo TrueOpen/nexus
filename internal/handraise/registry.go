@@ -289,7 +289,9 @@ func (r *Registry) Accept(ctx context.Context, operator string, h *taskv1.Standi
 }
 
 // accept is Accept after the shape check. heldBack marks a handraise RunAhead judges: it is stored
-// only while it is still held, so one whose stream ended meanwhile is not.
+// only while it is still held, so one whose stream ended meanwhile is not. One that fails its checks
+// becomes no INVALID_HANDRAISE leaf: it may have been valid when it arrived, and the key, eligibility
+// or support changed while this Builder's own chain node was behind.
 func (r *Registry) accept(ctx context.Context, operator string, got *held, heldBack bool) error {
 	h := got.msg
 	height, err := r.opts.Height.LatestHeight(ctx)
@@ -312,7 +314,7 @@ func (r *Registry) accept(ctx context.Context, operator string, got *held, heldB
 			// rules. The handraise is refused all the same, and the operator should know why.
 			r.log.Warn("handraise refused: the chain's CORTEX binding of the holder is malformed", "operator", operator, "err", err)
 		}
-		if errors.Is(err, ErrInvalid) || errors.Is(err, ErrNotEligible) {
+		if !heldBack && (errors.Is(err, ErrInvalid) || errors.Is(err, ErrNotEligible)) {
 			r.mu.Lock()
 			r.invalid[operator] = got
 			r.mu.Unlock()
