@@ -94,8 +94,8 @@ func (s *Service) SetTokenCommitmentObserver(obs TokenCommitmentObserver) {
 	}
 }
 
-func (s *Service) AuthorizeOpenTaskRequest(ctx context.Context, requester string, nonce []byte, expiry, orderExpireHeight uint64) error {
-	return s.authorizer.AuthorizeOpenTaskRequest(ctx, requester, nonce, expiry, orderExpireHeight)
+func (s *Service) AuthorizeOpenTaskRequest(ctx context.Context, requester string, nonce []byte, expiry, orderExpireHeight, knownHeight uint64) error {
+	return s.authorizer.AuthorizeOpenTaskRequest(ctx, requester, nonce, expiry, orderExpireHeight, knownHeight)
 }
 
 func (s *Service) BeginInput(ctx context.Context, header UploadHeader) (*Upload, error) {

@@ -88,8 +88,10 @@ type OrderPrecheck struct {
 
 // BeginOrderPrecheck recovers the order's signer (feeDenom is the chain's business_denom) and, for
 // a registered-key order, reads the current height. A signature that does not recover, or a height
-// that cannot be read for a registered-key order, is SDK_AUTH_INVALID_SIGNATURE.
-func BeginOrderPrecheck(ctx context.Context, signed *taskv1.SignedOrderV2, feeDenom string, chain Chain) (OrderPrecheck, error) {
+// that cannot be read for a registered-key order, is SDK_AUTH_INVALID_SIGNATURE. beside, when set,
+// is called for a registered-key order right before that read, to start work that may run beside
+// it; it must not block.
+func BeginOrderPrecheck(ctx context.Context, signed *taskv1.SignedOrderV2, feeDenom string, chain Chain, beside func()) (OrderPrecheck, error) {
 	recovered, wallet, err := registeredkey.OrderSigner(signed, feeDenom)
 	if err != nil {
 		return OrderPrecheck{}, fmt.Errorf("%w: the order signature does not recover", ErrInvalidSignature)
@@ -100,6 +102,9 @@ func BeginOrderPrecheck(ctx context.Context, signed *taskv1.SignedOrderV2, feeDe
 	}
 	if chain == nil {
 		return OrderPrecheck{}, fmt.Errorf("%w: %s", ErrInvalidSignature, registeredStateUnavailable)
+	}
+	if beside != nil {
+		beside()
 	}
 	if p.Height, err = chain.CurrentHeight(ctx); err != nil || p.Height == 0 {
 		return OrderPrecheck{}, fmt.Errorf("%w: %s", ErrInvalidSignature, registeredStateUnavailable)

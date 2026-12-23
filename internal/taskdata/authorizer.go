@@ -778,13 +778,19 @@ func (a *Authorizer) consumeRequestNonce(request RequestAuth, height uint64) err
 // only lags the chain, so this check can refuse a block or two late but never refuses an order the
 // chain still admits; a late order that gets through is refused by chain admission and the task
 // fails on the existing path.
-func (a *Authorizer) AuthorizeOpenTaskRequest(ctx context.Context, requester string, nonce []byte, expiry, orderExpireHeight uint64) error {
+//
+// knownHeight, when not 0, is a height the caller read moments ago and judged the request at; it is
+// used instead of another read.
+func (a *Authorizer) AuthorizeOpenTaskRequest(ctx context.Context, requester string, nonce []byte, expiry, orderExpireHeight, knownHeight uint64) error {
 	if !canonicalText(requester) || len(nonce) < 16 {
 		return fmt.Errorf("%w: OpenTask requester or nonce", ErrMalformed)
 	}
-	height, err := a.authority.LatestHeight(ctx)
-	if err != nil || height == 0 {
-		return fmt.Errorf("%w: latest height", ErrAuthorityUnavailable)
+	height := knownHeight
+	if height == 0 {
+		var err error
+		if height, err = a.authority.LatestHeight(ctx); err != nil || height == 0 {
+			return fmt.Errorf("%w: latest height", ErrAuthorityUnavailable)
+		}
 	}
 	if err := validateExpiry(height, expiry, a.cfg.RequestTTLBlocks); err != nil {
 		return err

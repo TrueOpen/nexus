@@ -391,21 +391,21 @@ func TestAuthorizerReplayCheckDoesNotScanLiveNonceRecords(t *testing.T) {
 func TestAuthorizerOpenTaskHeightAndReplaySurviveRestart(t *testing.T) {
 	fx := newAuthorizerFixture(t)
 	ctx := context.Background()
-	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), bytes.Repeat([]byte{1}, 16), 99, 1000); !errors.Is(err, ErrExpired) {
+	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), bytes.Repeat([]byte{1}, 16), 99, 1000, 0); !errors.Is(err, ErrExpired) {
 		t.Fatalf("expired OpenTask error = %v", err)
 	}
-	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), bytes.Repeat([]byte{2}, 16), 121, 1000); !errors.Is(err, ErrExpired) {
+	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), bytes.Repeat([]byte{2}, 16), 121, 1000, 0); !errors.Is(err, ErrExpired) {
 		t.Fatalf("overlong OpenTask error = %v", err)
 	}
 	nonce := bytes.Repeat([]byte{3}, 16)
-	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 1000); err != nil {
+	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 1000, 0); err != nil {
 		t.Fatal(err)
 	}
 	restarted, err := NewAuthorizer(fx.authorizer.cfg, fx.backend, fx.authority, fx.service)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := restarted.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 1000); !errors.Is(err, ErrReplay) {
+	if err := restarted.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 1000, 0); !errors.Is(err, ErrReplay) {
 		t.Fatalf("replayed OpenTask after restart error = %v", err)
 	}
 }
@@ -1329,11 +1329,26 @@ func TestAuthorizerOpenTaskRefusesExpiredOrder(t *testing.T) {
 	fx := newAuthorizerFixture(t) // observed height 100
 	ctx := context.Background()
 	nonce := bytes.Repeat([]byte{4}, 16)
-	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 99); !errors.Is(err, ErrOrderExpired) {
+	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 99, 0); !errors.Is(err, ErrOrderExpired) {
 		t.Fatalf("order expired at 99, height 100: error = %v, want ErrOrderExpired", err)
 	}
 	// The refused request left its nonce unused.
-	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 100); err != nil {
+	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), nonce, 110, 100, 0); err != nil {
 		t.Fatalf("order expiring at the current height: %v", err)
+	}
+}
+
+// A height the caller just judged the request at is used instead of another chain read.
+func TestAuthorizerOpenTaskUsesTheKnownHeight(t *testing.T) {
+	fx := newAuthorizerFixture(t) // observed height 100
+	ctx := context.Background()
+	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), bytes.Repeat([]byte{5}, 16), 110, 99, 99); err != nil {
+		t.Fatalf("order expiring at the known height 99: %v", err)
+	}
+	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), bytes.Repeat([]byte{6}, 16), 110, 100, 101); !errors.Is(err, ErrOrderExpired) {
+		t.Fatalf("order expired below the known height 101: %v", err)
+	}
+	if err := fx.authorizer.AuthorizeOpenTaskRequest(ctx, fx.user.Address(), bytes.Repeat([]byte{5}, 16), 110, 200, 101); !errors.Is(err, ErrReplay) {
+		t.Fatalf("a used nonce at a known height: %v", err)
 	}
 }

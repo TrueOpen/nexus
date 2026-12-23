@@ -541,6 +541,34 @@ func (c *PoolCache) build(ctx context.Context, key poolKey, b *poolBuild, ep Epo
 	b.pool, b.err = BuildPool(ctx, c.chainID, c.src, ep, profile)
 }
 
+// aheadReadConcurrency bounds the member reads of a pool built ahead of its orders. Every Builder
+// builds them when an epoch starts: three of them together stay below one build an order waits for.
+const aheadReadConcurrency = 2
+
+// BuildAhead builds the pool of profile at ep before an order needs it. No order waits for this
+// build or gets its error: one that comes before it ends builds the pool itself, and the pool that
+// is kept first stays. Both read the same frozen snapshot, so they are equal.
+func (c *PoolCache) BuildAhead(ctx context.Context, ep Epoch, profile Profile) error {
+	key := poolKey{epoch: ep.Number, snapshot: ep.SnapshotID, profile: profile}
+	c.mu.Lock()
+	_, built := c.pools[key]
+	_, building := c.builds[key]
+	c.mu.Unlock()
+	if built || building {
+		return nil
+	}
+	pool, err := buildPool(ctx, c.src, ep, profile, aheadReadConcurrency)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, built := c.pools[key]; !built {
+		c.pools[key] = pool
+	}
+	return nil
+}
+
 // Cached returns the dispatch pool of profile at ep when it was built already, without reading the
 // chain.
 func (c *PoolCache) Cached(ep Epoch, profile Profile) (*Pool, bool) {
