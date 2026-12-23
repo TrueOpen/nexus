@@ -163,7 +163,7 @@ func (r *Registrar) Start(ctx context.Context) error {
 // Check verifies that the Builder is registered, that its service key is ACTIVE, and that the current
 // descriptor matches the local configuration (endpoints, tls_pubkey_hash). On success it saves an observation.
 func (r *Registrar) Check(ctx context.Context) error {
-	if r.accountSigner == nil {
+	if r.accountSigner == nil && strings.TrimSpace(r.identity.BuilderAddress) == "" {
 		r.log.Warn("builder registration check skipped: signer not configured")
 		return nil
 	}
@@ -385,9 +385,17 @@ func (r *Registrar) desired(height uint64) (desiredState, error) {
 	if chainID == "" {
 		return desiredState{}, fmt.Errorf("builder registration authority chain_id is required")
 	}
-	builder := r.accountSigner.Address()
-	if configured := strings.TrimSpace(r.identity.BuilderAddress); configured != "" && configured != builder {
-		return desiredState{}, fmt.Errorf("builder registration identity mismatch: configured %s but signer derives %s", configured, builder)
+	var builder string
+	if r.accountSigner != nil {
+		builder = r.accountSigner.Address()
+		if configured := strings.TrimSpace(r.identity.BuilderAddress); configured != "" && configured != builder {
+			return desiredState{}, fmt.Errorf("builder registration identity mismatch: configured %s but signer derives %s", configured, builder)
+		}
+	} else {
+		builder = strings.TrimSpace(r.identity.BuilderAddress)
+		if builder == "" {
+			return desiredState{}, fmt.Errorf("builder registration requires an account signer or identity.builder_address")
+		}
 	}
 	endpoints, err := ServiceEndpoints(r.identity, r.tlsPubKeyHash)
 	if err != nil {

@@ -533,7 +533,7 @@ func (f *taskFSM) settlePassesSimulationLocked() bool {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), reconcileQueryTimeout)
-	result, err := simulator.SimulateSettle(ctx, chaincli.SettleTx{Submitter: f.self, SessionID: f.sessionID, TaskID: f.taskID})
+	result, err := simulator.SimulateSettle(ctx, chaincli.SettleTx{Submitter: submitterAddress(f.submit, f.self), SessionID: f.sessionID, TaskID: f.taskID})
 	cancel()
 	f.settleSubmittedHeight = f.observedHeight
 	if err != nil {
@@ -625,7 +625,7 @@ type pendingResult struct {
 func (f *taskFSM) broadcastPendingResultLocked(pending *pendingResult) (keep bool, temporary error) {
 	verifier := pending.receipt.GetVerifierOperatorAddress()
 	res, submitErr := f.submit.SubmitVerifyResult(context.Background(), chaincli.VerifyResultTx{
-		Receipt: pending.receipt, Submitter: f.self,
+		Receipt: pending.receipt, Submitter: submitterAddress(f.submit, f.self),
 	})
 	var submission *SubmissionError
 	switch {

@@ -29,6 +29,7 @@ import (
 	hubv1 "github.com/TrueOpen/nexus/gen/trueopen/hub/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
+	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/servicekey"
 	"github.com/TrueOpen/nexus/internal/tee"
 )
@@ -67,6 +68,7 @@ type verifyOptions struct {
 	AllowInsecureChainGRPC bool
 	AllowInactiveBuilder   bool
 	AllowUnsealedKeys      bool
+	AllowUnpinned          bool
 	RootCertChainPEM       string
 	Timeout                time.Duration
 	JSONOutput             bool
@@ -109,6 +111,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&opts.AllowInsecureChainGRPC, "allow-insecure-chain-grpc", false, "Allow non-TLS remote --chain-grpc endpoint (not recommended)")
 	fs.BoolVar(&opts.AllowInactiveBuilder, "allow-inactive-builder", false, "Allow verifying a registered Builder that is not in the active BuilderSet")
 	fs.BoolVar(&opts.AllowUnsealedKeys, "allow-unsealed-keys", false, "Allow security_policy.hardware_sealing_enabled=false for ephemeral-only mode")
+	fs.BoolVar(&opts.AllowUnpinned, "allow-unpinned", false, "Allow hardware-only report inspection without complete identity and code-hash anchors")
 	fs.StringVar(&opts.RootCertChainPEM, "root-cert-chain", "", "Optional custom ASK+ARK PEM file (defaults to embedded official AMD Milan/Genoa roots)")
 	fs.DurationVar(&opts.Timeout, "timeout", 20*time.Second, "Network query timeout")
 	fs.BoolVar(&opts.JSONOutput, "json", false, "Emit machine-readable JSON verification result")
@@ -159,9 +162,15 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	fmt.Fprintln(stdout, "VERIFICATION PASSED (AMD SEV-SNP Hardware Attestation + On-Chain Identity Bound)")
+	if res.IdentityPinned && res.CodeHashPinned {
+		fmt.Fprintln(stdout, "VERIFICATION PASSED (AMD SEV-SNP Hardware Attestation + On-Chain Identity Bound)")
+	} else {
+		fmt.Fprintf(stdout, "UNPINNED HARDWARE-ONLY INSPECTION (NOT BOUND TO FULL IDENTITY/CODE ANCHORS: identity_pinned=%v, code_hash_pinned=%v)\n",
+			res.IdentityPinned, res.CodeHashPinned)
+	}
 	fmt.Fprintf(stdout, "  tee_type:         %s (%s, report v%d, VMPL=%d, DEBUG=%v)\n",
 		res.TEEType, res.ProductLine, res.ReportVersion, res.VMPL, res.DebugEnabled)
+	fmt.Fprintf(stdout, "  anchors_pinned:   identity=%v code_hash=%v\n", res.IdentityPinned, res.CodeHashPinned)
 	fmt.Fprintf(stdout, "  chain_id:         %s\n", res.ChainID)
 	fmt.Fprintf(stdout, "  builder_address:  %s (active_builder_set=%v)\n", res.BuilderAddress, res.OnChainActiveBuilder)
 	fmt.Fprintf(stdout, "  tls_pubkey_hash:  %s\n", res.TLSPubKeyHash)
@@ -241,6 +250,10 @@ func executeVerifyWithOutput(ctx context.Context, opts verifyOptions, customChai
 		if err := populateExpectedFromChain(ctx, reader, &opts); err != nil {
 			return nil, err
 		}
+	}
+
+	if err := validateMandatoryVerificationAnchors(opts); err != nil {
+		return nil, err
 	}
 
 	var customRoots *tee.AMDRootChain
@@ -371,12 +384,64 @@ func isLoopbackHost(host string) bool {
 	return ip.WithZone("").Unmap().IsLoopback()
 }
 
+type chainHeaderReader interface {
+	LatestBlockHeader(ctx context.Context) (string, uint64, error)
+}
+
+func validateMandatoryVerificationAnchors(opts verifyOptions) error {
+	if opts.AllowUnpinned {
+		return nil
+	}
+	var missingIdentity []string
+	if strings.TrimSpace(opts.ChainID) == "" {
+		missingIdentity = append(missingIdentity, "--chain-id")
+	}
+	if strings.TrimSpace(opts.BuilderAddress) == "" {
+		missingIdentity = append(missingIdentity, "--builder-address")
+	}
+	if strings.TrimSpace(opts.TLSPubKeyHashHex) == "" {
+		missingIdentity = append(missingIdentity, "--tls-pubkey-hash")
+	}
+	if strings.TrimSpace(opts.ServicePubKeyHex) == "" {
+		missingIdentity = append(missingIdentity, "--service-pubkey")
+	}
+	if strings.TrimSpace(opts.VRFPubKeyHex) == "" && strings.TrimSpace(opts.pendingVRFPubKeyHex) == "" {
+		missingIdentity = append(missingIdentity, "--vrf-pubkey")
+	}
+	if len(missingIdentity) > 0 {
+		return fmt.Errorf(
+			"incomplete identity anchors (missing %s): pass --chain-grpc with --builder-address (or supply all 5 identity flags), or explicitly pass --allow-unpinned for unpinned hardware-only inspection",
+			strings.Join(missingIdentity, ", "))
+	}
+	if strings.TrimSpace(opts.BinarySHA256Hex) == "" && strings.TrimSpace(opts.MeasurementHex) == "" {
+		return errors.New("missing code integrity anchor: specify --binary-sha256 and/or --measurement (or explicitly pass --allow-unpinned for unpinned hardware-only inspection)")
+	}
+	return nil
+}
+
 func populateExpectedFromChain(ctx context.Context, chain chainIdentityReader, opts *verifyOptions) error {
 	addr := strings.TrimSpace(opts.BuilderAddress)
 
-	height, err := chain.LatestHeight(ctx)
-	if err != nil {
-		return fmt.Errorf("on-chain LatestHeight: %w", err)
+	var height uint64
+	var err error
+	if hdrReader, ok := chain.(chainHeaderReader); ok {
+		var onChainID string
+		onChainID, height, err = hdrReader.LatestBlockHeader(ctx)
+		if err != nil {
+			return fmt.Errorf("on-chain LatestBlockHeader: %w", err)
+		}
+		if onChainID != "" {
+			if strings.TrimSpace(opts.ChainID) == "" {
+				opts.ChainID = onChainID
+			} else if strings.TrimSpace(opts.ChainID) != onChainID {
+				return fmt.Errorf("flag --chain-id %q mismatches on-chain %q", opts.ChainID, onChainID)
+			}
+		}
+	} else {
+		height, err = chain.LatestHeight(ctx)
+		if err != nil {
+			return fmt.Errorf("on-chain LatestHeight: %w", err)
+		}
 	}
 	if height == 0 {
 		return errors.New("on-chain LatestHeight returned 0")
@@ -404,6 +469,12 @@ func populateExpectedFromChain(ctx context.Context, chain chainIdentityReader, o
 	if err != nil {
 		return fmt.Errorf("on-chain QueryBuilder(%s): %w", addr, err)
 	}
+	if bState.Address != addr {
+		return fmt.Errorf("on-chain QueryBuilder owner mismatch: got %q, want %q", bState.Address, addr)
+	}
+	if bState.ServiceKeyStatus != "" && !strings.EqualFold(bState.ServiceKeyStatus, servicekey.StatusActive) {
+		return fmt.Errorf("on-chain Builder %s service key status is %q, want ACTIVE", addr, bState.ServiceKeyStatus)
+	}
 	if bState.CurrentDescriptorVersion == 0 {
 		return fmt.Errorf("on-chain Builder %s has no registered service descriptor", addr)
 	}
@@ -411,20 +482,47 @@ func populateExpectedFromChain(ctx context.Context, chain chainIdentityReader, o
 	if err != nil {
 		return fmt.Errorf("on-chain QueryServiceDescriptor(%s, v%d): %w", addr, bState.CurrentDescriptorVersion, err)
 	}
-	var discoveredURI, discoveredTLSHash string
-	for _, ep := range desc.Endpoints {
-		if ep.Kind == hubv1.ServiceEndpointKind_SERVICE_ENDPOINT_KIND_NEXUS_GRPC ||
-			ep.Kind == hubv1.ServiceEndpointKind_SERVICE_ENDPOINT_KIND_OBJECT_GATEWAY_HTTPS {
-			if discoveredURI == "" {
-				discoveredURI = ep.URI
-			}
-			if discoveredTLSHash == "" && ep.TLSPubKeyHash != "" {
-				discoveredTLSHash = ep.TLSPubKeyHash
-			}
+	if desc.ParticipantType != servicekey.ParticipantBuilder {
+		return fmt.Errorf("on-chain ServiceDescriptor participant_type mismatch: got %q, want %q", desc.ParticipantType, servicekey.ParticipantBuilder)
+	}
+	if desc.OperatorAddress != addr {
+		return fmt.Errorf("on-chain ServiceDescriptor owner mismatch: got %q, want %q", desc.OperatorAddress, addr)
+	}
+	if desc.DescriptorVersion != bState.CurrentDescriptorVersion {
+		return fmt.Errorf("on-chain ServiceDescriptor version mismatch: got %d, want %d", desc.DescriptorVersion, bState.CurrentDescriptorVersion)
+	}
+	if desc.DescriptorHash != "" {
+		if strings.TrimSpace(desc.DescriptorHash) != desc.DescriptorHash || len(desc.DescriptorHash) != 64 || strings.ToLower(desc.DescriptorHash) != desc.DescriptorHash {
+			return fmt.Errorf("on-chain ServiceDescriptor carries malformed descriptor_hash %q", desc.DescriptorHash)
+		}
+		if _, decErr := hex.DecodeString(desc.DescriptorHash); decErr != nil {
+			return fmt.Errorf("on-chain ServiceDescriptor carries non-hex descriptor_hash %q", desc.DescriptorHash)
 		}
 	}
+	if _, err := nodecontract.CanonicalServiceEndpointFields(desc.Endpoints, nodecontract.DefaultServiceEndpointLimits()); err != nil {
+		return fmt.Errorf("on-chain ServiceDescriptor invalid endpoints: %w", err)
+	}
+
+	var nexusEndpoint *chaincli.ServiceEndpoint
+	for i := range desc.Endpoints {
+		if desc.Endpoints[i].Kind == hubv1.ServiceEndpointKind_SERVICE_ENDPOINT_KIND_NEXUS_GRPC {
+			if nexusEndpoint != nil {
+				return fmt.Errorf("on-chain ServiceDescriptor for %s carries duplicate NEXUS_GRPC endpoints", addr)
+			}
+			ep := desc.Endpoints[i]
+			nexusEndpoint = &ep
+		}
+	}
+	if nexusEndpoint == nil {
+		return fmt.Errorf("on-chain ServiceDescriptor for %s publishes no NEXUS_GRPC endpoint", addr)
+	}
+	discoveredURI := strings.TrimSpace(nexusEndpoint.URI)
+	discoveredTLSHash := strings.TrimSpace(nexusEndpoint.TLSPubKeyHash)
+	if discoveredURI == "" {
+		return fmt.Errorf("on-chain NEXUS_GRPC endpoint for %s has empty URI", addr)
+	}
 	if discoveredTLSHash == "" {
-		return fmt.Errorf("on-chain ServiceDescriptor for %s carries no tls_pubkey_hash", addr)
+		return fmt.Errorf("on-chain NEXUS_GRPC endpoint for %s carries no tls_pubkey_hash", addr)
 	}
 	if opts.TLSPubKeyHashHex == "" {
 		opts.TLSPubKeyHashHex = discoveredTLSHash
@@ -619,7 +717,7 @@ func fetchLiveAttestationWithDialOpts(ctx context.Context, rawURL, nonceHex, pin
 		}
 	}
 
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	lookup := dialOpts.lookupIP
 	if lookup == nil {
 		lookup = func(ctx context.Context, host string) ([]netip.Addr, error) {
@@ -630,6 +728,7 @@ func fetchLiveAttestationWithDialOpts(ctx context.Context, rawURL, nonceHex, pin
 	transport := &http.Transport{
 		TLSClientConfig:   tlsCfg,
 		ForceAttemptHTTP2: true,
+		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, splitErr := net.SplitHostPort(addr)
 			if splitErr != nil {
@@ -669,6 +768,7 @@ func fetchLiveAttestationWithDialOpts(ctx context.Context, rawURL, nonceHex, pin
 			return nil, lastErr
 		},
 	}
+	defer transport.CloseIdleConnections()
 
 	client := &http.Client{
 		Transport: transport,

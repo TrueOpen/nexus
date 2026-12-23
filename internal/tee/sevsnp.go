@@ -6,6 +6,7 @@ package tee
 import (
 	"bytes"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/pem"
@@ -479,14 +480,30 @@ func ParseGHBCertTable(blob []byte) (ParsedCertTable, error) {
 }
 
 func certBytesToDER(raw []byte) ([]byte, error) {
-	raw = bytes.TrimRight(raw, "\x00")
-	if block, _ := pem.Decode(raw); block != nil && block.Type == "CERTIFICATE" {
+	// 1. Exact DER certificate (preserving any legitimate trailing 0x00 byte in the signature BIT STRING).
+	if _, err := x509.ParseCertificate(raw); err == nil {
+		return append([]byte(nil), raw...), nil
+	}
+	// 2. NUL-padded DER certificate in a fixed-size hypervisor GHCB buffer: slice to exact ASN.1 TLV length
+	// and verify any remaining bytes are solely NUL padding.
+	if len(raw) > 0 && raw[0] == 0x30 {
+		var rv asn1.RawValue
+		if rest, err := asn1.Unmarshal(raw, &rv); err == nil && len(rv.FullBytes) > 0 && len(bytes.TrimRight(rest, "\x00")) == 0 {
+			if _, parseErr := x509.ParseCertificate(rv.FullBytes); parseErr == nil {
+				return append([]byte(nil), rv.FullBytes...), nil
+			}
+		}
+	}
+	// 3. PEM-encoded certificate (allowing trailing NUL padding from hypervisor buffers, rejecting non-whitespace residue).
+	trimmed := bytes.TrimRight(raw, "\x00")
+	if block, rest := pem.Decode(trimmed); block != nil && block.Type == "CERTIFICATE" && len(bytes.TrimSpace(rest)) == 0 {
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return nil, err
+		}
 		return append([]byte(nil), block.Bytes...), nil
 	}
-	if _, err := x509.ParseCertificate(raw); err != nil {
-		return nil, err
-	}
-	return append([]byte(nil), raw...), nil
+	_, err := x509.ParseCertificate(raw)
+	return nil, err
 }
 
 func checkZeroRange(buf []byte, lo, hi int, label string) error {

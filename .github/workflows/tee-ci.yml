@@ -22,15 +22,18 @@ jobs:
           go-version: "1.26.0"
           check-latest: false
 
-      - name: Run TEE, verifier, config, ingress, CLI, and app unit tests
+      - name: Run TEE, verifier, config, ingress, CLI, coordinator, and app unit tests
         run: |
           CGO_ENABLED=1 go test -race -count=1 \
+            ./internal/nodecontract/... \
+            ./internal/builderreg/... \
             ./internal/tee/... \
             ./cmd/nexus-tee-verify/... \
             ./internal/config/... \
             ./internal/ingress/... \
             ./cmd/nexus/...
-          CGO_ENABLED=1 go test -race -count=1 -run 'Test.*TEE|TestServiceKey' ./internal/app/...
+          CGO_ENABLED=1 go test -race -count=1 -run 'Test.*TEE|TestServiceKey|TestColdOperator|TestAppStartFailureRollback|TestBuilderRegistration' ./internal/app/...
+          CGO_ENABLED=1 go test -race -count=1 -run 'TestRecordSubmitter|TestSequence|TestV1' ./internal/coordinator/...
 
       - name: Verify deterministic two-pass reproducible build
         run: |

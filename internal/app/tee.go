@@ -30,15 +30,22 @@ type teeVRFQuerier interface {
 	QueryVrfKey(ctx context.Context, participantType, operator string) (chaincli.VrfKey, error)
 }
 
+var (
+	newTEEHardwareProviderForApp = tee.NewHardwareProvider
+	teeAppMountOpts              config.ProtectedMountOptions
+	teeAppTrustedRoots           *tee.AMDRootChain
+	teeAppExecutablePath         string
+)
+
 func bootstrapTEERuntime(cfg *config.Config, log *slog.Logger) (*teeBootstrapRuntime, error) {
 	if cfg == nil || !cfg.TEE.Enabled {
 		return nil, nil
 	}
-	provider, sealer, err := tee.NewHardwareProvider(cfg.TEE)
+	provider, sealer, err := newTEEHardwareProviderForApp(cfg.TEE)
 	if err != nil {
 		return nil, fmt.Errorf("tee hardware provider: %w", err)
 	}
-	summary, err := tee.Bootstrap(cfg, log, sealer, "")
+	summary, err := tee.BootstrapWithOptions(cfg, log, sealer, teeAppMountOpts)
 	if err != nil {
 		return nil, fmt.Errorf("tee bootstrap: %w", err)
 	}
@@ -102,12 +109,13 @@ func buildTEEService(
 	svc, err := tee.NewService(initCtx, tee.ServiceDeps{
 		Config:         cfg,
 		Provider:       rt.provider,
-		Collateral:     tee.NewCollateralResolver(cfg.TEE, nil, nil),
+		Collateral:     tee.NewCollateralResolver(cfg.TEE, nil, teeAppTrustedRoots),
 		BuilderAddress: builderAddr,
 		TLSPubKeySPKI:  tlsMat.Leaf.RawSubjectPublicKeyInfo,
 		ServicePubKey:  initialServiceSigner.PubKeyCompressed(),
 		ServiceAddress: initialServiceSigner.Address(),
 		VRFPubKey:      initialVRFPub,
+		ExecutablePath: teeAppExecutablePath,
 		Log:            log,
 	})
 	if err != nil {

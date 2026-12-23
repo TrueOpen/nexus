@@ -1,6 +1,7 @@
 package tee
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -181,13 +182,16 @@ func ParseCertChainPEM(productLine string, pemBytes []byte) (*AMDRootChain, erro
 			break
 		}
 		if block.Type != "CERTIFICATE" {
-			continue
+			return nil, fmt.Errorf("unexpected PEM block type %q in certificate chain", block.Type)
 		}
 		c, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
 			return nil, fmt.Errorf("parse certificate in chain: %w", err)
 		}
 		certs = append(certs, c)
+	}
+	if len(bytes.TrimSpace(rest)) != 0 {
+		return nil, fmt.Errorf("trailing non-PEM or malformed PEM data in certificate chain")
 	}
 	if len(certs) != 2 {
 		return nil, fmt.Errorf("expected 2 certificates (ASK + ARK) in chain, got %d", len(certs))

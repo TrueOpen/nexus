@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -70,9 +71,10 @@ type Service struct {
 	retryRunning   bool
 	staticQuote    atomic.Pointer[cachedStaticQuote]
 
-	stopOnce sync.Once
-	stopCh   chan struct{}
-	retryWG  sync.WaitGroup
+	stopOnce   sync.Once
+	stopCh     chan struct{}
+	retryWG    sync.WaitGroup
+	refreshSem chan struct{}
 
 	rateMu     sync.Mutex
 	ratePerSec float64
@@ -120,6 +122,8 @@ func NewService(ctx context.Context, deps ServiceDeps) (*Service, error) {
 	}
 	rateInt, burstInt := deps.Config.TEE.EffectiveNonceRate()
 
+	refreshSem := make(chan struct{}, 1)
+	refreshSem <- struct{}{}
 	svc := &Service{
 		cfg:             deps.Config,
 		provider:        deps.Provider,
@@ -137,6 +141,7 @@ func NewService(ctx context.Context, deps ServiceDeps) (*Service, error) {
 		keyGeneration:   1,
 		staticDirty:     true,
 		stopCh:          make(chan struct{}),
+		refreshSem:      refreshSem,
 		ratePerSec:      float64(rateInt),
 		burst:           float64(burstInt),
 		tokens:          float64(burstInt),
@@ -179,10 +184,42 @@ func (s *Service) CurrentVRFPubKey() []byte {
 }
 
 // RefreshStaticQuote generates and atomically caches a static (no-nonce) attestation bundle for the
-// current key generation.
+// current key generation, coalescing concurrent refreshes during key-rotation dirty windows so at
+// most one hardware quote is fetched per generation.
 func (s *Service) RefreshStaticQuote(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-s.stopCh:
+		return errors.New("tee attestation service stopped")
+	default:
+	}
+
+	s.mu.Lock()
+	targetGen := s.keyGeneration
+	s.mu.Unlock()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.stopCh:
+		return errors.New("tee attestation service stopped")
+	case <-s.refreshSem:
+	}
+	defer func() { s.refreshSem <- struct{}{} }()
+
 	s.mu.Lock()
 	gen := s.keyGeneration
+	dirty := s.staticDirty
+	cur := s.staticQuote.Load()
+	if !dirty && cur != nil && cur.generation == gen && gen >= targetGen {
+		s.mu.Unlock()
+		return nil
+	}
 	svcPub := append([]byte(nil), s.servicePubKey...)
 	svcAddr := s.serviceAddress
 	vrfPub := append([]byte(nil), s.vrfPubKey...)

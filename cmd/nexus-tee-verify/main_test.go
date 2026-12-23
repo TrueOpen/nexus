@@ -302,6 +302,7 @@ func TestVerifierCLILiveHTTPSWithChainDiscoveryAndTamperDetection(t *testing.T) 
 	if _, err := executeVerify(context.Background(), verifyOptions{
 		ChainID:          "trueopen-testnet-1",
 		BuilderAddress:   opSG.Address(),
+		BinarySHA256Hex:  hex.EncodeToString(binHash[:]),
 		RootCertChainPEM: rootPEMFile,
 		AllowPrivateIP:   true,
 		Timeout:          10 * time.Second,

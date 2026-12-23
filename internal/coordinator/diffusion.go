@@ -133,7 +133,7 @@ func (c *Coordinator) relayExternalDiffusionInferReceipt(ctx context.Context, re
 		SessionID:              receipt.SessionID,
 		TaskID:                 receipt.TaskID,
 		WorkerOperatorAddress:  receipt.WorkerAddress,
-		Submitter:              c.active.self,
+		Submitter:              submitterAddress(c.submit, c.active.self),
 	}
 	if _, err := c.submit.SubmitOpenVerify(ctx, tx); err != nil {
 		return fmt.Errorf("submit diffusion infer receipt: %w", err)

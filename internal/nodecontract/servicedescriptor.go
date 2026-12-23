@@ -26,6 +26,8 @@ const (
 	DomainServiceDescriptorV1 = "TRUEOPEN_SERVICE_DESCRIPTOR_V1"
 	// DomainServiceRegistrationV1 is the domain of the service key PoP.
 	DomainServiceRegistrationV1 = "TRUEOPEN_SERVICE_REGISTRATION_V1"
+	// DomainServiceKeyRotationV1 is the domain of the service key rotation PoP.
+	DomainServiceKeyRotationV1 = "TRUEOPEN_SERVICE_KEY_ROTATION_V1"
 )
 
 // ServiceEndpoint is the nexus-side value type of hub.v1.ServiceEndpointV1.
@@ -272,6 +274,52 @@ func ServiceRegistrationBytes(
 		operatorBytes,
 		servicePubKey,
 		Uint64BE(nonce),
+	)
+	return digest[:], nil
+}
+
+// ServiceKeyRotationBytes is the signing preimage digest of the replacement service key
+// proof-of-possession for MsgRotateServiceKey (domain TRUEOPEN_SERVICE_KEY_ROTATION_V1):
+//
+//	H_FIELDS_V1(domain, chain_id, participant_type, operator_address,
+//	            new_service_pubkey, current_nonce, next_nonce)
+//
+// The return value is the 32-byte signing digest itself, signed directly via Signer.SignDigest.
+func ServiceKeyRotationBytes(
+	chainID string,
+	participantType sharedv1.ParticipantType,
+	operatorAddress string,
+	newServicePubKey []byte,
+	currentNonce, nextNonce uint64,
+) ([]byte, error) {
+	chainIDField, err := CanonicalUTF8Field("service rotation chain_id", chainID)
+	if err != nil {
+		return nil, err
+	}
+	if len(chainIDField) == 0 {
+		return nil, fmt.Errorf("service rotation chain_id is required")
+	}
+	if participantType != sharedv1.ParticipantType_PARTICIPANT_TYPE_CORTEX &&
+		participantType != sharedv1.ParticipantType_PARTICIPANT_TYPE_BUILDER {
+		return nil, fmt.Errorf("service rotation participant_type %q is invalid", participantType)
+	}
+	operatorBytes, err := CanonicalOperatorAddressBytes("service rotation operator_address", operatorAddress)
+	if err != nil {
+		return nil, err
+	}
+	if len(newServicePubKey) != 33 {
+		return nil, fmt.Errorf("service rotation new_service_pubkey must be 33 compressed bytes, got %d", len(newServicePubKey))
+	}
+	if currentNonce == 0 || nextNonce != currentNonce+1 {
+		return nil, fmt.Errorf("service rotation nonces must satisfy current > 0 and next == current + 1 (got %d -> %d)", currentNonce, nextNonce)
+	}
+	digest := CanonicalHashBytes(DomainServiceKeyRotationV1,
+		chainIDField,
+		EnumBE(uint32(participantType)),
+		operatorBytes,
+		newServicePubKey,
+		Uint64BE(currentNonce),
+		Uint64BE(nextNonce),
 	)
 	return digest[:], nil
 }

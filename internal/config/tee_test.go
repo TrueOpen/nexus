@@ -2,6 +2,8 @@ package config
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -131,5 +133,47 @@ func TestValidateTEEAllowsLoopbackCometAndReferenceGRPC(t *testing.T) {
 	cfg.AuditMaterial.ReferenceGRPCAddrs = []string{"localhost:9090", "https://val2.example:9090"}
 	if err := cfg.ValidateTEE(); err != nil {
 		t.Fatalf("loopback comet_rpc / reference_grpc_addrs rejected: %v", err)
+	}
+}
+
+func TestDeployArtifactsDefaultColdOperatorAndSystemdDevices(t *testing.T) {
+	repoRoot := filepath.Join("..", "..")
+	teeYAMLPath := filepath.Join(repoRoot, "deploy", "tee-gcp-sev-snp", "nexus.tee.yaml")
+	cfg, err := LoadFile(teeYAMLPath)
+	if err != nil {
+		t.Fatalf("LoadFile(%s): %v", teeYAMLPath, err)
+	}
+	if !cfg.TEE.Enabled || !cfg.TEE.AutoGenerateKeys {
+		t.Fatalf("expected tee.enabled=true and tee.auto_generate_keys=true in nexus.tee.yaml")
+	}
+	if cfg.TEE.GenerateAccountKey {
+		t.Fatalf("nexus.tee.yaml must default tee.generate_account_key to false so operator stake stays on an external cold wallet")
+	}
+
+	unitPath := filepath.Join(repoRoot, "deploy", "tee-gcp-sev-snp", "trueopen-nexus-tee.service")
+	unitRaw, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", unitPath, err)
+	}
+	unitText := string(unitRaw)
+	for _, want := range []string{
+		"EnvironmentFile=-/etc/default/trueopen-nexus-tee",
+		"DeviceAllow=/dev/loop-control rw",
+		"DeviceAllow=/dev/mapper/control rw",
+		"DeviceAllow=block-loop rw",
+		"DeviceAllow=block-device-mapper rw",
+	} {
+		if !strings.Contains(unitText, want) {
+			t.Fatalf("trueopen-nexus-tee.service missing required directive %q", want)
+		}
+	}
+
+	storageScriptPath := filepath.Join(repoRoot, "deploy", "tee-gcp-sev-snp", "setup_tee_storage.sh")
+	scriptRaw, err := os.ReadFile(storageScriptPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%s): %v", storageScriptPath, err)
+	}
+	if !strings.Contains(string(scriptRaw), "CRYPT-PLAIN-*") || !strings.Contains(string(scriptRaw), "/dm/uuid") {
+		t.Fatalf("setup_tee_storage.sh must pre-verify sysfs dm/uuid CRYPT-PLAIN-* on existing device-mapper mounts")
 	}
 }

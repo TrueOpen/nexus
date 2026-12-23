@@ -49,6 +49,14 @@ echo "=== [2/4] Verifying live HTTPS attestation + fresh 32B hardware challenge 
   "${EXTRA_VERIFY_ARGS[@]}"
 
 echo "=== [3/4] Running negative tamper checks (must all FAIL verification) ==="
+if "${VERIFY_BIN}" \
+  --bundle-file "${TMP_DIR}/static_attestation.json" \
+  --static >/dev/null 2>&1; then
+  echo "FAIL: verifier accepted unpinned bundle without --allow-unpinned!" >&2
+  exit 1
+fi
+echo "  [OK] Unpinned verification without --allow-unpinned rejected."
+
 BAD_BIN_HASH="ffffffff${BINARY_SHA256:8}"
 if "${VERIFY_BIN}" \
   --bundle-file "${TMP_DIR}/static_attestation.json" \

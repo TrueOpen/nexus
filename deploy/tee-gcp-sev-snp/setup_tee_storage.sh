@@ -45,8 +45,36 @@ mkdir -p -m 0700 \
 
 echo "[4/4] Mounting protected ZDR data volume (${DATA_MODE}) at ${DATA_MOUNT}..."
 mkdir -p -m 0700 "${DATA_MOUNT}"
-if awk -v mp="${DATA_MOUNT}" '$2 == mp && ($3 == "tmpfs" || $3 == "ramfs" || $1 ~ "^/dev/(mapper/trueopen_tee_|dm-)") {found=1} END {exit !found}' /proc/mounts; then
-  echo "  ${DATA_MOUNT} is already mounted on a protected volume."
+EXISTING_ENTRY="$(awk -v mp="${DATA_MOUNT}" '$2 == mp {last=$1 "\t" $3} END {print last}' /proc/mounts)"
+ALREADY_PROTECTED=0
+if [[ -n "${EXISTING_ENTRY}" ]]; then
+  EXISTING_DEV="${EXISTING_ENTRY%%$'\t'*}"
+  EXISTING_FS="${EXISTING_ENTRY##*$'\t'}"
+  if [[ "${EXISTING_FS}" == "tmpfs" || "${EXISTING_FS}" == "ramfs" ]]; then
+    ALREADY_PROTECTED=1
+  elif [[ "${EXISTING_DEV}" == /dev/mapper/* || "${EXISTING_DEV}" == /dev/dm-* ]]; then
+    REAL_DM_DEV="$(readlink -f "${EXISTING_DEV}" 2>/dev/null || true)"
+    DM_BASENAME="$(basename "${REAL_DM_DEV}")"
+    DM_UUID_FILE="/sys/class/block/${DM_BASENAME}/dm/uuid"
+    if [[ ! -r "${DM_UUID_FILE}" ]]; then
+      echo "ERROR: ${DATA_MOUNT} is mounted on ${EXISTING_DEV} (${REAL_DM_DEV}), but ${DM_UUID_FILE} is unreadable" >&2
+      exit 1
+    fi
+    DM_UUID="$(tr -d '\r\n' < "${DM_UUID_FILE}")"
+    if [[ "${DM_UUID}" == CRYPT-PLAIN-* || "${DM_UUID}" == CRYPT-TRUEOPEN-TEE-* ]]; then
+      ALREADY_PROTECTED=1
+    else
+      echo "ERROR: ${DATA_MOUNT} is mounted on non-transient device-mapper volume ${EXISTING_DEV} (dm/uuid=${DM_UUID}); expected CRYPT-PLAIN-*" >&2
+      exit 1
+    fi
+  else
+    echo "ERROR: ${DATA_MOUNT} is already mounted on unprotected filesystem (${EXISTING_DEV}, fstype=${EXISTING_FS})" >&2
+    exit 1
+  fi
+fi
+
+if [[ "${ALREADY_PROTECTED}" -eq 1 ]]; then
+  echo "  ${DATA_MOUNT} is already mounted on a verified protected volume."
 else
   case "${DATA_MODE}" in
     tmpfs)

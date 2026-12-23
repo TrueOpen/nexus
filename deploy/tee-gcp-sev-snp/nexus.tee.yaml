@@ -64,6 +64,10 @@ hub:
 
 identity:
   bech32_prefix: trueopen
+  # Production default (cold-operator / hot-service-key separation): set builder_address to the
+  # cold operator address held outside the CVM (hardware wallet / air-gapped signer). Never deposit
+  # dispatch compensation or Builder stake into an unbacked single-chip hardware-sealed key.
+  builder_address: ""
   public_endpoint: https://127.0.0.1:8080
 
 fast_track:
@@ -88,11 +92,17 @@ tee:
   tsm_path: /sys/kernel/config/tsm/report
   key_dir: /mnt/trueopen-ramfs/nexus-tee-keys
   cache_dir: /mnt/trueopen-ramfs/nexus-tee-cache
-  # Optional hardware-sealed key bundle encrypted under /dev/sev-guest SNP_GET_DERIVED_KEY
-  # (bound to CPU VCEK + guest MEASUREMENT + GUEST_POLICY):
+  # Hardware-sealed hot key bundle encrypted under /dev/sev-guest SNP_GET_DERIVED_KEY
+  # (RootKeySelect=0 VCEK + GuestFieldPolicy + GuestFieldMeasurement).
+  # IMPORTANT: GCP Confidential VMs enforce OnHostMaintenance=TERMINATE. Any host migration to a
+  # new physical EPYC CPU (new CHIP_ID/VCEK), host microcode TCB advance, or UKI image upgrade
+  # changes the hardware-derived sealing key and invalidates sealed_keys.bin by design.
+  # Therefore generate_account_key MUST remain false in production so funded operator stake/deposit
+  # stays on an external cold wallet (set generate_account_key: true ONLY for disposable localnet
+  # testing that holds zero real funds).
   seal_file: /var/lib/trueopen-tee/sealed_keys.bin
   kds_base_url: https://kdsintf.amd.com
   auto_generate_keys: true
-  generate_account_key: true
+  generate_account_key: false
   nonce_rate_per_second: 2
   nonce_burst: 5

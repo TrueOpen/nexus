@@ -1,6 +1,9 @@
 package tee
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // GuestFieldSelect bitmasks for SEV-SNP MSG_KEY_REQ (SNP_GET_DERIVED_KEY).
 const (
@@ -14,6 +17,9 @@ const (
 	// DefaultSealingFieldSelect binds hardware-derived sealing keys to the exact guest launch
 	// MEASUREMENT and GUEST_POLICY so a modified image or debug-mode VM derives a different key.
 	DefaultSealingFieldSelect = GuestFieldPolicy | GuestFieldMeasurement
+
+	// MinPSPQuoteInterval paces kernel SEV-SNP attestation calls to avoid AMD PSP firmware EBUSY bursts.
+	MinPSPQuoteInterval = 25 * time.Millisecond
 )
 
 // RawSNPQuote is the raw output returned by the kernel SEV-SNP attestation interface.
@@ -32,4 +38,59 @@ type QuoteProvider interface {
 // SealingKeyDeriver derives a 32-byte hardware-rooted key inside an SEV-SNP guest via PSP MSG_KEY_REQ.
 type SealingKeyDeriver interface {
 	DeriveSealingKey(fieldSelect uint64) ([32]byte, error)
+}
+
+// pspQuoteGate serializes access to the kernel SEV-SNP attestation interface and enforces a minimum
+// inter-call interval while honoring context cancellation during both lock contention and pacing.
+type pspQuoteGate struct {
+	sem      chan struct{}
+	lastCall time.Time
+}
+
+func newPSPQuoteGate() pspQuoteGate {
+	sem := make(chan struct{}, 1)
+	sem <- struct{}{}
+	return pspQuoteGate{sem: sem}
+}
+
+func (g *pspQuoteGate) acquire(ctx context.Context, minInterval time.Duration) (func(), error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-g.sem:
+		}
+		if err := ctx.Err(); err != nil {
+			g.sem <- struct{}{}
+			return nil, err
+		}
+	} else {
+		<-g.sem
+	}
+
+	if minInterval > 0 && !g.lastCall.IsZero() {
+		if elapsed := time.Since(g.lastCall); elapsed < minInterval {
+			timer := time.NewTimer(minInterval - elapsed)
+			if ctx != nil {
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					g.sem <- struct{}{}
+					return nil, ctx.Err()
+				case <-timer.C:
+				}
+			} else {
+				<-timer.C
+			}
+		}
+	}
+	return func() {
+		if minInterval > 0 {
+			g.lastCall = time.Now()
+		}
+		g.sem <- struct{}{}
+	}, nil
 }

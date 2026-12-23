@@ -392,7 +392,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		_ = store.Close()
 		return nil, err
 	}
-	if sg != nil && len(cfg.Identity.VRFKeyFiles) > 0 {
+	hasServiceIdentity := sg != nil || (strings.TrimSpace(selfAddr) != "" && strings.TrimSpace(cfg.Identity.ServiceKeystoreFile) != "")
+	if hasServiceIdentity && len(cfg.Identity.VRFKeyFiles) > 0 {
 		// A dispatching Builder follows the events addressed to it as Builder: compensation claims
 		// on its tickets, dispatch challenges on its records and how they ended. The stream resumes
 		// from its stored cursor.
@@ -530,7 +531,10 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			}
 			ingressOpts = append(ingressOpts, ingress.WithBuilderDescriptor(descriptorBody))
 		}
-		taskSubmitter = coordinator.NewSignedSubmitter(log, taskChain, registrationChain, sg, serviceSG, cfg.Chain)
+		taskSubmitter = coordinator.NewSignedSubmitter(log, taskChain, registrationChain, serviceRing, serviceRing, cfg.Chain)
+		if !sharedServiceKey {
+			coordinator.SetPaidAccountFallback(taskSubmitter, log, taskChain, sg, cfg.Chain)
+		}
 		coordOpts = append(coordOpts,
 			coordinator.WithSubmitter(taskSubmitter),
 			coordinator.WithIdentitySigner(sg),
@@ -539,9 +543,10 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		// The registration proof is made by the configured service key itself: it is what a new
 		// Builder registers, and the ring signs nothing before it read a binding.
 		registrationModule = newBuilderRegistrationModule(log, store, registrationChain, sg, serviceKey, cfg.Identity, authority, tlsMaterial.PubKeyHash)
-	} else if strings.TrimSpace(cfg.Identity.BuilderAddress) != "" && strings.TrimSpace(cfg.Identity.ServiceKeystoreFile) != "" {
+	} else if strings.TrimSpace(selfAddr) != "" && strings.TrimSpace(cfg.Identity.ServiceKeystoreFile) != "" {
 		// Cold-operator / hot-service-key mode: the operator cold key stays outside the TEE while
-		// the TEE holds only its hot service key(s).
+		// the TEE holds only its hot service key(s) and signs all Builder protocol transactions
+		// through serviceRing.
 		serviceKey, _, err := identity.LoadServiceSigner(cfg.Identity, nil)
 		if err != nil {
 			_ = store.Close()
@@ -556,6 +561,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		}
 		if nextKey != nil {
 			keys = append(keys, nextKey)
+			log.Info("second service key loaded; the chain binding decides which key signs", "address", nextKey.Address())
 		}
 		baseOnSwitch := logServiceKeySwitch(log, keyEvents.revoked)
 		if serviceRing, err = servicekey.NewRing(keyCache, cfg.Identity.Bech32Prefix, selfAddr, func(old, current servicekey.Key) {
@@ -569,6 +575,27 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		}
 		keyEvents.ring.Store(serviceRing)
 		serviceSG = serviceRing
+		if strings.TrimSpace(cfg.Identity.PublicEndpoint) != "" {
+			descriptor := nodecontract.BuilderDescriptor{
+				SchemaVersion:   nodecontract.DescriptorSchemaV1,
+				BuilderAddress:  selfAddr,
+				ServiceEndpoint: cfg.Identity.PublicEndpoint,
+				Moniker:         cfg.Identity.Moniker,
+				P2PHint:         cfg.Identity.P2PHint,
+			}
+			descriptorBody, _, err := descriptor.Marshal()
+			if err != nil {
+				_ = store.Close()
+				return nil, fmt.Errorf("identity descriptor: %w", err)
+			}
+			ingressOpts = append(ingressOpts, ingress.WithBuilderDescriptor(descriptorBody))
+		}
+		taskSubmitter = coordinator.NewSignedSubmitter(log, taskChain, registrationChain, serviceRing, serviceRing, cfg.Chain)
+		coordOpts = append(coordOpts,
+			coordinator.WithSubmitter(taskSubmitter),
+			coordinator.WithBuilderRegistry(registrationChain),
+			coordinator.WithBuilderSelectionQuerier(taskChain))
+		registrationModule = newBuilderRegistrationModule(log, store, registrationChain, nil, serviceKey, cfg.Identity, authority, tlsMaterial.PubKeyHash)
 		log.Info("cold-operator / hot-service-key mode enabled", "builder_address", selfAddr, "service_address", serviceKey.Address())
 	} else {
 		log.Warn("tx signing NOT configured (NEXUS_KEYSTORE_FILE or NEXUS_PRIVATE_KEY_FILE/PRIVATE_KEY/HEX); task transactions are disabled (dev only)")
@@ -1141,7 +1168,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	// AuditMaterialService is served on this ingress listener, which must
 	// terminate TLS.
 	c4, err := newC4Modules(c4Deps{log: log, cfg: &cfg, submitter: taskSubmitter, ring: serviceRing,
-		keys: keyCache, operator: selfAddr, taskHeight: taskChain.LatestHeight, ingressTLS: tlsMaterial.Enabled()})
+		keys: keyCache, operator: selfAddr, taskHeight: taskChain.LatestHeight, ingressTLS: tlsMaterial.Enabled(),
+		mountsFile: teeAppMountOpts.MountsFile})
 	if err != nil {
 		if fastTrackHandler != nil {
 			fastTrackHandler.Close()
@@ -1186,6 +1214,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	}
 	ing, err := ingress.New(log, cfg.Ingress, authParams, coord, ingressOpts...)
 	if err != nil {
+		if teeSvc != nil {
+			teeSvc.Stop()
+		}
 		if fastTrackHandler != nil {
 			fastTrackHandler.Close()
 		}
@@ -1445,12 +1476,16 @@ func newBuilderRegistrationModule(
 	authority config.BuilderAuthority,
 	tlsPubKeyHash string,
 ) *module {
-	if accountSigner == nil {
+	if accountSigner == nil && (serviceSigner == nil || strings.TrimSpace(identityCfg.BuilderAddress) == "") {
 		return nil
+	}
+	var submit coordinator.BuilderSubmitter
+	if accountSigner != nil {
+		submit = coordinator.NewBuilderSubmitter(log, chain, accountSigner, authority.Chain)
 	}
 	reg := builderreg.New(
 		log, store, chain,
-		coordinator.NewBuilderSubmitter(log, chain, accountSigner, authority.Chain),
+		submit,
 		accountSigner, serviceSigner, identityCfg, authority,
 		builderreg.WithTLSPubKeyHash(tlsPubKeyHash),
 	)
@@ -1469,6 +1504,9 @@ func (a *App) Start(ctx context.Context) error {
 			for j := i - 1; j >= 0; j-- {
 				_ = a.modules[j].stop(ctx)
 			}
+			if a.teeSvc != nil {
+				a.teeSvc.Stop()
+			}
 			_ = a.kv.Close() // release the pebble file lock so the caller can retry the wiring
 			return fmt.Errorf("start %s: %w", m.name, err)
 		}
@@ -1482,6 +1520,9 @@ func (a *App) Stop(ctx context.Context) error {
 	stopRuntimeModules(ctx, a.modules, a.beginIngressStop, func(name string, err error) {
 		a.log.Warn("module stop error", "module", name, "err", err)
 	})
+	if a.teeSvc != nil {
+		a.teeSvc.Stop()
+	}
 	_ = a.kv.Close()
 	a.log.Info("nexus stopped")
 	return nil

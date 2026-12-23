@@ -273,6 +273,8 @@ type VerificationResult struct {
 	VRFPubKeyHex           string   `json:"vrf_pubkey_hex"`
 	MatchedVRFSlot         string   `json:"matched_vrf_slot,omitempty"`
 	OnChainActiveBuilder   bool     `json:"on_chain_active_builder"`
+	IdentityPinned         bool     `json:"identity_pinned"`
+	CodeHashPinned         bool     `json:"code_hash_pinned"`
 	AutoGenerateKeys       bool     `json:"auto_generate_keys"`
 	HardwareSealingEnabled bool     `json:"hardware_sealing_enabled"`
 	BinarySHA256Hex        string   `json:"binary_sha256_hex"`
@@ -629,6 +631,13 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 			report.ReportData[32:64], wantReportData[32:64])
 	}
 
+	identityPinned := strings.TrimSpace(expected.ChainID) != "" &&
+		strings.TrimSpace(expected.BuilderAddress) != "" &&
+		normalizeHex(expected.TLSPubKeyHashHex) != "" &&
+		normalizeHex(expected.ServicePubKeyHex) != "" &&
+		(normalizeHex(expected.VRFPubKeyHex) != "" || normalizeHex(expected.PendingVRFPubKeyHex) != "")
+	codeHashPinned := normalizeHex(expected.BinarySHA256Hex) != "" || normalizeHex(expected.MeasurementHex) != ""
+
 	return &VerificationResult{
 		TEEType:                TEETypeAMDSEVSNP,
 		ProductLine:            trustedProd,
@@ -647,6 +656,8 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 		VRFPubKeyHex:           gotVRFHex,
 		MatchedVRFSlot:         matchedVRFSlot,
 		OnChainActiveBuilder:   expected.OnChainActiveBuilder,
+		IdentityPinned:         identityPinned,
+		CodeHashPinned:         codeHashPinned,
 		AutoGenerateKeys:       bundle.SecurityPolicy.AutoGenerateKeys,
 		HardwareSealingEnabled: bundle.SecurityPolicy.HardwareSealingEnabled,
 		BinarySHA256Hex:        hex.EncodeToString(binarySHA256[:]),
@@ -722,7 +733,16 @@ func ParseCRLs(raw []byte) ([]*x509.RevocationList, error) {
 		if len(crls) == 0 {
 			return nil, fmt.Errorf("no X509 CRL PEM blocks found")
 		}
+		if len(bytes.TrimSpace(rest)) != 0 {
+			return nil, fmt.Errorf("trailing non-PEM or malformed PEM data in CRL input")
+		}
 		return crls, nil
+	}
+	var rawSeq asn1.RawValue
+	if trailing, err := asn1.Unmarshal(raw, &rawSeq); err != nil {
+		return nil, fmt.Errorf("parse DER CRL: %w", err)
+	} else if len(trailing) != 0 {
+		return nil, fmt.Errorf("trailing bytes after DER CRL (%d extra bytes)", len(trailing))
 	}
 	rl, err := x509.ParseRevocationList(raw)
 	if err != nil {
@@ -736,14 +756,23 @@ func verifyOfflineCRLs(rawCRL []byte, roots *AMDRootChain, vcek *x509.Certificat
 	if err != nil {
 		return err
 	}
+	var arkCRL, askCRL *x509.RevocationList
+	arkIndex, askIndex := -1, -1
+
 	for i, rl := range crls {
 		var issuer *x509.Certificate
-		var checkASK bool
+		var isARK bool
 		switch {
 		case bytes.Equal(rl.RawIssuer, roots.ARK.RawSubject):
+			if arkCRL != nil {
+				return fmt.Errorf("CRL[%d] duplicates an existing ARK-issued CRL", i)
+			}
 			issuer = roots.ARK
-			checkASK = true
+			isARK = true
 		case bytes.Equal(rl.RawIssuer, roots.ASK.RawSubject):
+			if askCRL != nil {
+				return fmt.Errorf("CRL[%d] duplicates an existing ASK-issued CRL", i)
+			}
 			issuer = roots.ASK
 		default:
 			return fmt.Errorf("CRL[%d] issuer %q matches neither trusted ARK nor ASK", i, rl.Issuer.String())
@@ -767,17 +796,45 @@ func verifyOfflineCRLs(rawCRL []byte, roots *AMDRootChain, vcek *x509.Certificat
 				return fmt.Errorf("CRL[%d] contains unhandled critical extension %s", i, ext.Id.String())
 			}
 		}
-		for _, entry := range rl.RevokedCertificateEntries {
-			if entry.SerialNumber == nil {
-				continue
-			}
-			if checkASK && roots.ASK.SerialNumber != nil && entry.SerialNumber.Cmp(roots.ASK.SerialNumber) == 0 {
-				return fmt.Errorf("AMD intermediate ASK certificate (serial %s) is revoked in CRL[%d]",
-					roots.ASK.SerialNumber.Text(16), i)
-			}
-			if vcek.SerialNumber != nil && entry.SerialNumber.Cmp(vcek.SerialNumber) == 0 {
+		if isARK {
+			arkCRL, arkIndex = rl, i
+		} else {
+			askCRL, askIndex = rl, i
+		}
+	}
+
+	if arkCRL == nil {
+		return fmt.Errorf("offline CRL verification requires an ARK-issued root CRL (%q) to check intermediate ASK revocation",
+			roots.ARK.Subject.CommonName)
+	}
+	if (roots.ASK.KeyUsage&x509.KeyUsageCRLSign) != 0 && askCRL == nil {
+		return fmt.Errorf("intermediate ASK certificate %q carries KeyUsageCRLSign; both ARK CRL and ASK CRL are required",
+			roots.ASK.Subject.CommonName)
+	}
+
+	// 1. ARK CRL always checks intermediate ASK revocation within ARK's serial namespace.
+	for _, entry := range arkCRL.RevokedCertificateEntries {
+		if entry.SerialNumber == nil {
+			continue
+		}
+		if roots.ASK.SerialNumber != nil && entry.SerialNumber.Cmp(roots.ASK.SerialNumber) == 0 {
+			return fmt.Errorf("AMD intermediate ASK certificate (serial %s) is revoked in CRL[%d]",
+				roots.ASK.SerialNumber.Text(16), arkIndex)
+		}
+		// When no separate ASK CRL exists (AMD KDS unified root CRL mode where ASK lacks CRLSign),
+		// ARK's root CRL also covers VCEK revocations.
+		if askCRL == nil && vcek.SerialNumber != nil && entry.SerialNumber.Cmp(vcek.SerialNumber) == 0 {
+			return fmt.Errorf("VCEK leaf certificate (serial %s) is revoked in CRL[%d]",
+				vcek.SerialNumber.Text(16), arkIndex)
+		}
+	}
+
+	// 2. When a separate ASK CRL is present, VCEK serial numbers are checked strictly in ASK's CRL.
+	if askCRL != nil {
+		for _, entry := range askCRL.RevokedCertificateEntries {
+			if entry.SerialNumber != nil && vcek.SerialNumber != nil && entry.SerialNumber.Cmp(vcek.SerialNumber) == 0 {
 				return fmt.Errorf("VCEK leaf certificate (serial %s) is revoked in CRL[%d]",
-					vcek.SerialNumber.Text(16), i)
+					vcek.SerialNumber.Text(16), askIndex)
 			}
 		}
 	}

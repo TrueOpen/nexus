@@ -12,8 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
-	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -80,28 +78,33 @@ type snpGuestRequestIoctlABI struct {
 // SevGuestIoctlProvider queries /dev/sev-guest via SNP_GET_EXT_REPORT / SNP_GET_REPORT ioctls.
 type SevGuestIoctlProvider struct {
 	devicePath string
-	mu         sync.Mutex
-	lastCall   time.Time
+	gate       pspQuoteGate
 }
 
 func NewSevGuestIoctlProvider(devicePath string) *SevGuestIoctlProvider {
 	if strings.TrimSpace(devicePath) == "" {
 		devicePath = config.DefaultTEEDevicePath
 	}
-	return &SevGuestIoctlProvider{devicePath: devicePath}
+	return &SevGuestIoctlProvider{
+		devicePath: devicePath,
+		gate:       newPSPQuoteGate(),
+	}
 }
 
 func (p *SevGuestIoctlProvider) ProviderName() string { return "sev-guest-ioctl" }
 
-func (p *SevGuestIoctlProvider) GetSNPQuote(_ context.Context, reportData [64]byte) (RawSNPQuote, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	// Respect AMD PSP guest throttling (avoid kernel ENOTTY/EBUSY bursts).
-	if elapsed := time.Since(p.lastCall); elapsed < 25*time.Millisecond {
-		time.Sleep(25*time.Millisecond - elapsed)
+func (p *SevGuestIoctlProvider) GetSNPQuote(ctx context.Context, reportData [64]byte) (RawSNPQuote, error) {
+	release, err := p.gate.acquire(ctx, MinPSPQuoteInterval)
+	if err != nil {
+		return RawSNPQuote{}, err
 	}
-	defer func() { p.lastCall = time.Now() }()
+	defer release()
+
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return RawSNPQuote{}, err
+		}
+	}
 
 	fd, err := unix.Open(p.devicePath, unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -186,8 +189,11 @@ func (p *SevGuestIoctlProvider) DeriveSealingKey(fieldSelect uint64) ([32]byte, 
 	if fieldSelect == 0 {
 		fieldSelect = DefaultSealingFieldSelect
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	release, err := p.gate.acquire(context.Background(), 0)
+	if err != nil {
+		return zero, err
+	}
+	defer release()
 
 	fd, err := unix.Open(p.devicePath, unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -223,21 +229,33 @@ func (p *SevGuestIoctlProvider) DeriveSealingKey(fieldSelect uint64) ([32]byte, 
 // ConfigFSTSMProvider queries Linux 6.7+ /sys/kernel/config/tsm/report.
 type ConfigFSTSMProvider struct {
 	tsmReportRoot string
-	mu            sync.Mutex
+	gate          pspQuoteGate
 }
 
 func NewConfigFSTSMProvider(tsmReportRoot string) *ConfigFSTSMProvider {
 	if strings.TrimSpace(tsmReportRoot) == "" {
 		tsmReportRoot = config.DefaultTEETSMPath
 	}
-	return &ConfigFSTSMProvider{tsmReportRoot: tsmReportRoot}
+	return &ConfigFSTSMProvider{
+		tsmReportRoot: tsmReportRoot,
+		gate:          newPSPQuoteGate(),
+	}
 }
 
 func (p *ConfigFSTSMProvider) ProviderName() string { return "configfs-tsm" }
 
-func (p *ConfigFSTSMProvider) GetSNPQuote(_ context.Context, reportData [64]byte) (RawSNPQuote, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+func (p *ConfigFSTSMProvider) GetSNPQuote(ctx context.Context, reportData [64]byte) (RawSNPQuote, error) {
+	release, err := p.gate.acquire(ctx, MinPSPQuoteInterval)
+	if err != nil {
+		return RawSNPQuote{}, err
+	}
+	defer release()
+
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return RawSNPQuote{}, err
+		}
+	}
 
 	var randSuffix [8]byte
 	if _, err := rand.Read(randSuffix[:]); err != nil {
