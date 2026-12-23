@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/TrueOpen/wire/dispatch"
 
@@ -191,6 +193,12 @@ func (p *Pool) Draw(chainID string, r [32]byte, maxAttempts uint32) ([]dispatch.
 // entry, the frozen member inputs and the Worker coefficients frozen on the snapshot header, never
 // from current Task params. An in-pool member without weight inputs is ErrInvalidSnapshot.
 func BuildPool(ctx context.Context, chainID string, src PoolSource, ep Epoch, profile Profile) (*Pool, error) {
+	return buildPool(ctx, src, ep, profile, poolReadConcurrency)
+}
+
+// buildPool is BuildPool with at most readers member reads in flight; the pool, or the error, does
+// not depend on readers.
+func buildPool(ctx context.Context, src PoolSource, ep Epoch, profile Profile, readers int) (*Pool, error) {
 	listed, err := src.SnapshotMembers(ctx, ep.SnapshotID)
 	if err != nil {
 		return nil, fmt.Errorf("read candidate pool snapshot %x: %w", ep.SnapshotID, err)
@@ -199,11 +207,12 @@ func BuildPool(ctx context.Context, chainID string, src PoolSource, ep Epoch, pr
 		Epoch: ep, Profile: profile, Listed: len(listed),
 		Excluded: map[string]int{}, byOperator: map[string]int{}, stakedBySlot: map[uint32]bool{},
 	}
+	reads := readMembers(ctx, src, ep.SnapshotID, listed, profile, readers)
 	for i, m := range listed {
 		if i > 0 && listed[i-1].GetCandidateSlot() >= m.GetCandidateSlot() {
 			return nil, fmt.Errorf("candidate pool snapshot %x members are not in ascending slot order", ep.SnapshotID)
 		}
-		view, err := src.SnapshotMember(ctx, ep.SnapshotID, m.GetOperatorAddress(), profile)
+		view, err := reads[i].view, reads[i].err
 		if err != nil {
 			return nil, fmt.Errorf("read candidate pool member %s: %w", m.GetOperatorAddress(), err)
 		}
@@ -236,6 +245,55 @@ func BuildPool(ctx context.Context, chainID string, src PoolSource, ep Epoch, pr
 		})
 	}
 	return pool, nil
+}
+
+// poolReadConcurrency bounds the member reads one pool build has in flight.
+const poolReadConcurrency = 8
+
+type memberRead struct {
+	view *hubv1.CandidatePoolSnapshotMemberViewV1
+	err  error
+}
+
+// readMembers reads the frozen view of every listed member, at most readers at a time.
+// The result is in the order of listed. Members are started in that order and none is started after
+// a read failed, while the started ones finish: every member before the first failed one has its own
+// answer, so a caller walking the result in order meets the error reading one by one would have met.
+func readMembers(ctx context.Context, src PoolSource, snapshotID [32]byte, listed []*hubv1.CandidatePoolMemberViewV1, profile Profile, readers int) []memberRead {
+	reads := make([]memberRead, len(listed))
+	var next atomic.Int64
+	var failed atomic.Bool
+	var wg sync.WaitGroup
+	for range min(readers, len(listed)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !failed.Load() {
+				i := int(next.Add(1)) - 1
+				if i >= len(listed) {
+					return
+				}
+				reads[i] = readMember(ctx, src, snapshotID, listed[i].GetOperatorAddress(), profile)
+				if reads[i].err != nil {
+					failed.Store(true)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return reads
+}
+
+// readMember is one member read. It runs outside the caller's goroutine, so a panic is returned as
+// an error instead of ending the process.
+func readMember(ctx context.Context, src PoolSource, snapshotID [32]byte, operator string, profile Profile) (r memberRead) {
+	defer func() {
+		if p := recover(); p != nil {
+			r = memberRead{err: fmt.Errorf("panic: %v", p)}
+		}
+	}()
+	r.view, r.err = src.SnapshotMember(ctx, snapshotID, operator, profile)
+	return r
 }
 
 const candidateWeightPPMMax = uint32(1_000_000)
@@ -410,9 +468,20 @@ type PoolCache struct {
 	chainID string
 	src     PoolSource
 
-	mu    sync.Mutex
-	pools map[poolKey]*Pool
+	mu     sync.Mutex
+	pools  map[poolKey]*Pool
+	builds map[poolKey]*poolBuild
 }
+
+// poolBuild is a build in progress; done is closed once pool and err are set.
+type poolBuild struct {
+	done chan struct{}
+	pool *Pool
+	err  error
+}
+
+// poolBuildTimeout ends a build nobody may be waiting for any more.
+const poolBuildTimeout = time.Minute
 
 type poolKey struct {
 	epoch    uint64
@@ -422,29 +491,54 @@ type poolKey struct {
 
 // NewPoolCache builds pools from src on first use.
 func NewPoolCache(chainID string, src PoolSource) *PoolCache {
-	return &PoolCache{chainID: chainID, src: src, pools: map[poolKey]*Pool{}}
+	return &PoolCache{chainID: chainID, src: src, pools: map[poolKey]*Pool{}, builds: map[poolKey]*poolBuild{}}
 }
 
-// Pool returns the dispatch pool of profile at ep.
+// Pool returns the dispatch pool of profile at ep. Callers asking for a pool that is being built wait
+// for that build. It does not belong to any of them: a caller whose ctx ends stops waiting and the
+// others still get the pool. A failed build is reported to its waiters and not kept.
 func (c *PoolCache) Pool(ctx context.Context, ep Epoch, profile Profile) (*Pool, error) {
 	key := poolKey{epoch: ep.Number, snapshot: ep.SnapshotID, profile: profile}
 	c.mu.Lock()
-	pool, ok := c.pools[key]
-	c.mu.Unlock()
-	if ok {
+	if pool, ok := c.pools[key]; ok {
+		c.mu.Unlock()
 		return pool, nil
 	}
-	pool, err := BuildPool(ctx, c.chainID, c.src, ep, profile)
-	if err != nil {
-		return nil, err
+	b, ok := c.builds[key]
+	if !ok {
+		if err := ctx.Err(); err != nil {
+			c.mu.Unlock()
+			return nil, err
+		}
+		b = &poolBuild{done: make(chan struct{})}
+		c.builds[key] = b
+		go c.build(context.WithoutCancel(ctx), key, b, ep, profile)
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if prev, ok := c.pools[key]; ok {
-		return prev, nil
+	c.mu.Unlock()
+	select {
+	case <-b.done:
+		return b.pool, b.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	c.pools[key] = pool
-	return pool, nil
+}
+
+func (c *PoolCache) build(ctx context.Context, key poolKey, b *poolBuild, ep Epoch, profile Profile) {
+	ctx, cancel := context.WithTimeout(ctx, poolBuildTimeout)
+	defer cancel()
+	defer func() {
+		if p := recover(); p != nil {
+			b.pool, b.err = nil, fmt.Errorf("build dispatch pool: panic: %v", p)
+		}
+		c.mu.Lock()
+		delete(c.builds, key)
+		if b.err == nil {
+			c.pools[key] = b.pool
+		}
+		c.mu.Unlock()
+		close(b.done)
+	}()
+	b.pool, b.err = BuildPool(ctx, c.chainID, c.src, ep, profile)
 }
 
 // Cached returns the dispatch pool of profile at ep when it was built already, without reading the
