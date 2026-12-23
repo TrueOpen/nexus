@@ -129,6 +129,30 @@ func (s *ChainEpochs) EpochOf(ctx context.Context, earliestSubmitHeight uint64) 
 	return ep, nil
 }
 
+// EpochAhead is EpochOf for work done ahead of an order. A failure is returned and not kept: the
+// first order of the epoch reads for itself, as if nothing had been tried.
+func (s *ChainEpochs) EpochAhead(ctx context.Context, height uint64) (Epoch, error) {
+	length, err := s.epochLength(ctx)
+	if err != nil {
+		return Epoch{}, err
+	}
+	number := height / length
+	s.mu.Lock()
+	ep, ok := s.epochs[number]
+	s.mu.Unlock()
+	if ok || number == 0 {
+		if !ok {
+			err = &NotReadyError{DispatchableHeight: length, Reason: "epoch 0 has no beacon at its reference height"}
+		}
+		return ep, err
+	}
+	if ep, err = s.resolve(ctx, number, length, height); err != nil {
+		return Epoch{}, err
+	}
+	s.remember(ep)
+	return ep, nil
+}
+
 // advanced reports whether the head has advanced past the one read when a "not ready" answer was
 // kept, so the epoch is read again at most once per block: with blocks shorter than epochMissTTL
 // the answer could otherwise outlive the dispatchable height it names. The head is never compared

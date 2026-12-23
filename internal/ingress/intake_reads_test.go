@@ -2,11 +2,15 @@ package ingress
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/TrueOpen/nexus/internal/chaincli"
+	"github.com/TrueOpen/nexus/internal/inflight"
 	"github.com/TrueOpen/nexus/internal/registeredkey"
+	"github.com/TrueOpen/nexus/internal/sdkauth"
 )
 
 // pairedReads is a chain whose height read and session read each finish only once the other has
@@ -99,5 +103,48 @@ func TestNoSessionReadAheadWithoutAHead(t *testing.T) {
 	}
 	if len(h.keys.heights) != 2 {
 		t.Fatalf("lookups at %v, want two", h.keys.heights)
+	}
+}
+
+// The state read beside the height can be older than the height. It only identifies the signer's
+// key: whether the session takes the order is judged on the precheck's own state. With the older
+// state still showing an open session with room, a session closed since, without the funds or past
+// the order's sequence is refused with its usual code and nothing is reserved.
+func TestOldSessionStateBesideTheHeightAdmitsNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit func(*chaincli.SessionState)
+		want error
+	}{
+		"closed":            {func(s *chaincli.SessionState) { s.Closed = true }, inflight.ErrSessionClosing},
+		"no balance":        {func(s *chaincli.SessionState) { s.Balance = "1" }, inflight.ErrSessionBalanceInsufficient},
+		"sequence consumed": {func(s *chaincli.SessionState) { s.NextExpectedSequence = 8 }, inflight.ErrOrderSequenceConflict},
+		"key replaced":      {func(s *chaincli.SessionState) { s.Key = make([]byte, 20) }, sdkauth.ErrInvalidSignature},
+		"cap spent":         {func(s *chaincli.SessionState) { s.Spent = "1150000" }, sdkauth.ErrSessionKeySpendCapExceeded},
+		"unchanged":         {func(*chaincli.SessionState) {}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newRegisteredKeyHeader(t)
+			h.withinLifetime(t)
+			key := *h.keys.state.Key
+			state := chaincli.SessionState{
+				Owner: h.file.Account.Bech32, Key: key[:], ExpiryHeight: 1100, SetHeight: 980, SpendCap: "1150000", Spent: "1000000",
+				NextExpectedSequence: 7, Balance: "100000000", FrozenTotal: "0", BoundBuilder: "trueopen1builder", BoundChangeHeight: 1,
+			}
+			tc.edit(&state)
+			p, ledger := newPrechecker(t, state)
+			old := h.keys.state
+			cache, err := registeredkey.NewCache(registeredkey.CacheConfig{Read: func(context.Context, string) (registeredkey.State, error) { return old, nil }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.svc.auth.Precheck, h.svc.auth.SessionKeys, h.svc.auth.Head = p, cache, func() uint64 { return 999 }
+			err = h.validate()
+			if tc.want == nil && err != nil || !errors.Is(err, tc.want) {
+				t.Fatalf("OpenTask header = %v, want %v", err, tc.want)
+			}
+			if _, reserved := ledger.Get(h.header.GetSessionId()[2:], 7); reserved != (tc.want == nil) {
+				t.Fatalf("reserved = %t", reserved)
+			}
+		})
 	}
 }

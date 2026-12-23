@@ -108,18 +108,26 @@ func (d *Drawer) CachedPool(ep Epoch, profile Profile) (*Pool, bool) {
 	return d.pools.Cached(ep, profile)
 }
 
+// epochsAhead is an EpochSource that can resolve an epoch without keeping a failure for the orders
+// that come after it (ChainEpochs).
+type epochsAhead interface {
+	EpochAhead(ctx context.Context, height uint64) (Epoch, error)
+}
+
 // WarmPools builds the pools of the epoch containing height for the profiles drawn in the last
 // warmEpochs epochs, unless they are built already, so the first order of an epoch does not wait
-// for the pool to be read from the chain. A pool belongs to its epoch, snapshot and profile and
-// never changes: Draw uses exactly what it would have built itself.
+// for the pool to be read from the chain. It reads only an epoch whose snapshot is in effect, and
+// a snapshot in effect no longer changes, so Draw uses exactly what it would have built itself.
+// What fails here is left to the first order that needs it.
 func (d *Drawer) WarmPools(ctx context.Context, height uint64) error {
+	epochs, ok := d.epochs.(epochsAhead)
 	d.usedMu.Lock()
 	idle := len(d.used) == 0
 	d.usedMu.Unlock()
-	if idle {
+	if idle || !ok {
 		return nil
 	}
-	ep, err := d.epochs.EpochOf(ctx, height)
+	ep, err := epochs.EpochAhead(ctx, height)
 	if err != nil {
 		return err
 	}
@@ -134,12 +142,7 @@ func (d *Drawer) WarmPools(ctx context.Context, height uint64) error {
 	}
 	d.usedMu.Unlock()
 	for _, profile := range profiles {
-		if _, ok := d.pools.Cached(ep, profile); ok {
-			continue
-		}
-		if _, poolErr := d.pools.Pool(ctx, ep, profile); poolErr != nil {
-			err = errors.Join(err, poolErr)
-		}
+		err = errors.Join(err, d.pools.BuildAhead(ctx, ep, profile))
 	}
 	return err
 }
