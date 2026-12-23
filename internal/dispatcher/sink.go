@@ -167,7 +167,7 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 	prev := cloneState(st)
 	a.Outcome = outcomeAccepted
 	// The accepted ticket keeps its slot until the Worker's next handraise, which counts its lease.
-	d.slots.settle(a.Operator, a.Hash, true)
+	d.slots.accepted(a.Operator, a.Hash, d.clock.Now())
 	st.Phase, st.Accept, st.AcceptDigest = phaseAccepted, from.Raw, append([]byte(nil), from.Digest[:]...)
 	// A Worker serves the input others refused after reading it: each held refusal was not
 	// corroborated, and costs its operator one reject (stored released with the accept).

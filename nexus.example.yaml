@@ -139,6 +139,8 @@ dispatch:
   handraise_root_interval_ms: 500
   # How far above this Builder's chain height a handraise's issued_height may be (this Builder
   # may lag the Cortex by a few blocks).
+  # One up to 30 blocks further ahead is held and judged again, with every check, once this height is
+  # within the tolerance.
   handraise_issued_height_tolerance_blocks: 3
   # Margin added to a candidate's measured RTT for the ticket accept/reject wait
   # (wait = RTT + accept_timeout_margin_ms). Every Builder of a network must use the same value.

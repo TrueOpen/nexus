@@ -23,9 +23,15 @@ import (
 // An unanswered ticket counts until it is answered: a reject, a timeout or a failed send gives
 // its slot back; an accept keeps it until the next handraise, which counts the lease itself. One
 // this Builder lost track of stops counting at its deadline plus offerGateGrace.
+//
+// A handraise the registry held for a chain node that was behind becomes current later than it
+// arrived. Tickets accepted in between were leased after the Worker signed it, so they are added to
+// its count (accepts).
 type slotBook struct {
 	mu   sync.Mutex
 	used map[string]slotUse
+	// accepts is, per operator, when each ticket was accepted since the current handraise arrived.
+	accepts map[string][]time.Time
 }
 
 // slotUse is the dispatched count against one handraise, named by (issued_height, handraise_nonce),
@@ -59,18 +65,47 @@ func (b *slotBook) switchLocked(operator string, current *taskv1.StandingHandrai
 // also switches on first use (a handraise that arrived before this process watched), but only an
 // arrival-time switch sees exactly the tickets still unanswered when the handraise came: one
 // answered between its arrival and the next dispatch was leased after the Worker signed it.
-func (b *slotBook) observe(operator string, current *taskv1.StandingHandraiseV1, now time.Time) {
+// receivedAt is that arrival, before now for a handraise the registry held.
+func (b *slotBook) observe(operator string, current *taskv1.StandingHandraiseV1, receivedAt, now time.Time) {
 	if current == nil {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	u := b.switchLocked(operator, current, now)
+	var since []time.Time
+	for _, at := range b.accepts[operator] {
+		if at.After(receivedAt) {
+			since = append(since, at)
+		}
+	}
+	u.used += uint32(len(since))
+	if len(since) > 0 {
+		b.accepts[operator] = since
+	} else {
+		delete(b.accepts, operator)
+	}
 	if u.used == 0 && len(u.pending) == 0 {
 		delete(b.used, operator)
 		return
 	}
 	b.used[operator] = u
+}
+
+// accepted is settle for a ticket the Worker accepted at now.
+func (b *slotBook) accepted(operator string, ticket []byte, now time.Time) {
+	if len(ticket) != 32 {
+		return
+	}
+	b.mu.Lock()
+	if _, ok := b.used[operator].pending[[32]byte(ticket)]; ok {
+		if b.accepts == nil {
+			b.accepts = map[string][]time.Time{}
+		}
+		b.accepts[operator] = append(b.accepts[operator], now)
+	}
+	b.mu.Unlock()
+	b.settle(operator, ticket, true)
 }
 
 // tryDispatch atomically reports whether operator has a local free slot under current and reserves
