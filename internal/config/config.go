@@ -121,6 +121,15 @@ type InlineMediaConfig struct {
 	// carries on. Empty (the default) puts no limit here: whether a delivery is served to a user
 	// is the API's decision, which keeps its own allowlist.
 	AllowedWorkers []string `yaml:"allowed_workers"`
+	// AttemptWait is how long an upload whose Worker signature checks out may wait for its task's
+	// dispatch attempt to be booked on this Builder; 0 means 2s, a negative value turns the wait
+	// off. A Worker starts computing once its accept is on the stream, so with a fast model its
+	// upload can arrive before this Builder has handled the accept; refusing it then sends the
+	// output down the slow path for no reason.
+	AttemptWait time.Duration `yaml:"attempt_wait"`
+	// MaxAttemptWaiters caps the uploads without an attempt being checked or waiting at once; 0
+	// means 64. An upload past the cap is refused at once, before any chain read.
+	MaxAttemptWaiters int `yaml:"max_attempt_waiters"`
 }
 
 // Validate checks InlineMediaConfig limits.
@@ -136,6 +145,9 @@ func (c InlineMediaConfig) Validate() error {
 	}
 	if c.ConflictRetention < 0 {
 		return fmt.Errorf("inline_media.conflict_retention must not be negative")
+	}
+	if c.MaxAttemptWaiters < 0 {
+		return fmt.Errorf("inline_media.max_attempt_waiters must not be negative")
 	}
 	for _, op := range c.AllowedWorkers {
 		if _, err := dispatch.AddressBytes(strings.TrimSpace(op)); err != nil {
