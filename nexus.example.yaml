@@ -95,6 +95,9 @@ task_data:
   retention_lease_blocks: 1000
   # Rechecks quarantined objects and authoritative cleanup heights.
   sweep_interval: 1m
+  # How long the sweep waits before it asks the chain again about a task whose evidence cleanup had
+  # not started (each wait is drawn from half to the whole of it); 0 asks at every sweep.
+  cleanup_recheck_interval: 10m
   # A deleted object's tombstone refuses re-uploads of its key and answers it as
   # expired. The sweep reclaims it this many blocks after max(deletion height,
   # retention height); 0 keeps tombstones forever. The unit is blocks: 120960 is

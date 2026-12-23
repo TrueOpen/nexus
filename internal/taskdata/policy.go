@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"sync"
+	"time"
 
 	"github.com/TrueOpen/nexus/internal/chaincli"
 )
@@ -39,9 +41,6 @@ type CleanupAuthority interface {
 	QueryEvidenceCleanup(ctx context.Context, taskID string) (chaincli.EvidenceCleanupStatus, error)
 }
 
-// cleanupCacheLimit bounds the per-task cleanup cache. Clearing it only costs a repeated query.
-const cleanupCacheLimit = 4096
-
 // RecoveryPolicy rechecks current Task Chain facts before promoting or
 // deleting durable objects after a restart.
 type RecoveryPolicy struct {
@@ -51,13 +50,22 @@ type RecoveryPolicy struct {
 	orders     OrderRecoveryState
 	members    MemberCopies
 
-	// cleanupMu guards the cleanup query cache. A task whose cleanup has started stays
-	// started, so it is cached until the cache is cleared; a task not scheduled yet is cached
-	// only for the height it was read at, so one sweep asks once per task rather than once per
-	// object.
+	// cleanupMu guards cleanupPending, the tasks whose evidence cleanup had not started when the
+	// chain was last asked. Only that answer is remembered: a started cleanup is never taken from
+	// memory, so an object is deleted only on an answer read for that decision, and a failed read
+	// is retried on the next sweep. PruneCleanupCache bounds the map by the objects held.
 	cleanupMu      sync.Mutex
-	cleanupStarted map[string]struct{}
-	cleanupPending map[string]uint64
+	cleanupPending map[string]cleanupPending
+	recheck        time.Duration
+	now            func() time.Time
+	jitter         func(time.Duration) time.Duration
+}
+
+// cleanupPending is one "not scheduled" answer: it holds for the height it was read at, so one
+// sweep asks once per task rather than once per object, and until recheckAt.
+type cleanupPending struct {
+	height    uint64
+	recheckAt time.Time
 }
 
 func NewRecoveryPolicy(authority Authority, cleanup CleanupAuthority, authorizer *Authorizer, orders OrderRecoveryState) (*RecoveryPolicy, error) {
@@ -66,12 +74,36 @@ func NewRecoveryPolicy(authority Authority, cleanup CleanupAuthority, authorizer
 	}
 	return &RecoveryPolicy{
 		authorizer: authorizer, authority: authority, cleanup: cleanup, orders: orders,
-		cleanupStarted: map[string]struct{}{}, cleanupPending: map[string]uint64{},
+		cleanupPending: map[string]cleanupPending{},
+		now:            time.Now, jitter: recheckJitter,
 	}, nil
 }
 
 func (p *RecoveryPolicy) HasAcceptedOrder(ctx context.Context, key ObjectKey) (bool, error) {
 	return p.orders.HasAcceptedOrder(ctx, key)
+}
+
+// SetCleanupRecheck sets how long a task whose evidence cleanup has not started is left alone
+// before the chain is asked again. 0, the default, asks at every new height. It is called before
+// the policy is first used.
+func (p *RecoveryPolicy) SetCleanupRecheck(interval time.Duration) { p.recheck = interval }
+
+// recheckJitter draws a delay from [interval/2, interval], so tasks first read by the same sweep
+// (all of them after a restart) do not all fall due in the same later one.
+func recheckJitter(interval time.Duration) time.Duration {
+	half := interval / 2
+	return half + rand.N(interval-half+1)
+}
+
+// PruneCleanupCache forgets the tasks held does not name: their last object is gone.
+func (p *RecoveryPolicy) PruneCleanupCache(held map[string]struct{}) {
+	p.cleanupMu.Lock()
+	defer p.cleanupMu.Unlock()
+	for taskID := range p.cleanupPending {
+		if _, ok := held[taskID]; !ok {
+			delete(p.cleanupPending, taskID)
+		}
+	}
 }
 
 // SetMemberCopies wires the member side of the group sync, built after the policy. It is called
@@ -195,19 +227,16 @@ func (p *RecoveryPolicy) Retention(ctx context.Context, metadata Metadata, heigh
 	}, nil
 }
 
-// taskCleanupStarted asks the chain, through the cache, whether the task's evidence cleanup has
-// started. Errors are returned uncached, so an outage is retried on the next sweep.
+// taskCleanupStarted asks the chain whether the task's evidence cleanup has started, unless a "not
+// scheduled" answer is still fresh (cleanupPending). Errors are returned uncached, so an outage is
+// retried on the next sweep.
 func (p *RecoveryPolicy) taskCleanupStarted(ctx context.Context, taskID string, height uint64) (bool, error) {
 	p.cleanupMu.Lock()
-	if _, ok := p.cleanupStarted[taskID]; ok {
-		p.cleanupMu.Unlock()
-		return true, nil
-	}
-	if readAt, ok := p.cleanupPending[taskID]; ok && readAt == height {
-		p.cleanupMu.Unlock()
+	pending, ok := p.cleanupPending[taskID]
+	p.cleanupMu.Unlock()
+	if ok && (pending.height == height || p.now().Before(pending.recheckAt)) {
 		return false, nil
 	}
-	p.cleanupMu.Unlock()
 
 	status, err := p.cleanup.QueryEvidenceCleanup(ctx, taskID)
 	if err != nil {
@@ -215,14 +244,14 @@ func (p *RecoveryPolicy) taskCleanupStarted(ctx context.Context, taskID string, 
 	}
 	p.cleanupMu.Lock()
 	defer p.cleanupMu.Unlock()
-	if len(p.cleanupStarted)+len(p.cleanupPending) >= cleanupCacheLimit {
-		p.cleanupStarted, p.cleanupPending = map[string]struct{}{}, map[string]uint64{}
-	}
 	if status.Started() {
 		delete(p.cleanupPending, taskID)
-		p.cleanupStarted[taskID] = struct{}{}
 		return true, nil
 	}
-	p.cleanupPending[taskID] = height
+	pending = cleanupPending{height: height}
+	if p.recheck > 0 {
+		pending.recheckAt = p.now().Add(p.jitter(p.recheck))
+	}
+	p.cleanupPending[taskID] = pending
 	return false, nil
 }
