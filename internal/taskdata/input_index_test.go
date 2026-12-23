@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/TrueOpen/nexus/internal/chaincli"
 )
@@ -330,6 +334,75 @@ type fakeMemberCopies struct {
 func (f *fakeMemberCopies) HeldAsMember(_ context.Context, key ObjectKey) (bool, error) {
 	f.calls++
 	return f.held[objectKeyString(key)], f.err
+}
+
+// countingMembers answers HeldAsMember slowly and keeps the most lookups it saw at once.
+type countingMembers struct {
+	recoveryResolver
+	mu        sync.Mutex
+	now, most int
+	calls     map[string]int
+}
+
+func (c *countingMembers) HeldAsMember(ctx context.Context, key ObjectKey) (bool, error) {
+	c.mu.Lock()
+	c.now++
+	c.most = max(c.most, c.now)
+	c.calls[key.TaskID]++
+	c.mu.Unlock()
+	time.Sleep(5 * time.Millisecond)
+	c.mu.Lock()
+	c.now--
+	c.mu.Unlock()
+	return c.recoveryResolver.HeldAsMember(ctx, key)
+}
+
+// Every index left to the member lookup is looked up once, a bounded number of them at a time, and
+// each is warned about, or not, on its own answer and in the order of the indexes.
+func TestRecoverLooksUpMemberCopiesABoundedNumberAtATime(t *testing.T) {
+	const tasks = 3 * indexCheckConcurrency
+	var logs bytes.Buffer
+	store, _, _ := newTestStore(t, testStoreConfig())
+	store.log = slog.New(slog.NewTextHandler(&logs, nil))
+	resolver := &countingMembers{recoveryResolver: recoveryResolver{held: map[string]bool{}}, calls: map[string]int{}}
+	body := []byte("abcdefgh")
+	var stale []string
+	for i := range tasks {
+		header := testHeader(body)
+		header.Key.TaskID = fmt.Sprintf("%064x", i+1)
+		input := prepareObject(t, store, header, body)
+		if _, err := store.MarkReady(context.Background(), input.Key); err != nil {
+			t.Fatal(err)
+		}
+		if i%3 == 0 {
+			stale = append(stale, input.Key.TaskID)
+		} else {
+			resolver.held[objectKeyString(input.Key)] = true
+		}
+	}
+	if err := store.Recover(context.Background(), resolver); err != nil {
+		t.Fatal(err)
+	}
+	if resolver.most < 2 || resolver.most > indexCheckConcurrency {
+		t.Fatalf("%d lookups at once, want 2 to %d", resolver.most, indexCheckConcurrency)
+	}
+	for id, n := range resolver.calls {
+		if n != 1 {
+			t.Fatalf("task %s looked up %d times", id, n)
+		}
+	}
+	var warned []string
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if _, rest, ok := strings.Cut(line, "task_id="); ok && strings.Contains(line, "level=WARN") {
+			warned = append(warned, strings.Fields(rest)[0])
+		}
+	}
+	if len(resolver.calls) != tasks || !slices.Equal(warned, stale) {
+		t.Fatalf("looked up %d of %d, warned about %v, want %v", len(resolver.calls), tasks, warned, stale)
+	}
+	if !strings.Contains(logs.String(), fmt.Sprintf("indexes=%d member_lookups=%d", tasks, tasks)) {
+		t.Fatalf("no summary: %s", logs.String())
+	}
 }
 
 // Through the recovery policy: a copy the member stream holds, or one whose member stream is
