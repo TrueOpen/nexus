@@ -52,6 +52,9 @@ const (
 // about 14 blocks instead of 18.
 const recordLeadBlocks = 6
 
+// poolWarmTimeout bounds one run of warmPools.
+const poolWarmTimeout = 30 * time.Second
+
 // TooLateToRecord reports whether an entry accepted with the chain head at head can no longer be
 // recorded by deadline. No ticket is issued and no accept taken then: a late record is charged to
 // the Builder.
@@ -210,6 +213,7 @@ func (d *Dispatcher) kickParked(sessionID string) {
 // onBlock lets every parked order try again at a new head.
 func (d *Dispatcher) onBlock() {
 	d.retryUnbooked()
+	d.warmPools()
 	for _, o := range d.allOrders() {
 		o.mu.Lock()
 		parked := o.parked
@@ -218,6 +222,23 @@ func (d *Dispatcher) onBlock() {
 			d.kick(o.key())
 		}
 	}
+}
+
+// warmPools builds the pools the next block's orders may need, in the background and one run at a
+// time. A failure leaves them to the first order that needs them.
+func (d *Dispatcher) warmPools() {
+	w, ok := d.cfg.Drawer.(poolWarmer)
+	if !ok || !d.warming.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer d.warming.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), poolWarmTimeout)
+		defer cancel()
+		if err := w.WarmPools(ctx, d.cfg.Sessions.Head()+1); err != nil && !errors.Is(err, dispatchdraw.ErrDispatchNotReady) {
+			d.log.Debug("dispatch pools not built ahead", "err", err)
+		}
+	}()
 }
 
 // kickESHWaiters lets the orders parked for their earliest_submit_height try again: a head read
@@ -394,10 +415,14 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 		o.eshWaitSince = time.Time{}
 	}
 	if !o.waited && !o.takenAt.IsZero() {
-		d.cfg.Metrics.ObserveStage(opsmetrics.StageWaitESH, d.clock.Now().Sub(o.takenAt))
+		waited := d.clock.Now().Sub(o.takenAt)
+		d.cfg.Metrics.ObserveStage(opsmetrics.StageWaitESH, waited)
+		o.timing.Add("wait_for_esh", waited)
 	}
 	o.waited = true
+	sessionAt := time.Now()
 	session, _, err := d.cfg.Sessions.Lookup(ctx, st.SessionID)
+	o.timing.Since("session_read", sessionAt)
 	if err != nil || !session.Found {
 		d.log.Warn("order waits: session state unreadable", "session_id", st.SessionID, "err", err)
 		o.parked = true
@@ -410,7 +435,11 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 	profile := dispatchdraw.Profile{ModelID: [32]byte(signedOrder.GetModelId()), Version: signedOrder.GetProfileVersion()}
 	drawStart := d.clock.Now()
 	draw, err := d.cfg.Drawer.Draw(ctx, [32]byte(signedOrder.GetSessionId()), st.Sequence, esh, profile, params.MaxDrawAttempts)
-	d.cfg.Metrics.ObserveStage(opsmetrics.StageDraw, d.clock.Now().Sub(drawStart))
+	drawTook := d.clock.Now().Sub(drawStart)
+	d.cfg.Metrics.ObserveStage(opsmetrics.StageDraw, drawTook)
+	o.timing.Add("draw", drawTook)
+	rosterAt := time.Now()
+	defer func() { o.timing.Since("roster", rosterAt) }()
 	if errors.Is(err, dispatchdraw.ErrNoCapacity) {
 		return false, d.fail(o, err)
 	}
@@ -730,6 +759,7 @@ func (d *Dispatcher) cortexPending(ctx context.Context, operator string, esh uin
 // to the group sync after the offer.
 func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Candidate) (bool, error) {
 	st := o.st
+	issueAt := time.Now()
 	operator := cand.Member.OperatorAddress
 	rtt, measured := d.cfg.Streams.RTT(operator)
 	rttMs := uint64(rtt / time.Millisecond)
@@ -872,7 +902,11 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	if reachable {
 		save = saveStateDeferred
 	}
-	if err := save(d.cfg.Store, st); err != nil {
+	o.timing.Since("offer_prepare", issueAt)
+	storeAt := time.Now()
+	err = save(d.cfg.Store, st)
+	o.timing.Since("ticket_store", storeAt)
+	if err != nil {
 		if reachable {
 			d.slots.settle(operator, hash[:], false)
 		}
@@ -899,7 +933,10 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	if notice := rootNotice(o, operator); notice != nil {
 		frames = append([]*nexusv1.DispatchStreamFrameV1{notice}, frames...)
 	}
-	if err := d.cfg.Streams.SendBatch(ctx, operator, frames); err != nil {
+	sendAt := time.Now()
+	err = d.cfg.Streams.SendBatch(ctx, operator, frames)
+	o.timing.Since("offer_send", sendAt)
+	if err != nil {
 		d.log.Info("dispatch offer not sent; ticket timed out", "session_id", st.SessionID, "order_sequence", st.Sequence, "operator", operator, "err", err)
 		a := &round.Attempts[len(round.Attempts)-1]
 		a.Sent = false
@@ -912,6 +949,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		sent = true
 		d.offers.commit(operator, reservation, hash, time.UnixMilli(int64(deadlineMs)))
 	}
+	o.offers++
 	// The ticket times out at its deadline, not a full window after the offer was queued.
 	now = d.clock.Now()
 	d.armTimer(o, hash, time.UnixMilli(int64(deadlineMs)).Sub(now))

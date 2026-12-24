@@ -75,6 +75,11 @@ func (d *directDispatch) Start(context.Context) error {
 		defer d.wg.Done()
 		_ = d.Registry.Run(ctx, func(issued *handraise.IssuedRoot) { d.pushRoot(ctx, issued, d.streams.Operators()) })
 	}()
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+		_ = d.Registry.RunAhead(ctx)
+	}()
 	if d.Capacity != nil {
 		d.wg.Add(1)
 		go func() {
@@ -268,6 +273,7 @@ func newDirectDispatch(d *directDispatch, deps directDispatchDeps) error {
 	if err != nil {
 		return err
 	}
+	drawer.LogSlowDraws(d.log)
 	var hardBlocker handraise.HardBlocker
 	if perf, ok := deps.Chain.(chaincli.PerformanceReader); ok {
 		hardBlocker = newPerformanceHardBlocker(deps.Config, perf, deps.Chain, time.Now)

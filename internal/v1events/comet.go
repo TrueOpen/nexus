@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,8 +33,8 @@ type cometEvent struct {
 	Attributes []rawAttribute `json:"attributes"`
 }
 
-// cometReader reads blocks from a CometBFT RPC endpoint: /status for the tip
-// and the chain id, /block_results for the tx and finalize_block events. It
+// cometReader reads blocks from a CometBFT RPC endpoint: /header for the tip
+// and the chain id (/status on a node without it), /block_results for the tx and finalize_block events. It
 // is the nexus counterpart of cortex internal/chainclient/comet_events.go,
 // reduced to what the V1 event bus needs (no /block read: events are named by
 // position, not by transaction hash).
@@ -50,7 +51,27 @@ type retryableError struct{ err error }
 func (e retryableError) Error() string { return e.err.Error() }
 func (e retryableError) Unwrap() error { return e.err }
 
+// status returns the block store height and the chain id. The newest /header
+// carries both. /status answers the same two but loads the validator set for
+// it, which CometBFT stores in full once every 100000 blocks and rolls forward
+// from there on each call.
 func (c *cometReader) status(ctx context.Context) (height uint64, chainID string, err error) {
+	var latest struct {
+		Result struct {
+			Header struct {
+				ChainID string `json:"chain_id"`
+				Height  string `json:"height"`
+			} `json:"header"`
+		} `json:"result"`
+	}
+	if err := c.get(ctx, "/header", nil, &latest); err == nil {
+		header := latest.Result.Header
+		if height, err := strconv.ParseUint(header.Height, 10, 64); err == nil && height != 0 && header.ChainID != "" {
+			return height, strings.TrimSpace(header.ChainID), nil
+		}
+	} else if retryable := (retryableError{}); errors.As(err, &retryable) {
+		return 0, "", err
+	}
 	var response struct {
 		Result struct {
 			NodeInfo struct {
