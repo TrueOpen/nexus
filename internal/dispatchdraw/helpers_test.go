@@ -139,6 +139,10 @@ func (e *fakeEpochs) EpochOf(_ context.Context, height uint64) (Epoch, error) {
 	return ep, nil
 }
 
+func (e *fakeEpochs) EpochAhead(ctx context.Context, height uint64) (Epoch, error) {
+	return e.EpochOf(ctx, height)
+}
+
 // poolMember is one snapshot member of a fakePoolSource and its frozen view per profile.
 type poolMember struct {
 	slot     uint32

@@ -38,7 +38,7 @@ type taskDataUpload interface {
 }
 
 type taskDataAPI interface {
-	AuthorizeOpenTaskRequest(ctx context.Context, requester string, nonce []byte, expiry, orderExpireHeight uint64) error
+	AuthorizeOpenTaskRequest(ctx context.Context, requester string, nonce []byte, expiry, orderExpireHeight, knownHeight uint64) error
 	GetMetadata(context.Context, taskdata.RequestAuth) (taskdata.Metadata, bool, error)
 	OpenFetch(context.Context, taskdata.RequestAuth, *taskdata.ByteRange) (io.ReadCloser, taskdata.ByteRange, taskdata.Metadata, error)
 	BeginUpload(context.Context, taskdata.RequestAuth, taskdata.UploadHeader) (taskDataUpload, error)
@@ -56,8 +56,8 @@ type taskDataAPI interface {
 
 type taskDataRuntime struct{ service *taskdata.Service }
 
-func (r taskDataRuntime) AuthorizeOpenTaskRequest(ctx context.Context, requester string, nonce []byte, expiry, orderExpireHeight uint64) error {
-	return r.service.AuthorizeOpenTaskRequest(ctx, requester, nonce, expiry, orderExpireHeight)
+func (r taskDataRuntime) AuthorizeOpenTaskRequest(ctx context.Context, requester string, nonce []byte, expiry, orderExpireHeight, knownHeight uint64) error {
+	return r.service.AuthorizeOpenTaskRequest(ctx, requester, nonce, expiry, orderExpireHeight, knownHeight)
 }
 
 func (r taskDataRuntime) GetMetadata(ctx context.Context, request taskdata.RequestAuth) (taskdata.Metadata, bool, error) {
@@ -219,7 +219,7 @@ func (s *service) openTask(
 	stageStart = time.Now()
 	err = s.taskData.AuthorizeOpenTaskRequest(
 		ctx, envelope.GetSignerAddress(), envelope.GetRequestNonce(), uint64(envelope.GetExpiryHeightOrTime()),
-		order.DeadlineHeight,
+		order.DeadlineHeight, precheck.recentHeight(),
 	)
 	timing.Since("authorize", stageStart)
 	if err != nil {
@@ -484,9 +484,11 @@ func (s *service) validateOpenTaskHeader(
 	// the envelope is judged at the same height. With AuthParams.Precheck the dispatching Builder's
 	// precheck judges the order instead, for either signer.
 	precheck := sdkauth.OrderPrecheck{Wallet: true}
+	var heightAt time.Time
 	if s.auth.SessionKeys != nil || s.auth.Precheck != nil {
 		precheckStart := time.Now()
-		precheck, err = sdkauth.BeginOrderPrecheck(ctx, &signed, s.auth.FeeDenom, s.auth.Chain)
+		heightAt = precheckStart
+		precheck, err = sdkauth.BeginOrderPrecheck(ctx, &signed, s.auth.FeeDenom, s.auth.Chain, s.readSessionBeside(ctx, order.SessionID))
 		stagetiming.From(ctx).Since("order_precheck", precheckStart)
 		if err != nil {
 			return types.Order{}, taskdata.UploadHeader{}, orderAdmission{}, mapEnvelopeErr(err)
@@ -526,6 +528,7 @@ func (s *service) validateOpenTaskHeader(
 			return types.Order{}, taskdata.UploadHeader{}, orderAdmission{}, mapEnvelopeErr(err)
 		}
 	}
+	result.height, result.heightAt = precheck.Height, heightAt
 	// Full object ref for INPUT: task_hash is the order identity, content_hash the INPUT content
 	// hash checked above -- the same bytes can have only one identity.
 	key := taskdata.ObjectKey{

@@ -37,6 +37,8 @@ const (
 	defaultUploadTimeout     = 10 * time.Second
 	defaultMaxRetainedBytes  = 256 << 20
 	defaultConflictRetention = 24 * time.Hour
+	defaultAttemptWait       = 2 * time.Second
+	defaultAttemptWaiters    = 64
 	maxRetainedEntries       = 256
 	maxConflictRecords       = 1024
 	maxReceiptObservations   = 4096
@@ -79,6 +81,15 @@ type ConflictRecord struct {
 type AttemptLookup interface {
 	Current(taskID string) (attempt.Attempt, bool)
 }
+
+// AttemptWatcher is implemented by an AttemptLookup that can announce changes of a task's
+// attempt (attempt.Book). Without it an upload is never held for its attempt.
+type AttemptWatcher interface {
+	Watch(taskID string) (<-chan struct{}, func())
+}
+
+// errNoLiveAttempt answers an upload whose task has no live dispatch attempt on this Builder.
+var errNoLiveAttempt = errors.New("task has no live dispatch attempt on this Builder")
 
 // ServiceKeyLookup resolves a participant's active service key on chain.
 type ServiceKeyLookup interface {
@@ -146,6 +157,11 @@ type Relay struct {
 	uploadTimeout     time.Duration
 	maxRetainedBytes  uint64
 	conflictRetention time.Duration
+	// attemptWait bounds how long a signed upload waits for its attempt (0: no wait);
+	// attemptWaitSlots holds one token per upload without an attempt, from before its service key
+	// is resolved until its wait ends.
+	attemptWait      time.Duration
+	attemptWaitSlots chan struct{}
 
 	mu            sync.Mutex
 	entries       map[string]*inlineStreamEntry
@@ -159,6 +175,38 @@ type Relay struct {
 	receiptOrder  []string
 	conflicts     map[string]ConflictRecord
 	conflictOrder []string
+
+	uploads uploadGauge
+}
+
+// uploadTiming is what one upload spent on this Builder. key and attemptWait
+// are durations; the others count from startedAt, when the handler was entered,
+// so they do not include the time the request took to arrive.
+type uploadTiming struct {
+	startedAt          time.Time
+	key, attemptWait   time.Duration
+	checked, firstByte time.Duration
+}
+
+// uploadGauge counts the uploads whose file is being received.
+type uploadGauge struct {
+	mu    sync.Mutex
+	count int
+	bytes uint64
+}
+
+// enter counts an upload of size bytes until leave is called, and returns the
+// ones that were already being received.
+func (g *uploadGauge) enter(size uint64) (count int, bytes uint64, leave func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	count, bytes = g.count, g.bytes
+	g.count, g.bytes = g.count+1, g.bytes+size
+	return count, bytes, func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.count, g.bytes = g.count-1, g.bytes-size
+	}
 }
 
 type receiptObservation struct {
@@ -200,6 +248,17 @@ func New(cfg config.InlineMediaConfig, deps Deps) *Relay {
 	if conflictRetention <= 0 {
 		conflictRetention = defaultConflictRetention
 	}
+	attemptWait := cfg.AttemptWait
+	if attemptWait == 0 {
+		attemptWait = defaultAttemptWait
+	}
+	if attemptWait < 0 {
+		attemptWait = 0
+	}
+	waiters := cfg.MaxAttemptWaiters
+	if waiters <= 0 {
+		waiters = defaultAttemptWaiters
+	}
 	allowed := make(map[string]struct{}, len(cfg.AllowedWorkers))
 	for _, op := range cfg.AllowedWorkers {
 		if op = strings.TrimSpace(op); op != "" {
@@ -215,6 +274,8 @@ func New(cfg config.InlineMediaConfig, deps Deps) *Relay {
 		uploadTimeout:     uploadTimeout,
 		maxRetainedBytes:  maxRetained,
 		conflictRetention: conflictRetention,
+		attemptWait:       attemptWait,
+		attemptWaitSlots:  make(chan struct{}, waiters),
 		entries:           make(map[string]*inlineStreamEntry),
 		waiters:           make(map[string][]chan struct{}),
 		receipts:          make(map[string]receiptObservation),
@@ -489,7 +550,7 @@ func (r *Relay) verifyOutputChunkSignature(raw string, proof dispatch.InlineMedi
 	return hex.EncodeToString(sig), nil
 }
 
-func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proof dispatch.InlineMediaDeliveryProofV1) ([32]byte, []byte, error) {
+func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proof dispatch.InlineMediaDeliveryProofV1, timing *uploadTiming) ([32]byte, []byte, error) {
 	pSession, okPS := hash32text.ToInternal(proof.SessionID)
 	pTask, okPT := hash32text.ToInternal(proof.TaskID)
 	if !okPS || !okPT || pSession != sNorm || pTask != tNorm {
@@ -506,26 +567,33 @@ func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proo
 	if err != nil {
 		return [32]byte{}, nil, err
 	}
+	// An attempt that is booked but ended, or that is another session's, ticket's or Worker's,
+	// refuses the upload at once. Only a task with no attempt booked yet may wait for it. Its slot
+	// is taken before the service key is resolved, so uploads that name no known task cost at most
+	// as many chain reads at a time as there are slots; the wait itself starts only once the
+	// Worker's signature has checked out.
+	var watcher AttemptWatcher
 	if r.deps.Attempts != nil {
-		won, ok := r.deps.Attempts.Current(tNorm)
-		if !ok || !won.Live() {
-			return [32]byte{}, nil, errors.New("task has no live dispatch attempt on this Builder")
+		missing, aErr := r.checkAttempt(sNorm, tNorm, proof)
+		if aErr != nil && !missing {
+			return [32]byte{}, nil, aErr
 		}
-		if won.SessionID != "" && won.SessionID != sNorm {
-			return [32]byte{}, nil, errors.New("attempt session_id mismatch")
-		}
-		pTicket, okTick := hash32text.ToInternal(proof.DispatchTicketHash)
-		pTaskHash, okTH := hash32text.ToInternal(proof.TaskHash)
-		if !okTick || !okTH || pTicket != hex.EncodeToString(won.TicketHash[:]) ||
-			proof.WorkerOperatorAddress != won.Worker || pTaskHash != won.TaskHash {
-			return [32]byte{}, nil, errors.New("proof worker, ticket, or task_hash does not match live attempt")
+		if missing {
+			w, release, ok := r.reserveAttemptWait(proof.WorkerOperatorAddress)
+			if !ok {
+				return [32]byte{}, nil, aErr
+			}
+			defer release()
+			watcher = w
 		}
 	}
 	var workerPubKey []byte
 	if r.deps.ServiceKeys != nil {
+		keyAt := time.Now()
 		pubKey, keyState, kErr := servicekey.Current(
 			ctx, r.deps.ServiceKeys, r.deps.AddressPrefix, servicekey.ParticipantCortex, proof.WorkerOperatorAddress,
 		)
+		timing.key = time.Since(keyAt)
 		if kErr != nil {
 			return [32]byte{}, nil, fmt.Errorf("resolve worker service key: %w", kErr)
 		}
@@ -539,12 +607,94 @@ func (r *Relay) authenticateProof(ctx context.Context, sNorm, tNorm string, proo
 		}
 		workerPubKey = pubKey
 	}
+	if watcher != nil {
+		waitAt := time.Now()
+		err := r.awaitAttempt(ctx, watcher, sNorm, tNorm, proof)
+		timing.attemptWait = time.Since(waitAt)
+		if err != nil {
+			return [32]byte{}, nil, err
+		}
+	}
 	if r.deps.VerifyAuditPath != nil {
 		if err := r.deps.VerifyAuditPath(ctx, proof); err != nil {
 			return [32]byte{}, nil, fmt.Errorf("verify inline output_file_path: %w", err)
 		}
 	}
 	return outputHash32, workerPubKey, nil
+}
+
+// checkAttempt matches proof against the task's current attempt. missing is set when no attempt
+// is booked for the task at all, the one case that may still change in the upload's favour.
+func (r *Relay) checkAttempt(sNorm, tNorm string, proof dispatch.InlineMediaDeliveryProofV1) (missing bool, err error) {
+	won, ok := r.deps.Attempts.Current(tNorm)
+	if !ok {
+		return true, errNoLiveAttempt
+	}
+	if !won.Live() {
+		return false, errNoLiveAttempt
+	}
+	if won.SessionID != "" && won.SessionID != sNorm {
+		return false, errors.New("attempt session_id mismatch")
+	}
+	pTicket, okTick := hash32text.ToInternal(proof.DispatchTicketHash)
+	pTaskHash, okTH := hash32text.ToInternal(proof.TaskHash)
+	if !okTick || !okTH || pTicket != hex.EncodeToString(won.TicketHash[:]) ||
+		proof.WorkerOperatorAddress != won.Worker || pTaskHash != won.TaskHash {
+		return false, errors.New("proof worker, ticket, or task_hash does not match live attempt")
+	}
+	return false, nil
+}
+
+// reserveAttemptWait takes the slot of an upload whose task has no attempt booked. It reads nothing
+// from the chain. ok is false, and the upload is refused at once, when waiting is off, the attempt
+// book cannot be watched, there is no service key lookup to check the Worker's signature with, the
+// Worker is not allowed here, or every slot is taken.
+func (r *Relay) reserveAttemptWait(operator string) (watcher AttemptWatcher, release func(), ok bool) {
+	watcher, ok = r.deps.Attempts.(AttemptWatcher)
+	if !ok || r.attemptWait <= 0 || r.deps.ServiceKeys == nil || !r.workerAllowed(operator) {
+		return nil, nil, false
+	}
+	select {
+	case r.attemptWaitSlots <- struct{}{}:
+		return watcher, func() { <-r.attemptWaitSlots }, true
+	default:
+		r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "attempt_wait_busy")
+		return nil, nil, false
+	}
+}
+
+// awaitAttempt holds a signed upload whose task has no attempt booked yet until the attempt
+// appears, then runs the full attempt check again. The Worker starts computing once its accept
+// is on the stream, so with a fast model its upload can arrive before this Builder has handled
+// the accept. The wait is bounded (attemptWait), happens before any of the body is read and ends
+// with the request's context. The caller has checked the Worker's signature and holds a slot
+// (reserveAttemptWait).
+func (r *Relay) awaitAttempt(ctx context.Context, watcher AttemptWatcher, sNorm, tNorm string, proof dispatch.InlineMediaDeliveryProofV1) error {
+	timer := time.NewTimer(r.attemptWait)
+	defer timer.Stop()
+	for {
+		// Watch before reading the book: a change between the read and the select still wakes us.
+		changed, stop := watcher.Watch(tNorm)
+		missing, err := r.checkAttempt(sNorm, tNorm, proof)
+		if !missing {
+			stop()
+			if err == nil {
+				r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "attempt_wait_served")
+			}
+			return err
+		}
+		select {
+		case <-changed:
+			stop()
+		case <-timer.C:
+			stop()
+			r.deps.Metrics.Inc(opsmetrics.CounterInlineMedia, "attempt_wait_timeout")
+			return errNoLiveAttempt
+		case <-ctx.Done():
+			stop()
+			return ctx.Err()
+		}
+	}
 }
 
 // UploadHandler handles POST /v1/media/inline/{session_id}/{task_id} from Cortex Workers.
@@ -577,9 +727,10 @@ func (r *Relay) UploadHandler() http.Handler {
 			http.Error(w, `{"error":"INLINE_OUTPUT_MAX_BYTES_EXCEEDED"}`, http.StatusRequestEntityTooLarge)
 			return
 		}
-		deadline := time.Now().Add(r.uploadTimeout)
+		timing := &uploadTiming{startedAt: time.Now()}
+		deadline := timing.startedAt.Add(r.uploadTimeout)
 		authCtx, cancelAuth := context.WithDeadline(req.Context(), deadline)
-		outputHash32, workerPubKey, err := r.authenticateProof(authCtx, sNorm, tNorm, proof)
+		outputHash32, workerPubKey, err := r.authenticateProof(authCtx, sNorm, tNorm, proof, timing)
 		authTimedOut := authCtx.Err() != nil && req.Context().Err() == nil
 		cancelAuth()
 		if err != nil {
@@ -680,10 +831,16 @@ func (r *Relay) UploadHandler() http.Handler {
 			return
 		}
 
+		timing.checked = time.Since(timing.startedAt)
+		others, otherBytes, leave := r.uploads.enter(proof.OutputSizeBytes)
+		defer leave()
 		chunk := make([]byte, streamReadChunkBytes)
 		for {
 			n, rErr := verifier.Read(chunk)
 			if n > 0 {
+				if timing.firstByte == 0 {
+					timing.firstByte = time.Since(timing.startedAt)
+				}
 				ent.mu.Lock()
 				ent.buf = append(ent.buf, chunk[:n]...)
 				ent.cond.Broadcast()
@@ -705,10 +862,11 @@ func (r *Relay) UploadHandler() http.Handler {
 			}
 		}
 
+		verifiedAt := time.Now()
 		ent.mu.Lock()
 		ent.done = true
 		ent.verified = true
-		ent.completedAt = time.Now()
+		ent.completedAt = verifiedAt
 		var audioSnapshot []byte
 		observeAudio := r.deps.OnVerifiedAudio != nil && (proof.MediaType == "audio/wav" || proof.MeasuredAudioDurationMS > 0)
 		if observeAudio {
@@ -724,6 +882,12 @@ func (r *Relay) UploadHandler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"accepted":true,"verified":true}`))
 		_ = rc.Flush()
+		r.log.Info("inline_media_received", "session_id", sNorm, "task_id", tNorm, "size_bytes", proof.OutputSizeBytes,
+			"key_ms", timing.key.Milliseconds(), "attempt_wait_ms", timing.attemptWait.Milliseconds(),
+			"checked_ms", timing.checked.Milliseconds(), "first_byte_ms", timing.firstByte.Milliseconds(),
+			"verified_ms", verifiedAt.Sub(timing.startedAt).Milliseconds(),
+			"answered_ms", time.Since(timing.startedAt).Milliseconds(),
+			"other_uploads", others, "other_upload_bytes", otherBytes)
 		if observeAudio {
 			// Off the handler: a client that reads the response to its end (the Worker's does)
 			// is only released when this handler returns, so the observer must not run on it.

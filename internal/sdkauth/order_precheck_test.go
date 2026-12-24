@@ -53,7 +53,7 @@ func signedWith(t *testing.T, order *taskv1.TaskOrderV3, s orderSignature) *task
 func TestOrderPrecheckWalletOrderReadsNothing(t *testing.T) {
 	f, order := loadOrderVectors(t)
 	chain := &fakeChain{heightE: errors.New("CurrentHeight must not be called")}
-	p, err := BeginOrderPrecheck(context.Background(), signedWith(t, order, f.Wallet), f.Wallet.Message.FeeDenom, chain)
+	p, err := BeginOrderPrecheck(context.Background(), signedWith(t, order, f.Wallet), f.Wallet.Message.FeeDenom, chain, nil)
 	if err != nil || !p.Wallet || p.Height != 0 {
 		t.Fatalf("wallet precheck = %+v, %v", p, err)
 	}
@@ -100,7 +100,7 @@ func TestOrderPrecheckRegisteredKeyOrder(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			p, err := BeginOrderPrecheck(context.Background(), signedWith(t, order, f.Delegated), f.Delegated.Message.FeeDenom,
-				&fakeChain{height: 1100})
+				&fakeChain{height: 1100}, nil)
 			if err != nil || p.Wallet || p.Recovered != key || p.Height != 1100 {
 				t.Fatalf("precheck = %+v, %v", p, err)
 			}
@@ -124,14 +124,14 @@ func TestOrderPrecheckFailures(t *testing.T) {
 	f, order := loadOrderVectors(t)
 	broken := signedWith(t, order, f.Delegated)
 	broken.UserSignature = broken.UserSignature[:64]
-	if _, err := BeginOrderPrecheck(context.Background(), broken, f.Delegated.Message.FeeDenom, &fakeChain{height: 1}); !errors.Is(err, ErrInvalidSignature) {
+	if _, err := BeginOrderPrecheck(context.Background(), broken, f.Delegated.Message.FeeDenom, &fakeChain{height: 1}, nil); !errors.Is(err, ErrInvalidSignature) {
 		t.Fatalf("short signature = %v, want invalid", err)
 	}
 	if _, err := BeginOrderPrecheck(context.Background(), signedWith(t, order, f.Delegated), f.Delegated.Message.FeeDenom,
-		&fakeChain{heightE: errors.New("down")}); !errors.Is(err, ErrInvalidSignature) {
+		&fakeChain{heightE: errors.New("down")}, nil); !errors.Is(err, ErrInvalidSignature) {
 		t.Fatalf("height read failure = %v, want invalid", err)
 	}
-	p, err := BeginOrderPrecheck(context.Background(), signedWith(t, order, f.Delegated), f.Delegated.Message.FeeDenom, &fakeChain{height: 1})
+	p, err := BeginOrderPrecheck(context.Background(), signedWith(t, order, f.Delegated), f.Delegated.Message.FeeDenom, &fakeChain{height: 1}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

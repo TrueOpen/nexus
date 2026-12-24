@@ -2,6 +2,7 @@ package config
 
 import (
 	"testing"
+	"time"
 
 	"github.com/TrueOpen/wire/dispatch"
 )
@@ -39,6 +40,12 @@ func TestD5ConfigDefaultsOffAndEnvOverrides(t *testing.T) {
 	badInline := InlineMediaConfig{MaxOutputBytes: dispatch.MaxInlineOutputBytes + 1}
 	if err := badInline.Validate(); err == nil {
 		t.Fatalf("expected MaxOutputBytes > %d to fail Validate()", dispatch.MaxInlineOutputBytes)
+	}
+	if err := (InlineMediaConfig{MaxAttemptWaiters: -1}).Validate(); err == nil {
+		t.Fatal("expected a negative MaxAttemptWaiters to fail Validate()")
+	}
+	if err := (InlineMediaConfig{AttemptWait: -time.Second, MaxAttemptWaiters: 8}).Validate(); err != nil {
+		t.Fatalf("a negative AttemptWait turns the wait off and must pass Validate(), got %v", err)
 	}
 	for _, outOfRange := range []uint64{5, 9, 2001, 5000, 9000} {
 		badBilling := BillingCheckConfig{AudioDurationToleranceBps: outOfRange}
