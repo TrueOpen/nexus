@@ -620,6 +620,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		func(err error) bool { return errors.Is(err, chaincli.ErrNotFound) }, sdkauth.DefaultAccountKeyCacheSize)
 	sessionGrantBlocks := cfg.Ingress.SessionGrantBlocks()
 	log.Info("session grant window", "max_session_grant_blocks", sessionGrantBlocks)
+	maxRequestTTL := cfg.Ingress.RequestTTL()
+	log.Info("sdk request expiry bound", "max_request_ttl", maxRequestTTL)
 	// feeDenom is the feeDenom of the order signing domain, needed to precheck orders signed by a
 	// registered key. It is read once: a business_denom change needs a restart.
 	var feeDenom string
@@ -794,8 +796,12 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		ServiceKeys:           registrationChain,
 		Chain:                 userChain,
 		MaxSessionGrantBlocks: sessionGrantBlocks,
-		SessionKeys:           sessionKeys.cache,
-		FeeDenom:              feeDenom,
+		MaxRequestTTLMS:       maxRequestTTL.Milliseconds(),
+		// OpenTask is bounded by task_data.request_ttl_blocks right after; this general bound must
+		// not undercut a larger configured value.
+		MaxRequestTTLBlocks: max(cfg.TaskData.RequestTTLBlocks, sdkauth.DefaultMaxTTLBlocks),
+		SessionKeys:         sessionKeys.cache,
+		FeeDenom:            feeDenom,
 	}
 	if orderPath != nil {
 		var publish func(taskdata.ObjectKey, taskdata.OutputFrame)
@@ -934,7 +940,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	} else {
 		log.Warn("node inventory reports NOT served (node_inventory.enabled is false)")
 	}
-	sharedD5ReplayCache, err := sdkauth.NewPebbleReplayCache(store, sdkauth.ReplayCacheConfig{})
+	sharedD5ReplayCache, err := sdkauth.NewPebbleReplayCache(store, sdkauth.ReplayCacheConfig{MaxEntries: cfg.Ingress.ReplayCacheMaxEntries})
 	if err != nil {
 		if fastTrackHandler != nil {
 			fastTrackHandler.Close()
@@ -1006,6 +1012,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 				Chain:                 userChain,
 				SessionKeys:           sessionKeys.cache,
 				MaxSessionGrantBlocks: sessionGrantBlocks,
+				MaxRequestTTLMS:       maxRequestTTL.Milliseconds(),
 				ReplayCache:           sharedD5ReplayCache,
 				TaskOwner:             coord.TaskOwner,
 			},
@@ -1087,6 +1094,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 				Chain:                 userChain,
 				SessionKeys:           sessionKeys.cache,
 				MaxSessionGrantBlocks: sessionGrantBlocks,
+				MaxRequestTTLMS:       maxRequestTTL.Milliseconds(),
 				ReplayCache:           sharedD5ReplayCache,
 				TaskOwner:             coord.TaskOwner,
 			},

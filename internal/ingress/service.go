@@ -88,6 +88,10 @@ type AuthParams struct {
 	// MaxSessionGrantBlocks bounds a session grant's expiry above the current height. Every Task
 	// Builder of a network must use the same value.
 	MaxSessionGrantBlocks uint64
+	// MaxRequestTTLMS and MaxRequestTTLBlocks bound a request expiry above now and above the current
+	// height (sdkauth.VerifyOpts.MaxTTLMS and MaxTTLBlocks); 0 takes the sdkauth defaults.
+	MaxRequestTTLMS     int64
+	MaxRequestTTLBlocks uint64
 	// SessionKeys, when set, admits requests and OpenTask orders signed by the key an owner
 	// registered on the session's StreamState; FeeDenom (hub business_denom) is then the feeDenom
 	// of the order signing domain. Unset, such requests are invalid signatures and orders are not
@@ -294,6 +298,8 @@ func (s *service) verifyEnvelope(ctx context.Context, pb *nexusv1.SDKRequestEnve
 		OrderUser:             c.orderUser,
 		Chain:                 s.auth.Chain,
 		MaxSessionGrantBlocks: s.auth.MaxSessionGrantBlocks,
+		MaxTTLMS:              s.auth.MaxRequestTTLMS,
+		MaxTTLBlocks:          s.auth.MaxRequestTTLBlocks,
 		SessionKeys:           s.auth.SessionKeys,
 		Height:                c.height,
 	})

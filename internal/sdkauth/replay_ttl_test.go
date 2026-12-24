@@ -9,6 +9,7 @@ import (
 	"math"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/TrueOpen/nexus/internal/kv"
 )
@@ -45,6 +46,14 @@ func TestVerifyEnforcesMaxExpiryHorizon(t *testing.T) {
 		eEdge, optsEdge := build(baseNow + DefaultMaxTTLMS)
 		if err := Verify(context.Background(), eEdge, optsEdge); err != nil {
 			t.Fatalf("Verify(NowMS+DefaultMaxTTLMS) = %v, want nil", err)
+		}
+
+		// A request with the SDK's default expiry passes from a client whose clock runs ahead.
+		for _, ahead := range []int64{1, 50, 60_000} {
+			e, opts := build(baseNow + ahead + ClientDefaultTTLMS)
+			if err := Verify(context.Background(), e, opts); err != nil {
+				t.Fatalf("Verify(client clock %d ms ahead) = %v, want nil", ahead, err)
+			}
 		}
 
 		// One millisecond beyond DefaultMaxTTLMS is rejected.
@@ -265,5 +274,118 @@ func TestPebbleReplayCachePersistsAcrossRestart(t *testing.T) {
 	opts1.NowMS = laterMS
 	if err := Verify(context.Background(), e1, opts1); !errors.Is(err, ErrReplay) {
 		t.Fatalf("e1 replay at +45s = %v, want %v", err, ErrReplay)
+	}
+}
+
+// gatedStore holds every WriteBatch until release is closed, like a slow disk.
+type gatedStore struct {
+	kv.Store
+	entered chan struct{}
+	release chan struct{}
+	err     error
+}
+
+func (s *gatedStore) WriteBatch(ops ...kv.WriteOp) error {
+	s.entered <- struct{}{}
+	<-s.release
+	if s.err != nil {
+		return s.err
+	}
+	return s.Store.WriteBatch(ops...)
+}
+
+// Requests must not queue behind each other's disk sync, a duplicate must be refused while the first
+// is still being written, and no request may pass before its own record is written.
+func TestPebbleReplayCacheWaitsForDiskOutsideTheLock(t *testing.T) {
+	const parallel = 8
+	const now = int64(1_790_000_000_000)
+	store := &gatedStore{Store: kv.NewMemStore(), entered: make(chan struct{}, parallel), release: make(chan struct{})}
+	cache, err := NewPebbleReplayCache(store, ReplayCacheConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, parallel)
+	for i := range parallel {
+		go func() { done <- cache.StoreOnce("nonce-"+strconv.Itoa(i), now+60_000, now) }()
+	}
+	for i := range parallel {
+		select {
+		case <-store.entered:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("only %d of %d requests reached the disk write together", i, parallel)
+		}
+	}
+	if err := cache.StoreOnce("nonce-0", now+60_000, now); !errors.Is(err, ErrReplay) {
+		t.Fatalf("duplicate during the write = %v, want %v", err, ErrReplay)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("StoreOnce returned %v before its record was written", err)
+	default:
+	}
+	close(store.release)
+	for range parallel {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopened, err := NewPebbleReplayCache(store.Store, ReplayCacheConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.Len(); got != parallel {
+		t.Fatalf("reopened Len() = %d, want %d", got, parallel)
+	}
+}
+
+func TestPebbleReplayCacheFailedWriteRefusesRequest(t *testing.T) {
+	const now = int64(1_790_000_000_000)
+	store := &gatedStore{Store: kv.NewMemStore(), entered: make(chan struct{}, 1), release: make(chan struct{}), err: errors.New("disk full")}
+	close(store.release)
+	cache, err := NewPebbleReplayCache(store, ReplayCacheConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.StoreOnce("nonce", now+60_000, now); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("StoreOnce on a failed write = %v, want %v", err, ErrUnavailable)
+	}
+	if err := cache.StoreOnce("nonce", now+60_000, now); !errors.Is(err, ErrReplay) {
+		t.Fatalf("same nonce after a failed write = %v, want %v", err, ErrReplay)
+	}
+}
+
+// Expired records leave the disk too, also when a nonce is used again after its record expired.
+func TestPebbleReplayCacheDeletesExpiredRecords(t *testing.T) {
+	const now = int64(1_790_000_000_000)
+	store := kv.NewMemStore()
+	cache, err := NewPebbleReplayCache(store, ReplayCacheConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"a", "b"} {
+		if err := cache.StoreOnce(key, now+1_000, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := now + 10_000
+	if err := cache.StoreOnce("a", later+60_000, later); err != nil {
+		t.Fatalf("nonce reused after expiry: %v", err)
+	}
+	var keys []string
+	if err := store.Scan(kv.NSSDKAuthReplay, func(key string, _ []byte) bool {
+		keys = append(keys, key)
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := sdkReplayRecordKey(later+60_000, hashReplayKey("a")); len(keys) != 1 || keys[0] != want {
+		t.Fatalf("records left = %v, want only %s", keys, want)
+	}
+	reopened, err := NewPebbleReplayCache(store, ReplayCacheConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.StoreOnce("a", later+60_000, later); !errors.Is(err, ErrReplay) {
+		t.Fatalf("replay after reopen = %v, want %v", err, ErrReplay)
 	}
 }

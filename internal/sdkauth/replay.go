@@ -3,7 +3,6 @@ package sdkauth
 import (
 	"container/heap"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
@@ -21,14 +20,13 @@ const (
 	DefaultReplayCacheBucketMS = int64(1_000)
 
 	memoryEvictStepBudget = 64
-	pebblePruneStepBudget = 64
 )
 
 // ReplayCacheConfig configures capacity and bucket granularity for replay caches.
 type ReplayCacheConfig struct {
 	// MaxEntries bounds the number of live entries retained simultaneously; 0 selects DefaultReplayCacheMaxEntries.
 	MaxEntries int
-	// BucketMS sets the time-bucket width in milliseconds for MemoryReplayCache; 0 selects DefaultReplayCacheBucketMS.
+	// BucketMS sets the time-bucket width in milliseconds; 0 selects DefaultReplayCacheBucketMS.
 	BucketMS int64
 }
 
@@ -67,6 +65,8 @@ type MemoryReplayCache struct {
 	buckets     map[int64][]string
 	bucketOrder bucketMinHeap
 	queuedSlots int
+	// onEvict, when set, is called with the lock held for every expired entry dropped.
+	onEvict func(key string, expiresAtMS int64)
 }
 
 // NewMemoryReplayCache returns a MemoryReplayCache with default capacity and bucket width.
@@ -105,14 +105,24 @@ func (c *MemoryReplayCache) bucketFor(expiresAtMS int64) int64 {
 func (c *MemoryReplayCache) StoreOnce(key string, expiresAtMS int64, nowMS int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.storeOnceLocked(key, expiresAtMS, nowMS)
+}
 
+func (c *MemoryReplayCache) dropLocked(key string, expiresAtMS int64) {
+	delete(c.entries, key)
+	if c.onEvict != nil {
+		c.onEvict(key, expiresAtMS)
+	}
+}
+
+func (c *MemoryReplayCache) storeOnceLocked(key string, expiresAtMS int64, nowMS int64) error {
 	c.evictExpiredBucketsLocked(nowMS, memoryEvictStepBudget)
 
 	if exp, ok := c.entries[key]; ok {
 		if exp <= 0 || exp >= nowMS {
 			return ErrReplay
 		}
-		delete(c.entries, key)
+		c.dropLocked(key, exp)
 	}
 
 	if len(c.entries) >= c.maxEntries {
@@ -122,6 +132,14 @@ func (c *MemoryReplayCache) StoreOnce(key string, expiresAtMS int64, nowMS int64
 		}
 	}
 
+	c.insertLocked(key, expiresAtMS)
+	if c.queuedSlots > 2*c.maxEntries {
+		c.compactBucketsLocked(nowMS)
+	}
+	return nil
+}
+
+func (c *MemoryReplayCache) insertLocked(key string, expiresAtMS int64) {
 	c.entries[key] = expiresAtMS
 	if expiresAtMS > 0 {
 		b := c.bucketFor(expiresAtMS)
@@ -131,11 +149,7 @@ func (c *MemoryReplayCache) StoreOnce(key string, expiresAtMS int64, nowMS int64
 		}
 		c.buckets[b] = append(list, key)
 		c.queuedSlots++
-		if c.queuedSlots > 2*c.maxEntries {
-			c.compactBucketsLocked(nowMS)
-		}
 	}
-	return nil
 }
 
 // evictExpiredBucketsLocked drains up to budget keys from buckets whose entire time range lies
@@ -158,7 +172,7 @@ func (c *MemoryReplayCache) evictExpiredBucketsLocked(nowMS int64, budget int) {
 			k := keys[i]
 			keys[i] = ""
 			if exp, ok := c.entries[k]; ok && exp > 0 && exp < nowMS {
-				delete(c.entries, k)
+				c.dropLocked(k, exp)
 			}
 		}
 		c.queuedSlots -= limit
@@ -193,7 +207,7 @@ func (c *MemoryReplayCache) evictAllExpiredLocked(nowMS int64) {
 			continue
 		}
 		if exp > 0 && exp < nowMS {
-			delete(c.entries, k)
+			c.dropLocked(k, exp)
 			removed++
 			continue
 		}
@@ -216,7 +230,7 @@ func (c *MemoryReplayCache) compactBucketsLocked(nowMS int64) {
 	slots := 0
 	for k, exp := range c.entries {
 		if exp > 0 && exp < nowMS {
-			delete(c.entries, k)
+			c.dropLocked(k, exp)
 			continue
 		}
 		if exp <= 0 {
@@ -237,33 +251,50 @@ func (c *MemoryReplayCache) compactBucketsLocked(nowMS int64) {
 
 // PebbleReplayCache is a persistent ReplayCache backed by kv.Store (Pebble in production) so
 // accepted request nonces survive process restarts within their validity horizon.
+//
+// Memory decides: every live record is held in mem, and the lock covers only that decision, never a
+// disk wait. An accepted nonce is reserved in memory first, then written synced outside the lock, and
+// StoreOnce returns nil only once it is durable. Concurrent requests therefore share one log sync
+// (Pebble group commit) instead of queueing for one each.
 type PebbleReplayCache struct {
-	mu         sync.Mutex
-	store      kv.Store
-	ownsStore  bool
-	maxEntries int
-	count      int
+	store     kv.Store
+	ownsStore bool
+
+	mem *MemoryReplayCache
+	// evicted collects the disk deletes of the expired records mem dropped during one call; guarded
+	// by mem.mu.
+	evicted []kv.WriteOp
 }
 
 // NewPebbleReplayCache constructs a persistent ReplayCache over store using NSSDKAuthReplay and
-// NSSDKAuthReplayExpiry.
+// loads the records already there.
 func NewPebbleReplayCache(store kv.Store, cfg ReplayCacheConfig) (*PebbleReplayCache, error) {
 	if store == nil {
 		return nil, fmt.Errorf("%w: nil kv store", ErrMisconfigured)
 	}
-	maxEntries, _ := cfg.normalized()
-	count := 0
-	if err := store.Scan(kv.NSSDKAuthReplay, func(_ string, _ []byte) bool {
-		count++
+	c := &PebbleReplayCache{store: store, mem: NewMemoryReplayCacheWithConfig(cfg)}
+	c.mem.onEvict = func(hashed string, expiresAtMS int64) {
+		c.evicted = append(c.evicted, kv.WriteOp{
+			NS: kv.NSSDKAuthReplay, Key: sdkReplayRecordKey(expiresAtMS, hashed), Delete: true,
+		})
+	}
+	if err := store.Scan(kv.NSSDKAuthReplay, func(recordKey string, _ []byte) bool {
+		exp, hashed, ok := parseSDKReplayRecordKey(recordKey)
+		if !ok { // names no nonce that could be checked; deleted with the next write
+			c.evicted = append(c.evicted, kv.WriteOp{NS: kv.NSSDKAuthReplay, Key: recordKey, Delete: true})
+			return true
+		}
+		// A reused nonce can leave its expired record beside the live one; records come in expiry
+		// order, so the later one wins and the superseded one is deleted with the next write.
+		if prev, dup := c.mem.entries[hashed]; dup {
+			c.mem.dropLocked(hashed, prev)
+		}
+		c.mem.insertLocked(hashed, exp)
 		return true
 	}); err != nil {
 		return nil, fmt.Errorf("%w: scan persisted replay cache: %v", ErrUnavailable, err)
 	}
-	return &PebbleReplayCache{
-		store:      store,
-		maxEntries: maxEntries,
-		count:      count,
-	}, nil
+	return c, nil
 }
 
 // OpenPebbleReplayCache opens a dedicated Pebble database at dir for replay tracking.
@@ -290,146 +321,56 @@ func (c *PebbleReplayCache) Close() error {
 }
 
 // Len reports the number of retained records currently tracked.
-func (c *PebbleReplayCache) Len() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.count
-}
+func (c *PebbleReplayCache) Len() int { return c.mem.Len() }
 
 func hashReplayKey(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])
 }
 
-func sdkReplayExpiryKey(expiresAtMS int64, hashedKey string) string {
-	var clamped uint64
-	if expiresAtMS > 0 {
-		clamped = uint64(expiresAtMS)
-	}
-	return fmt.Sprintf("%020d:%s", clamped, hashedKey)
+// sdkReplayRecordKey names one record by expiry and nonce hash. With the expiry in the key, the
+// delete of an expired record can never remove a later record of the same nonce, whatever order the
+// two writes reach the store in.
+func sdkReplayRecordKey(expiresAtMS int64, hashedKey string) string {
+	return fmt.Sprintf("%020d:%s", max(expiresAtMS, 0), hashedKey)
 }
 
-func parseSDKReplayExpiryKey(indexKey string) (int64, string, bool) {
-	expStr, hashedKey, ok := strings.Cut(indexKey, ":")
+func parseSDKReplayRecordKey(recordKey string) (int64, string, bool) {
+	expStr, hashedKey, ok := strings.Cut(recordKey, ":")
 	if !ok || len(expStr) != 20 || len(hashedKey) != 64 {
 		return 0, "", false
 	}
-	u, err := strconv.ParseUint(expStr, 10, 64)
-	if err != nil {
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil || exp < 0 {
 		return 0, "", false
 	}
-	return int64(u), hashedKey, true
+	return exp, hashedKey, true
 }
 
-// StoreOnce persists key until expiresAtMS, pruning expired index entries incrementally and
-// enforcing maxEntries.
+// StoreOnce records key until expiresAtMS and returns nil once the record is durable. A second use
+// is refused at once, also while the first is still being written. If the write fails the nonce stays
+// reserved: the request is refused as unavailable and the client signs a new one.
 func (c *PebbleReplayCache) StoreOnce(key string, expiresAtMS int64, nowMS int64) error {
 	hashed := hashReplayKey(key)
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mem.mu.Lock()
+	decision := c.mem.storeOnceLocked(hashed, expiresAtMS, nowMS)
+	ops := c.evicted
+	c.evicted = nil
+	c.mem.mu.Unlock()
 
-	raw, found, err := c.store.GetWithError(kv.NSSDKAuthReplay, hashed)
-	if err != nil {
-		return fmt.Errorf("%w: read replay record: %v", ErrUnavailable, err)
-	}
-
-	var ops []kv.WriteOp
-	delta := 0
-	if found {
-		if len(raw) != 8 {
-			return fmt.Errorf("%w: corrupt replay record", ErrUnavailable)
-		}
-		prevExp := int64(binary.BigEndian.Uint64(raw))
-		if prevExp <= 0 || prevExp >= nowMS {
-			return ErrReplay
-		}
-		ops = append(ops,
-			kv.WriteOp{NS: kv.NSSDKAuthReplay, Key: hashed, Delete: true},
-			kv.WriteOp{NS: kv.NSSDKAuthReplayExpiry, Key: sdkReplayExpiryKey(prevExp, hashed), Delete: true},
-		)
-		delta--
-	}
-
-	budget := pebblePruneStepBudget
-	if c.count+delta >= c.maxEntries {
-		budget = 0 // full sweep of expired entries before declaring saturation
-	}
-	pruneOps, prunedRecords, err := c.expiredPruneOpsLocked(nowMS, budget, hashed)
-	if err != nil {
-		return err
-	}
-	ops = append(ops, pruneOps...)
-	delta -= prunedRecords
-
-	if c.count+delta >= c.maxEntries {
+	if decision != nil {
 		if len(ops) > 0 {
-			if wErr := c.store.WriteBatch(ops...); wErr != nil {
-				return fmt.Errorf("%w: prune replay cache: %v", ErrUnavailable, wErr)
+			// Only deletes of expired records: one lost in a crash is loaded and dropped again.
+			if err := kv.WriteDeferred(c.store, ops...); err != nil {
+				return fmt.Errorf("%w: prune replay cache: %v", ErrUnavailable, err)
 			}
-			c.count += delta
 		}
-		return ErrReplayCacheSaturated
+		return decision
 	}
-
-	var encoded [8]byte
-	if expiresAtMS > 0 {
-		binary.BigEndian.PutUint64(encoded[:], uint64(expiresAtMS))
-	}
-	ops = append(ops,
-		kv.WriteOp{NS: kv.NSSDKAuthReplay, Key: hashed, Val: encoded[:]},
-		kv.WriteOp{NS: kv.NSSDKAuthReplayExpiry, Key: sdkReplayExpiryKey(expiresAtMS, hashed)},
-	)
+	ops = append(ops, kv.WriteOp{NS: kv.NSSDKAuthReplay, Key: sdkReplayRecordKey(expiresAtMS, hashed)})
 	if err := c.store.WriteBatch(ops...); err != nil {
 		return fmt.Errorf("%w: persist replay record: %v", ErrUnavailable, err)
 	}
-	c.count += delta + 1
 	return nil
-}
-
-func (c *PebbleReplayCache) expiredPruneOpsLocked(nowMS int64, limit int, skipHashed string) ([]kv.WriteOp, int, error) {
-	type item struct {
-		indexKey  string
-		hashedKey string
-	}
-	var expired []item
-	if err := c.store.Scan(kv.NSSDKAuthReplayExpiry, func(indexKey string, _ []byte) bool {
-		exp, hashedKey, ok := parseSDKReplayExpiryKey(indexKey)
-		if !ok {
-			expired = append(expired, item{indexKey: indexKey})
-			return limit <= 0 || len(expired) < limit
-		}
-		if exp >= nowMS {
-			return false
-		}
-		expired = append(expired, item{indexKey: indexKey, hashedKey: hashedKey})
-		return limit <= 0 || len(expired) < limit
-	}); err != nil {
-		return nil, 0, fmt.Errorf("%w: scan replay expiry index: %v", ErrUnavailable, err)
-	}
-
-	var ops []kv.WriteOp
-	pruned := 0
-	for _, it := range expired {
-		ops = append(ops, kv.WriteOp{NS: kv.NSSDKAuthReplayExpiry, Key: it.indexKey, Delete: true})
-		if it.hashedKey == "" || it.hashedKey == skipHashed {
-			continue
-		}
-		raw, found, err := c.store.GetWithError(kv.NSSDKAuthReplay, it.hashedKey)
-		if err != nil {
-			return nil, 0, fmt.Errorf("%w: read indexed replay record: %v", ErrUnavailable, err)
-		}
-		if !found {
-			continue
-		}
-		if len(raw) == 8 {
-			storedExp := int64(binary.BigEndian.Uint64(raw))
-			if storedExp <= 0 || storedExp >= nowMS {
-				continue
-			}
-		}
-		ops = append(ops, kv.WriteOp{NS: kv.NSSDKAuthReplay, Key: it.hashedKey, Delete: true})
-		pruned++
-	}
-	return ops, pruned, nil
 }

@@ -46,7 +46,7 @@ func TestTaskDataNamespaceIsolation(t *testing.T) {
 	namespaces := []Namespace{
 		NSTaskDataMetadata, NSTaskDataReservation, NSTaskDataTombstone,
 		NSTaskDataReplay, NSTaskDataReplayExpiry,
-		NSSDKAuthReplay, NSSDKAuthReplayExpiry,
+		NSSDKAuthReplay,
 	}
 	for index, namespace := range namespaces {
 		if err := s.Set(namespace, "same-key", []byte{byte(index)}); err != nil {

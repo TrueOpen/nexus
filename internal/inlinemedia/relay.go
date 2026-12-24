@@ -111,6 +111,7 @@ type RequestAuthConfig struct {
 	Chain                 sdkauth.Chain
 	SessionKeys           sdkauth.SessionKeys
 	MaxSessionGrantBlocks uint64
+	MaxRequestTTLMS       int64 // sdkauth.VerifyOpts.MaxTTLMS; 0 takes the default
 	ReplayCache           sdkauth.ReplayCache
 	TaskOwner             TaskOwnerLookup
 	Now                   func() time.Time
@@ -328,6 +329,7 @@ func (r *Relay) verifyDownloadRequestAuth(ctx context.Context, req *http.Request
 		SessionAllowed:        true,
 		Chain:                 r.deps.RequestAuth.Chain,
 		MaxSessionGrantBlocks: r.deps.RequestAuth.MaxSessionGrantBlocks,
+		MaxTTLMS:              r.deps.RequestAuth.MaxRequestTTLMS,
 		SessionKeys:           r.deps.RequestAuth.SessionKeys,
 	}, owner)
 }

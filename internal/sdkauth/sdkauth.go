@@ -85,8 +85,13 @@ var (
 )
 
 const (
-	// DefaultMaxTTLMS is the default maximum forward validity horizon (5 minutes) for Unix-ms requests.
-	DefaultMaxTTLMS = int64(5 * 60 * 1000)
+	// ClientDefaultTTLMS is the expiry the SDK gives a Unix-ms request by default: its own clock plus
+	// 5 minutes.
+	ClientDefaultTTLMS = int64(5 * 60 * 1000)
+	// DefaultMaxTTLMS is the default maximum forward validity horizon (10 minutes) for Unix-ms
+	// requests. It must stay well above ClientDefaultTTLMS: the difference is how far a client clock
+	// may run ahead of this Builder's before its default requests are refused as expired.
+	DefaultMaxTTLMS = int64(10 * 60 * 1000)
 	// DefaultMaxTTLBlocks is the default maximum forward validity horizon (300 blocks) for height-expiry requests.
 	DefaultMaxTTLBlocks = uint64(300)
 )
@@ -171,7 +176,7 @@ type VerifyOpts struct {
 	// branch and height-expiry bound use it instead of reading one.
 	Height uint64
 	// MaxTTLMS bounds a Unix-millisecond request expiry above NowMS (ExpiryHeightOrTime <= NowMS + MaxTTLMS).
-	// When zero, DefaultMaxTTLMS (5 minutes) applies; negative values return ErrMisconfigured.
+	// When zero, DefaultMaxTTLMS (10 minutes) applies; negative values return ErrMisconfigured.
 	MaxTTLMS int64
 	// MaxTTLBlocks bounds a chain-height request expiry window [CurrentHeight, CurrentHeight + MaxTTLBlocks]
 	// when HeightExpiry is set. When zero, DefaultMaxTTLBlocks (300) applies.

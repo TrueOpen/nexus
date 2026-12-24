@@ -36,6 +36,12 @@ ingress:
   # Longest session grant a user may sign, in blocks past the current height (17280 ≈ 24h at 5s blocks).
   # Must be the same on every Builder.
   max_session_grant_blocks: 17280
+  # How far ahead of this Builder's clock a signed SDK request may expire (6m..1h, default 10m). SDK
+  # requests expire 5 minutes after the client's clock; the rest is room for a client clock running
+  # ahead. OpenTask is bounded by task_data.request_ttl_blocks instead.
+  max_request_ttl: 10m
+  # Signed request nonces remembered until their expiry; a full cache refuses new requests (0 = 262144).
+  replay_cache_max_entries: 0
   # Blocks the chain state of a session's registered signing key is reused for (1..10, default 5),
   # and the chain reads per second allowed on cache misses (default 20).
   session_key_cache_ttl_blocks: 5

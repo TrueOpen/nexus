@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TrueOpen/nexus/internal/sdkauth"
 )
 
 func TestOutputDeliveryDefaults(t *testing.T) {
@@ -631,6 +633,31 @@ func TestSessionGrantBlocksDefaultAndLimit(t *testing.T) {
 	cfg.Ingress.MaxSessionGrantBlocks = MaxSessionGrantBlocksLimit + 1
 	if err := cfg.ValidateTransport(); err == nil {
 		t.Fatal("window above the limit was accepted")
+	}
+}
+
+func TestMaxRequestTTLDefaultAndBounds(t *testing.T) {
+	cfg := defaults()
+	if got := cfg.Ingress.RequestTTL(); got != DefaultMaxRequestTTL || got.Milliseconds() != sdkauth.DefaultMaxTTLMS {
+		t.Fatalf("default request ttl = %v, want %v and sdkauth's %d ms", got, DefaultMaxRequestTTL, sdkauth.DefaultMaxTTLMS)
+	}
+	for ttl, ok := range map[time.Duration]bool{
+		0: true, MinMaxRequestTTL: true, MaxMaxRequestTTL: true,
+		-time.Minute: false, 5 * time.Minute: false, MaxMaxRequestTTL + 1: false,
+	} {
+		cfg.Ingress.MaxRequestTTL = ttl
+		if err := cfg.ValidateTransport(); (err == nil) != ok {
+			t.Errorf("max_request_ttl %v: err = %v, want accepted %v", ttl, err, ok)
+		}
+	}
+	cfg.Ingress.MaxRequestTTL = 0
+	cfg.Ingress.ReplayCacheMaxEntries = -1
+	if err := cfg.ValidateTransport(); err == nil {
+		t.Error("a negative replay_cache_max_entries passed")
+	}
+	t.Setenv("NEXUS_INGRESS_MAX_REQUEST_TTL", "15m")
+	if got := Load().Ingress.RequestTTL(); got != 15*time.Minute {
+		t.Fatalf("NEXUS_INGRESS_MAX_REQUEST_TTL: request ttl = %v, want 15m", got)
 	}
 }
 

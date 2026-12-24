@@ -135,11 +135,8 @@ const (
 	// the JSON cursor (position of the last handled event and how many of its handlers ran).
 	NSV1EventCursor Namespace = "v1_event_cursor"
 	// NSSDKAuthReplay holds accepted SDK request envelope nonces until their expiry timestamp;
-	// key = sha256(replay_key) hex, value = u64be(expires_at_ms).
+	// key = zero-padded expires_at_ms:sha256(replay_key) hex, empty value.
 	NSSDKAuthReplay Namespace = "sdk_auth_replay"
-	// NSSDKAuthReplayExpiry orders NSSDKAuthReplay entries by expiry timestamp for bounded incremental pruning;
-	// key = zero-padded expires_at_ms:sha256(replay_key) hex.
-	NSSDKAuthReplayExpiry Namespace = "sdk_auth_replay_expiry"
 )
 
 type Store interface {
