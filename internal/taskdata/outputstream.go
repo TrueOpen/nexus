@@ -666,6 +666,7 @@ func (st *OutputStream) Finish(ctx context.Context, fin OutputFin) (Metadata, er
 	if err != nil {
 		return Metadata{}, st.failLocked(fmt.Errorf("%w: encode object index: %v", ErrStorage, err))
 	}
+	defer st.store.outputStreamWritten(st.encoded)
 	if err := st.store.backend.WriteBatch(
 		kv.WriteOp{NS: kv.NSTaskDataMetadata, Key: objectKeyString(objectKey), Val: raw},
 		kv.WriteOp{NS: kv.NSTaskDataObjectIndex,
@@ -979,6 +980,7 @@ func (s *Store) outputFrameRecord(encoded string, seq uint64) (outputFrameRecord
 }
 
 func (s *Store) persistOutputStreamRecord(encoded string, record outputStreamRecord) error {
+	defer s.outputStreamWritten(encoded)
 	raw, err := json.Marshal(record)
 	if err == nil {
 		err = s.backend.Set(kv.NSTaskDataOutputStream, encoded, raw)
@@ -992,6 +994,7 @@ func (s *Store) persistOutputStreamRecord(encoded string, record outputStreamRec
 // persistOutputFrame writes the chunk record and the progress to disk in one atomic batch
 // ("the same transaction").
 func (s *Store) persistOutputFrame(encoded string, frame outputFrameRecord, progress outputStreamRecord) error {
+	defer s.outputStreamWritten(encoded)
 	frameRaw, err := json.Marshal(frame)
 	if err != nil {
 		return fmt.Errorf("%w: encode output frame: %v", ErrStorage, err)
@@ -1113,6 +1116,7 @@ func (s *Store) retireOutputStreamLocked(encoded string, record outputStreamReco
 // deleteOutputStreamLocked cleans up the progress, all chunk records and the stream files together
 // with the object.
 func (s *Store) deleteOutputStreamLocked(encoded string) error {
+	defer s.outputStreamWritten(encoded)
 	record, found, err := s.outputStreamRecord(encoded)
 	if err != nil || !found {
 		return err

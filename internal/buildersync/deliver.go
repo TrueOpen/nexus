@@ -126,6 +126,12 @@ func (s *Sender) deliverOne(ctx context.Context, key, peer string) (sent, ok boo
 		s.mu.Unlock()
 		return false, false
 	}
+	revision := s.cfg.Outputs.OutputStreamRevision(st.outputKey())
+	noItems := from > st.Last
+	if noItems && s.nothingNewLocked(st, peer, revision) {
+		s.mu.Unlock()
+		return false, true
+	}
 	p := plan{stream: *st.clone(), from: from, to: st.Last, output: st.Output[peer]}
 	s.mu.Unlock()
 
@@ -135,6 +141,13 @@ func (s *Sender) deliverOne(ctx context.Context, key, peer string) (sent, ok boo
 		return false, false
 	}
 	if batch == nil {
+		if noItems && p.stream.Winner != nil {
+			s.mu.Lock()
+			if s.streams[key] != nil {
+				s.idle[key+"|"+peer] = idleOutput{revision: revision, held: p.output, ticket: string(p.stream.Winner.TicketHash)}
+			}
+			s.mu.Unlock()
+		}
 		return false, true
 	}
 	// Every send signs the request again with the current service key: a retransmission after a
@@ -168,6 +181,31 @@ func (s *Sender) deliverOne(ctx context.Context, key, peer string) (sent, ok boo
 	}
 	s.succeeded(key, peer)
 	return true, true
+}
+
+// idleOutput is what a member held, and the revision of the stored output stream read before
+// looking, when there was nothing to send it.
+type idleOutput struct {
+	revision uint64
+	held     outputAck
+	ticket   string
+}
+
+// nothingNewLocked reports, without reading the store, that a member with every item has nothing
+// to get of st: no winner is recorded yet, it needs no more output, or neither the output stream,
+// the winner nor what the member holds changed since the last look found nothing. The marks are
+// not stored: after a restart every stream is read once. s.mu is held.
+func (s *Sender) nothingNewLocked(st *outStream, peer string, revision uint64) bool {
+	held := st.Output[peer]
+	if st.Winner == nil || held.Sealed || held.NotHeld {
+		return true
+	}
+	seen, ok := s.idle[st.key()+"|"+peer]
+	return ok && seen == idleOutput{revision: revision, held: held, ticket: string(st.Winner.TicketHash)}
+}
+
+func (st *outStream) outputKey() taskdata.ObjectKey {
+	return taskdata.ObjectKey{SessionID: st.SessionID, TaskID: st.TaskID, Kind: taskdata.ObjectKindOutput}
 }
 
 // batch builds the next batch of p for peer: the items it has not applied, then, once it gets the
@@ -226,7 +264,7 @@ func requestSize(batchSize int) int { return fieldSize(batchSize) + fieldSize(di
 // batchSize bytes. alone is set for a batch without items: a first frame that does not fit it
 // cannot be sent at all (errOversized).
 func (s *Sender) output(ctx context.Context, st *outStream, held outputAck, batchSize int, alone bool) (*nexusv1.BuilderSyncOutputV1, error) {
-	key := taskdata.ObjectKey{SessionID: st.SessionID, TaskID: st.TaskID, Kind: taskdata.ObjectKindOutput}
+	key := st.outputKey()
 	progress, found, err := s.cfg.Outputs.OutputStreamProgressOf(ctx, key)
 	if err != nil {
 		return nil, fmt.Errorf("output progress: %w", err)

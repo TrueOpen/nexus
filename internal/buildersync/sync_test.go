@@ -940,7 +940,13 @@ func TestMemberBehindDeletedItemsIsMarkedLost(t *testing.T) {
 // countingOutputs records how many frames each read of the winner's stream returned.
 type countingOutputs struct {
 	*taskdata.Store
-	reads []int
+	reads  []int
+	looked int // calls of OutputStreamProgressOf
+}
+
+func (c *countingOutputs) OutputStreamProgressOf(ctx context.Context, key taskdata.ObjectKey) (taskdata.OutputStreamProgress, bool, error) {
+	c.looked++
+	return c.Store.OutputStreamProgressOf(ctx, key)
 }
 
 func (c *countingOutputs) OutputFrames(ctx context.Context, key taskdata.ObjectKey, after *uint64) ([]taskdata.OutputFrame, error) {
@@ -995,6 +1001,53 @@ func TestOutputIsReadABatchAtATime(t *testing.T) {
 		if n > 10 {
 			t.Fatalf("a read returned %d frames for a batch of about two: %v", n, outputs.reads)
 		}
+	}
+}
+
+// An order whose output did not change since the last look is not read from the store again at
+// every poll; a new frame, the Fin, and a restart are each looked at.
+func TestUnchangedOutputIsNotReadAgain(t *testing.T) {
+	e := newEnv(t)
+	outputs := &countingOutputs{Store: e.dData}
+	e.s.cfg.Outputs = outputs
+	f := e.fx
+	f.putAccepted()
+	f.recordOnChain()
+	e.s.OrderChanged(f.accepted())
+	e.s.Recorded(f.recordedAttempt())
+	e.sync()
+	poll := func(times int) int {
+		before := outputs.looked
+		for range times {
+			e.s.deliverPeer(context.Background(), e.m.op)
+		}
+		return outputs.looked - before
+	}
+	poll(1)
+	if n := poll(20); n != 0 {
+		t.Fatalf("an order without an output stream was read %d times in 20 polls", n)
+	}
+	f.writeOutput(e.dData, e.worker, []string{"hello, "}, false)
+	poll(2)
+	if got := e.member.frames(); len(got) != 1 {
+		t.Fatalf("frames after the first chunk = %+v", got)
+	}
+	if n := poll(20); n != 0 {
+		t.Fatalf("an unchanged stream was read %d times in 20 polls", n)
+	}
+
+	e.openSender() // restart: the marks are gone, the stored stream is read again
+	e.s.cfg.Outputs = outputs
+	if n := poll(1); n != 1 {
+		t.Fatalf("the first poll after a restart read the stream %d times", n)
+	}
+	f.writeOutput(e.dData, e.worker, []string{"hello, ", "world"}, true)
+	poll(2)
+	if got := e.member.frames(); len(got) != 3 || got[2].Fin == nil {
+		t.Fatalf("frames after the Fin = %+v", got)
+	}
+	if n := poll(20); n != 0 {
+		t.Fatalf("a member holding the Fin cost %d reads in 20 polls", n)
 	}
 }
 
