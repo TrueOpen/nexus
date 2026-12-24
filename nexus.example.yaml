@@ -41,6 +41,8 @@ ingress:
   # ahead. OpenTask is bounded by task_data.request_ttl_blocks instead.
   max_request_ttl: 10m
   # Signed request nonces remembered until their expiry; a full cache refuses new requests (0 = 262144).
+  # They are written to disk in the background: a regular stop writes all of them, a crash may lose the
+  # last ones, whose requests could then be replayed until they expire.
   replay_cache_max_entries: 0
   # Blocks the chain state of a session's registered signing key is reused for (1..10, default 5),
   # and the chain reads per second allowed on cache misses (default 20).

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -240,6 +241,7 @@ func TestPebbleReplayCachePersistsAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPebbleReplayCache: %v", err)
 	}
+	defer func() { _ = cache2.Close() }() // before store2 closes
 	if got := cache2.Len(); got != 1 {
 		t.Fatalf("reopened Len() = %d, want 1", got)
 	}
@@ -277,7 +279,7 @@ func TestPebbleReplayCachePersistsAcrossRestart(t *testing.T) {
 	}
 }
 
-// gatedStore holds every WriteBatch until release is closed, like a slow disk.
+// gatedStore holds every WriteBatch until release is closed, like a stalled disk.
 type gatedStore struct {
 	kv.Store
 	entered chan struct{}
@@ -294,63 +296,128 @@ func (s *gatedStore) WriteBatch(ops ...kv.WriteOp) error {
 	return s.Store.WriteBatch(ops...)
 }
 
-// Requests must not queue behind each other's disk sync, a duplicate must be refused while the first
-// is still being written, and no request may pass before its own record is written.
-func TestPebbleReplayCacheWaitsForDiskOutsideTheLock(t *testing.T) {
-	const parallel = 8
+func newGatedStore(err error) *gatedStore {
+	return &gatedStore{Store: kv.NewMemStore(), entered: make(chan struct{}, 64), release: make(chan struct{}), err: err}
+}
+
+// While the disk stalls, requests pass and duplicates are refused; Close waits for the disk, and
+// after it a new process refuses every nonce accepted before.
+func TestPebbleReplayCacheStalledDiskDoesNotHoldRequests(t *testing.T) {
+	const requests = 32
 	const now = int64(1_790_000_000_000)
-	store := &gatedStore{Store: kv.NewMemStore(), entered: make(chan struct{}, parallel), release: make(chan struct{})}
-	cache, err := NewPebbleReplayCache(store, ReplayCacheConfig{})
+	store := newGatedStore(nil)
+	cache, err := NewPebbleReplayCache(store, ReplayCacheConfig{
+		OnPersistError: func(n int, err error) { t.Errorf("%d nonces lost: %v", n, err) },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, parallel)
-	for i := range parallel {
-		go func() { done <- cache.StoreOnce("nonce-"+strconv.Itoa(i), now+60_000, now) }()
-	}
-	for i := range parallel {
+	served := make(chan error, requests)
+	go func() {
+		for i := range requests {
+			served <- cache.StoreOnce("nonce-"+strconv.Itoa(i), now+60_000, now)
+		}
+	}()
+	for i := range requests {
 		select {
-		case <-store.entered:
+		case err := <-served:
+			if err != nil {
+				t.Fatalf("request %d during the stall: %v", i, err)
+			}
 		case <-time.After(10 * time.Second):
-			t.Fatalf("only %d of %d requests reached the disk write together", i, parallel)
+			t.Fatalf("request %d waits for the disk", i)
 		}
 	}
+	<-store.entered // the write is stuck in the store, not skipped
 	if err := cache.StoreOnce("nonce-0", now+60_000, now); !errors.Is(err, ErrReplay) {
-		t.Fatalf("duplicate during the write = %v, want %v", err, ErrReplay)
+		t.Fatalf("duplicate during the stall = %v, want %v", err, ErrReplay)
 	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- cache.Close() }()
 	select {
-	case err := <-done:
-		t.Fatalf("StoreOnce returned %v before its record was written", err)
-	default:
+	case err := <-closed:
+		t.Fatalf("Close returned %v with nonces still unwritten", err)
+	case <-time.After(50 * time.Millisecond):
 	}
 	close(store.release)
-	for range parallel {
-		if err := <-done; err != nil {
+	select {
+	case err := <-closed:
+		if err != nil {
 			t.Fatal(err)
 		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close did not return after the disk recovered")
 	}
-	reopened, err := NewPebbleReplayCache(store.Store, ReplayCacheConfig{})
+	if err := cache.StoreOnce("late", now+60_000, now); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("StoreOnce after Close = %v, want %v", err, ErrUnavailable)
+	}
+
+	restarted, err := NewPebbleReplayCache(store.Store, ReplayCacheConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := reopened.Len(); got != parallel {
-		t.Fatalf("reopened Len() = %d, want %d", got, parallel)
+	for i := range requests {
+		if err := restarted.StoreOnce("nonce-"+strconv.Itoa(i), now+60_000, now); !errors.Is(err, ErrReplay) {
+			t.Fatalf("nonce %d after a regular restart = %v, want %v", i, err, ErrReplay)
+		}
 	}
 }
 
-func TestPebbleReplayCacheFailedWriteRefusesRequest(t *testing.T) {
+func TestPebbleReplayCacheFailedWriteIsReportedAndDoesNotRefuse(t *testing.T) {
 	const now = int64(1_790_000_000_000)
-	store := &gatedStore{Store: kv.NewMemStore(), entered: make(chan struct{}, 1), release: make(chan struct{}), err: errors.New("disk full")}
+	diskFull := errors.New("disk full")
+	store := newGatedStore(diskFull)
 	close(store.release)
-	cache, err := NewPebbleReplayCache(store, ReplayCacheConfig{})
+	lost, cause := 0, error(nil) // written before Close returns
+	cache, err := NewPebbleReplayCache(store, ReplayCacheConfig{OnPersistError: func(n int, err error) { lost, cause = lost+n, err }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cache.StoreOnce("nonce", now+60_000, now); !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("StoreOnce on a failed write = %v, want %v", err, ErrUnavailable)
+	if err := cache.StoreOnce("nonce", now+60_000, now); err != nil {
+		t.Fatalf("StoreOnce on a failing disk = %v, want nil", err)
 	}
 	if err := cache.StoreOnce("nonce", now+60_000, now); !errors.Is(err, ErrReplay) {
 		t.Fatalf("same nonce after a failed write = %v, want %v", err, ErrReplay)
+	}
+	if err := cache.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if lost != 1 || !errors.Is(cause, diskFull) {
+		t.Fatalf("reported %d lost nonces (%v), want 1 (%v)", lost, cause, diskFull)
+	}
+}
+
+// A disk that never answers must not grow the backlog without limit, nor refuse requests.
+func TestPebbleReplayCacheBacklogIsBounded(t *testing.T) {
+	const now = int64(1_790_000_000_000)
+	store := newGatedStore(nil)
+	var lost atomic.Int64
+	cache, err := NewPebbleReplayCache(store, ReplayCacheConfig{
+		MaxEntries: 2, OnPersistError: func(n int, _ error) { lost.Add(int64(n)) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.StoreOnce("nonce-0", now+1_000, now); err != nil {
+		t.Fatal(err)
+	}
+	<-store.entered // the first write is stuck; everything after it waits in the backlog
+	for i := 1; i <= 10; i++ {
+		later := now + int64(i)*10_000 // the nonce before has expired, so capacity is free
+		if err := cache.StoreOnce("nonce-"+strconv.Itoa(i), later+1_000, later); err != nil {
+			t.Fatalf("request %d with a full backlog: %v", i, err)
+		}
+	}
+	cache.mem.mu.Lock()
+	pending := len(cache.pending)
+	cache.mem.mu.Unlock()
+	if pending > cache.maxPending || lost.Load() == 0 {
+		t.Fatalf("backlog = %d (limit %d), reported lost = %d", pending, cache.maxPending, lost.Load())
+	}
+	close(store.release)
+	if err := cache.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -370,6 +437,9 @@ func TestPebbleReplayCacheDeletesExpiredRecords(t *testing.T) {
 	later := now + 10_000
 	if err := cache.StoreOnce("a", later+60_000, later); err != nil {
 		t.Fatalf("nonce reused after expiry: %v", err)
+	}
+	if err := cache.Close(); err != nil { // waits for the background write
+		t.Fatal(err)
 	}
 	var keys []string
 	if err := store.Scan(kv.NSSDKAuthReplay, func(key string, _ []byte) bool {

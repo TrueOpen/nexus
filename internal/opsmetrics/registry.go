@@ -72,6 +72,9 @@ const (
 	// "upload_auth_timeout", "busy_rejected", "chunk_signature_rejected", "output_conflict",
 	// "receipt_output_match".
 	CounterInlineMedia = "inline_media"
+	// CounterReplayCache counts "nonces_not_persisted": accepted request nonces whose record did not
+	// reach the disk. A restart before they expire would accept those requests once more.
+	CounterReplayCache = "replay_cache"
 )
 
 // Winner class labels for CounterWinnerClass.

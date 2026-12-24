@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -28,6 +29,10 @@ type ReplayCacheConfig struct {
 	MaxEntries int
 	// BucketMS sets the time-bucket width in milliseconds; 0 selects DefaultReplayCacheBucketMS.
 	BucketMS int64
+	// OnPersistError, when set, is called after accepted nonces could not be written to disk
+	// (PebbleReplayCache only). They stay refused until this process ends. It may be called from
+	// several goroutines.
+	OnPersistError func(nonces int, err error)
 }
 
 func (cfg ReplayCacheConfig) normalized() (int, int64) {
@@ -252,19 +257,36 @@ func (c *MemoryReplayCache) compactBucketsLocked(nowMS int64) {
 // PebbleReplayCache is a persistent ReplayCache backed by kv.Store (Pebble in production) so
 // accepted request nonces survive process restarts within their validity horizon.
 //
-// Memory decides: every live record is held in mem, and the lock covers only that decision, never a
-// disk wait. An accepted nonce is reserved in memory first, then written synced outside the lock, and
-// StoreOnce returns nil only once it is durable. Concurrent requests therefore share one log sync
-// (Pebble group commit) instead of queueing for one each.
+// Memory decides: every live record is held in mem, and a request passes as soon as its nonce is
+// recorded there. The disk write follows in the background, so a disk that stalls for seconds does
+// not hold up signed requests.
+//
+// The price is a short window: when the process or the machine crashes, the nonces accepted just
+// before it, normally those of the last write or of a disk stall in progress, may not be on disk,
+// and those requests can be replayed after the restart until they expire (ingress.max_request_ttl
+// at most; SDK requests expire after about 5 minutes). The same holds for nonces whose write failed,
+// which are reported to OnPersistError. A regular stop loses nothing: Close writes what is left.
 type PebbleReplayCache struct {
 	store     kv.Store
 	ownsStore bool
 
-	mem *MemoryReplayCache
-	// evicted collects the disk deletes of the expired records mem dropped during one call; guarded
-	// by mem.mu.
+	mem            *MemoryReplayCache
+	onPersistError func(nonces int, err error)
+	// maxPending bounds pending, so a disk that never answers cannot grow it without limit.
+	maxPending int
+
+	// Guarded by mem.mu.
+
+	// evicted collects the disk deletes of the expired records mem dropped during one call.
 	evicted []kv.WriteOp
+	// pending waits for the background write, which runs while writing is true; idle signals its end.
+	pending []kv.WriteOp
+	writing bool
+	closed  bool
+	idle    *sync.Cond
 }
+
+var errReplayBacklogFull = errors.New("replay cache write backlog is full")
 
 // NewPebbleReplayCache constructs a persistent ReplayCache over store using NSSDKAuthReplay and
 // loads the records already there.
@@ -272,7 +294,12 @@ func NewPebbleReplayCache(store kv.Store, cfg ReplayCacheConfig) (*PebbleReplayC
 	if store == nil {
 		return nil, fmt.Errorf("%w: nil kv store", ErrMisconfigured)
 	}
-	c := &PebbleReplayCache{store: store, mem: NewMemoryReplayCacheWithConfig(cfg)}
+	mem := NewMemoryReplayCacheWithConfig(cfg)
+	c := &PebbleReplayCache{
+		store: store, mem: mem, onPersistError: cfg.OnPersistError,
+		maxPending: 2 * mem.maxEntries, // a write and a later delete for every live record
+		idle:       sync.NewCond(&mem.mu),
+	}
 	c.mem.onEvict = func(hashed string, expiresAtMS int64) {
 		c.evicted = append(c.evicted, kv.WriteOp{
 			NS: kv.NSSDKAuthReplay, Key: sdkReplayRecordKey(expiresAtMS, hashed), Delete: true,
@@ -312,8 +339,15 @@ func OpenPebbleReplayCache(dir string, log *slog.Logger, cfg ReplayCacheConfig) 
 	return cache, nil
 }
 
-// Close closes the underlying store if OpenPebbleReplayCache opened it directly.
+// Close refuses further nonces and returns once everything accepted was written. Call it before the
+// store is closed. It closes the store itself only if OpenPebbleReplayCache opened it.
 func (c *PebbleReplayCache) Close() error {
+	c.mem.mu.Lock()
+	c.closed = true
+	for c.writing {
+		c.idle.Wait()
+	}
+	c.mem.mu.Unlock()
 	if !c.ownsStore || c.store == nil {
 		return nil
 	}
@@ -347,30 +381,77 @@ func parseSDKReplayRecordKey(recordKey string) (int64, string, bool) {
 	return exp, hashedKey, true
 }
 
-// StoreOnce records key until expiresAtMS and returns nil once the record is durable. A second use
-// is refused at once, also while the first is still being written. If the write fails the nonce stays
-// reserved: the request is refused as unavailable and the client signs a new one.
+// StoreOnce decides key in memory and returns at once; an accepted record is handed to the
+// background write. After Close it refuses every key: nothing would record it any more.
 func (c *PebbleReplayCache) StoreOnce(key string, expiresAtMS int64, nowMS int64) error {
 	hashed := hashReplayKey(key)
 
 	c.mem.mu.Lock()
+	if c.closed {
+		c.mem.mu.Unlock()
+		return fmt.Errorf("%w: replay cache is closed", ErrUnavailable)
+	}
 	decision := c.mem.storeOnceLocked(hashed, expiresAtMS, nowMS)
 	ops := c.evicted
 	c.evicted = nil
+	if decision == nil {
+		ops = append(ops, kv.WriteOp{NS: kv.NSSDKAuthReplay, Key: sdkReplayRecordKey(expiresAtMS, hashed)})
+	}
+	queued := c.enqueueLocked(ops)
 	c.mem.mu.Unlock()
 
-	if decision != nil {
-		if len(ops) > 0 {
-			// Only deletes of expired records: one lost in a crash is loaded and dropped again.
-			if err := kv.WriteDeferred(c.store, ops...); err != nil {
-				return fmt.Errorf("%w: prune replay cache: %v", ErrUnavailable, err)
-			}
+	if !queued {
+		c.reportLost(ops, errReplayBacklogFull)
+	}
+	return decision
+}
+
+// enqueueLocked hands ops to the background write, starting it if it is not running. It reports
+// false, and drops ops, when the disk is so far behind that the backlog is full.
+func (c *PebbleReplayCache) enqueueLocked(ops []kv.WriteOp) bool {
+	if len(ops) == 0 {
+		return true
+	}
+	// An empty backlog takes any size: one sweep of a large cache can drop many expired records.
+	if len(c.pending) > 0 && len(c.pending)+len(ops) > c.maxPending {
+		return false
+	}
+	c.pending = append(c.pending, ops...)
+	if !c.writing {
+		c.writing = true
+		go c.writePending()
+	}
+	return true
+}
+
+// writePending writes the backlog in order, everything that gathered during one write as the next
+// batch, and ends when nothing is left.
+func (c *PebbleReplayCache) writePending() {
+	c.mem.mu.Lock()
+	defer c.mem.mu.Unlock()
+	for len(c.pending) > 0 {
+		ops := c.pending
+		c.pending = nil
+		c.mem.mu.Unlock()
+		if err := c.store.WriteBatch(ops...); err != nil {
+			c.reportLost(ops, err)
 		}
-		return decision
+		c.mem.mu.Lock()
 	}
-	ops = append(ops, kv.WriteOp{NS: kv.NSSDKAuthReplay, Key: sdkReplayRecordKey(expiresAtMS, hashed)})
-	if err := c.store.WriteBatch(ops...); err != nil {
-		return fmt.Errorf("%w: persist replay record: %v", ErrUnavailable, err)
+	c.writing = false
+	c.idle.Broadcast()
+}
+
+// reportLost reports the accepted nonces among ops that did not reach the disk. A lost delete needs
+// no report: the expired record is loaded and dropped at the next start.
+func (c *PebbleReplayCache) reportLost(ops []kv.WriteOp, err error) {
+	lost := 0
+	for _, op := range ops {
+		if !op.Delete {
+			lost++
+		}
 	}
-	return nil
+	if lost > 0 && c.onPersistError != nil {
+		c.onPersistError(lost, err)
+	}
 }

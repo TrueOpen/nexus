@@ -108,7 +108,8 @@ type Chain interface {
 // ReplayCache records accepted signer nonces until their expiry.
 // StoreOnce returns nil on first observation, ErrReplay if the key is already active,
 // ErrReplayCacheSaturated when capacity is full after evicting expired entries,
-// or ErrUnavailable on backing store failures.
+// or ErrUnavailable when it cannot take nonces. A persistent implementation may return before the
+// nonce is on disk (see PebbleReplayCache).
 type ReplayCache interface {
 	StoreOnce(key string, expiresAtMS int64, nowMS int64) error
 }

@@ -198,6 +198,7 @@ type App struct {
 	cfg              config.Config
 	log              *slog.Logger
 	kv               kv.Store
+	replayCache      *sdkauth.PebbleReplayCache // writes to kv in the background; closed before it
 	modules          []module
 	beginIngressStop func(context.Context) error
 	// dispatch is nil when direct dispatch is not configured.
@@ -940,7 +941,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	} else {
 		log.Warn("node inventory reports NOT served (node_inventory.enabled is false)")
 	}
-	sharedD5ReplayCache, err := sdkauth.NewPebbleReplayCache(store, sdkauth.ReplayCacheConfig{MaxEntries: cfg.Ingress.ReplayCacheMaxEntries})
+	sharedD5ReplayCache, err := sdkauth.NewPebbleReplayCache(store, sdkauth.ReplayCacheConfig{
+		MaxEntries: cfg.Ingress.ReplayCacheMaxEntries, OnPersistError: replayPersistErrorReporter(log, metrics),
+	})
 	if err != nil {
 		if fastTrackHandler != nil {
 			fastTrackHandler.Close()
@@ -1229,6 +1232,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		cfg:              cfg,
 		log:              log,
 		kv:               store,
+		replayCache:      sharedD5ReplayCache,
 		modules:          modules,
 		beginIngressStop: beginIngressStop,
 		chainReset:       chainResetMonitor,
@@ -1411,6 +1415,7 @@ func (a *App) Start(ctx context.Context) error {
 			for j := i - 1; j >= 0; j-- {
 				_ = a.modules[j].stop(ctx)
 			}
+			a.closeReplayCache()
 			_ = a.kv.Close() // release the pebble file lock so the caller can retry the wiring
 			return fmt.Errorf("start %s: %w", m.name, err)
 		}
@@ -1424,10 +1429,43 @@ func (a *App) Stop(ctx context.Context) error {
 	stopRuntimeModules(ctx, a.modules, a.beginIngressStop, func(name string, err error) {
 		a.log.Warn("module stop error", "module", name, "err", err)
 	})
+	a.closeReplayCache()
 	_ = a.kv.Close()
 	a.log.Info("nexus stopped")
 	return nil
 }
+
+// closeReplayCache writes the request nonces still waiting for the disk; the store must be open.
+func (a *App) closeReplayCache() {
+	if a.replayCache == nil {
+		return
+	}
+	if err := a.replayCache.Close(); err != nil {
+		a.log.Warn("replay cache close error", "err", err)
+	}
+}
+
+// replayPersistErrorReporter counts request nonces that did not reach the disk and logs them, at most
+// one line per replayPersistLogEvery: a failing disk reports about once per request.
+func replayPersistErrorReporter(log *slog.Logger, metrics *opsmetrics.Registry) func(int, error) {
+	var mu sync.Mutex
+	var last time.Time
+	unlogged := 0
+	return func(nonces int, err error) {
+		metrics.Add(opsmetrics.CounterReplayCache, "nonces_not_persisted", uint64(nonces))
+		mu.Lock()
+		defer mu.Unlock()
+		unlogged += nonces
+		if !last.IsZero() && time.Since(last) < replayPersistLogEvery {
+			return
+		}
+		log.Error("request nonces not written to disk: requests are still served, but a restart before those requests expire would accept them again",
+			"nonces", unlogged, "err", err)
+		last, unlogged = time.Now(), 0
+	}
+}
+
+const replayPersistLogEvery = 10 * time.Second
 
 func stopRuntimeModules(
 	ctx context.Context,

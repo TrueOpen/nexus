@@ -19,6 +19,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
+	"github.com/TrueOpen/nexus/internal/registeredkey"
 	"github.com/TrueOpen/nexus/internal/sdkauth"
 	"github.com/TrueOpen/nexus/internal/sdkauth/sdkauthtest"
 	"github.com/TrueOpen/nexus/internal/servicekey"
@@ -626,5 +627,66 @@ func TestDownloadAcceptsSessionGrantAuth(t *testing.T) {
 	resp, body := f.get(task, authHdr, 0)
 	if resp.StatusCode != http.StatusOK || !bytes.Equal(body, payload) {
 		t.Fatalf("session-grant download: status=%d body=%q", resp.StatusCode, string(body))
+	}
+}
+
+// sessionKeyOf is the chain state of one session with a registered key; other sessions do not exist.
+type sessionKeyOf struct {
+	session string
+	state   registeredkey.State
+}
+
+func (s sessionKeyOf) Lookup(_ context.Context, sessionID string, _ uint64) (registeredkey.State, error) {
+	if sessionID != s.session {
+		return registeredkey.State{}, nil
+	}
+	return s.state, nil
+}
+
+// A registered key downloads the tasks of its own session only, although the owner of the other
+// session is the same user.
+func TestDownloadWithRegisteredKeyIsLimitedToItsSession(t *testing.T) {
+	sessionKey := sdkauthtest.NewUser(0x62, "trueopen")
+	f := newRelayFixture(t, config.InlineMediaConfig{}, nil)
+	keyed := f.session
+	f.relay.deps.RequestAuth.SessionKeys = sessionKeyOf{session: keyed, state: registeredkey.State{
+		Found: true, Owner: f.owner.Address, Key: &sessionKey.RawAddr, ExpiryHeight: 200,
+	}}
+	asOwner := sessionKey // signs with the session key in the owner's name, without a grant
+	asOwner.Address = f.owner.Address
+
+	payload := []byte("registered-key-download")
+	task := f.task(0xc2)
+	f.mustPost(task, payload, "", http.StatusOK)
+	if resp, body := f.get(task, f.authHeader(asOwner, task), 0); resp.StatusCode != http.StatusOK || !bytes.Equal(body, payload) {
+		t.Fatalf("download in the key's session: status=%d body=%q", resp.StatusCode, body)
+	}
+
+	f.session = strings.Repeat("b2", 32)
+	other := f.task(0xc3)
+	f.mustPost(other, payload, "", http.StatusOK)
+	if resp, body := f.get(other, f.authHeader(asOwner, other), 0); resp.StatusCode != http.StatusUnauthorized || bytes.Contains(body, payload) {
+		t.Fatalf("download in another session: status=%d body=%q, want 401", resp.StatusCode, body)
+	}
+}
+
+// A session grant acts for the user who signed it: a grant of another user opens nothing.
+func TestDownloadRefusesSessionGrantOfAnotherUser(t *testing.T) {
+	f := newRelayFixture(t, config.InlineMediaConfig{}, func(d *Deps) {
+		d.RequestAuth.MaxSessionGrantBlocks = 400
+	})
+	payload := []byte("inline-media-foreign-grant")
+	task := f.task(0xc4)
+	f.mustPost(task, payload, "", http.StatusOK)
+	sid, _ := dispatch.ParseHexHash32(f.session)
+	tid, _ := dispatch.ParseHexHash32(task)
+	authHdr, err := f.stranger.SignHTTPRequestAuthWithGrant(fixtureChainID, dispatch.MethodFetchInlineMedia,
+		"0x"+f.session, "0x"+task, dispatch.FetchInlineMediaBodyDigest(sid, tid),
+		time.Now().Add(time.Minute).UnixMilli(), sdkauthtest.NewUser(0x61, "trueopen"), 200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, body := f.get(task, authHdr, 0); resp.StatusCode != http.StatusForbidden || bytes.Contains(body, payload) {
+		t.Fatalf("foreign grant: status=%d body=%q, want 403", resp.StatusCode, body)
 	}
 }
