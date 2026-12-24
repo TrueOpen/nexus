@@ -188,7 +188,7 @@ func TestSweepLogsOnlyWhenItActs(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := logged.String()
-	for _, want := range []string{"task data sweep", "records=1", "deleted=1", "blobs_removed=1", "duration_ms="} {
+	for _, want := range []string{"task data sweep", "records=1", "deleted=1", "blobs_removed=1", "duration_ms=", "chain_queries=", "chain_wait_ms="} {
 		if !strings.Contains(line, want) {
 			t.Fatalf("sweep log %q lacks %q", line, want)
 		}

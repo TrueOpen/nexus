@@ -131,3 +131,17 @@ func TestSweepForgetsTasksWithoutObjects(t *testing.T) {
 		t.Fatalf("remembered after deletion: %v", policy.cleanupPending)
 	}
 }
+
+// The sweep log says how much of a sweep was spent waiting for the chain.
+func TestCleanupQueriesAreCounted(t *testing.T) {
+	cleanup := &fakeCleanup{status: chaincli.EvidenceCleanupNotScheduled}
+	policy, _ := recheckPolicy(t, cleanup)
+	mustRetain(t, policy, readyMetadata(ObjectKindOutput), 150)
+	mustRetain(t, policy, readyMetadata(ObjectKindOutput), 151) // remembered, not asked
+	if s := policy.TakeCleanupQueryStats(); s.Count != 1 || s.Longest > s.Total {
+		t.Fatalf("stats after one query = %+v", s)
+	}
+	if s := policy.TakeCleanupQueryStats(); s != (CleanupQueryStats{}) {
+		t.Fatalf("stats were not reset: %+v", s)
+	}
+}

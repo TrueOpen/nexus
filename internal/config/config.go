@@ -338,6 +338,10 @@ type TaskDataConfig struct {
 	UserRequestsPerMinute uint32        `yaml:"user_requests_per_minute"`
 	RetentionLeaseBlocks  uint64        `yaml:"retention_lease_blocks"`
 	SweepInterval         time.Duration `yaml:"sweep_interval"`
+	// SweepSecond is the second of the minute a sweep starts at when SweepInterval is whole minutes.
+	// Shared hosts and chain nodes are slowest around the full minute; the Builders of a group
+	// should use seconds well apart, so they do not ask the chain at the same time.
+	SweepSecond uint32 `yaml:"sweep_second"`
 	// CleanupRecheckInterval is how long the sweep waits before it asks the chain again about a task
 	// whose evidence cleanup had not started (each wait is drawn from half to the whole of it); 0
 	// asks at every sweep. A task's objects are deleted at most this long after its cleanup starts.
@@ -494,6 +498,8 @@ func (c TaskDataConfig) Validate() error {
 		return fmt.Errorf("task_data request TTL and retention lease blocks must be positive")
 	case c.SweepInterval <= 0:
 		return fmt.Errorf("task_data sweep_interval must be positive")
+	case c.SweepSecond > 59:
+		return fmt.Errorf("task_data sweep_second must be between 0 and 59")
 	case c.CleanupRecheckInterval < 0:
 		return fmt.Errorf("task_data cleanup_recheck_interval must not be negative")
 	default:
@@ -1162,6 +1168,7 @@ func defaults() Config {
 			UserRequestsPerMinute:      600,
 			RetentionLeaseBlocks:       1000,
 			SweepInterval:              time.Minute,
+			SweepSecond:                30,
 			CleanupRecheckInterval:     10 * time.Minute,
 			TombstoneRetentionBlocks:   120960,
 			OutputStream: OutputStreamConfig{
