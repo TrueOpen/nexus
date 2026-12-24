@@ -95,6 +95,7 @@ type defaultSubmitter struct {
 	hub           chaincli.Client // source of truth for Builder selection and Profile
 	signer        chaincli.TxSigner
 	serviceSigner signer.Signer
+	paidFallback  *defaultSubmitter
 	chainCfg      config.ChainConfig
 	// recordGasCap bounds the gas a record transaction is raised to by its simulation
 	// (dispatch.record_gas_max; 0: estimatedGasCap). Set with SetRecordGasCap.
@@ -138,6 +139,38 @@ func newDefaultSubmitter(log *slog.Logger, chain chaincli.Client) Submitter {
 // NewSignedSubmitter is the submitter with real signing (injected at app wiring).
 func NewSignedSubmitter(log *slog.Logger, taskChain, hubChain chaincli.Client, accountSigner chaincli.TxSigner, serviceSigner signer.Signer, chainCfg config.ChainConfig) Submitter {
 	return &defaultSubmitter{log: log, chain: taskChain, hub: hubChain, signer: accountSigner, serviceSigner: serviceSigner, chainCfg: chainCfg}
+}
+
+// SetPaidAccountFallback attaches an optional paid operator account submitter for non-exempt
+// public maintenance messages (MsgSweepDeadline) when the primary protocol submitter signs with a
+// distinct hot service key.
+func SetPaidAccountFallback(sub Submitter, log *slog.Logger, taskChain chaincli.Client, accountSigner chaincli.TxSigner, chainCfg config.ChainConfig) {
+	if accountSigner == nil {
+		return
+	}
+	s, ok := sub.(*defaultSubmitter)
+	if !ok || s.signer == nil || s.signer.Address() == accountSigner.Address() {
+		return
+	}
+	s.paidFallback = &defaultSubmitter{log: log, chain: taskChain, signer: accountSigner, chainCfg: chainCfg}
+}
+
+func submitterAddress(submit Submitter, fallback string) string {
+	if s, ok := submit.(interface{ SignerAddress() string }); ok {
+		if addr := s.SignerAddress(); addr != "" {
+			return addr
+		}
+	}
+	return fallback
+}
+
+func sweepSubmitterAddress(submit Submitter, fallback string) string {
+	if s, ok := submit.(*defaultSubmitter); ok && s.paidFallback != nil {
+		if addr := s.paidFallback.SignerAddress(); addr != "" {
+			return addr
+		}
+	}
+	return submitterAddress(submit, fallback)
 }
 
 // NewBuilderSubmitter constructs the Builder register/unbond submitter.
@@ -480,6 +513,9 @@ func (s *defaultSubmitter) SimulateSettle(ctx context.Context, tx chaincli.Settl
 // no ACTIVE writer can create the corresponding objects, so the sweep executor must reject them --
 // so we fail closed here rather than broadcast a Tx that is certain to be rejected and burn gas for nothing.
 func (s *defaultSubmitter) SubmitSweepDeadline(ctx context.Context, tx chaincli.SweepDeadlineTx) (chaincli.TxResult, error) {
+	if s.paidFallback != nil && tx.Submitter == s.paidFallback.SignerAddress() {
+		return s.paidFallback.SubmitSweepDeadline(ctx, tx)
+	}
 	if s.signer == nil {
 		return chaincli.TxResult{}, prepareSubmissionError("MsgSweepDeadline: account signer is required")
 	}

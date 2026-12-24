@@ -131,3 +131,42 @@ func TestOpenLocalStateStampsNewStateAndRefusesNewer(t *testing.T) {
 		t.Fatalf("error = %v, want ErrNewerState", err)
 	}
 }
+
+func TestOpenLocalStateWipesPlaintextArchivesInTEEMode(t *testing.T) {
+	dataDir := t.TempDir()
+	plainBlob := filepath.Join(taskDataRoot(dataDir), "secret.txt")
+	if err := os.MkdirAll(filepath.Dir(plainBlob), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plainBlob, []byte("sensitive user prompt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store, _, err := openLocalStateWithPolicy(logger, dataDir, "trueopen-dev", identitySource{hash: []byte{0x0a}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set(kv.NSOutputDelivery, "k1", []byte("sensitive output")); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate chain reset in TEE mode: old kv and task-data must be wiped, leaving zero .stale-* archives.
+	store, _, err = openLocalStateWithPolicy(logger, dataDir, "trueopen-dev", identitySource{hash: []byte{0x0b}}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	for _, pattern := range []string{"kv.stale-*", "task-data.stale-*", "kv.reset-*", "task-data.reset-*"} {
+		matches, err := filepath.Glob(filepath.Join(dataDir, pattern))
+		if err != nil || len(matches) != 0 {
+			t.Fatalf("TEE chain reset left residual archive %s: %v", pattern, matches)
+		}
+	}
+	if _, err := os.Stat(plainBlob); !os.IsNotExist(err) {
+		t.Fatalf("TEE chain reset did not wipe task-data file: %v", err)
+	}
+}

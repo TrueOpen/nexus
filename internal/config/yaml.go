@@ -88,6 +88,32 @@ type yamlPathFields struct {
 	SubLease struct {
 		PrivateKeyFile *string `yaml:"private_key_file"`
 	} `yaml:"sublease"`
+	BillingCheck struct {
+		SpecDir    *string `yaml:"spec_dir"`
+		HFHubCache *string `yaml:"hf_hub_cache"`
+	} `yaml:"billing_check"`
+	AuditMaterial struct {
+		StoreDir   *string `yaml:"store_dir"`
+		KeyDir     *string `yaml:"key_dir"`
+		RunlogPath *string `yaml:"runlog_path"`
+	} `yaml:"audit_material"`
+	V1 struct {
+		Material struct {
+			DownloadProxy struct {
+				TLSCertFile *string `yaml:"tls_cert_file"`
+				TLSKeyFile  *string `yaml:"tls_key_file"`
+			} `yaml:"download_proxy"`
+		} `yaml:"material"`
+	} `yaml:"v1"`
+	TEE struct {
+		DevicePath    *string `yaml:"device_path"`
+		TSMPath       *string `yaml:"tsm_path"`
+		KeyDir        *string `yaml:"key_dir"`
+		CacheDir      *string `yaml:"cache_dir"`
+		SealFile      *string `yaml:"seal_file"`
+		VCEKCertFile  *string `yaml:"vcek_cert_file"`
+		CertChainFile *string `yaml:"cert_chain_file"`
+	} `yaml:"tee"`
 }
 
 func resolveYAMLPaths(path string, data []byte, cfg *Config) error {
@@ -158,6 +184,48 @@ func resolveYAMLPaths(path string, data []byte, cfg *Config) error {
 	}
 	if fields.SubLease.PrivateKeyFile != nil {
 		cfg.SubLease.PrivateKeyFile = resolveRelativePath(baseDir, cfg.SubLease.PrivateKeyFile)
+	}
+	if fields.BillingCheck.SpecDir != nil {
+		cfg.BillingCheck.SpecDir = resolveRelativePath(baseDir, cfg.BillingCheck.SpecDir)
+	}
+	if fields.BillingCheck.HFHubCache != nil {
+		cfg.BillingCheck.HFHubCache = resolveRelativePath(baseDir, cfg.BillingCheck.HFHubCache)
+	}
+	if fields.AuditMaterial.StoreDir != nil {
+		cfg.AuditMaterial.StoreDir = resolveRelativePath(baseDir, cfg.AuditMaterial.StoreDir)
+	}
+	if fields.AuditMaterial.KeyDir != nil {
+		cfg.AuditMaterial.KeyDir = resolveRelativePath(baseDir, cfg.AuditMaterial.KeyDir)
+	}
+	if fields.AuditMaterial.RunlogPath != nil {
+		cfg.AuditMaterial.RunlogPath = resolveRelativePath(baseDir, cfg.AuditMaterial.RunlogPath)
+	}
+	if fields.V1.Material.DownloadProxy.TLSCertFile != nil {
+		cfg.V1.Material.DownloadProxy.TLSCertFile = resolveRelativePath(baseDir, cfg.V1.Material.DownloadProxy.TLSCertFile)
+	}
+	if fields.V1.Material.DownloadProxy.TLSKeyFile != nil {
+		cfg.V1.Material.DownloadProxy.TLSKeyFile = resolveRelativePath(baseDir, cfg.V1.Material.DownloadProxy.TLSKeyFile)
+	}
+	if fields.TEE.DevicePath != nil {
+		cfg.TEE.DevicePath = resolveRelativePath(baseDir, cfg.TEE.DevicePath)
+	}
+	if fields.TEE.TSMPath != nil {
+		cfg.TEE.TSMPath = resolveRelativePath(baseDir, cfg.TEE.TSMPath)
+	}
+	if fields.TEE.KeyDir != nil {
+		cfg.TEE.KeyDir = resolveRelativePath(baseDir, cfg.TEE.KeyDir)
+	}
+	if fields.TEE.CacheDir != nil {
+		cfg.TEE.CacheDir = resolveRelativePath(baseDir, cfg.TEE.CacheDir)
+	}
+	if fields.TEE.SealFile != nil {
+		cfg.TEE.SealFile = resolveRelativePath(baseDir, cfg.TEE.SealFile)
+	}
+	if fields.TEE.VCEKCertFile != nil {
+		cfg.TEE.VCEKCertFile = resolveRelativePath(baseDir, cfg.TEE.VCEKCertFile)
+	}
+	if fields.TEE.CertChainFile != nil {
+		cfg.TEE.CertChainFile = resolveRelativePath(baseDir, cfg.TEE.CertChainFile)
 	}
 	return nil
 }

@@ -41,9 +41,24 @@ func WithTLS(certificate tls.Certificate) Option {
 	}
 }
 
+// WithTLSMinVersion overrides the minimum TLS protocol version accepted by the ingress TLS listener
+// (defaults to TLS 1.2; hardened TEE mode enforces TLS 1.3).
+func WithTLSMinVersion(minVersion uint16) Option {
+	return func(s *Server) {
+		s.tlsMinVersion = minVersion
+	}
+}
+
 func WithBuilderDescriptor(body []byte) Option {
 	return func(s *Server) {
 		s.builderDescriptor = append([]byte(nil), body...)
+	}
+}
+
+// WithDisableReflection turns off gRPC server reflection on the ingress listener (enforced in TEE mode).
+func WithDisableReflection(disable bool) Option {
+	return func(s *Server) {
+		s.disableReflection = disable
 	}
 }
 
@@ -154,8 +169,10 @@ type Server struct {
 	billingCheck         *billingcheck.Service
 	inlineMedia          *inlinemedia.Relay
 	routes               []route
+	disableReflection    bool
 
 	tlsCertificate *tls.Certificate
+	tlsMinVersion  uint16
 
 	srv    *http.Server
 	listen func(network, address string) (net.Listener, error)
@@ -209,6 +226,10 @@ func (s *Server) Start(_ context.Context) error {
 	s.mu.Unlock()
 
 	if s.tlsCertificate != nil {
+		minVer := uint16(tls.VersionTLS12)
+		if s.tlsMinVersion != 0 {
+			minVer = s.tlsMinVersion
+		}
 		// TLS: HTTP/2 is negotiated via ALPN; HTTP/1.1 clients (curl, browsers) can still fall back.
 		s.srv = &http.Server{
 			Addr:              addr,
@@ -216,7 +237,7 @@ func (s *Server) Start(_ context.Context) error {
 			ReadHeaderTimeout: 5 * time.Second,
 			TLSConfig: &tls.Config{
 				Certificates: []tls.Certificate{*s.tlsCertificate},
-				MinVersion:   tls.VersionTLS12,
+				MinVersion:   minVer,
 				NextProtos:   []string{"h2", "http/1.1"},
 			},
 		}
@@ -344,14 +365,16 @@ func (s *Server) handler() http.Handler {
 		mux.Handle(shieldPath, shieldrelay.GRPCOnlyMiddleware(shieldRelayBodyReadTimeoutMiddleware(shieldRelayBodyReadTimeout, http.MaxBytesHandler(shieldHandler, 2*shieldRelayReadMaxBytes))))
 	}
 
-	// gRPC reflection (grpcurl debugging)
-	reflectedServices := []string{nexusv1connect.IngressAPIName}
-	if s.shieldRelay != nil {
-		reflectedServices = append(reflectedServices, nexusv1connect.ShieldRelayServiceName)
+	// gRPC reflection (grpcurl debugging); disabled in TEE hardened mode.
+	if !s.disableReflection {
+		reflectedServices := []string{nexusv1connect.IngressAPIName}
+		if s.shieldRelay != nil {
+			reflectedServices = append(reflectedServices, nexusv1connect.ShieldRelayServiceName)
+		}
+		reflector := grpcreflect.NewStaticReflector(reflectedServices...)
+		mux.Handle(grpcreflect.NewHandlerV1(reflector))
+		mux.Handle(grpcreflect.NewHandlerV1Alpha(reflector))
 	}
-	reflector := grpcreflect.NewStaticReflector(reflectedServices...)
-	mux.Handle(grpcreflect.NewHandlerV1(reflector))
-	mux.Handle(grpcreflect.NewHandlerV1Alpha(reflector))
 
 	// health check: plain HTTP on the same port, callable directly with curl
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {

@@ -112,3 +112,32 @@ func TestVersionIgnoresMalformedAutomaticConfig(t *testing.T) {
 		t.Fatalf("output=%q", out.String())
 	}
 }
+
+func TestTEERejectsUnprotectedLogFileBeforeOpening(t *testing.T) {
+	cfgDir := t.TempDir()
+	// Place candidate log path under /var/tmp (persistent root filesystem on Linux, never tmpfs)
+	// and verify PersistentPreRunE rejects it BEFORE logging.Setup creates the file.
+	baseDir := "/var/tmp"
+	if st, err := os.Stat(baseDir); err != nil || !st.IsDir() {
+		baseDir = cfgDir
+	}
+	unprotectedLog := filepath.Join(baseDir, "nexus-tee-preopen-check-"+filepath.Base(cfgDir)+".log")
+	_ = os.Remove(unprotectedLog)
+	t.Cleanup(func() { _ = os.Remove(unprotectedLog) })
+
+	yamlPath := filepath.Join(cfgDir, "nexus.tee.yaml")
+	body := "tee:\n  enabled: true\n  auto_generate_keys: true\n  seal_file: /var/lib/trueopen-tee/sealed.bin\nlog:\n  level: info\n  file: " + unprotectedLog + "\n"
+	if err := os.WriteFile(yamlPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := newRootCmd()
+	cmd.SetArgs([]string{"--config", yamlPath, "tee", "pubkeys"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "log.file") {
+		t.Fatalf("expected pre-run rejection of unprotected log.file in TEE mode, got %v", err)
+	}
+	if _, statErr := os.Lstat(unprotectedLog); !os.IsNotExist(statErr) {
+		t.Fatalf("unprotected log.file %q was created before TEE gate ran (statErr=%v)", unprotectedLog, statErr)
+	}
+}

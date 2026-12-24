@@ -805,7 +805,7 @@ func (f *taskFSM) submitVerifierProposalLocked() {
 	}
 	tx := chaincli.OpenVerifyTx{
 		BuilderOperatorAddress: f.self, SessionID: f.sessionID, TaskID: f.taskID, WorkerOperatorAddress: f.winner,
-		VerifierHandraises: pending, Submitter: f.self,
+		VerifierHandraises: pending, Submitter: submitterAddress(f.submit, f.self),
 	}
 	result, err := f.submit.SubmitVerifierHandraises(context.Background(), tx)
 	f.excludeVerifierHandraisesLocked(result.Excluded)
@@ -1086,7 +1086,7 @@ func (f *taskFSM) submitOpenVerifyLocked() {
 	tx := chaincli.OpenVerifyTx{
 		InferReceipt:           receipt,
 		BuilderOperatorAddress: f.self, SessionID: f.sessionID, TaskID: f.taskID, WorkerOperatorAddress: f.winner,
-		Submitter: f.self,
+		Submitter: submitterAddress(f.submit, f.self),
 	}
 	res, err := f.submit.SubmitOpenVerify(context.Background(), tx)
 	if err != nil {
@@ -1401,7 +1401,7 @@ func (f *taskFSM) relayVerifyCommit(commit *taskv1.VerifyCommitV1) (types.Verify
 		f.mu.Unlock()
 		return types.VerifyRelayAck{}, fmt.Errorf("verify commit relay: submitter is not configured")
 	}
-	res, err := f.submit.SubmitVerifyCommit(context.Background(), chaincli.VerifyCommitTx{Commit: commit, Submitter: f.self})
+	res, err := f.submit.SubmitVerifyCommit(context.Background(), chaincli.VerifyCommitTx{Commit: commit, Submitter: submitterAddress(f.submit, f.self)})
 	flight := startRelayFlightLocked(&f.commitFlights, key, commit)
 	f.mu.Unlock()
 
@@ -1493,7 +1493,7 @@ func (f *taskFSM) relayVerifyResultLocked(vr *taskv1.ResultReceiptV3) (types.Ver
 		return types.VerifyRelayAck{}, fmt.Errorf("verify result relay: submitter is not configured")
 	}
 	res, err := f.submit.SubmitVerifyResult(context.Background(), chaincli.VerifyResultTx{
-		Receipt: vr, Submitter: f.self,
+		Receipt: vr, Submitter: submitterAddress(f.submit, f.self),
 	})
 	flight := startRelayFlightLocked(&f.resultFlights, key, vr)
 	f.mu.Unlock()
@@ -1811,7 +1811,7 @@ func (f *taskFSM) sweepDueDeadlines(policy DeadlineSweepPolicy, height uint64) {
 	}
 	f.sweepSubmitted[kind] = true
 	tx := chaincli.SweepDeadlineTx{
-		Submitter: f.self, SessionID: f.sessionID, TaskID: f.taskID, DeadlineKind: kind,
+		Submitter: sweepSubmitterAddress(f.submit, f.self), SessionID: f.sessionID, TaskID: f.taskID, DeadlineKind: kind,
 	}
 	f.mu.Unlock()
 
@@ -2157,7 +2157,7 @@ func (f *taskFSM) submitSettle() {
 	}
 	f.settleSubmittedHeight = f.observedHeight
 	tx := chaincli.SettleTx{
-		Submitter: f.self, SessionID: f.sessionID, TaskID: f.taskID,
+		Submitter: submitterAddress(f.submit, f.self), SessionID: f.sessionID, TaskID: f.taskID,
 	}
 	res, err := f.submit.SubmitSettle(context.Background(), tx)
 	if err != nil {

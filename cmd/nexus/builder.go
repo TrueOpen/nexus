@@ -39,17 +39,22 @@ func newBuilderCmdWithDeps(deps builderCommandDeps) *cobra.Command {
 	}
 	// There is no BuilderBond (the staking and slashing protocol fixes it at zero and creates no bonded stake record),
 	// and wire has no Builder bond / unbond messages either, so there are no bond subcommands.
-	cmd.AddCommand(newBuilderRegisterCmd(), newBuilderRegisterVRFKeyCmd(deps))
+	cmd.AddCommand(newBuilderRegisterCmd(deps), newBuilderRegisterVRFKeyCmd(deps))
 	return cmd
 }
 
-func newBuilderRegisterCmd() *cobra.Command {
+func newBuilderRegisterCmd(deps builderCommandDeps) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "register",
 		Short: "Ensure this Builder is registered on the authority chain with the current service descriptor",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg := cfgFrom(cmd)
 			log := logFrom(cmd)
+			if cfg.TEE.Enabled {
+				if _, _, err := resolveTEEKeyPathsForCLI(&cfg, log); err != nil {
+					return err
+				}
+			}
 			sg, authority, err := builderCommandIdentity(cfg)
 			if err != nil {
 				return err
@@ -60,7 +65,7 @@ func newBuilderRegisterCmd() *cobra.Command {
 			}
 			defer func() { _ = store.Close() }()
 
-			chain := chaincli.New(log, authority.Chain)
+			chain := deps.newChain(log, authority.Chain)
 			serviceSG, sharedServiceKey, err := identity.LoadServiceSigner(cfg.Identity, sg)
 			if err != nil {
 				return err
@@ -111,6 +116,11 @@ func newBuilderRegisterVRFKeyCmd(deps builderCommandDeps) *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg := cfgFrom(cmd)
 			log := logFrom(cmd)
+			if cfg.TEE.Enabled {
+				if _, _, err := resolveTEEKeyPathsForCLI(&cfg, log); err != nil {
+					return err
+				}
+			}
 			key, err := builderVRFKey(cfg.Identity, keyFile)
 			if err != nil {
 				return err
@@ -202,6 +212,12 @@ func builderCommandIdentity(cfg config.Config) (signer.Signer, config.BuilderAut
 		return nil, config.BuilderAuthority{}, err
 	}
 	if sg == nil {
+		if cfg.TEE.Enabled && !cfg.TEE.GenerateAccountKey {
+			return nil, config.BuilderAuthority{}, fmt.Errorf(
+				"builder operator signer is kept outside the TEE in cold-operator mode (tee.generate_account_key=false); " +
+					"run `nexus tee pubkeys --query-nonces` to export in-TEE proofs-of-possession (service_key_proof_hex / vrf_key_pop_hex) " +
+					"and unsigned registration payloads for signing on your external cold wallet")
+		}
 		return nil, config.BuilderAuthority{}, fmt.Errorf("builder signer is required (NEXUS_KEYSTORE_FILE, NEXUS_PRIVATE_KEY_FILE, NEXUS_PRIVATE_KEY, or NEXUS_PRIVATE_KEY_HEX)")
 	}
 	if _, err := identity.ResolveBuilderAddress(cfg.Identity, sg); err != nil {
