@@ -171,7 +171,7 @@ func TestWithdrawalIsObserved(t *testing.T) {
 	e := newEnv(t)
 	c := e.addCortex(0x11, 4)
 	var seen []*taskv1.StandingHandraiseV1
-	e.reg.Observe(func(operator string, h *taskv1.StandingHandraiseV1) {
+	e.reg.Observe(func(operator string, h *taskv1.StandingHandraiseV1, _ time.Time) {
 		if operator == c.operator() {
 			seen = append(seen, h)
 		}

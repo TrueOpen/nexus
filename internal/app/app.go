@@ -858,6 +858,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		_ = store.Close()
 		return nil, fmt.Errorf("task data recovery: %w", err)
 	}
+	recoveryPolicy.SetCleanupRecheck(cfg.TaskData.CleanupRecheckInterval)
 	taskDataModule := &taskDataLifecycle{
 		log: log, store: taskStore, policy: recoveryPolicy, authority: taskAuthority,
 		interval: cfg.TaskData.SweepInterval,
@@ -901,6 +902,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		authParams.Precheck = orderPath.Precheck
 		authParams.Takeovers = orderPath.Takeovers
 		authParams.Rotation = orderPath.Keys
+		authParams.Head = orderPath.Sessions.Head
 	}
 	// The operator monitor: readiness, diagnostics and the drain requests in <data_dir>/ops, and the
 	// public readiness verdict and dispatch statistics on the ingress port.

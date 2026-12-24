@@ -78,7 +78,9 @@ func TestAnswersAreLoggedWithTheirTiming(t *testing.T) {
 		t.Fatalf("accepted by %s", op)
 	}
 	wantAttrs(t, logLine(t, logs, "dispatch accepted"),
-		"worker="+op1, "rank=", "tier=2", "answer_ms=180", "window_ms=500", "left_ms=320", "rtt_ms=120")
+		"worker="+op1, "rank=", "tier=2", "answer_ms=180", "window_ms=500", "left_ms=320", "rtt_ms=120",
+		"offers=2", "refusals=", "wait_for_esh_ms=", "session_read_ms=", "draw_ms=", "roster_ms=", "offer_prepare_ms=",
+		"ticket_store_ms=", "offer_send_ms=", "total_ms=")
 }
 
 // A ticket that times out is logged with its window, and an accept that comes after the walk

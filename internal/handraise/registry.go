@@ -48,7 +48,8 @@ var (
 	ErrNotEligible = errors.New("HANDRAISE_NOT_ELIGIBLE")
 	// ErrAhead refuses a handraise issued further above this Builder's chain height than
 	// handraise_issued_height_tolerance_blocks. It is not the Cortex's fault, leaves no trace and
-	// does not end the stream; the next heartbeat is judged again.
+	// does not end the stream. When the chain node is behind by a bounded number of blocks, the
+	// handraise is held and judged again once the height is reached (RunAhead).
 	ErrAhead = errors.New("HANDRAISE_AHEAD_OF_CHAIN")
 
 	// ErrChainUnavailable means a chain read Accept needs failed (height, CORTEX service key,
@@ -167,6 +168,9 @@ type Registry struct {
 	// withdrawn is the digest of the withdrawal that took each operator out, until it is current
 	// again: a stream replaying that withdrawal is answered like a resend of the current handraise.
 	withdrawn map[string][32]byte
+	// ahead holds, per operator in replay order, the handraises issued too far above this Builder's
+	// chain height to be judged yet (hold).
+	ahead     map[string][]*held
 	invalid   map[string]*held // operator -> latest invalid handraise awaiting its trace leaf
 	rtt       map[string]uint64
 	outcomes  map[string][]outcome
@@ -178,14 +182,15 @@ type Registry struct {
 	// Withdraw and expiry but not a restart: it lives in memory only.
 	last map[string]LastStanding
 	// observers are told of every handraise Accept stores, on the goroutine that accepted it
-	// (the operator's uplink, in stream order). Set before Start.
-	observers []func(operator string, h *taskv1.StandingHandraiseV1)
+	// (the operator's uplink, in stream order, or RunAhead's for a held one). Set before Start.
+	observers []func(operator string, h *taskv1.StandingHandraiseV1, receivedAt time.Time)
 }
 
 // Observe adds f to the observers of accepted handraises: the dispatcher's slot book switches to a
 // Worker's newer handraise when it arrives, so the tickets still unanswered then are the ones it
-// carries (D9 round-02). Call before the registry accepts handraises.
-func (r *Registry) Observe(f func(operator string, h *taskv1.StandingHandraiseV1)) {
+// carries (D9 round-02). receivedAt is when h arrived on the operator's stream: earlier than the call
+// for one held until this Builder's chain node caught up. Call before the registry accepts handraises.
+func (r *Registry) Observe(f func(operator string, h *taskv1.StandingHandraiseV1, receivedAt time.Time)) {
 	r.mu.Lock()
 	r.observers = append(r.observers, f)
 	r.mu.Unlock()
@@ -240,6 +245,7 @@ func New(opts Options) (*Registry, error) {
 		current:   map[string]*held{},
 		watermark: map[string]order{},
 		withdrawn: map[string][32]byte{},
+		ahead:     map[string][]*held{},
 		invalid:   map[string]*held{},
 		rtt:       map[string]uint64{},
 		outcomes:  map[string][]outcome{},
@@ -261,7 +267,8 @@ func New(opts Options) (*Registry, error) {
 // Accept takes a standing handraise received on operator's authenticated dispatch stream.
 //
 // A malformed, foreign, expired, replayed or too frequent handraise is refused with ErrInvalid and
-// leaves no trace; one issued too far above this Builder's chain height is refused with ErrAhead. One that is well formed but fails its signature, the current key binding or
+// leaves no trace; one issued too far above this Builder's chain height is refused with ErrAhead
+// and may be judged again later (hold). One that is well formed but fails its signature, the current key binding or
 // eligibility is refused with ErrInvalid or ErrNotEligible and becomes an INVALID_HANDRAISE leaf of
 // the next root; it never replaces the operator's current handraise. Resending the current
 // handraise is accepted without effect.
@@ -278,6 +285,15 @@ func (r *Registry) Accept(ctx context.Context, operator string, h *taskv1.Standi
 	if err != nil {
 		return err
 	}
+	return r.accept(ctx, operator, got, false)
+}
+
+// accept is Accept after the shape check. heldBack marks a handraise RunAhead judges: it is stored
+// only while it is still held, so one whose stream ended meanwhile is not. One that fails its checks
+// becomes no INVALID_HANDRAISE leaf: it may have been valid when it arrived, and the key, eligibility
+// or support changed while this Builder's own chain node was behind.
+func (r *Registry) accept(ctx context.Context, operator string, got *held, heldBack bool) error {
+	h := got.msg
 	height, err := r.opts.Height.LatestHeight(ctx)
 	if err != nil {
 		return fmt.Errorf("%w: read chain height: %w", ErrChainUnavailable, err)
@@ -286,6 +302,7 @@ func (r *Registry) Accept(ctx context.Context, operator string, h *taskv1.Standi
 		return fmt.Errorf("%w: handraise expiring at %d is behind chain height %d", ErrInvalid, h.GetExpiryHeight(), height)
 	}
 	if tolerance := r.opts.Config.HandraiseIssuedHeightToleranceBlocks; h.GetIssuedHeight() > height+tolerance {
+		r.hold(operator, got, height)
 		return fmt.Errorf("%w: handraise issued at %d, chain height %d", ErrAhead, h.GetIssuedHeight(), height)
 	}
 	if done, err := r.checkOrder(operator, got); done || err != nil {
@@ -297,7 +314,7 @@ func (r *Registry) Accept(ctx context.Context, operator string, h *taskv1.Standi
 			// rules. The handraise is refused all the same, and the operator should know why.
 			r.log.Warn("handraise refused: the chain's CORTEX binding of the holder is malformed", "operator", operator, "err", err)
 		}
-		if errors.Is(err, ErrInvalid) || errors.Is(err, ErrNotEligible) {
+		if !heldBack && (errors.Is(err, ErrInvalid) || errors.Is(err, ErrNotEligible)) {
 			r.mu.Lock()
 			r.invalid[operator] = got
 			r.mu.Unlock()
@@ -308,14 +325,14 @@ func (r *Registry) Accept(ctx context.Context, operator string, h *taskv1.Standi
 	if isWithdrawal(got.msg) {
 		store = r.exit
 	}
-	if err := store(operator, got); err != nil {
+	if err := store(operator, got, heldBack); err != nil {
 		return err
 	}
 	r.mu.Lock()
 	observers := r.observers
 	r.mu.Unlock()
 	for _, f := range observers {
-		f(operator, got.msg)
+		f(operator, got.msg, got.receivedAt)
 	}
 	return nil
 }
@@ -362,6 +379,7 @@ func (r *Registry) Standing() int {
 func (r *Registry) Withdraw(operator string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	delete(r.ahead, operator)
 	if _, ok := r.current[operator]; !ok {
 		return false
 	}
@@ -483,9 +501,12 @@ func (r *Registry) verify(ctx context.Context, operator string, got *held) error
 }
 
 // store makes got the operator's current handraise, unless a newer one won meanwhile.
-func (r *Registry) store(operator string, got *held) error {
+func (r *Registry) store(operator string, got *held, heldBack bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if heldBack && !r.isHeldLocked(operator, got) {
+		return errNoLongerHeld
+	}
 	if cur, ok := r.current[operator]; ok && cur.digest == got.digest {
 		return nil
 	}
@@ -512,9 +533,12 @@ func isWithdrawal(h *taskv1.StandingHandraiseV1) bool {
 // exit takes the operator out on its verified withdrawal got, unless a newer handraise won
 // meanwhile: its current handraise is dropped and got's order becomes the watermark, so neither
 // the withdrawn handraise nor the withdrawal can be replayed.
-func (r *Registry) exit(operator string, got *held) error {
+func (r *Registry) exit(operator string, got *held, heldBack bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if heldBack && !r.isHeldLocked(operator, got) {
+		return errNoLongerHeld
+	}
 	if mark, seen := r.watermark[operator]; seen && !orderOf(got.msg).after(mark) {
 		return fmt.Errorf("%w: a newer handraise was accepted meanwhile", ErrInvalid)
 	}

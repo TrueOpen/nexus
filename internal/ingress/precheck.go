@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -26,6 +27,48 @@ import (
 type orderAdmission struct {
 	inflight.Result
 	Takeover *takeover.Admission
+	// height is the current height the order and its envelope were judged at, 0 when none was
+	// read, and heightAt when that read started.
+	height   uint64
+	heightAt time.Time
+}
+
+// maxJudgedHeightAge is how old the height a request was judged at may be for its expiry and nonce
+// to be judged at it too. Past it the height is read again.
+const maxJudgedHeightAge = 500 * time.Millisecond
+
+// recentHeight returns the height the order was judged at while it is recent, else 0.
+func (a orderAdmission) recentHeight() uint64 {
+	if a.height == 0 || time.Since(a.heightAt) > maxJudgedHeightAge {
+		return 0
+	}
+	return a.height
+}
+
+// sessionReadTimeout bounds a session state read started beside the height read.
+const sessionReadTimeout = 5 * time.Second
+
+// readSessionBeside starts the read of the session's registered key state while the current height
+// is being read; the checks then join it or find it kept (registeredkey.Cache). It asks for the
+// state as of the head already seen, so what is kept is never taken for newer than it is, and it
+// decides nothing: a check that joins it gets what its own read would have got, and a failed read
+// is not kept. The read outlives this
+// request because another request of the session may have joined it.
+func (s *service) readSessionBeside(ctx context.Context, sessionID string) func() {
+	if s.auth.SessionKeys == nil || s.auth.Head == nil {
+		return nil
+	}
+	return func() {
+		head := s.auth.Head()
+		if head == 0 {
+			return
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionReadTimeout)
+			defer cancel()
+			_, _ = s.auth.SessionKeys.Lookup(ctx, sessionID, head)
+		}()
+	}
 }
 
 type quotaEstimatingPrechecker interface {

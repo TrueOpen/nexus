@@ -124,6 +124,15 @@ type InlineMediaConfig struct {
 	// carries on. Empty (the default) puts no limit here: whether a delivery is served to a user
 	// is the API's decision, which keeps its own allowlist.
 	AllowedWorkers []string `yaml:"allowed_workers"`
+	// AttemptWait is how long an upload whose Worker signature checks out may wait for its task's
+	// dispatch attempt to be booked on this Builder; 0 means 2s, a negative value turns the wait
+	// off. A Worker starts computing once its accept is on the stream, so with a fast model its
+	// upload can arrive before this Builder has handled the accept; refusing it then sends the
+	// output down the slow path for no reason.
+	AttemptWait time.Duration `yaml:"attempt_wait"`
+	// MaxAttemptWaiters caps the uploads without an attempt being checked or waiting at once; 0
+	// means 64. An upload past the cap is refused at once, before any chain read.
+	MaxAttemptWaiters int `yaml:"max_attempt_waiters"`
 }
 
 // Validate checks InlineMediaConfig limits.
@@ -139,6 +148,9 @@ func (c InlineMediaConfig) Validate() error {
 	}
 	if c.ConflictRetention < 0 {
 		return fmt.Errorf("inline_media.conflict_retention must not be negative")
+	}
+	if c.MaxAttemptWaiters < 0 {
+		return fmt.Errorf("inline_media.max_attempt_waiters must not be negative")
 	}
 	for _, op := range c.AllowedWorkers {
 		if _, err := dispatch.AddressBytes(strings.TrimSpace(op)); err != nil {
@@ -326,6 +338,10 @@ type TaskDataConfig struct {
 	UserRequestsPerMinute uint32        `yaml:"user_requests_per_minute"`
 	RetentionLeaseBlocks  uint64        `yaml:"retention_lease_blocks"`
 	SweepInterval         time.Duration `yaml:"sweep_interval"`
+	// CleanupRecheckInterval is how long the sweep waits before it asks the chain again about a task
+	// whose evidence cleanup had not started (each wait is drawn from half to the whole of it); 0
+	// asks at every sweep. A task's objects are deleted at most this long after its cleanup starts.
+	CleanupRecheckInterval time.Duration `yaml:"cleanup_recheck_interval"`
 	// TombstoneRetentionBlocks is how long, in blocks, a deleted object's tombstone is kept after
 	// max(deletion height, retention height) before the sweep reclaims it; 0 keeps tombstones
 	// forever. The unit is blocks, not time: the default is about 7 days at 5-second blocks.
@@ -478,6 +494,8 @@ func (c TaskDataConfig) Validate() error {
 		return fmt.Errorf("task_data request TTL and retention lease blocks must be positive")
 	case c.SweepInterval <= 0:
 		return fmt.Errorf("task_data sweep_interval must be positive")
+	case c.CleanupRecheckInterval < 0:
+		return fmt.Errorf("task_data cleanup_recheck_interval must not be negative")
 	default:
 		return c.OutputStream.Validate(c.ChunkSizeBytes)
 	}
@@ -1111,6 +1129,7 @@ func defaults() Config {
 			UserRequestsPerMinute:      600,
 			RetentionLeaseBlocks:       1000,
 			SweepInterval:              time.Minute,
+			CleanupRecheckInterval:     10 * time.Minute,
 			TombstoneRetentionBlocks:   120960,
 			OutputStream: OutputStreamConfig{
 				Enabled: true, MaxAttachmentBytes: 65536, SubscriberBufferFrames: 256, MaxStreamBytes: DefaultOutputStreamMaxBytes,
@@ -1173,6 +1192,7 @@ func applyEnv(cfg *Config) {
 	cfg.TaskData.RetentionLeaseBlocks = envUint64("NEXUS_TASK_DATA_RETENTION_LEASE_BLOCKS", cfg.TaskData.RetentionLeaseBlocks)
 	cfg.TaskData.TombstoneRetentionBlocks = envUint64("NEXUS_TASK_DATA_TOMBSTONE_RETENTION_BLOCKS", cfg.TaskData.TombstoneRetentionBlocks)
 	cfg.TaskData.SweepInterval = envDuration("NEXUS_TASK_DATA_SWEEP_INTERVAL", cfg.TaskData.SweepInterval)
+	cfg.TaskData.CleanupRecheckInterval = envDurationOrZero("NEXUS_TASK_DATA_CLEANUP_RECHECK_INTERVAL", cfg.TaskData.CleanupRecheckInterval)
 	cfg.TaskData.OutputStream.Enabled = envBool("NEXUS_TASK_DATA_OUTPUT_STREAM_ENABLED", cfg.TaskData.OutputStream.Enabled)
 	cfg.TaskData.OutputStream.MaxOutputMMRLeaves = envUint64("NEXUS_TASK_DATA_OUTPUT_STREAM_MAX_LEAVES", cfg.TaskData.OutputStream.MaxOutputMMRLeaves)
 	cfg.TaskData.OutputStream.MinFrameBytes = envUint64("NEXUS_TASK_DATA_OUTPUT_STREAM_MIN_FRAME_BYTES", cfg.TaskData.OutputStream.MinFrameBytes)
@@ -1308,6 +1328,14 @@ func envBool(key string, def bool) bool {
 		}
 	}
 	return def
+}
+
+// envDurationOrZero is envDuration for a setting that 0 turns off.
+func envDurationOrZero(key string, def time.Duration) time.Duration {
+	if d, err := time.ParseDuration(os.Getenv(key)); err == nil && d == 0 {
+		return 0
+	}
+	return envDuration(key, def)
 }
 
 func envDuration(key string, def time.Duration) time.Duration {

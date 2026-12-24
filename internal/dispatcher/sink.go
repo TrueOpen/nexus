@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/TrueOpen/wire/dispatch"
 	"google.golang.org/protobuf/proto"
@@ -118,6 +119,7 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 		return fmt.Errorf("%w: ticket %x is not out", ErrTicketClosed, a.Hash)
 	}
 	timing := d.answerTiming(o, a, true)
+	taken, offers, refusals := o.timing.Attrs(), o.offers, strings.Join(o.refusals, ",")
 	// The accept is judged by when it reached this Builder, not by when the stream loop got to it:
 	// uplink frames of one Cortex are handled one at a time, each answer with a synced write, so
 	// under a burst an accept that arrived in time could otherwise be refused for the time it spent
@@ -165,7 +167,7 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 	prev := cloneState(st)
 	a.Outcome = outcomeAccepted
 	// The accepted ticket keeps its slot until the Worker's next handraise, which counts its lease.
-	d.slots.settle(a.Operator, a.Hash, true)
+	d.slots.accepted(a.Operator, a.Hash, d.clock.Now())
 	st.Phase, st.Accept, st.AcceptDigest = phaseAccepted, from.Raw, append([]byte(nil), from.Digest[:]...)
 	// A Worker serves the input others refused after reading it: each held refusal was not
 	// corroborated, and costs its operator one reject (stored released with the accept).
@@ -221,7 +223,8 @@ func (d *Dispatcher) HandleDispatchAccept(ctx context.Context, from dispatchstre
 		d.cfg.Observer.DispatchAccepted(out.session, out.taskID, out.ticket, out.worker)
 		return nil
 	}
-	d.log.Info("dispatch accepted", append([]any{"session_id", out.session, "order_sequence", out.sequence, "worker", out.worker}, timing...)...)
+	timing = append(timing, "offers", offers, "refusals", refusals)
+	d.log.Info("dispatch accepted", append(append([]any{"session_id", out.session, "order_sequence", out.sequence, "worker", out.worker}, timing...), taken...)...)
 	d.accepted(out.accepted)
 	d.finishLater(out)
 	return nil
@@ -356,6 +359,7 @@ func (d *Dispatcher) HandleDispatchReject(ctx context.Context, from dispatchstre
 	} else {
 		d.recordOutcome(o, a, outcome)
 	}
+	o.refusals = append(o.refusals, strings.TrimPrefix(reason.String(), "DISPATCH_REJECT_REASON_V1_"))
 	d.log.Info("dispatch rejected", append([]any{"session_id", st.SessionID, "order_sequence", st.Sequence, "operator", a.Operator,
 		"reject_reason", reason.String(), "free_slot", outcome == opsmetrics.OutcomeRejected, "input_read", a.InputReads > 0}, timing...)...)
 	var out done

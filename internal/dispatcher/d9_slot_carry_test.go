@@ -68,7 +68,7 @@ func TestSlotBookSwitchesWhenTheHandraiseArrives(t *testing.T) {
 	b.tryDispatch("w", h0, [32]byte{2}, dl, now)
 	// The Worker leased ticket 1 and signed h1 (3 free); h1 arrives while ticket 2 is unanswered.
 	h1 := testHandraise(1, 3)
-	b.observe("w", h1, now)
+	b.observe("w", h1, now, now)
 	b.settle("w", hb(2), true) // ticket 2 accepted after h1 arrived: leased after h1 was signed
 	b.tryDispatch("w", h1, [32]byte{3}, dl, now)
 	b.settle("w", hb(3), true)
@@ -149,5 +149,31 @@ func TestResignedHandraiseKeepsAFullWorkersRejectsOutOfTheRejectRate(t *testing.
 	e.handraises.setRoot(0xd3, 1, op1, op3, op7)
 	if f := e.d.slots.free(op7, e.handraises.current[op7], e.clock.Now()); f != 1 {
 		t.Fatalf("op7 free after its old task ended = %d, want 1", f)
+	}
+}
+
+// A handraise the registry held while its chain node was behind becomes current after tickets were
+// accepted that its count does not have: they are added, and the one accepted before it arrived is not.
+func TestSlotBookCountsAcceptsWhileTheHandraiseWasHeld(t *testing.T) {
+	b := &slotBook{used: map[string]slotUse{}}
+	t0 := time.Unix(1000, 0)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	h0 := testHandraise(0, 4)
+	b.tryDispatch("w", h0, [32]byte{1}, at(1), t0)
+	b.accepted("w", hb(1), t0)
+	// h1 (3 free: ticket 1 is leased) arrives at 1 s with ticket 2 unanswered and is held until 4 s.
+	b.tryDispatch("w", h0, [32]byte{2}, at(3), at(1))
+	b.accepted("w", hb(2), at(2))
+	b.tryDispatch("w", h0, [32]byte{3}, at(4), at(3))
+	b.accepted("w", hb(3), at(3))
+	h1 := testHandraise(1, 3)
+	b.observe("w", h1, at(1), at(4))
+	if f := b.free("w", h1, at(4)); f != 1 {
+		t.Fatalf("free = %d, want 1: three slots less the two leased since the handraise arrived", f)
+	}
+	h2 := testHandraise(2, 1)
+	b.observe("w", h2, at(5), at(5))
+	if f := b.free("w", h2, at(5)); f != 1 {
+		t.Fatalf("free = %d, want the 1 the newer handraise advertises", f)
 	}
 }
