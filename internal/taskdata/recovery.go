@@ -39,6 +39,18 @@ type cleanupCachePruner interface {
 	PruneCleanupCache(held map[string]struct{})
 }
 
+// cleanupQueryReader is a resolver that counts its evidence-cleanup queries to the chain.
+type cleanupQueryReader interface {
+	TakeCleanupQueryStats() CleanupQueryStats
+}
+
+// CleanupQueryStats is how many evidence-cleanup queries were sent to the chain, how long they
+// took together (they are sent one after another) and the longest one.
+type CleanupQueryStats struct {
+	Count          int
+	Total, Longest time.Duration
+}
+
 // indexCheckConcurrency bounds how many INPUT copies the start-up index check looks up at once.
 // A lookup reads the chain once the member record of the copy is pruned.
 const indexCheckConcurrency = 8
@@ -263,11 +275,20 @@ func (s *Store) Sweep(ctx context.Context, height uint64, resolver RecoveryResol
 	if height == 0 || resolver == nil {
 		return fmt.Errorf("%w: cleanup height and resolver required", ErrMalformed)
 	}
+	queries, counted := resolver.(cleanupQueryReader)
+	if counted {
+		queries.TakeCleanupQueryStats()
+	}
 	started := time.Now()
 	var stats sweepStats
 	err := s.sweep(ctx, height, resolver, &stats)
 	if elapsed := time.Since(started); elapsed > slowSweep || stats.acted() {
+		var chain CleanupQueryStats
+		if counted {
+			chain = queries.TakeCleanupQueryStats()
+		}
 		s.log.Info("task data sweep", "height", height, "duration_ms", elapsed.Milliseconds(),
+			"chain_queries", chain.Count, "chain_wait_ms", chain.Total.Milliseconds(), "chain_longest_ms", chain.Longest.Milliseconds(),
 			"records", stats.scanned, "promoted", stats.promoted, "dropped", stats.dropped,
 			"retention_updated", stats.updated, "deleted", stats.deleted, "changed_during_sweep", stats.changed,
 			"tombstones_stamped", stats.stamped, "tombstones_reclaimed", stats.reclaimed, "blobs_removed", stats.blobs)

@@ -147,6 +147,7 @@ type taskDataLifecycle struct {
 	policy    taskdata.RecoveryResolver
 	authority taskDataTaskAuthority
 	interval  time.Duration
+	second    uint32 // of the minute a sweep starts at, see sweepDelay
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -161,13 +162,14 @@ func (l *taskDataLifecycle) Start(ctx context.Context) error {
 	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
-		ticker := time.NewTicker(l.interval)
-		defer ticker.Stop()
+		timer := time.NewTimer(sweepDelay(time.Now(), l.interval, l.second))
+		defer timer.Stop()
 		for {
 			select {
 			case <-loopCtx.Done():
 				return
-			case <-ticker.C:
+			case <-timer.C:
+				timer.Reset(sweepDelay(time.Now(), l.interval, l.second))
 				height, err := l.authority.LatestHeight(loopCtx)
 				if err != nil || height == 0 {
 					if loopCtx.Err() == nil {
@@ -182,6 +184,19 @@ func (l *taskDataLifecycle) Start(ctx context.Context) error {
 		}
 	}()
 	return nil
+}
+
+// sweepDelay is the time from now to the next sweep: an interval of whole minutes starts at the
+// given second of the minute (config.TaskDataConfig.SweepSecond), another one runs from now.
+func sweepDelay(now time.Time, interval time.Duration, second uint32) time.Duration {
+	if interval < time.Minute || interval%time.Minute != 0 {
+		return interval
+	}
+	next := now.Truncate(time.Minute).Add(time.Duration(second) * time.Second)
+	for next.Sub(now) < time.Second { // also when the timer fired a little early, before second 0 too
+		next = next.Add(time.Minute)
+	}
+	return next.Sub(now) + interval - time.Minute
 }
 
 func (l *taskDataLifecycle) Stop(context.Context) error {
@@ -865,7 +880,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	recoveryPolicy.SetCleanupRecheck(cfg.TaskData.CleanupRecheckInterval)
 	taskDataModule := &taskDataLifecycle{
 		log: log, store: taskStore, policy: recoveryPolicy, authority: taskAuthority,
-		interval: cfg.TaskData.SweepInterval,
+		interval: cfg.TaskData.SweepInterval, second: cfg.TaskData.SweepSecond,
 	}
 	outputs.SetPreparedResolver(coord.HasAcceptedOutput)
 	outputs.SetTaskTerminal(coord.IsTaskTerminal)

@@ -103,6 +103,8 @@ task_data:
   retention_lease_blocks: 1000
   # Rechecks quarantined objects and authoritative cleanup heights.
   sweep_interval: 1m
+  # The second of the minute a sweep starts at; keep the Builders of a group well apart.
+  sweep_second: 30
   # How long the sweep waits before it asks the chain again about a task whose evidence cleanup had
   # not started (each wait is drawn from half to the whole of it); 0 asks at every sweep.
   cleanup_recheck_interval: 10m

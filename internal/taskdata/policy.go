@@ -64,6 +64,11 @@ type RecoveryPolicy struct {
 	// TakeMemberTaskReads was last called.
 	memberReadsMu sync.Mutex
 	memberReads   []time.Duration
+
+	// queryStatsMu guards queryStats, the evidence-cleanup queries since TakeCleanupQueryStats was
+	// last called.
+	queryStatsMu sync.Mutex
+	queryStats   CleanupQueryStats
 }
 
 // cleanupPending is one "not scheduled" answer: it holds for the height it was read at, so one
@@ -143,6 +148,23 @@ func (p *RecoveryPolicy) HeldAsMember(ctx context.Context, key ObjectKey) (bool,
 	accepted := task.Assignment
 	return accepted.AcceptedTaskHash != "" && accepted.AcceptedTaskHash == key.TaskHash &&
 		(accepted.AcceptedInputHash == "" || InputContentHash(accepted.AcceptedInputHash) == key.ContentHash), nil
+}
+
+func (p *RecoveryPolicy) noteCleanupQuery(took time.Duration) {
+	p.queryStatsMu.Lock()
+	defer p.queryStatsMu.Unlock()
+	p.queryStats.Count++
+	p.queryStats.Total += took
+	p.queryStats.Longest = max(p.queryStats.Longest, took)
+}
+
+// TakeCleanupQueryStats returns the evidence-cleanup queries sent to the chain since the last call.
+func (p *RecoveryPolicy) TakeCleanupQueryStats() CleanupQueryStats {
+	p.queryStatsMu.Lock()
+	defer p.queryStatsMu.Unlock()
+	stats := p.queryStats
+	p.queryStats = CleanupQueryStats{}
+	return stats
 }
 
 // TakeMemberTaskReads returns how long each chain read of HeldAsMember took since the last call.
@@ -256,7 +278,9 @@ func (p *RecoveryPolicy) taskCleanupStarted(ctx context.Context, taskID string, 
 		return false, nil
 	}
 
+	asked := time.Now()
 	status, err := p.cleanup.QueryEvidenceCleanup(ctx, taskID)
+	p.noteCleanupQuery(time.Since(asked))
 	if err != nil {
 		return false, err
 	}
