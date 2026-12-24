@@ -91,6 +91,19 @@ type ProxyConfig struct {
 // acknowledge the whole object once it is written.
 const DefaultProxyAckTimeout = 30 * time.Second
 
+// ProxySendBufferBytes is how much of an object the kernel may still hold for the receiver once the
+// last byte is written: Linux's default maximum send buffer (net.ipv4.tcp_wmem).
+const ProxySendBufferBytes = 4 << 20
+
+// drainsSendBuffer reports whether a receiver reading at the minimum rate empties a full send
+// buffer within AckTimeout, and the smallest AckTimeout that lets it. A shorter one leaves whole
+// deliveries unrecorded, so a false report of such a Verifier is not ruled false.
+func (c ProxyConfig) drainsSendBuffer() (bool, time.Duration) {
+	rate := time.Duration(c.MinBytesPerSecond)
+	need := (ProxySendBufferBytes*time.Second + rate - 1) / rate
+	return c.AckTimeout >= need, need
+}
+
 type proxyConnKey struct{}
 
 // ProxyConnContext must be the http.Server's ConnContext of the proxy
@@ -151,6 +164,11 @@ func (s *Service) EnableDownloadProxy(cfg ProxyConfig) (http.Handler, error) {
 	}
 	if cfg.WriteBase <= 0 {
 		cfg.WriteBase = DefaultProxyWriteBase
+	}
+	if ok, need := cfg.drainsSendBuffer(); !ok {
+		s.log.Warn("download proxy: ack_timeout is too short for a receiver at min_bytes_per_second to empty a full send buffer; its whole deliveries may go unrecorded",
+			"ack_timeout", cfg.AckTimeout, "min_bytes_per_second", cfg.MinBytesPerSecond, "send_buffer_bytes", ProxySendBufferBytes,
+			"smallest_ack_timeout", need)
 	}
 	p := &downloadProxy{svc: s, base: base, slice: uint64(cfg.SliceBytes), slots: make(chan struct{}, cfg.MaxConcurrent),
 		grants: map[string]proxyGrant{}, active: map[string]int{}, ackTimeout: cfg.AckTimeout,
