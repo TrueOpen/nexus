@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -253,25 +254,35 @@ func TestSubLeaseDrainingAtomicCapSegmentChainAnd2DMSTVoucher(t *testing.T) {
 	}
 }
 
-func TestSubLeaseConcurrentCapReservationAndVoucherRace(t *testing.T) {
+const (
+	capRaceMaxCapMicro = 1_000_000 // SubLeaseCert cap
+	capRaceTicketMicro = 100_000   // reserved per order
+	capRaceFeeMicro    = 75_000    // actually charged per order; EOS returns the other 25,000 to the cap
+	capRaceWorkTokens  = 128
+	capRaceRequests    = 40
+)
+
+// capRaceFixture drives one Manager with a single SubLeaseCert and a single Worker.
+type capRaceFixture struct {
+	mgr        *Manager
+	certDigest [32]byte
+	workerAddr string
+	workerPriv *secp256k1.PrivateKey
+}
+
+func newCapRaceFixture(t *testing.T) *capRaceFixture {
+	t.Helper()
 	const chainID = "trueopen-devnet-1"
 	sessionPriv := testKey(11)
-	nexusPriv := testKey(12)
-	workerPriv := testKey(13)
 	nexusAddr := testAddr(t, 12)
-	workerAddr := testAddr(t, 13)
-
 	mgr, err := NewManager(Config{
 		ChainID:       chainID,
 		NexusOperator: nexusAddr,
-		NexusPrivKey:  nexusPriv,
+		NexusPrivKey:  testKey(12),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// SubLeaseCert cap = 1,000,000 micro. Launch 40 goroutines each trying to reserve 100,000 micro:
-	// strictly 10 must succeed and 30 must fail with ErrInsufficientSubLeaseCap!
 	cert := dispatch.SubLeaseCert{
 		ChainID:       chainID,
 		SessionID:     sha256.Sum256([]byte("session-race")),
@@ -279,7 +290,7 @@ func TestSubLeaseConcurrentCapReservationAndVoucherRace(t *testing.T) {
 		EpochStart:    5,
 		EpochEnd:      7,
 		SubLeaseSeq:   1,
-		MaxCapMicro:   1_000_000,
+		MaxCapMicro:   capRaceMaxCapMicro,
 	}
 	if err := cert.Sign(sessionPriv); err != nil {
 		t.Fatal(err)
@@ -288,77 +299,178 @@ func TestSubLeaseConcurrentCapReservationAndVoucherRace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return &capRaceFixture{mgr: mgr, certDigest: certDigest, workerAddr: testAddr(t, 13), workerPriv: testKey(13)}
+}
 
-	var wg sync.WaitGroup
-	var admitted atomic.Uint64
-	var denied atomic.Uint64
+func capRaceTaskID(idx int) [32]byte {
+	return sha256.Sum256([]byte(fmt.Sprintf("race-task-%d", idx)))
+}
 
-	for g := 0; g < 40; g++ {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			tid := sha256.Sum256([]byte(fmt.Sprintf("race-task-%d", idx)))
-			_, _, tErr := mgr.IssuePreDispatchTicket(IssueTicketRequest{
-				CertDigest:         certDigest,
-				TaskID:             tid,
-				WorkerOperator:     workerAddr,
-				MaxFeeMicro:        100_000,
-				MaxAuditWorkTokens: 256,
-				CurrentEpoch:       5,
-				CurrentHeight:      55,
-				ExpiryHeight:       90,
-			})
-			if tErr != nil {
-				if errors.Is(tErr, ErrInsufficientSubLeaseCap) {
-					denied.Add(1)
-					return
-				}
-				t.Errorf("unexpected error: %v", tErr)
+// reserve asks for one PreDispatchTicket and reports whether the cap admitted it.
+func (f *capRaceFixture) reserve(t *testing.T, idx int) bool {
+	t.Helper()
+	_, _, err := f.mgr.IssuePreDispatchTicket(IssueTicketRequest{
+		CertDigest:         f.certDigest,
+		TaskID:             capRaceTaskID(idx),
+		WorkerOperator:     f.workerAddr,
+		MaxFeeMicro:        capRaceTicketMicro,
+		MaxAuditWorkTokens: 256,
+		CurrentEpoch:       5,
+		CurrentHeight:      55,
+		ExpiryHeight:       90,
+	})
+	if err != nil && !errors.Is(err, ErrInsufficientSubLeaseCap) {
+		t.Errorf("reserve %d: unexpected error: %v", idx, err)
+	}
+	return err == nil
+}
+
+// finish streams the single EOS segment of an admitted order.
+func (f *capRaceFixture) finish(t *testing.T, idx int) {
+	t.Helper()
+	seg := dispatch.SubStreamSegmentHeader{
+		TaskID:            capRaceTaskID(idx),
+		SegmentIndex:      0,
+		IsPrefill:         false,
+		StartTokenPos:     0,
+		EndTokenPos:       capRaceWorkTokens,
+		FeeMicro:          capRaceFeeMicro,
+		AuditWorkTokens:   capRaceWorkTokens,
+		StartGDNCkptHash:  dispatch.ZeroGDNStateHash,
+		EndGDNCkptHash:    sha256.Sum256([]byte("gdn")),
+		StartConvTailHash: dispatch.ZeroConvTailHash,
+		EndConvTailHash:   sha256.Sum256([]byte("conv")),
+		HasEOS:            true,
+	}
+	_, _, err := f.mgr.IngestSegmentAndCoSignVoucher(5, seg, f.workerPriv.PubKey().SerializeCompressed(), func(d [32]byte) ([]byte, error) {
+		return dispatch.SignDigest(f.workerPriv, d), nil
+	})
+	if err != nil {
+		t.Errorf("finish %d: segment ingest failed: %v", idx, err)
+	}
+}
+
+// checkBudget asserts that no micro is created or lost: settled + reserved + remaining == cap.
+func (f *capRaceFixture) checkBudget(t *testing.T) SubLeaseSnapshot {
+	t.Helper()
+	snap, err := f.mgr.SnapshotSubLease(f.certDigest, 56)
+	if err != nil {
+		t.Errorf("snapshot: %v", err)
+		return snap
+	}
+	if snap.SettledMicro+snap.ReservedMicro+snap.RemainingCapMicro != capRaceMaxCapMicro {
+		t.Errorf("budget identity broken: settled=%d reserved=%d remaining=%d cap=%d",
+			snap.SettledMicro, snap.ReservedMicro, snap.RemainingCapMicro, capRaceMaxCapMicro)
+	}
+	return snap
+}
+
+// watchBudget checks the budget identity continuously until the returned stop function is called.
+func (f *capRaceFixture) watchBudget(t *testing.T) (stop func()) {
+	t.Helper()
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for !t.Failed() {
+			f.checkBudget(t)
+			select {
+			case <-quit:
 				return
+			default:
+				runtime.Gosched()
 			}
-			admitted.Add(1)
-
-			// Stream 1 EOS segment per admitted task concurrently into the same Worker-Epoch 2D MST!
-			seg := dispatch.SubStreamSegmentHeader{
-				TaskID:            tid,
-				SegmentIndex:      0,
-				IsPrefill:         false,
-				StartTokenPos:     0,
-				EndTokenPos:       128,
-				FeeMicro:          75_000,
-				AuditWorkTokens:   128,
-				StartGDNCkptHash:  dispatch.ZeroGDNStateHash,
-				EndGDNCkptHash:    sha256.Sum256([]byte("gdn")),
-				StartConvTailHash: dispatch.ZeroConvTailHash,
-				EndConvTailHash:   sha256.Sum256([]byte("conv")),
-				HasEOS:            true,
-			}
-			_, _, sErr := mgr.IngestSegmentAndCoSignVoucher(5, seg, workerPriv.PubKey().SerializeCompressed(), func(d [32]byte) ([]byte, error) {
-				return dispatch.SignDigest(workerPriv, d), nil
-			})
-			if sErr != nil {
-				t.Errorf("concurrent segment ingest failed: %v", sErr)
-			}
-		}(g)
+		}
+	}()
+	return func() {
+		close(quit)
+		<-done
 	}
-	wg.Wait()
+}
 
-	if admitted.Load() != 10 || denied.Load() != 30 {
-		t.Fatalf("expected 10 admitted and 30 denied, got admitted=%d denied=%d", admitted.Load(), denied.Load())
-	}
-	hw, ok := mgr.HighWaterVoucher(certDigest, workerAddr, 5)
+// checkSettled asserts the Worker's voucher and the lease both account for exactly n finished orders.
+func (f *capRaceFixture) checkSettled(t *testing.T, n uint64) {
+	t.Helper()
+	hw, ok := f.mgr.HighWaterVoucher(f.certDigest, f.workerAddr, 5)
 	if !ok {
 		t.Fatal("missing high-water voucher")
 	}
-	// 10 tasks * 75,000 fee = 750,000 micro; 10 tasks * 128 work = 1,280 tokens; 10 leaves!
-	if hw.LeafCount != 10 || hw.CumulativeFeeMicro != 750_000 || hw.CumulativeAuditWorkTokens != 1280 {
-		t.Fatalf("unexpected concurrent high-water voucher: %+v", hw)
+	if hw.LeafCount != n || hw.CumulativeFeeMicro != n*capRaceFeeMicro || hw.CumulativeAuditWorkTokens != n*capRaceWorkTokens {
+		t.Fatalf("unexpected high-water voucher for %d orders: %+v", n, hw)
 	}
-	// Each of the 10 completed tasks refunded 25,000 unused micro -> RemainingCapMicro = 250,000!
-	snap, _ := mgr.SnapshotSubLease(certDigest, 56)
-	if snap.SettledMicro != 750_000 || snap.RemainingCapMicro != 250_000 || snap.ReservedMicro != 0 {
-		t.Fatalf("unexpected sublease balance conservation: %+v", snap)
+	snap := f.checkBudget(t)
+	if snap.SettledMicro != n*capRaceFeeMicro || snap.ReservedMicro != 0 || snap.RemainingCapMicro != capRaceMaxCapMicro-n*capRaceFeeMicro {
+		t.Fatalf("unexpected sublease balance for %d orders: %+v", n, snap)
 	}
+}
+
+// Finishing an order returns its unused reservation to the cap, so how many orders fit depends on
+// when orders finish. The test therefore runs in two phases: every request is answered before any
+// admitted order finishes, which makes "exactly 10 of 40" a property of the cap and not of the
+// scheduler.
+func TestSubLeaseConcurrentCapReservationAndVoucherRace(t *testing.T) {
+	f := newCapRaceFixture(t)
+	stopWatch := f.watchBudget(t)
+
+	// Phase 1: 40 concurrent reservations of 100,000 against a 1,000,000 cap.
+	var admitted [capRaceRequests]bool
+	var wg sync.WaitGroup
+	for i := 0; i < capRaceRequests; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			admitted[idx] = f.reserve(t, idx)
+		}(i)
+	}
+	wg.Wait()
+
+	var n uint64
+	for _, ok := range admitted {
+		if ok {
+			n++
+		}
+	}
+	reserved := f.checkBudget(t)
+
+	// Phase 2: the admitted orders finish concurrently into the same Worker-Epoch 2D MST.
+	for i, ok := range admitted {
+		if !ok {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			f.finish(t, idx)
+		}(i)
+	}
+	wg.Wait()
+	stopWatch()
+
+	if n != 10 {
+		t.Fatalf("expected 10 of %d requests admitted, got %d", capRaceRequests, n)
+	}
+	if reserved.ReservedMicro != capRaceMaxCapMicro || reserved.RemainingCapMicro != 0 {
+		t.Fatalf("cap should be fully reserved between the phases: %+v", reserved)
+	}
+	f.checkSettled(t, n)
+}
+
+// One order at a time: each finished order gives 25,000 back, so 13 orders fit into the same cap.
+// After 12 orders 100,000 is left, which is exactly one more ticket; after 13 only 25,000 is left.
+func TestSubLeaseUnusedReservationIsReusable(t *testing.T) {
+	f := newCapRaceFixture(t)
+	var n uint64
+	for i := 0; i < capRaceRequests; i++ {
+		if f.reserve(t, i) {
+			n++
+			f.checkBudget(t)
+			f.finish(t, i)
+		}
+		f.checkBudget(t)
+	}
+	if n != 13 {
+		t.Fatalf("expected 13 of %d sequential requests admitted, got %d", capRaceRequests, n)
+	}
+	f.checkSettled(t, n)
 }
 
 func TestSameEpochIncrementalAndCrossEpochRollingVoucherConservation(t *testing.T) {
