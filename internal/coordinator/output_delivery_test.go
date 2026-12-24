@@ -16,6 +16,7 @@ import (
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/config"
+	"github.com/TrueOpen/nexus/internal/ephemeralaead"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/outputdelivery"
 	"github.com/TrueOpen/nexus/internal/relay"
@@ -109,10 +110,16 @@ type readyWriteFaultStore struct {
 
 func (s *readyWriteFaultStore) Set(ns kv.Namespace, key string, value []byte) error {
 	if ns == kv.NSOutputDelivery && s.failReady {
+		plain := value
+		if ephemeralaead.HasRecordMagic(value) {
+			if opened, err := ephemeralaead.OpenRecord(ephemeralaead.ProcessKey(), []byte("NSOutputDelivery\x00"+key), value); err == nil {
+				plain = opened
+			}
+		}
 		var record struct {
 			State string `json:"state"`
 		}
-		if json.Unmarshal(value, &record) == nil && record.State == "READY" {
+		if json.Unmarshal(plain, &record) == nil && record.State == "READY" {
 			return errors.New("injected ready write failure")
 		}
 	}

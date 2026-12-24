@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/TrueOpen/nexus/internal/ephemeralaead"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/mmr"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
@@ -119,29 +120,36 @@ type OutputStreamProgress struct {
 // outputFrameRecord is the persisted record of one chunk (one record per chunk). The text and the
 // attachment bytes are each read from their file by offset.
 type outputFrameRecord struct {
-	Seq                 uint64 `json:"seq"`
-	Offset              uint64 `json:"offset"`
-	Length              uint32 `json:"length"`
-	Root                string `json:"root"`
-	Signature           []byte `json:"signature"`
-	DispatchTicketHash  []byte `json:"dispatch_ticket_hash,omitempty"`
-	CumulativeTokens    uint64 `json:"cumulative_generated_tokens,omitempty"`
-	AttachmentOffset    uint64 `json:"attachment_offset,omitempty"`
-	AttachmentLength    uint32 `json:"attachment_length,omitempty"`
-	AttachmentSignature []byte `json:"attachment_signature,omitempty"`
+	Seq                  uint64 `json:"seq"`
+	Offset               uint64 `json:"offset"`
+	Length               uint32 `json:"length"`
+	DiskOffset           uint64 `json:"disk_offset,omitempty"`
+	Root                 string `json:"root"`
+	Signature            []byte `json:"signature"`
+	DispatchTicketHash   []byte `json:"dispatch_ticket_hash,omitempty"`
+	CumulativeTokens     uint64 `json:"cumulative_generated_tokens,omitempty"`
+	AttachmentOffset     uint64 `json:"attachment_offset,omitempty"`
+	AttachmentLength     uint32 `json:"attachment_length,omitempty"`
+	AttachmentDiskOffset uint64 `json:"attachment_disk_offset,omitempty"`
+	AttachmentFrameSeq   uint64 `json:"attachment_frame_seq,omitempty"`
+	AttachmentSignature  []byte `json:"attachment_signature,omitempty"`
 }
 
 // outputStreamRecord is the progress of one stream. The chunk records are not here; see
 // NSTaskDataOutputFrame.
 type outputStreamRecord struct {
-	Key            ObjectKey `json:"key"`
-	Uploader       string    `json:"uploader"`
-	SpoolID        string    `json:"spool_id"`
-	Received       bool      `json:"received"`
-	LastSeq        uint64    `json:"last_seq"`
-	TotalBytes     uint64    `json:"total_bytes"`
-	AttachBytes    uint64    `json:"attach_bytes"`
-	LeafCount      uint64    `json:"leaf_count"`
+	Key             ObjectKey `json:"key"`
+	Uploader        string    `json:"uploader"`
+	SpoolID         string    `json:"spool_id"`
+	KeyID           string    `json:"key_id,omitempty"`
+	Received        bool      `json:"received"`
+	LastSeq         uint64    `json:"last_seq"`
+	TotalBytes      uint64    `json:"total_bytes"`
+	SpoolDiskBytes  uint64    `json:"spool_disk_bytes,omitempty"`
+	AttachBytes     uint64    `json:"attach_bytes"`
+	AttachDiskBytes uint64    `json:"attach_disk_bytes,omitempty"`
+	AttachFrames    uint64    `json:"attach_frames,omitempty"`
+	LeafCount       uint64    `json:"leaf_count"`
 	Peaks          []string  `json:"peaks"`
 	LastFrameShort bool      `json:"last_frame_short"`
 	// LastTokens is the cumulative_generated_tokens of the last chunk.
@@ -197,17 +205,21 @@ func (r outputStreamRecord) accumulator() (*mmr.Accumulator, error) {
 // OutputStream is one in-progress write stream. It is not a concurrency-safe writer; the caller
 // calls it serially in frame order.
 type OutputStream struct {
-	store      *Store
-	key        ObjectKey
-	encoded    string
-	cfg        OutputStreamConfig
-	record     outputStreamRecord
-	acc        *mmr.Accumulator
-	file       *os.File
-	attach     *os.File
-	hash       hash.Hash
-	closed     bool
-	superseded bool
+	store       *Store
+	key         ObjectKey
+	encoded     string
+	cfg         OutputStreamConfig
+	record      outputStreamRecord
+	acc         *mmr.Accumulator
+	file        *os.File
+	attach      *os.File
+	streamKey   *ephemeralaead.Key
+	attachKey   *ephemeralaead.Key
+	streamNonce [ephemeralaead.NonceSize]byte
+	attachNonce [ephemeralaead.NonceSize]byte
+	hash        hash.Hash
+	closed      bool
+	superseded  bool
 }
 
 func (s *Store) streamPath(id string) string { return filepath.Join(s.root, "stream", id+".stream") }
@@ -308,6 +320,14 @@ func (s *Store) openOutputStream(_ context.Context, key ObjectKey, uploader stri
 		}
 		found = false
 	}
+	if found && !record.Sealed && (record.KeyID == "" || s.cipherKey == nil || record.KeyID != s.cipherKey.ID()) {
+		// An unsealed stream left behind under an earlier process key cannot be decrypted and must
+		// never be mixed with new ciphertext: wipe it before opening a fresh stream.
+		if err := s.retireOutputStreamLocked(encoded, record); err != nil {
+			return nil, OutputStreamProgress{}, err
+		}
+		found = false
+	}
 	if found && record.Sealed {
 		acc, err := record.accumulator()
 		if err != nil {
@@ -350,43 +370,83 @@ func (s *Store) openOutputStream(_ context.Context, key ObjectKey, uploader stri
 		if err != nil {
 			return nil, OutputStreamProgress{}, err
 		}
-		file, attach, err := s.reopenStreamFiles(record)
+		file, attach, streamNonce, attachNonce, updatedRecord, err := s.reopenStreamFiles(record)
 		if err != nil {
 			return nil, OutputStreamProgress{}, err
 		}
-		if _, err := io.Copy(stream.hash, io.NewSectionReader(file, 0, int64(record.TotalBytes))); err != nil {
+		record = updatedRecord
+		streamKey, err := s.cipherKey.DeriveSubkey("stream", record.SpoolID)
+		if err != nil {
+			_ = file.Close()
+			_ = attach.Close()
+			return nil, OutputStreamProgress{}, fmt.Errorf("%w: derive stream subkey: %v", ErrStorage, err)
+		}
+		attachKey, err := s.cipherKey.DeriveSubkey("attach", record.SpoolID)
+		if err != nil {
+			streamKey.Zero()
+			_ = file.Close()
+			_ = attach.Close()
+			return nil, OutputStreamProgress{}, fmt.Errorf("%w: derive stream attachment subkey: %v", ErrStorage, err)
+		}
+		if err := ephemeralaead.HashStreamFrames(file, s.cipherKey, "stream", record.SpoolID, record.LeafCount, record.TotalBytes, stream.hash); err != nil {
+			streamKey.Zero()
+			attachKey.Zero()
 			_ = file.Close()
 			_ = attach.Close()
 			return nil, OutputStreamProgress{}, fmt.Errorf("%w: rehash stream spool: %v", ErrStorage, err)
 		}
-		if _, err := file.Seek(int64(record.TotalBytes), io.SeekStart); err != nil {
+		if _, err := file.Seek(int64(record.SpoolDiskBytes), io.SeekStart); err != nil {
+			streamKey.Zero()
+			attachKey.Zero()
 			_ = file.Close()
 			_ = attach.Close()
 			return nil, OutputStreamProgress{}, fmt.Errorf("%w: seek stream spool: %v", ErrStorage, err)
 		}
 		stream.record, stream.acc, stream.file, stream.attach = record, acc, file, attach
+		stream.streamKey, stream.attachKey = streamKey, attachKey
+		stream.streamNonce, stream.attachNonce = streamNonce, attachNonce
 	} else {
 		id, err := randomID()
 		if err != nil {
 			return nil, OutputStreamProgress{}, fmt.Errorf("%w: stream id: %v", ErrStorage, err)
 		}
-		file, attach, err := s.createStreamFiles(id)
+		streamKey, err := s.cipherKey.DeriveSubkey("stream", id)
 		if err != nil {
+			return nil, OutputStreamProgress{}, fmt.Errorf("%w: derive stream subkey: %v", ErrStorage, err)
+		}
+		attachKey, err := s.cipherKey.DeriveSubkey("attach", id)
+		if err != nil {
+			streamKey.Zero()
+			return nil, OutputStreamProgress{}, fmt.Errorf("%w: derive stream attachment subkey: %v", ErrStorage, err)
+		}
+		file, attach, streamNonce, attachNonce, err := s.createStreamFiles(id)
+		if err != nil {
+			streamKey.Zero()
+			attachKey.Zero()
 			return nil, OutputStreamProgress{}, err
 		}
 		acc, err := mmr.New(nodecontract.DomainOutputMMRV1)
 		if err != nil {
+			streamKey.Zero()
+			attachKey.Zero()
 			_ = file.Close()
 			_ = attach.Close()
 			return nil, OutputStreamProgress{}, fmt.Errorf("%w: %v", ErrStorage, err)
 		}
-		stream.record = outputStreamRecord{Key: key, Uploader: uploader, SpoolID: id}
+		stream.record = outputStreamRecord{
+			Key: key, Uploader: uploader, SpoolID: id, KeyID: s.cipherKey.ID(),
+			SpoolDiskBytes: ephemeralaead.StreamHeaderSize, AttachDiskBytes: ephemeralaead.StreamHeaderSize,
+		}
 		stream.acc, stream.file, stream.attach = acc, file, attach
+		stream.streamKey, stream.attachKey = streamKey, attachKey
+		stream.streamNonce, stream.attachNonce = streamNonce, attachNonce
 		if err := s.persistOutputStreamRecord(encoded, stream.record); err != nil {
+			streamKey.Zero()
+			attachKey.Zero()
 			_ = file.Close()
 			_ = attach.Close()
-			_ = os.Remove(s.streamPath(id))
-			_ = os.Remove(s.streamAttachPath(id))
+			_ = ephemeralaead.SecureRemoveFile(s.streamPath(id))
+			_ = ephemeralaead.SecureRemoveFile(s.streamAttachPath(id))
 			return nil, OutputStreamProgress{}, err
 		}
 	}
@@ -398,35 +458,68 @@ func (s *Store) openOutputStream(_ context.Context, key ObjectKey, uploader stri
 	return stream, stream.record.progress(stream.acc.Root()), nil
 }
 
-func (s *Store) createStreamFiles(id string) (*os.File, *os.File, error) {
+func (s *Store) createStreamFiles(id string) (*os.File, *os.File, [ephemeralaead.NonceSize]byte, [ephemeralaead.NonceSize]byte, error) {
+	var zeroNonce [ephemeralaead.NonceSize]byte
 	path := s.streamPath(id)
+	attachPath := s.streamAttachPath(id)
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: create stream spool: %v", ErrStorage, err)
+		return nil, nil, zeroNonce, zeroNonce, fmt.Errorf("%w: create stream spool: %v", ErrStorage, err)
 	}
-	attach, err := os.OpenFile(s.streamAttachPath(id), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	attach, err := os.OpenFile(attachPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 	if err != nil {
 		_ = file.Close()
-		_ = os.Remove(path)
-		return nil, nil, fmt.Errorf("%w: create stream attachment spool: %v", ErrStorage, err)
+		_ = ephemeralaead.SecureRemoveFile(path)
+		return nil, nil, zeroNonce, zeroNonce, fmt.Errorf("%w: create stream attachment spool: %v", ErrStorage, err)
+	}
+	streamNonce, err := ephemeralaead.InitStreamFile(file)
+	if err != nil {
+		_ = file.Close()
+		_ = attach.Close()
+		_ = ephemeralaead.SecureRemoveFile(path)
+		_ = ephemeralaead.SecureRemoveFile(attachPath)
+		return nil, nil, zeroNonce, zeroNonce, fmt.Errorf("%w: init encrypted stream spool: %v", ErrStorage, err)
+	}
+	attachNonce, err := ephemeralaead.InitStreamFile(attach)
+	if err != nil {
+		_ = file.Close()
+		_ = attach.Close()
+		_ = ephemeralaead.SecureRemoveFile(path)
+		_ = ephemeralaead.SecureRemoveFile(attachPath)
+		return nil, nil, zeroNonce, zeroNonce, fmt.Errorf("%w: init encrypted stream attachment spool: %v", ErrStorage, err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		_ = attach.Close()
+		_ = ephemeralaead.SecureRemoveFile(path)
+		_ = ephemeralaead.SecureRemoveFile(attachPath)
+		return nil, nil, zeroNonce, zeroNonce, fmt.Errorf("%w: sync stream spool header: %v", ErrStorage, err)
+	}
+	if err := attach.Sync(); err != nil {
+		_ = file.Close()
+		_ = attach.Close()
+		_ = ephemeralaead.SecureRemoveFile(path)
+		_ = ephemeralaead.SecureRemoveFile(attachPath)
+		return nil, nil, zeroNonce, zeroNonce, fmt.Errorf("%w: sync stream attachment header: %v", ErrStorage, err)
 	}
 	if err := s.directorySync(filepath.Dir(path)); err != nil {
 		_ = file.Close()
 		_ = attach.Close()
-		_ = os.Remove(path)
-		_ = os.Remove(s.streamAttachPath(id))
-		return nil, nil, fmt.Errorf("%w: sync stream directory: %v", ErrStorage, err)
+		_ = ephemeralaead.SecureRemoveFile(path)
+		_ = ephemeralaead.SecureRemoveFile(attachPath)
+		return nil, nil, zeroNonce, zeroNonce, fmt.Errorf("%w: sync stream directory: %v", ErrStorage, err)
 	}
-	return file, attach, nil
+	return file, attach, streamNonce, attachNonce, nil
 }
 
 // reopenStreamFiles reopens the files of a stream. The progress is authoritative: bytes in the spool
 // beyond the progress are writes that were never recorded (a crash before the batch write) and are
 // truncated.
-func (s *Store) reopenStreamFiles(record outputStreamRecord) (*os.File, *os.File, error) {
+func (s *Store) reopenStreamFiles(record outputStreamRecord) (*os.File, *os.File, [ephemeralaead.NonceSize]byte, [ephemeralaead.NonceSize]byte, outputStreamRecord, error) {
+	var zeroNonce [ephemeralaead.NonceSize]byte
 	file, err := os.OpenFile(s.streamPath(record.SpoolID), os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: reopen stream spool: %v", ErrStorage, err)
+		return nil, nil, zeroNonce, zeroNonce, record, fmt.Errorf("%w: reopen stream spool: %v", ErrStorage, err)
 	}
 	// The attachment file is opened with O_CREATE: a stream that has not received any attachment may
 	// not have this file (an old record, or it was cleaned up), and a missing file should not make
@@ -434,33 +527,70 @@ func (s *Store) reopenStreamFiles(record outputStreamRecord) (*os.File, *os.File
 	attach, err := os.OpenFile(s.streamAttachPath(record.SpoolID), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		_ = file.Close()
-		return nil, nil, fmt.Errorf("%w: reopen stream attachment spool: %v", ErrStorage, err)
+		return nil, nil, zeroNonce, zeroNonce, record, fmt.Errorf("%w: reopen stream attachment spool: %v", ErrStorage, err)
+	}
+	streamNonce, err := ephemeralaead.ReadStreamFileHeader(file)
+	if err != nil {
+		_ = file.Close()
+		_ = attach.Close()
+		return nil, nil, zeroNonce, zeroNonce, record, fmt.Errorf("%w: stream spool header invalid: %v", ErrStorage, err)
+	}
+	attachInfo, err := attach.Stat()
+	if err != nil {
+		_ = file.Close()
+		_ = attach.Close()
+		return nil, nil, zeroNonce, zeroNonce, record, fmt.Errorf("%w: stat stream attachment spool: %v", ErrStorage, err)
+	}
+	var attachNonce [ephemeralaead.NonceSize]byte
+	if attachInfo.Size() == 0 && record.AttachBytes == 0 {
+		attachNonce, err = ephemeralaead.InitStreamFile(attach)
+		if err != nil {
+			_ = file.Close()
+			_ = attach.Close()
+			return nil, nil, zeroNonce, zeroNonce, record, fmt.Errorf("%w: init attachment spool header: %v", ErrStorage, err)
+		}
+		record.AttachDiskBytes = ephemeralaead.StreamHeaderSize
+	} else {
+		attachNonce, err = ephemeralaead.ReadStreamFileHeader(attach)
+		if err != nil {
+			_ = file.Close()
+			_ = attach.Close()
+			return nil, nil, zeroNonce, zeroNonce, record, fmt.Errorf("%w: stream attachment header invalid: %v", ErrStorage, err)
+		}
+	}
+	if record.SpoolDiskBytes < ephemeralaead.StreamHeaderSize {
+		_ = file.Close()
+		_ = attach.Close()
+		return nil, nil, zeroNonce, zeroNonce, record, fmt.Errorf("%w: stream spool recorded offset below header", ErrStorage)
+	}
+	if record.AttachDiskBytes < ephemeralaead.StreamHeaderSize {
+		record.AttachDiskBytes = ephemeralaead.StreamHeaderSize
 	}
 	for _, item := range []struct {
 		file *os.File
 		size uint64
 		name string
-	}{{file, record.TotalBytes, "spool"}, {attach, record.AttachBytes, "attachment spool"}} {
+	}{{file, record.SpoolDiskBytes, "spool"}, {attach, record.AttachDiskBytes, "attachment spool"}} {
 		info, err := item.file.Stat()
 		if err != nil || uint64(info.Size()) < item.size {
 			_ = file.Close()
 			_ = attach.Close()
-			return nil, nil, fmt.Errorf("%w: stream %s shorter than recorded progress", ErrStorage, item.name)
+			return nil, nil, zeroNonce, zeroNonce, record, fmt.Errorf("%w: stream %s shorter than recorded progress", ErrStorage, item.name)
 		}
 		if uint64(info.Size()) > item.size {
 			if err := item.file.Truncate(int64(item.size)); err != nil {
 				_ = file.Close()
 				_ = attach.Close()
-				return nil, nil, fmt.Errorf("%w: truncate stream %s: %v", ErrStorage, item.name, err)
+				return nil, nil, zeroNonce, zeroNonce, record, fmt.Errorf("%w: truncate stream %s: %v", ErrStorage, item.name, err)
 			}
 		}
 	}
-	if _, err := attach.Seek(int64(record.AttachBytes), io.SeekStart); err != nil {
+	if _, err := attach.Seek(int64(record.AttachDiskBytes), io.SeekStart); err != nil {
 		_ = file.Close()
 		_ = attach.Close()
-		return nil, nil, fmt.Errorf("%w: seek stream attachment spool: %v", ErrStorage, err)
+		return nil, nil, zeroNonce, zeroNonce, record, fmt.Errorf("%w: seek stream attachment spool: %v", ErrStorage, err)
 	}
-	return file, attach, nil
+	return file, attach, streamNonce, attachNonce, record, nil
 }
 
 // Progress returns the current progress (wire OutputStreamProgressV1).
@@ -519,21 +649,31 @@ func (st *OutputStream) Append(_ context.Context, chunk OutputChunk) (mmr.Hash, 
 	if !bytes.Equal(root[:], chunk.MMRRoot) {
 		return mmr.Hash{}, st.fail(fmt.Errorf("%w: chunk mmr_root does not match recomputed prefix root", ErrHashMismatch))
 	}
-	if _, err := st.file.Write(chunk.Text); err != nil {
+	sealedText, err := ephemeralaead.SealStreamFrame(st.streamKey, st.streamNonce, "stream", st.record.SpoolID, chunk.Seq, chunk.Text)
+	if err != nil {
+		return mmr.Hash{}, st.fail(fmt.Errorf("%w: encrypt stream chunk: %v", ErrStorage, err))
+	}
+	if _, err := st.file.Write(sealedText); err != nil {
 		return mmr.Hash{}, st.fail(fmt.Errorf("%w: write stream spool: %v", ErrStorage, err))
 	}
 	if err := st.file.Sync(); err != nil {
 		return mmr.Hash{}, st.fail(fmt.Errorf("%w: sync stream spool: %v", ErrStorage, err))
 	}
 	frame := outputFrameRecord{
-		Seq: chunk.Seq, Offset: st.record.TotalBytes, Length: uint32(len(chunk.Text)), Root: hex.EncodeToString(root[:]),
+		Seq: chunk.Seq, Offset: st.record.TotalBytes, Length: uint32(len(chunk.Text)),
+		DiskOffset: st.record.SpoolDiskBytes, Root: hex.EncodeToString(root[:]),
 		Signature:          append([]byte(nil), chunk.WorkerSignature...),
 		DispatchTicketHash: append([]byte(nil), chunk.DispatchTicketHash...),
 		CumulativeTokens:   chunk.CumulativeGeneratedTokens,
 	}
 	next := st.record
+	next.SpoolDiskBytes += uint64(len(sealedText))
 	if len(chunk.Attachment) > 0 {
-		if _, err := st.attach.Write(chunk.Attachment); err != nil {
+		sealedAttach, aErr := ephemeralaead.SealStreamFrame(st.attachKey, st.attachNonce, "attach", st.record.SpoolID, st.record.AttachFrames, chunk.Attachment)
+		if aErr != nil {
+			return mmr.Hash{}, st.fail(fmt.Errorf("%w: encrypt stream attachment: %v", ErrStorage, aErr))
+		}
+		if _, err := st.attach.Write(sealedAttach); err != nil {
 			return mmr.Hash{}, st.fail(fmt.Errorf("%w: write stream attachment: %v", ErrStorage, err))
 		}
 		if err := st.attach.Sync(); err != nil {
@@ -541,8 +681,12 @@ func (st *OutputStream) Append(_ context.Context, chunk OutputChunk) (mmr.Hash, 
 		}
 		frame.AttachmentOffset = st.record.AttachBytes
 		frame.AttachmentLength = uint32(len(chunk.Attachment))
+		frame.AttachmentDiskOffset = st.record.AttachDiskBytes
+		frame.AttachmentFrameSeq = st.record.AttachFrames
 		frame.AttachmentSignature = append([]byte(nil), chunk.AttachmentSignature...)
 		next.AttachBytes += uint64(len(chunk.Attachment))
+		next.AttachDiskBytes += uint64(len(sealedAttach))
+		next.AttachFrames++
 	}
 	next.Received, next.LastSeq, next.LastTokens = true, chunk.Seq, chunk.CumulativeGeneratedTokens
 	next.TotalBytes += uint64(len(chunk.Text))
@@ -562,6 +706,57 @@ func (st *OutputStream) Append(_ context.Context, chunk OutputChunk) (mmr.Hash, 
 	_, _ = st.hash.Write(chunk.Text)
 	st.record, st.acc = next, candidate
 	return root, nil
+}
+
+// AppendAttachment encrypts and appends an attachment for an already persisted frame seq into the
+// stream's .attach spool, updating the frame record and stream progress atomically.
+func (st *OutputStream) AppendAttachment(_ context.Context, seq uint64, attachment, signature []byte) error {
+	if err := st.usable(); err != nil {
+		return err
+	}
+	switch {
+	case len(attachment) == 0:
+		return st.fail(fmt.Errorf("%w: empty stream attachment", ErrMalformed))
+	case uint64(len(attachment)) > st.cfg.MaxAttachmentBytes:
+		return st.fail(fmt.Errorf("%w: attachment exceeds MaxAttachmentBytes", ErrCapacity))
+	case !st.record.Received || seq > st.record.LastSeq:
+		return st.fail(fmt.Errorf("%w: attachment seq %d out of persisted range", ErrMalformed, seq))
+	}
+	frame, found, err := st.store.outputFrameRecord(st.encoded, seq)
+	if err != nil {
+		return st.fail(err)
+	}
+	if !found {
+		return st.fail(fmt.Errorf("%w: output frame %d missing", ErrStorage, seq))
+	}
+	if frame.AttachmentLength != 0 {
+		return st.fail(fmt.Errorf("%w: frame %d already carries an attachment", ErrConflict, seq))
+	}
+	sealedAttach, err := ephemeralaead.SealStreamFrame(st.attachKey, st.attachNonce, "attach", st.record.SpoolID, st.record.AttachFrames, attachment)
+	if err != nil {
+		return st.fail(fmt.Errorf("%w: encrypt stream attachment: %v", ErrStorage, err))
+	}
+	if _, err := st.attach.Write(sealedAttach); err != nil {
+		return st.fail(fmt.Errorf("%w: write stream attachment: %v", ErrStorage, err))
+	}
+	if err := st.attach.Sync(); err != nil {
+		return st.fail(fmt.Errorf("%w: sync stream attachment: %v", ErrStorage, err))
+	}
+	frame.AttachmentOffset = st.record.AttachBytes
+	frame.AttachmentLength = uint32(len(attachment))
+	frame.AttachmentDiskOffset = st.record.AttachDiskBytes
+	frame.AttachmentFrameSeq = st.record.AttachFrames
+	frame.AttachmentSignature = append([]byte(nil), signature...)
+
+	next := st.record
+	next.AttachBytes += uint64(len(attachment))
+	next.AttachDiskBytes += uint64(len(sealedAttach))
+	next.AttachFrames++
+	if err := st.store.persistOutputFrame(st.encoded, frame, next); err != nil {
+		return st.fail(err)
+	}
+	st.record = next
+	return nil
 }
 
 // Finish receives the Fin: final_seq and the root must both match; the spool is promoted to a blob,
@@ -600,7 +795,12 @@ func (st *OutputStream) Finish(ctx context.Context, fin OutputFin) (Metadata, er
 	st.store.maintenance.RLock()
 	defer st.store.maintenance.RUnlock()
 	st.store.mu.Lock()
-	defer st.store.mu.Unlock()
+	muLocked := true
+	defer func() {
+		if muLocked {
+			st.store.mu.Unlock()
+		}
+	}()
 	if _, found, err := st.store.tombstoneRecord(st.encoded); err != nil {
 		return Metadata{}, st.failLocked(err)
 	} else if found {
@@ -609,22 +809,42 @@ func (st *OutputStream) Finish(ctx context.Context, fin OutputFin) (Metadata, er
 	if err := os.MkdirAll(filepath.Dir(blobPath), 0o700); err != nil {
 		return Metadata{}, st.failLocked(fmt.Errorf("%w: create blob directory: %v", ErrStorage, err))
 	}
-	if info, err := os.Stat(blobPath); err == nil {
-		if uint64(info.Size()) != st.record.TotalBytes {
+	if _, err := os.Stat(blobPath); err == nil {
+		validSameKey, sizeConflict, matchErr := ephemeralaead.MatchesBlobFile(blobPath, st.record.TotalBytes, st.store.cipherKey)
+		if matchErr != nil {
+			return Metadata{}, st.failLocked(fmt.Errorf("%w: inspect blob: %v", ErrStorage, matchErr))
+		}
+		if sizeConflict {
 			return Metadata{}, st.failLocked(fmt.Errorf("%w: content-addressed blob size conflict", ErrConflict))
 		}
-		if err := os.Remove(spoolPath); err != nil {
-			return Metadata{}, st.failLocked(fmt.Errorf("%w: remove deduplicated stream spool: %v", ErrStorage, err))
+		if !validSameKey {
+			encPath := spoolPath + ".enc"
+			if err := ephemeralaead.TranscodeStreamToBlobFile(
+				spoolPath, encPath, st.store.cipherKey, "stream", st.record.SpoolID, st.record.LeafCount, st.record.TotalBytes, st.store.fileSync,
+			); err != nil {
+				return Metadata{}, st.failLocked(fmt.Errorf("%w: encrypt stream blob: %v", ErrStorage, err))
+			}
+			if err := os.Rename(encPath, blobPath); err != nil {
+				_ = ephemeralaead.SecureRemoveFile(encPath)
+				return Metadata{}, st.failLocked(fmt.Errorf("%w: refresh encrypted stream blob: %v", ErrStorage, err))
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Metadata{}, st.failLocked(fmt.Errorf("%w: inspect blob: %v", ErrStorage, err))
-	} else if err := os.Rename(spoolPath, blobPath); err != nil {
-		return Metadata{}, st.failLocked(fmt.Errorf("%w: commit stream blob: %v", ErrStorage, err))
-	}
-	for _, dir := range []string{filepath.Dir(spoolPath), filepath.Dir(blobPath)} {
-		if err := st.store.directorySync(dir); err != nil {
-			return Metadata{}, st.failLocked(fmt.Errorf("%w: sync directory: %v", ErrStorage, err))
+	} else {
+		encPath := spoolPath + ".enc"
+		if err := ephemeralaead.TranscodeStreamToBlobFile(
+			spoolPath, encPath, st.store.cipherKey, "stream", st.record.SpoolID, st.record.LeafCount, st.record.TotalBytes, st.store.fileSync,
+		); err != nil {
+			return Metadata{}, st.failLocked(fmt.Errorf("%w: encrypt stream blob: %v", ErrStorage, err))
 		}
+		if err := os.Rename(encPath, blobPath); err != nil {
+			_ = ephemeralaead.SecureRemoveFile(encPath)
+			return Metadata{}, st.failLocked(fmt.Errorf("%w: commit stream blob: %v", ErrStorage, err))
+		}
+	}
+	if err := st.store.directorySync(filepath.Dir(blobPath)); err != nil {
+		return Metadata{}, st.failLocked(fmt.Errorf("%w: sync directory: %v", ErrStorage, err))
 	}
 	// The object identity is only completed at Fin. The content_hash of an OUTPUT is exactly its
 	// output_hash (the closed-set semantics of TaskDataObjectRefV1), and for streamed output output_hash
@@ -676,16 +896,28 @@ func (st *OutputStream) Finish(ctx context.Context, fin OutputFin) (Metadata, er
 	}
 	st.store.noteBlobReferenced(contentHash)
 	st.record = sealed
+	if st.streamKey != nil {
+		st.streamKey.Zero()
+		st.streamKey = nil
+	}
+	if st.attachKey != nil {
+		st.attachKey.Zero()
+		st.attachKey = nil
+	}
 	if st.attach != nil {
 		_ = st.attach.Sync()
 		_ = st.attach.Close()
 		st.attach = nil
 	}
 	if sealed.AttachBytes == 0 {
-		_ = os.Remove(st.store.streamAttachPath(sealed.SpoolID))
+		_ = ephemeralaead.SecureRemoveFile(st.store.streamAttachPath(sealed.SpoolID))
 	}
 	st.closed = true
 	delete(st.store.outputStreams, st.encoded)
+	muLocked = false
+	st.store.mu.Unlock()
+
+	st.store.wipeSealedSpool(spoolPath, sealed.SpoolID)
 	_ = ctx
 	return cloneMetadata(meta), nil
 }
@@ -732,6 +964,14 @@ func (st *OutputStream) supersedeLocked() {
 }
 
 func (st *OutputStream) closeFilesLocked() {
+	if st.streamKey != nil {
+		st.streamKey.Zero()
+		st.streamKey = nil
+	}
+	if st.attachKey != nil {
+		st.attachKey.Zero()
+		st.attachKey = nil
+	}
 	if st.file != nil {
 		_ = st.file.Close()
 		st.file = nil
@@ -809,16 +1049,14 @@ func (s *Store) outputFrames(key ObjectKey, afterSeq *uint64, maxBytes int) ([]O
 	if err != nil || !found {
 		return nil, err
 	}
-	file, err := s.openStreamData(record)
+	file, releaseData, err := s.openStreamData(record)
 	if errors.Is(err, os.ErrNotExist) && !record.Sealed {
-		// Finish moves the spool to the blob store and then marks the record sealed, both under
-		// s.mu: the record read above may predate a Finish that has moved the spool since. Once
-		// s.mu is free that Finish is done; the record read again names the data as it is now.
-		// An open file outlives a later rename.
+		// Finish encrypts the spool into the blob store and marks the record sealed under s.mu.
+		// Once s.mu is free, the record read again names the sealed blob.
 		s.mu.Lock()
 		record, found, err = s.outputStreamRecord(encoded)
 		if err == nil && found {
-			file, err = s.openStreamData(record)
+			file, releaseData, err = s.openStreamData(record)
 		}
 		s.mu.Unlock()
 		if err == nil && !found {
@@ -828,14 +1066,22 @@ func (s *Store) outputFrames(key ObjectKey, afterSeq *uint64, maxBytes int) ([]O
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer releaseData()
+	var magicProbe [len(ephemeralaead.StreamMagic)]byte
+	nMagic, _ := file.ReadAt(magicProbe[:], 0)
+	isEncryptedStreamSpool := nMagic == len(ephemeralaead.StreamMagic) && ephemeralaead.HasStreamMagic(magicProbe[:])
+
 	var attach *os.File
+	var attachIsStreamSpool bool
 	if record.AttachBytes > 0 {
 		attach, err = os.Open(s.streamAttachPath(record.SpoolID))
 		if err != nil {
 			return nil, fmt.Errorf("%w: open stream attachments: %v", ErrStorage, err)
 		}
 		defer attach.Close()
+		var attachProbe [len(ephemeralaead.StreamMagic)]byte
+		nAttach, _ := attach.ReadAt(attachProbe[:], 0)
+		attachIsStreamSpool = nAttach == len(ephemeralaead.StreamMagic) && ephemeralaead.HasStreamMagic(attachProbe[:])
 	}
 	start := uint64(0)
 	if afterSeq != nil {
@@ -856,7 +1102,12 @@ func (s *Store) outputFrames(key ObjectKey, afterSeq *uint64, maxBytes int) ([]O
 			break
 		}
 		size += int(frame.Length)
-		text, err := readSection(file, frame.Offset, uint64(frame.Length))
+		var text []byte
+		if isEncryptedStreamSpool {
+			text, err = ephemeralaead.ReadStreamFrameAt(file, s.cipherKey, "stream", record.SpoolID, frame.DiskOffset, seq, frame.Length)
+		} else {
+			text, err = ephemeralaead.ReadFileSection(file, s.cipherKey, frame.Offset, uint64(frame.Length))
+		}
 		if err != nil {
 			return nil, fmt.Errorf("%w: read stream chunk %d: %v", ErrStorage, seq, err)
 		}
@@ -872,7 +1123,13 @@ func (s *Store) outputFrames(key ObjectKey, afterSeq *uint64, maxBytes int) ([]O
 			CumulativeGeneratedTokens: frame.CumulativeTokens,
 		}
 		if frame.AttachmentLength > 0 {
-			chunk.Attachment, err = readSection(attach, frame.AttachmentOffset, uint64(frame.AttachmentLength))
+			if attachIsStreamSpool {
+				chunk.Attachment, err = ephemeralaead.ReadStreamFrameAt(
+					attach, s.cipherKey, "attach", record.SpoolID, frame.AttachmentDiskOffset, frame.AttachmentFrameSeq, frame.AttachmentLength,
+				)
+			} else {
+				chunk.Attachment, err = ephemeralaead.ReadFileSection(attach, s.cipherKey, frame.AttachmentOffset, uint64(frame.AttachmentLength))
+			}
 			if err != nil {
 				return nil, fmt.Errorf("%w: read stream attachment %d: %v", ErrStorage, seq, err)
 			}
@@ -894,10 +1151,75 @@ func (s *Store) outputFrames(key ObjectKey, afterSeq *uint64, maxBytes int) ([]O
 	return frames, nil
 }
 
+type spoolReadRef struct {
+	readers     int
+	wipeOnClose bool
+	spoolID     string
+}
+
+func (s *Store) acquireSpoolRead(path string) {
+	s.spoolRefsMu.Lock()
+	if s.spoolRefs == nil {
+		s.spoolRefs = make(map[string]*spoolReadRef)
+	}
+	ref := s.spoolRefs[path]
+	if ref == nil {
+		ref = &spoolReadRef{}
+		s.spoolRefs[path] = ref
+	}
+	ref.readers++
+	s.spoolRefsMu.Unlock()
+}
+
+func (s *Store) releaseSpoolRead(path string) {
+	s.spoolRefsMu.Lock()
+	ref := s.spoolRefs[path]
+	if ref == nil {
+		s.spoolRefsMu.Unlock()
+		return
+	}
+	ref.readers--
+	wipe := ref.readers <= 0 && ref.wipeOnClose
+	spoolID := ref.spoolID
+	if ref.readers <= 0 {
+		delete(s.spoolRefs, path)
+	}
+	s.spoolRefsMu.Unlock()
+	if wipe {
+		s.removeSpoolPath(path, spoolID)
+	}
+}
+
+func (s *Store) wipeSealedSpool(path, spoolID string) {
+	s.spoolRefsMu.Lock()
+	ref := s.spoolRefs[path]
+	if ref != nil && ref.readers > 0 {
+		ref.wipeOnClose = true
+		ref.spoolID = spoolID
+		s.spoolRefsMu.Unlock()
+		return
+	}
+	delete(s.spoolRefs, path)
+	s.spoolRefsMu.Unlock()
+	s.removeSpoolPath(path, spoolID)
+}
+
+func (s *Store) removeSpoolPath(path, spoolID string) {
+	err := ephemeralaead.SecureRemoveFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.log.Error("sealed stream spool cleanup failed", "spool_id", spoolID, "err", err)
+		return
+	}
+	if syncErr := s.directorySync(filepath.Dir(path)); syncErr != nil {
+		s.log.Error("sealed stream directory sync failed", "spool_id", spoolID, "err", syncErr)
+	}
+}
+
 // openStreamData opens the chunk text of a stream: the spool while it is in progress, the blob
 // once sealed. A missing file comes back wrapping os.ErrNotExist.
-func (s *Store) openStreamData(record outputStreamRecord) (*os.File, error) {
+func (s *Store) openStreamData(record outputStreamRecord) (*os.File, func(), error) {
 	path := s.streamPath(record.SpoolID)
+	trackSpool := !record.Sealed
 	if record.Sealed {
 		// Once sealed the metadata lives under the full object ref key, not the stream key. The ref is
 		// the one recorded when the stream was opened (it carries task_hash) — the key the subscriber
@@ -906,29 +1228,30 @@ func (s *Store) openStreamData(record outputStreamRecord) (*os.File, error) {
 		objectKey.ContentHash = record.ContentHash
 		meta, metaFound, err := s.metadataRecord(objectKeyString(objectKey))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !metaFound {
-			return nil, fmt.Errorf("%w: sealed stream without metadata", ErrStorage)
+			return nil, nil, fmt.Errorf("%w: sealed stream without metadata", ErrStorage)
 		}
 		path = s.blobPath(meta.BlobHash)
 	}
+	if trackSpool {
+		s.acquireSpoolRead(path)
+	}
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("%w: open stream data: %w", ErrStorage, err)
+		if trackSpool {
+			s.releaseSpoolRead(path)
+		}
+		return nil, nil, fmt.Errorf("%w: open stream data: %w", ErrStorage, err)
 	}
-	return file, nil
-}
-
-func readSection(file *os.File, offset, length uint64) ([]byte, error) {
-	if length == 0 {
-		return []byte{}, nil
+	release := func() {
+		_ = file.Close()
+		if trackSpool {
+			s.releaseSpoolRead(path)
+		}
 	}
-	buf := make([]byte, length)
-	if _, err := file.ReadAt(buf, int64(offset)); err != nil {
-		return nil, err
-	}
-	return buf, nil
+	return file, release, nil
 }
 
 // chunkLengths reads back the byte count of each chunk in order (chunk_lengths of
@@ -1009,26 +1332,40 @@ func (s *Store) persistOutputFrame(encoded string, frame outputFrameRecord, prog
 	return nil
 }
 
-// recoverOutputStreams on restart: in-progress streams are not recomputed, their progress stays in
-// kv and the Worker resumes from it when it reconnects; only spool files that no progress record
-// references are cleaned up.
+// recoverOutputStreams reconciles stream spool files on startup:
+// - Streams opened under the current ephemeral process key keep their encrypted spool files so
+//   same-process resumption can continue.
+// - Unsealed streams or attachments left behind by an earlier process instance (different or empty
+//   KeyID, or lacking a valid encrypted stream header) cannot be decrypted under the newly
+//   generated process key: their kv records and spool files are immediately zero-wiped and removed.
 func (s *Store) recoverOutputStreams() error {
+	activeKeyID := ""
+	if s.cipherKey != nil {
+		activeKeyID = s.cipherKey.ID()
+	}
 	referenced := make(map[string]struct{})
+	var staleUnsealed []string
 	var decodeErr error
-	if err := s.backend.Scan(kv.NSTaskDataOutputStream, func(_ string, raw []byte) bool {
+	if err := s.backend.Scan(kv.NSTaskDataOutputStream, func(encoded string, raw []byte) bool {
 		var record outputStreamRecord
 		if err := json.Unmarshal(raw, &record); err != nil {
 			decodeErr = fmt.Errorf("%w: decode output stream: %v", ErrStorage, err)
 			return false
 		}
-		// Once sealed the spool has been renamed to a blob; the attachment file is always kept while
-		// the stream is unsealed (a later chunk may carry an attachment) and, once sealed, only when
-		// there really is an attachment.
+		sameKey := activeKeyID != "" && record.KeyID == activeKeyID
 		if !record.Sealed {
-			referenced[s.streamPath(record.SpoolID)] = struct{}{}
-			referenced[s.streamAttachPath(record.SpoolID)] = struct{}{}
+			streamPath := s.streamPath(record.SpoolID)
+			if sameKey && ephemeralaead.FileHasStreamMagic(streamPath) {
+				referenced[streamPath] = struct{}{}
+				referenced[s.streamAttachPath(record.SpoolID)] = struct{}{}
+			} else {
+				staleUnsealed = append(staleUnsealed, encoded)
+			}
 		} else if record.AttachBytes > 0 {
-			referenced[s.streamAttachPath(record.SpoolID)] = struct{}{}
+			attachPath := s.streamAttachPath(record.SpoolID)
+			if sameKey && ephemeralaead.FileHasStreamMagic(attachPath) {
+				referenced[attachPath] = struct{}{}
+			}
 		}
 		return true
 	}); err != nil {
@@ -1036,6 +1373,11 @@ func (s *Store) recoverOutputStreams() error {
 	}
 	if decodeErr != nil {
 		return decodeErr
+	}
+	for _, encoded := range staleUnsealed {
+		if err := s.deleteOutputStreamLocked(encoded); err != nil {
+			return err
+		}
 	}
 	root := filepath.Join(s.root, "stream")
 	entries, err := os.ReadDir(root)
@@ -1051,7 +1393,7 @@ func (s *Store) recoverOutputStreams() error {
 		if _, ok := referenced[path]; ok {
 			continue
 		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := ephemeralaead.SecureRemoveFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%w: remove orphan stream spool: %v", ErrStorage, err)
 		}
 	}
@@ -1129,7 +1471,7 @@ func (s *Store) deleteOutputStreamLocked(encoded string) error {
 		if record.Sealed && path == s.streamPath(record.SpoolID) {
 			continue // already renamed to a blob; handled by removeUnreferencedBlobs
 		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := ephemeralaead.SecureRemoveFile(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%w: remove stream spool: %v", ErrStorage, err)
 		}
 	}

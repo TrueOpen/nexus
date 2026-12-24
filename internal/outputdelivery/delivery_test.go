@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TrueOpen/nexus/internal/ephemeralaead"
 	"github.com/TrueOpen/nexus/internal/kv"
 )
 
@@ -66,12 +67,16 @@ func submission(text *string) Submission {
 
 func loadRecord(t *testing.T, store kv.Store) outputRecord {
 	t.Helper()
-	raw, ok := store.Get(kv.NSOutputDelivery, deliveryKey("session-1", "task-1"))
+	key := deliveryKey("session-1", "task-1")
+	raw, ok := store.Get(kv.NSOutputDelivery, key)
 	if !ok {
 		t.Fatal("output record missing")
 	}
-	var rec outputRecord
-	if err := json.Unmarshal(raw, &rec); err != nil {
+	if !ephemeralaead.HasRecordMagic(raw) {
+		t.Fatal("persisted NSOutputDelivery record missing ephemeral AEAD header")
+	}
+	rec, err := decodeRecordBytes(ephemeralaead.ProcessKey(), key, raw)
+	if err != nil {
 		t.Fatalf("decode record: %v", err)
 	}
 	return rec
@@ -229,8 +234,7 @@ func (s *faultStore) Set(ns kv.Namespace, key string, val []byte) error {
 		return errors.New("injected tombstone write failure")
 	}
 	if ns == kv.NSOutputDelivery && s.failReadySet {
-		var rec outputRecord
-		if json.Unmarshal(val, &rec) == nil && rec.State == stateReady {
+		if rec, err := decodeRecordBytes(ephemeralaead.ProcessKey(), key, val); err == nil && rec.State == stateReady {
 			return errors.New("injected ready write failure")
 		}
 	}
