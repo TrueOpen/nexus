@@ -69,6 +69,7 @@ unavailable" reports, the download proxy, and manual outages.
         # serve (e.g. 32768 with slice_bytes 1048576 and write_base 30s for
         # Verifiers on another continent), and raise ack_timeout so a slow
         # path can drain the send buffer (tcp_wmem max / rate).
+        # nexus warns at start when ack_timeout x rate is below 4 MiB.
         min_bytes_per_second: 262144
         write_base: 10s
         slice_bytes: 8388608
