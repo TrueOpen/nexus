@@ -558,6 +558,10 @@ rejected. The body digest of each method uses its own `TRUEOPEN_SDK_BODY_*_V1` d
   session method set, grant, signature over the digest rebuilt with this chain's `chain_id` and
   the carried `signature_chain_id` (`SDK_AUTH_INVALID_SIGNATURE` / `DATA_ACCESS_INVALID_SIGNATURE`), then expiry and
   replay. An OpenTask expiry is a chain height within `task_data.request_ttl_blocks` (default 120);
+  every other SDK request expires at most `ingress.max_request_ttl` (default 10m) after this Builder's
+  clock, twice the SDK's own 5 minutes, so a client clock may run up to 5 minutes ahead, and its nonce
+  is written to disk in the background, so after a crash the last ones may be accepted once more until
+  they expire (a regular stop writes all of them);
   a Task data request expiry lies within the Hub parameter
   `service.max_service_material_expiry_blocks`, read at startup and re-read every 10 minutes.
 - One user account may make at most `task_data.user_requests_per_minute` Task data requests per

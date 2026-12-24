@@ -42,7 +42,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"sync"
 
 	"github.com/TrueOpen/nexus/internal/eip712"
 	"github.com/TrueOpen/nexus/internal/hash32text"
@@ -76,11 +75,25 @@ var (
 	// ErrUnavailable is a chain read (current height, account key) that failed; the request may be
 	// retried. It never means the request is bad.
 	ErrUnavailable = errors.New("NEXUS_SDKAUTH_CHAIN_UNAVAILABLE")
+	// ErrReplayCacheSaturated indicates the replay cache is at capacity after sweeping expired entries.
+	ErrReplayCacheSaturated = errors.New("NEXUS_SDKAUTH_REPLAY_CACHE_SATURATED")
 	// ErrMisconfigured is a caller bug, not a client error: see VerifyOpts.HeightExpiry.
 	ErrMisconfigured = errors.New("NEXUS_SDKAUTH_MISCONFIGURED")
 	// ErrNoAccountKey is what an AccountKeys implementation returns when the account does not exist or
 	// holds no public key yet. Any other error is treated as the chain being unavailable.
 	ErrNoAccountKey = errors.New("sdkauth: account has no public key on chain")
+)
+
+const (
+	// ClientDefaultTTLMS is the expiry the SDK gives a Unix-ms request by default: its own clock plus
+	// 5 minutes.
+	ClientDefaultTTLMS = int64(5 * 60 * 1000)
+	// DefaultMaxTTLMS is the default maximum forward validity horizon (10 minutes) for Unix-ms
+	// requests. It must stay well above ClientDefaultTTLMS: the difference is how far a client clock
+	// may run ahead of this Builder's before its default requests are refused as expired.
+	DefaultMaxTTLMS = int64(10 * 60 * 1000)
+	// DefaultMaxTTLBlocks is the default maximum forward validity horizon (300 blocks) for height-expiry requests.
+	DefaultMaxTTLBlocks = uint64(300)
 )
 
 // Chain is the chain state verification reads.
@@ -92,34 +105,13 @@ type Chain interface {
 	AccountPubKey(ctx context.Context, address string) ([]byte, error)
 }
 
-// ReplayCache records accepted signer nonces. Returns false if the key has been seen before.
+// ReplayCache records accepted signer nonces until their expiry.
+// StoreOnce returns nil on first observation, ErrReplay if the key is already active,
+// ErrReplayCacheSaturated when capacity is full after evicting expired entries,
+// or ErrUnavailable when it cannot take nonces. A persistent implementation may return before the
+// nonce is on disk (see PebbleReplayCache).
 type ReplayCache interface {
-	StoreOnce(key string, expiresAtMS int64, nowMS int64) bool
-}
-
-// MemoryReplayCache is an in-process replay cache; with multiple production replicas the caller may substitute a shared KV.
-type MemoryReplayCache struct {
-	mu      sync.Mutex
-	entries map[string]int64
-}
-
-func NewMemoryReplayCache() *MemoryReplayCache {
-	return &MemoryReplayCache{entries: make(map[string]int64)}
-}
-
-func (c *MemoryReplayCache) StoreOnce(key string, expiresAtMS int64, nowMS int64) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for k, exp := range c.entries {
-		if exp > 0 && exp <= nowMS {
-			delete(c.entries, k)
-		}
-	}
-	if _, ok := c.entries[key]; ok {
-		return false
-	}
-	c.entries[key] = expiresAtMS
-	return true
+	StoreOnce(key string, expiresAtMS int64, nowMS int64) error
 }
 
 // SessionGrant is SessionGrantV1.
@@ -182,8 +174,20 @@ type VerifyOpts struct {
 	// session's StreamState (verifyRegisteredKey); unset, such a request is an invalid signature.
 	SessionKeys SessionKeys
 	// Height, when non-zero, is the current height the caller already read; the registered-key
-	// branch uses it instead of reading one.
+	// branch and height-expiry bound use it instead of reading one.
 	Height uint64
+	// MaxTTLMS bounds a Unix-millisecond request expiry above NowMS (ExpiryHeightOrTime <= NowMS + MaxTTLMS).
+	// When zero, DefaultMaxTTLMS (10 minutes) applies; negative values return ErrMisconfigured.
+	MaxTTLMS int64
+	// MaxTTLBlocks bounds a chain-height request expiry window [CurrentHeight, CurrentHeight + MaxTTLBlocks]
+	// when HeightExpiry is set. When zero, DefaultMaxTTLBlocks (300) applies.
+	MaxTTLBlocks uint64
+	// DeferHeightExpiry, valid only with HeightExpiry, defers reading CurrentHeight solely for the
+	// height window check when the caller enforces a tighter height window immediately afterward
+	// (Ingress.OpenTask -> taskdata.Authorizer.AuthorizeOpenTaskRequest). Whenever a height was already
+	// resolved (Height != 0, SessionGrant, or registered key), [resolvedHeight, resolvedHeight + MaxTTLBlocks]
+	// is still enforced.
+	DeferHeightExpiry bool
 }
 
 // An expiry below HeightExpiryThreshold is a chain height, at or above it Unix milliseconds.
@@ -294,57 +298,62 @@ func grantErr(code error, format string, args ...any) error {
 // this chain, be signed by that user's wallet with the public key the account holds on chain, and
 // lie inside current_height <= expiry_height <= current_height + MaxBlocks (checked addition).
 func VerifyGrant(ctx context.Context, g *SessionGrant, c GrantCheck) ([32]byte, [20]byte, error) {
+	hash, key, _, err := verifyGrantWithHeight(ctx, g, c)
+	return hash, key, err
+}
+
+func verifyGrantWithHeight(ctx context.Context, g *SessionGrant, c GrantCheck) ([32]byte, [20]byte, uint64, error) {
 	var none [32]byte
 	var key [20]byte
 	if g == nil {
-		return none, key, grantErr(ErrSessionGrantInvalid, "session grant is absent")
+		return none, key, 0, grantErr(ErrSessionGrantInvalid, "session grant is absent")
 	}
 	if g.ChainID != c.ChainID {
-		return none, key, grantErr(ErrSessionGrantInvalid, "session grant is for chain %q, not %q", g.ChainID, c.ChainID)
+		return none, key, 0, grantErr(ErrSessionGrantInvalid, "session grant is for chain %q, not %q", g.ChainID, c.ChainID)
 	}
 	if g.User != c.User {
-		return none, key, grantErr(ErrSessionGrantInvalid, "session grant is for %q, not the request signer %q", g.User, c.User)
+		return none, key, 0, grantErr(ErrSessionGrantInvalid, "session grant is for %q, not the request signer %q", g.User, c.User)
 	}
 	if c.OrderUser != "" && g.User != c.OrderUser {
-		return none, key, grantErr(ErrSessionGrantInvalid, "session grant is for %q, not the order user %q", g.User, c.OrderUser)
+		return none, key, 0, grantErr(ErrSessionGrantInvalid, "session grant is for %q, not the order user %q", g.User, c.OrderUser)
 	}
 	hash, err := SessionGrantHash(g)
 	if err != nil {
-		return none, key, grantErr(ErrSessionGrantInvalid, "session grant fields are malformed")
+		return none, key, 0, grantErr(ErrSessionGrantInvalid, "session grant fields are malformed")
 	}
 	recovered, err := eip712.Recover(eip712.Digest(domainSeparator(g.SignatureChainID), hash), g.UserSignature)
 	if err != nil {
-		return none, key, grantErr(ErrSessionGrantInvalid, "session grant user_signature: %v", err)
+		return none, key, 0, grantErr(ErrSessionGrantInvalid, "session grant user_signature: %v", err)
 	}
 	user, err := nodecontract.CanonicalOperatorAddressBytes("user", g.User)
 	if err != nil || len(user) != 20 {
-		return none, key, grantErr(ErrSessionGrantInvalid, "session grant user is not a canonical address")
+		return none, key, 0, grantErr(ErrSessionGrantInvalid, "session grant user is not a canonical address")
 	}
 	if !bytes.Equal(recovered.Address[:], user) {
-		return none, key, grantErr(ErrSessionGrantInvalid, "session grant user_signature does not recover to %q", g.User)
+		return none, key, 0, grantErr(ErrSessionGrantInvalid, "session grant user_signature does not recover to %q", g.User)
 	}
 	if err := MatchAccountKey(ctx, c.Chain, g.User, recovered.Compressed); err != nil {
 		if errors.Is(err, ErrUnavailable) {
-			return none, key, grantErr(ErrUnavailable, "%v", err)
+			return none, key, 0, grantErr(ErrUnavailable, "%v", err)
 		}
-		return none, key, grantErr(ErrSessionGrantInvalid, "session grant user: %v", err)
+		return none, key, 0, grantErr(ErrSessionGrantInvalid, "session grant user: %v", err)
 	}
 	if c.Chain == nil {
-		return none, key, grantErr(ErrUnavailable, "no chain to read the current height from")
+		return none, key, 0, grantErr(ErrUnavailable, "no chain to read the current height from")
 	}
 	height, err := c.Chain.CurrentHeight(ctx)
 	if err != nil || height == 0 {
-		return none, key, grantErr(ErrUnavailable, "current height unavailable")
+		return none, key, 0, grantErr(ErrUnavailable, "current height unavailable")
 	}
 	if c.MaxBlocks > math.MaxUint64-height {
-		return none, key, grantErr(ErrSessionGrantInvalid, "session grant window overflows")
+		return none, key, 0, grantErr(ErrSessionGrantInvalid, "session grant window overflows")
 	}
 	if g.ExpiryHeight < height || g.ExpiryHeight > height+c.MaxBlocks {
-		return none, key, grantErr(ErrSessionGrantExpired,
+		return none, key, 0, grantErr(ErrSessionGrantExpired,
 			"session grant expiry %d is outside [%d, %d]", g.ExpiryHeight, height, height+c.MaxBlocks)
 	}
 	copy(key[:], g.SessionKey)
-	return hash, key, nil
+	return hash, key, height, nil
 }
 
 // MatchAccountKey requires the account to hold exactly this public key on chain. A missing account
@@ -428,7 +437,7 @@ func checkFormat(e *Envelope, opts VerifyOpts) error {
 // Verify runs the five steps in order. nil means the request is authentic: e.SignerAddress is the
 // user it acts for (the granting user when a session key signed it).
 func Verify(ctx context.Context, e *Envelope, opts VerifyOpts) error {
-	if opts.HeightExpiry && opts.ReplayCache != nil {
+	if (opts.HeightExpiry && opts.ReplayCache != nil) || opts.MaxTTLMS < 0 || (!opts.HeightExpiry && opts.DeferHeightExpiry) {
 		return ErrMisconfigured
 	}
 	if err := checkFormat(e, opts); err != nil {
@@ -437,10 +446,11 @@ func Verify(ctx context.Context, e *Envelope, opts VerifyOpts) error {
 	if e.SessionGrant != nil && !opts.SessionAllowed {
 		return fmt.Errorf("%w: %s must be signed by the wallet, not a session key", ErrSessionMethodNotAllowed, opts.Method)
 	}
+	resolvedHeight := opts.Height
 	var grantHash [32]byte
 	var sessionKey [20]byte
 	if e.SessionGrant != nil {
-		hash, key, err := VerifyGrant(ctx, e.SessionGrant, GrantCheck{
+		hash, key, h, err := verifyGrantWithHeight(ctx, e.SessionGrant, GrantCheck{
 			ChainID: opts.ChainID, User: e.SignerAddress, OrderUser: opts.OrderUser,
 			Chain: opts.Chain, MaxBlocks: opts.MaxSessionGrantBlocks,
 		})
@@ -448,6 +458,9 @@ func Verify(ctx context.Context, e *Envelope, opts VerifyOpts) error {
 			return err
 		}
 		grantHash, sessionKey = hash, key
+		if resolvedHeight == 0 {
+			resolvedHeight = h
+		}
 	}
 	// The typed data is rebuilt with this chain's chain-id, so a request signed for another chain
 	// fails as a signature. The envelope's own chain_id must still be this chain: it keys the replay
@@ -477,8 +490,12 @@ func Verify(ctx context.Context, e *Envelope, opts VerifyOpts) error {
 		signer, _ := nodecontract.CanonicalOperatorAddressBytes("signer_address", e.SignerAddress) // checked in checkFormat
 		if !bytes.Equal(recovered.Address[:], signer) {
 			// Not the wallet: only the session's registered key may have signed it.
-			if err := verifyRegisteredKey(ctx, e, opts, recovered.Address); err != nil {
+			regHeight, err := verifyRegisteredKeyWithHeight(ctx, e, opts, recovered.Address)
+			if err != nil {
 				return err
+			}
+			if resolvedHeight == 0 {
+				resolvedHeight = regHeight
 			}
 		} else if err := MatchAccountKey(ctx, opts.Chain, e.SignerAddress, recovered.Compressed); err != nil {
 			if errors.Is(err, ErrUnavailable) {
@@ -487,12 +504,38 @@ func Verify(ctx context.Context, e *Envelope, opts VerifyOpts) error {
 			return fmt.Errorf("%w: %v", ErrInvalidSignature, err)
 		}
 	}
-	if e.ExpiryHeightOrTime >= HeightExpiryThreshold && e.ExpiryHeightOrTime < opts.NowMS {
-		return ErrExpired
+	if opts.HeightExpiry {
+		maxBlocks := opts.MaxTTLBlocks
+		if maxBlocks == 0 {
+			maxBlocks = DefaultMaxTTLBlocks
+		}
+		if resolvedHeight == 0 && !opts.DeferHeightExpiry {
+			if opts.Chain == nil {
+				return fmt.Errorf("%w: no chain to read the current height from", ErrUnavailable)
+			}
+			h, hErr := opts.Chain.CurrentHeight(ctx)
+			if hErr != nil || h == 0 {
+				return fmt.Errorf("%w: current height unavailable", ErrUnavailable)
+			}
+			resolvedHeight = h
+		}
+		if resolvedHeight != 0 && (e.ExpiryHeightOrTime <= 0 || uint64(e.ExpiryHeightOrTime) < resolvedHeight || (resolvedHeight <= math.MaxUint64-maxBlocks && uint64(e.ExpiryHeightOrTime) > resolvedHeight+maxBlocks)) {
+			return ErrExpired
+		}
+	} else {
+		maxTTL := opts.MaxTTLMS
+		if maxTTL == 0 {
+			maxTTL = DefaultMaxTTLMS
+		}
+		if e.ExpiryHeightOrTime < opts.NowMS || (opts.NowMS <= math.MaxInt64-maxTTL && e.ExpiryHeightOrTime > opts.NowMS+maxTTL) {
+			return ErrExpired
+		}
 	}
 	// The replay record is keyed by this chain's chain_id (signed carries it), not the envelope field.
-	if opts.ReplayCache != nil && !opts.ReplayCache.StoreOnce(ReplayKey(&signed), e.ExpiryHeightOrTime, opts.NowMS) {
-		return ErrReplay
+	if opts.ReplayCache != nil {
+		if err := opts.ReplayCache.StoreOnce(ReplayKey(&signed), e.ExpiryHeightOrTime, opts.NowMS); err != nil {
+			return err
+		}
 	}
 	return nil
 }

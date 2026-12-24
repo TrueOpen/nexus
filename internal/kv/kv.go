@@ -134,6 +134,9 @@ const (
 	// NSV1EventCursor holds the V1 event bus cursor (package v1events): key = chain id, value =
 	// the JSON cursor (position of the last handled event and how many of its handlers ran).
 	NSV1EventCursor Namespace = "v1_event_cursor"
+	// NSSDKAuthReplay holds accepted SDK request envelope nonces until their expiry timestamp;
+	// key = zero-padded expires_at_ms:sha256(replay_key) hex, empty value.
+	NSSDKAuthReplay Namespace = "sdk_auth_replay"
 )
 
 type Store interface {

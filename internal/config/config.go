@@ -591,6 +591,13 @@ type IngressConfig struct {
 	// configuration that every Task Builder of a network must set to the same value, and the SDK must
 	// issue grants inside it. 0 = DefaultMaxSessionGrantBlocks.
 	MaxSessionGrantBlocks uint64 `yaml:"max_session_grant_blocks"`
+	// MaxRequestTTL bounds how far ahead of this Builder's clock a signed SDK request may expire
+	// (every method but OpenTask, which is bounded in blocks by task_data.request_ttl_blocks).
+	// 0 = DefaultMaxRequestTTL.
+	MaxRequestTTL time.Duration `yaml:"max_request_ttl"`
+	// ReplayCacheMaxEntries bounds the signed SDK request nonces remembered until their expiry; a
+	// full cache refuses new requests. 0 = sdkauth.DefaultReplayCacheMaxEntries (262144).
+	ReplayCacheMaxEntries int `yaml:"replay_cache_max_entries"`
 	// SessionKeyCacheTTLBlocks is how many blocks the session state behind a key registered on chain
 	// is reused after it was read (1..10; 0 = 5). A key change seen on a session's event stream drops
 	// it sooner; sessions this Builder has no task in rely on the block count alone.
@@ -665,6 +672,18 @@ const DefaultMaxSessionGrantBlocks = uint64(17280)
 // be allowed to last almost forever.
 const MaxSessionGrantBlocksLimit = uint64(518400)
 
+// DefaultMaxRequestTTL is ingress.max_request_ttl when unset. SDK requests expire 5 minutes after the
+// client's clock, so this leaves 5 minutes for a client clock that runs ahead.
+const DefaultMaxRequestTTL = 10 * time.Minute
+
+// MinMaxRequestTTL and MaxMaxRequestTTL bound ingress.max_request_ttl: below the SDK's 5 minutes plus
+// one minute of clock difference ordinary requests are refused as expired, and every accepted nonce
+// is kept until its expiry.
+const (
+	MinMaxRequestTTL = 6 * time.Minute
+	MaxMaxRequestTTL = time.Hour
+)
+
 // DefaultOutputReplicaWait is ingress.output_replica_wait when unset.
 const DefaultOutputReplicaWait = 2 * time.Second
 
@@ -684,6 +703,14 @@ func (c IngressConfig) SessionGrantBlocks() uint64 {
 		return DefaultMaxSessionGrantBlocks
 	}
 	return c.MaxSessionGrantBlocks
+}
+
+// RequestTTL returns MaxRequestTTL, or the default when unset.
+func (c IngressConfig) RequestTTL() time.Duration {
+	if c.MaxRequestTTL == 0 {
+		return DefaultMaxRequestTTL
+	}
+	return c.MaxRequestTTL
 }
 
 // ReplicaWait returns OutputReplicaWait, or the default when unset.
@@ -733,6 +760,12 @@ func (c Config) ValidateTransport() error {
 	}
 	if n := c.Ingress.SessionGrantBlocks(); n > MaxSessionGrantBlocksLimit {
 		return fmt.Errorf("ingress.max_session_grant_blocks %d is above the limit %d", n, MaxSessionGrantBlocksLimit)
+	}
+	if d := c.Ingress.RequestTTL(); d < MinMaxRequestTTL || d > MaxMaxRequestTTL {
+		return fmt.Errorf("ingress.max_request_ttl %v must be between %v and %v", d, MinMaxRequestTTL, MaxMaxRequestTTL)
+	}
+	if n := c.Ingress.ReplayCacheMaxEntries; n < 0 {
+		return fmt.Errorf("ingress.replay_cache_max_entries %d must not be negative", n)
 	}
 	if n := c.Ingress.SessionKeyCacheTTLBlocks; n > MaxSessionKeyCacheTTLBlocks {
 		return fmt.Errorf("ingress.session_key_cache_ttl_blocks %d is above the limit %d", n, MaxSessionKeyCacheTTLBlocks)
@@ -1235,6 +1268,7 @@ func applyEnv(cfg *Config) {
 		cfg.Ingress.IPWhitelist = splitNonEmpty(value)
 	}
 	cfg.Ingress.MaxSessionGrantBlocks = envUint64("NEXUS_INGRESS_MAX_SESSION_GRANT_BLOCKS", cfg.Ingress.MaxSessionGrantBlocks)
+	cfg.Ingress.MaxRequestTTL = envDuration("NEXUS_INGRESS_MAX_REQUEST_TTL", cfg.Ingress.MaxRequestTTL)
 	cfg.Ingress.SessionKeyCacheTTLBlocks = envUint64("NEXUS_INGRESS_SESSION_KEY_CACHE_TTL_BLOCKS", cfg.Ingress.SessionKeyCacheTTLBlocks)
 	cfg.Ingress.SessionKeyLookupsPerSecond = envUint32("NEXUS_INGRESS_SESSION_KEY_LOOKUPS_PER_SECOND", cfg.Ingress.SessionKeyLookupsPerSecond)
 	cfg.Ingress.BuilderSyncRequestsPerSecond = envUint32("NEXUS_INGRESS_BUILDER_SYNC_REQUESTS_PER_SECOND", cfg.Ingress.BuilderSyncRequestsPerSecond)

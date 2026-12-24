@@ -42,36 +42,41 @@ func lookupErr(err error) error {
 // read from the chain, nothing vouches for the key and the request is SDK_AUTH_INVALID_SIGNATURE
 // too; a lookup refused by the read budget is retryable.
 func verifyRegisteredKey(ctx context.Context, e *Envelope, opts VerifyOpts, recovered [20]byte) error {
+	_, err := verifyRegisteredKeyWithHeight(ctx, e, opts, recovered)
+	return err
+}
+
+func verifyRegisteredKeyWithHeight(ctx context.Context, e *Envelope, opts VerifyOpts, recovered [20]byte) (uint64, error) {
 	if opts.SessionKeys == nil {
-		return fmt.Errorf("%w: the request does not recover to signer_address", ErrInvalidSignature)
+		return 0, fmt.Errorf("%w: the request does not recover to signer_address", ErrInvalidSignature)
 	}
 	session, err := Hash32Hex("session_id", e.SessionID) // checked in checkFormat
 	if err != nil {
-		return err
+		return 0, err
 	}
 	height := opts.Height
 	if height == 0 {
 		if opts.Chain == nil {
-			return fmt.Errorf("%w: %s", ErrInvalidSignature, registeredStateUnavailable)
+			return 0, fmt.Errorf("%w: %s", ErrInvalidSignature, registeredStateUnavailable)
 		}
 		if height, err = opts.Chain.CurrentHeight(ctx); err != nil || height == 0 {
-			return fmt.Errorf("%w: %s", ErrInvalidSignature, registeredStateUnavailable)
+			return 0, fmt.Errorf("%w: %s", ErrInvalidSignature, registeredStateUnavailable)
 		}
 	}
 	state, err := opts.SessionKeys.Lookup(ctx, hex.EncodeToString(session[:]), height)
 	if err != nil {
-		return lookupErr(err)
+		return 0, lookupErr(err)
 	}
 	switch err := registeredkey.CheckRequest(state, e.SignerAddress, recovered, height); {
 	case errors.Is(err, registeredkey.ErrKeyExpired):
-		return fmt.Errorf("%w: the session's registered key has expired", ErrSessionGrantExpired)
+		return 0, fmt.Errorf("%w: the session's registered key has expired", ErrSessionGrantExpired)
 	case err != nil:
-		return fmt.Errorf("%w: the request does not recover to signer_address or the session's registered key", ErrInvalidSignature)
+		return 0, fmt.Errorf("%w: the request does not recover to signer_address or the session's registered key", ErrInvalidSignature)
 	}
 	if !opts.SessionAllowed {
-		return fmt.Errorf("%w: %s must be signed by the wallet, not a session key", ErrSessionMethodNotAllowed, opts.Method)
+		return 0, fmt.Errorf("%w: %s must be signed by the wallet, not a session key", ErrSessionMethodNotAllowed, opts.Method)
 	}
-	return nil
+	return height, nil
 }
 
 // OrderPrecheck is the OpenTask precheck of a SignedOrderV2 whose signature recovers to an address

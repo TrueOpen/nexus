@@ -199,6 +199,7 @@ type App struct {
 	cfg              config.Config
 	log              *slog.Logger
 	kv               kv.Store
+	replayCache      *sdkauth.PebbleReplayCache // writes to kv in the background; closed before it
 	modules          []module
 	beginIngressStop func(context.Context) error
 	// dispatch is nil when direct dispatch is not configured.
@@ -700,6 +701,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		func(err error) bool { return errors.Is(err, chaincli.ErrNotFound) }, sdkauth.DefaultAccountKeyCacheSize)
 	sessionGrantBlocks := cfg.Ingress.SessionGrantBlocks()
 	log.Info("session grant window", "max_session_grant_blocks", sessionGrantBlocks)
+	maxRequestTTL := cfg.Ingress.RequestTTL()
+	log.Info("sdk request expiry bound", "max_request_ttl", maxRequestTTL)
 	// feeDenom is the feeDenom of the order signing domain, needed to precheck orders signed by a
 	// registered key. It is read once: a business_denom change needs a restart.
 	var feeDenom string
@@ -874,8 +877,12 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		ServiceKeys:           registrationChain,
 		Chain:                 userChain,
 		MaxSessionGrantBlocks: sessionGrantBlocks,
-		SessionKeys:           sessionKeys.cache,
-		FeeDenom:              feeDenom,
+		MaxRequestTTLMS:       maxRequestTTL.Milliseconds(),
+		// OpenTask is bounded by task_data.request_ttl_blocks right after; this general bound must
+		// not undercut a larger configured value.
+		MaxRequestTTLBlocks: max(cfg.TaskData.RequestTTLBlocks, sdkauth.DefaultMaxTTLBlocks),
+		SessionKeys:         sessionKeys.cache,
+		FeeDenom:            feeDenom,
 	}
 	if orderPath != nil {
 		var publish func(taskdata.ObjectKey, taskdata.OutputFrame)
@@ -1014,7 +1021,20 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	} else {
 		log.Warn("node inventory reports NOT served (node_inventory.enabled is false)")
 	}
-	sharedD5ReplayCache := sdkauth.NewMemoryReplayCache()
+	sharedD5ReplayCache, err := sdkauth.NewPebbleReplayCache(store, sdkauth.ReplayCacheConfig{
+		MaxEntries: cfg.Ingress.ReplayCacheMaxEntries, OnPersistError: replayPersistErrorReporter(log, metrics),
+	})
+	if err != nil {
+		if fastTrackHandler != nil {
+			fastTrackHandler.Close()
+		}
+		if closeShieldRelay != nil {
+			closeShieldRelay()
+		}
+		_ = store.Close()
+		return nil, fmt.Errorf("sdkauth replay cache: %w", err)
+	}
+	ingressOpts = append(ingressOpts, ingress.WithReplayCache(sharedD5ReplayCache))
 	var billingSvc *billingcheck.Service
 	if cfg.BillingCheck.Enabled {
 		audioFetcher := billingcheck.NewCompositeRangeFetcher(nil, billingcheck.TaskDataObjectCallbacks{
@@ -1075,6 +1095,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 				Chain:                 userChain,
 				SessionKeys:           sessionKeys.cache,
 				MaxSessionGrantBlocks: sessionGrantBlocks,
+				MaxRequestTTLMS:       maxRequestTTL.Milliseconds(),
 				ReplayCache:           sharedD5ReplayCache,
 				TaskOwner:             coord.TaskOwner,
 			},
@@ -1156,10 +1177,10 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 				Chain:                 userChain,
 				SessionKeys:           sessionKeys.cache,
 				MaxSessionGrantBlocks: sessionGrantBlocks,
+				MaxRequestTTLMS:       maxRequestTTL.Milliseconds(),
 				ReplayCache:           sharedD5ReplayCache,
 				TaskOwner:             coord.TaskOwner,
 			},
-			APIKeys: cfg.Ingress.APIKeys,
 			Metrics: metrics,
 			Log:     log,
 		})
@@ -1313,6 +1334,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		cfg:              cfg,
 		log:              log,
 		kv:               store,
+		replayCache:      sharedD5ReplayCache,
 		modules:          modules,
 		beginIngressStop: beginIngressStop,
 		chainReset:       chainResetMonitor,
@@ -1521,6 +1543,7 @@ func (a *App) Start(ctx context.Context) error {
 			if a.teeSvc != nil {
 				a.teeSvc.Stop()
 			}
+			a.closeReplayCache()
 			_ = a.kv.Close() // release the pebble file lock so the caller can retry the wiring
 			return fmt.Errorf("start %s: %w", m.name, err)
 		}
@@ -1537,10 +1560,43 @@ func (a *App) Stop(ctx context.Context) error {
 	if a.teeSvc != nil {
 		a.teeSvc.Stop()
 	}
+	a.closeReplayCache()
 	_ = a.kv.Close()
 	a.log.Info("nexus stopped")
 	return nil
 }
+
+// closeReplayCache writes the request nonces still waiting for the disk; the store must be open.
+func (a *App) closeReplayCache() {
+	if a.replayCache == nil {
+		return
+	}
+	if err := a.replayCache.Close(); err != nil {
+		a.log.Warn("replay cache close error", "err", err)
+	}
+}
+
+// replayPersistErrorReporter counts request nonces that did not reach the disk and logs them, at most
+// one line per replayPersistLogEvery: a failing disk reports about once per request.
+func replayPersistErrorReporter(log *slog.Logger, metrics *opsmetrics.Registry) func(int, error) {
+	var mu sync.Mutex
+	var last time.Time
+	unlogged := 0
+	return func(nonces int, err error) {
+		metrics.Add(opsmetrics.CounterReplayCache, "nonces_not_persisted", uint64(nonces))
+		mu.Lock()
+		defer mu.Unlock()
+		unlogged += nonces
+		if !last.IsZero() && time.Since(last) < replayPersistLogEvery {
+			return
+		}
+		log.Error("request nonces not written to disk: requests are still served, but a restart before those requests expire would accept them again",
+			"nonces", unlogged, "err", err)
+		last, unlogged = time.Now(), 0
+	}
+}
+
+const replayPersistLogEvery = 10 * time.Second
 
 func stopRuntimeModules(
 	ctx context.Context,

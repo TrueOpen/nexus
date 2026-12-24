@@ -80,7 +80,9 @@ func TestWireRequestAuthNegativeCases(t *testing.T) {
 			switch row.Base {
 			case "sdk_request":
 				e = envelopeFrom(t, f.SDKRequest)
-				opts = optsFor(t, f, f.SDKRequest, chainFor(t, f))
+				chain := chainFor(t, f)
+				chain.height = 1000
+				opts = optsFor(t, f, f.SDKRequest, chain)
 				opts.HeightExpiry = true
 			case "sdk_request_session", "session_grant":
 				e = envelopeFrom(t, f.SDKRequestSession)
@@ -91,7 +93,9 @@ func TestWireRequestAuthNegativeCases(t *testing.T) {
 				// Ingress passes the SignedOrder user as OrderUser; the vector's order is the grant user's.
 				e = envelopeFrom(t, f.SDKOpenTaskSession)
 				e.SessionGrant = grantFrom(t, f)
-				opts = optsFor(t, f, f.SDKOpenTaskSession, chainFor(t, f))
+				chain := chainFor(t, f)
+				chain.height = 1100
+				opts = optsFor(t, f, f.SDKOpenTaskSession, chain)
 				opts.HeightExpiry = true
 				opts.SessionAllowed = true
 				opts.OrderUser = e.SessionGrant.User

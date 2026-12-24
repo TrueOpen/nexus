@@ -538,7 +538,7 @@ func TestAPISignedUsageHeaderVerifiesInNexus(t *testing.T) {
 		r := httptest.NewRequest(http.MethodGet, "/v1/billing/usage/0x"+s+"/0x"+tk, nil)
 		r.Header.Set(dispatch.RequestAuthHeader, apiUsageRequestAuth)
 		code, _ := sdkauth.VerifyHTTPRequest(context.Background(), r, s, tk, sdkauth.VerifyOpts{
-			ChainID: chainID, Method: dispatch.MethodGetBillingUsage, NowMS: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli(),
+			ChainID: chainID, Method: dispatch.MethodGetBillingUsage, NowMS: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC).Add(-time.Minute).UnixMilli(),
 			Body: dispatch.GetBillingUsageBodyDigest(sid, tid), Bech32Prefix: "trueopen", ReplayCache: sdkauth.NewMemoryReplayCache(),
 			Chain: sdkauthtest.Chain{Height: 100, Keys: map[string][]byte{user.Address: user.PubKey}},
 		}, func(context.Context, string, string) (string, error) { return owner, nil })

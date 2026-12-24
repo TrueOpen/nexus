@@ -145,7 +145,7 @@ func optsFor(t *testing.T, f accountSigning, v signedTypedData, chain *fakeChain
 	t.Helper()
 	return VerifyOpts{
 		ChainID: v.Message["chainId"], Method: v.Message["method"],
-		NowMS: 1_700_000_000_000, Body: hash32(t, v.Message["bodyDigest"]), Bech32Prefix: "trueopen",
+		NowMS: 1_789_999_940_000, Body: hash32(t, v.Message["bodyDigest"]), Bech32Prefix: "trueopen",
 		Chain: chain, MaxSessionGrantBlocks: mustUint(t, f.SessionGrant.Context.MaxBlocks),
 	}
 }
@@ -262,7 +262,9 @@ func TestWalletSignedRequestMatchesWire(t *testing.T) {
 	if ReplayKey(e) != unescape(v.Envelope.ReplayKey) {
 		t.Fatalf("replay key %q, want %q", ReplayKey(e), v.Envelope.ReplayKey)
 	}
-	opts := optsFor(t, f, v, chainFor(t, f))
+	chain := chainFor(t, f)
+	chain.height = 1000 // sdk_request expires at height 1010 and assumes current_height 1000
+	opts := optsFor(t, f, v, chain)
 	opts.HeightExpiry = true // the OpenTask vector carries a chain-height expiry
 	if err := Verify(context.Background(), e, opts); err != nil {
 		t.Fatalf("Verify: %v", err)
@@ -318,7 +320,9 @@ func TestSessionSignedOpenTaskMatchesWire(t *testing.T) {
 	if err != nil || hex.EncodeToString(digest[:]) != v.Digest {
 		t.Fatalf("digest %x (%v), want %s", digest, err, v.Digest)
 	}
-	opts := optsFor(t, f, v, chainFor(t, f))
+	chain := chainFor(t, f)
+	chain.height = 1100 // sdk_request_open_task_session expires at height 1110 and assumes current_height 1100
+	opts := optsFor(t, f, v, chain)
 	opts.HeightExpiry = true
 	opts.SessionAllowed = true
 	opts.OrderUser = e.SessionGrant.User
