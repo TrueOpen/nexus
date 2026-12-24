@@ -32,6 +32,25 @@ unavailable" reports, the download proxy, and manual outages.
   `max_bundle_bytes` (`client_max_body_size 300m;`, preferably with
   `proxy_request_buffering off;`). Limit it to the audit buckets' `staging/`
   and `locked/` paths and to `GET`, `HEAD` and `PUT`.
+- `audit_material.key_service_allowed_private_cidrs` when a Worker registers a
+  key service address that is not public. After a machine restart (the ramfs
+  keys are gone), and when it rules on a report, nexus fetches the audit key
+  from the address the Worker confirmed. It dials public addresses only,
+  unless the address lies in a network listed here:
+
+  ```yaml
+  audit_material:
+    key_service_allowed_private_cidrs: ["127.0.0.1/32"]
+  ```
+
+  **The testnet needs exactly this value on every Task Builder**: its Workers
+  register `https://127.0.0.1:<port>`, a tunnel port on the Builder machine.
+  Set it before starting a version that has this check; without it the key
+  fetch is refused, and it shows only once the ramfs was cleared. Entries must
+  lie inside loopback, RFC 1918, 100.64.0.0/10 or IPv6 unique local; others
+  refuse the start. Listing a network lets a Worker direct this fetch at any
+  host in it, so keep it to the addresses in use. Redirects are never followed
+  and the certificate pin always applies.
 - `v1.material.download_proxy` (strongly recommended):
 
   ```yaml

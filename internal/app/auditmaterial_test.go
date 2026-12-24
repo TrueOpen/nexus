@@ -224,10 +224,10 @@ func TestC4KeyFetchPinsTheWorkerCertificate(t *testing.T) {
 	pin := sha256.Sum256(srv.Certificate().Raw)
 	s, _ := signer.NewFromHex(strings.Repeat("09", 32), "trueopen")
 	f := &c4KeyFetcher{
-		ring:          servicekey.Static(s, 3),
-		chainID:       "c4-chain",
-		operator:      "trueopen1rfjz7r3u8t65teavh5utquj3kwvsj983p3jclz",
-		allowLoopback: true,
+		ring:     servicekey.Static(s, 3),
+		chainID:  "c4-chain",
+		operator: "trueopen1rfjz7r3u8t65teavh5utquj3kwvsj983p3jclz",
+		allowed:  loopbackKeyNets(t),
 	}
 	task := bytes.Repeat([]byte{1}, 32)
 	got, err := f.FetchAuditKey(context.Background(), auditmat.KeyTarget{Worker: "w", Endpoint: srv.URL, CertSHA256: pin[:]}, task)
@@ -243,6 +243,33 @@ func TestC4KeyFetchPinsTheWorkerCertificate(t *testing.T) {
 	defer plain.Close()
 	if _, err := f.FetchAuditKey(context.Background(), auditmat.KeyTarget{Worker: "w", Endpoint: plain.URL, CertSHA256: pin[:]}, task); err == nil {
 		t.Fatal("a plaintext endpoint was accepted")
+	}
+}
+
+// loopbackKeyNets is the network the testnet opens for Worker key services behind a tunnel, through
+// the configuration path.
+func loopbackKeyNets(t *testing.T) []netip.Prefix {
+	t.Helper()
+	nets, err := config.AuditMaterialConfig{KeyServiceAllowedPrivateCIDRs: []string{"127.0.0.1/32"}}.KeyServicePrefixes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return nets
+}
+
+// An allowed network opens itself and nothing else.
+func TestC4KeyServiceAllowedNetworks(t *testing.T) {
+	allowed := loopbackKeyNets(t)
+	for raw, want := range map[string]bool{
+		"127.0.0.1": true, "::ffff:127.0.0.1": true, "93.184.216.34": true,
+		"127.0.0.2": false, "::1": false, "10.0.0.5": false, "169.254.169.254": false,
+	} {
+		if got := isAllowedKeyServiceAddr(netip.MustParseAddr(raw), allowed); got != want {
+			t.Errorf("%s allowed = %v, want %v", raw, got, want)
+		}
+	}
+	if isAllowedKeyServiceAddr(netip.MustParseAddr("127.0.0.1"), nil) {
+		t.Error("loopback is allowed without configuration")
 	}
 }
 
@@ -287,10 +314,10 @@ func TestC4KeyFetchBlocksRedirectsAndDefaultLoopback(t *testing.T) {
 
 	t.Run("client refuses 302 redirect without following second hop", func(t *testing.T) {
 		loopbackTestFetcher := &c4KeyFetcher{
-			ring:          servicekey.Static(s, 3),
-			chainID:       "c4-chain",
-			operator:      "trueopen1rfjz7r3u8t65teavh5utquj3kwvsj983p3jclz",
-			allowLoopback: true,
+			ring:     servicekey.Static(s, 3),
+			chainID:  "c4-chain",
+			operator: "trueopen1rfjz7r3u8t65teavh5utquj3kwvsj983p3jclz",
+			allowed:  loopbackKeyNets(t),
 		}
 		_, err := loopbackTestFetcher.FetchAuditKey(
 			context.Background(),

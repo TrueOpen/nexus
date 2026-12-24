@@ -105,6 +105,13 @@ func newC4Modules(d c4Deps) (c4Wiring, error) {
 		if err != nil {
 			return c4Wiring{}, err
 		}
+		keyNets, err := ac.KeyServicePrefixes()
+		if err != nil {
+			return c4Wiring{}, err
+		}
+		if len(keyNets) > 0 {
+			d.log.Info("audit key fetch may dial private networks", "cidrs", ac.KeyServiceAllowedPrivateCIDRs)
+		}
 		keyDir := ac.KeyDir
 		if keyDir == "" {
 			keyDir = auditmat.DefaultKeyDir
@@ -121,7 +128,7 @@ func newC4Modules(d c4Deps) (c4Wiring, error) {
 		if err != nil {
 			return c4Wiring{}, err
 		}
-		fetcher := &c4KeyFetcher{ring: d.ring, chainID: d.cfg.Chain.ChainID, operator: d.operator}
+		fetcher := &c4KeyFetcher{ring: d.ring, chainID: d.cfg.Chain.ChainID, operator: d.operator, allowed: keyNets}
 		// Package B (第 6 项): the panel view is an event-driven cache with
 		// the query as the fallback; app/v1_material.go feeds it the events.
 		panel := auditmat.NewEventPanel(chain, 0, nil)
@@ -461,18 +468,20 @@ func (k c4Keys) VerifyRequest(ctx context.Context, participant, operator string,
 // certificate (DER) that the confirmation also signed (H5). No CA is
 // consulted: the pin is the identity.
 type c4KeyFetcher struct {
-	ring          servicekey.Signer
-	chainID       string
-	operator      string
-	allowLoopback bool
-	lookupIP      func(ctx context.Context, host string) ([]netip.Addr, error)
+	ring     servicekey.Signer
+	chainID  string
+	operator string
+	// allowed are the non-public networks that may be dialed besides public addresses
+	// (audit_material.key_service_allowed_private_cidrs).
+	allowed  []netip.Prefix
+	lookupIP func(ctx context.Context, host string) ([]netip.Addr, error)
 	// client overrides the HTTP client (tests).
 	client func(target auditmat.KeyTarget) *http.Client
 }
 
 type pinnedTLSOptions struct {
-	allowLoopback bool
-	lookupIP      func(ctx context.Context, host string) ([]netip.Addr, error)
+	allowed  []netip.Prefix
+	lookupIP func(ctx context.Context, host string) ([]netip.Addr, error)
 }
 
 var blockedIPv4Prefixes = []netip.Prefix{
@@ -550,19 +559,22 @@ func isPublicUnicastAddr(addr netip.Addr) bool {
 	return true
 }
 
-func isAllowedKeyServiceAddr(addr netip.Addr, allowLoopback bool) bool {
+func isAllowedKeyServiceAddr(addr netip.Addr, allowed []netip.Prefix) bool {
 	if !addr.IsValid() {
 		return false
 	}
 	unmapped := addr.WithZone("").Unmap()
-	if allowLoopback && unmapped.IsLoopback() {
-		return true
+	for _, p := range allowed {
+		if p.Contains(unmapped) {
+			return true
+		}
 	}
 	return isPublicUnicastAddr(unmapped)
 }
 
 // pinnedTLSClient accepts exactly the leaf certificate whose DER hashes to
-// pin, refuses all HTTP redirects, and dials only validated public unicast IPs.
+// pin, refuses all HTTP redirects, and dials only public unicast IPs and
+// the networks in opts.allowed.
 func pinnedTLSClient(pin []byte, opts pinnedTLSOptions) *http.Client {
 	cfg := &tls.Config{
 		MinVersion:         tls.VersionTLS12,
@@ -607,8 +619,8 @@ func pinnedTLSClient(pin []byte, opts pinnedTLSOptions) *http.Client {
 			validated := make([]netip.Addr, 0, len(addrs))
 			for _, ip := range addrs {
 				clean := ip.WithZone("").Unmap()
-				if !isAllowedKeyServiceAddr(clean, opts.allowLoopback) {
-					return nil, fmt.Errorf("key service address %s is not a permitted public unicast IP", ip.String())
+				if !isAllowedKeyServiceAddr(clean, opts.allowed) {
+					return nil, fmt.Errorf("key service address %s is not a permitted public unicast IP (audit_material.key_service_allowed_private_cidrs opens private networks)", ip.String())
 				}
 				validated = append(validated, clean)
 			}
@@ -654,8 +666,8 @@ func (f *c4KeyFetcher) FetchAuditKey(ctx context.Context, target auditmat.KeyTar
 		return auditmaterial.Key{}, err
 	}
 	httpClient := pinnedTLSClient(target.CertSHA256, pinnedTLSOptions{
-		allowLoopback: f.allowLoopback,
-		lookupIP:      f.lookupIP,
+		allowed:  f.allowed,
+		lookupIP: f.lookupIP,
 	})
 	if f.client != nil {
 		httpClient = f.client(target)
