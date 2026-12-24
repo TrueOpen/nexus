@@ -268,7 +268,7 @@ func (c *Coordinator) relayExternalVerifyCommit(ctx context.Context, taskID stri
 		c.extRelay.mu.Unlock()
 	}()
 
-	res, submitErr := c.submit.SubmitVerifyCommit(context.Background(), chaincli.VerifyCommitTx{Commit: commit, Submitter: self})
+	res, submitErr := c.submit.SubmitVerifyCommit(context.Background(), chaincli.VerifyCommitTx{Commit: commit, Submitter: submitterAddress(c.submit, self)})
 	ack, onChain, relayErr = relayOutcomeFor(c.log, confirm, taskID, commitRelayItemFor(taskID, commit), res, submitErr)
 	completed = true
 	if onChain {
@@ -358,7 +358,7 @@ func (c *Coordinator) relayExternalVerifyResult(ctx context.Context, taskID stri
 		c.extRelay.mu.Unlock()
 	}()
 
-	res, submitErr := c.submit.SubmitVerifyResult(context.Background(), chaincli.VerifyResultTx{Receipt: receipt, Submitter: self})
+	res, submitErr := c.submit.SubmitVerifyResult(context.Background(), chaincli.VerifyResultTx{Receipt: receipt, Submitter: submitterAddress(c.submit, self)})
 	ack, onChain, relayErr = relayOutcomeFor(c.log, confirm, taskID, resultRelayItemFor(taskID, receipt), res, submitErr)
 	completed = true
 	if onChain {

@@ -463,7 +463,7 @@ func (f *taskFSM) submitPanelProposalLocked() {
 	}
 	tx := chaincli.OpenVerifyTx{
 		BuilderOperatorAddress: f.self, SessionID: f.sessionID, TaskID: f.taskID, WorkerOperatorAddress: f.winner,
-		VerifierHandraises: pending, Submitter: f.self,
+		VerifierHandraises: pending, Submitter: submitterAddress(f.submit, f.self),
 	}
 	result, err := f.submit.SubmitVerifierHandraises(context.Background(), tx)
 	for _, ex := range result.Excluded {

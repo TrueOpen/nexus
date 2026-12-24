@@ -117,3 +117,57 @@ func TestTLSClientRejectsUnexpectedPubKeyHash(t *testing.T) {
 		t.Fatalf("expected pubkey mismatch to abort the connection, got %v", err)
 	}
 }
+
+func TestWithTLSMinVersionEnforcesTLS13(t *testing.T) {
+	material, err := ingresstls.LoadOrCreate(config.IngressTLSConfig{Enabled: true}, t.TempDir(), []string{"127.0.0.1"})
+	if err != nil {
+		t.Fatalf("self-signed material: %v", err)
+	}
+	s, err := New(
+		slog.New(slog.NewTextHandler(io.Discard, nil)),
+		config.IngressConfig{ListenAddr: "127.0.0.1:0"},
+		AuthParams{Chain: testUserChain},
+		&fakeHandler{},
+		WithTLS(material.Certificate),
+		WithTLSMinVersion(tls.VersionTLS13),
+	)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Stop(context.Background()) })
+
+	tls12OnlyClient := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				InsecureSkipVerify: true,
+				MinVersion:         tls.VersionTLS12,
+				MaxVersion:         tls.VersionTLS12,
+			},
+		},
+	}
+	if _, err := tls12OnlyClient.Get("https://" + s.Addr() + "/healthz"); err == nil {
+		t.Fatal("TLS 1.2 client unexpectedly connected to TLS 1.3-only ingress listener")
+	}
+
+	tls13Client := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				InsecureSkipVerify: true,
+				MinVersion:         tls.VersionTLS13,
+			},
+		},
+	}
+	resp, err := tls13Client.Get("https://" + s.Addr() + "/healthz")
+	if err != nil {
+		t.Fatalf("TLS 1.3 client failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+}

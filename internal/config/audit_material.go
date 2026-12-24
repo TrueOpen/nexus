@@ -1,5 +1,11 @@
 package config
 
+import (
+	"fmt"
+	"net/netip"
+	"strings"
+)
+
 // AuditMaterialConfig is the V1 audit material plane of a Task Builder (C4).
 // Both switches default to false; with both off nothing of C4 starts: no
 // goroutine, route, chain read or transaction.
@@ -38,8 +44,48 @@ type AuditMaterialConfig struct {
 	// waits for one to finish. Default 1 GiB: one 256 MiB envelope with room
 	// for small ones beside it.
 	ConfirmMemoryBytes uint64 `yaml:"confirm_memory_bytes"`
+	// KeyServiceAllowedPrivateCIDRs are non-public networks the audit key fetch may dial besides
+	// public addresses, for Workers whose key service is reached over a tunnel or a private network
+	// (e.g. 127.0.0.1/32). Default empty: public addresses only. See KeyServicePrefixes.
+	KeyServiceAllowedPrivateCIDRs []string `yaml:"key_service_allowed_private_cidrs"`
 	// DataCenters are the S3 gateways, in preference order.
 	DataCenters []AuditDataCenterConfig `yaml:"data_centers"`
+}
+
+// privateNetworks are the networks key_service_allowed_private_cidrs may open: loopback, RFC 1918,
+// carrier-grade NAT and IPv6 unique local. Link-local (cloud metadata) is not among them.
+var privateNetworks = []netip.Prefix{
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("fc00::/7"),
+}
+
+// KeyServicePrefixes parses KeyServiceAllowedPrivateCIDRs. Each entry must be a CIDR with no host
+// bits set that lies inside one private network.
+func (c AuditMaterialConfig) KeyServicePrefixes() ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, raw := range c.KeyServiceAllowedPrivateCIDRs {
+		p, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil {
+			return nil, fmt.Errorf("audit_material.key_service_allowed_private_cidrs: %w", err)
+		}
+		if p != p.Masked() {
+			return nil, fmt.Errorf("audit_material.key_service_allowed_private_cidrs: %s has host bits set, use %s", p, p.Masked())
+		}
+		private := false
+		for _, n := range privateNetworks {
+			private = private || (n.Contains(p.Addr()) && p.Bits() >= n.Bits())
+		}
+		if !private {
+			return nil, fmt.Errorf("audit_material.key_service_allowed_private_cidrs: %s is not inside a loopback or private network", p)
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }
 
 // AuditDataCenterConfig is one S3 gateway. Secrets come from environment

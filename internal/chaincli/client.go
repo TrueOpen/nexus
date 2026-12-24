@@ -937,22 +937,29 @@ func (c *client) Syncing(ctx context.Context) (bool, error) {
 	return resp.Msg.GetSyncing(), nil
 }
 
-func (c *client) LatestHeight(ctx context.Context) (uint64, error) {
+// LatestBlockHeader queries CometBFT GetLatestBlock and returns (chain_id, height).
+func (c *client) LatestBlockHeader(ctx context.Context) (string, uint64, error) {
 	if c.latestBlock == nil {
-		return 0, fmt.Errorf("query latest height: latest-block gRPC client is not configured")
+		return "", 0, fmt.Errorf("query latest height: latest-block gRPC client is not configured")
 	}
 	resp, err := c.latestBlock.GetLatestBlock(ctx, connect.NewRequest(&cmtv1beta1.GetLatestBlockRequest{}))
 	if err != nil {
-		return 0, fmt.Errorf("query latest height: %s", redactSensitiveText(err.Error()))
+		return "", 0, fmt.Errorf("query latest height: %s", redactSensitiveText(err.Error()))
 	}
 	header := resp.Msg.GetBlock().GetHeader()
 	if header == nil || header.GetHeight() <= 0 {
-		return 0, fmt.Errorf("query latest height: GetLatestBlock returned an invalid header")
+		return "", 0, fmt.Errorf("query latest height: GetLatestBlock returned an invalid header")
 	}
-	if configured := strings.TrimSpace(c.cfg.ChainID); configured != "" && header.GetChainId() != "" && header.GetChainId() != configured {
-		return 0, fmt.Errorf("query latest height: chain id %q does not match configured %q", header.GetChainId(), configured)
+	headerChainID := strings.TrimSpace(header.GetChainId())
+	if configured := strings.TrimSpace(c.cfg.ChainID); configured != "" && headerChainID != "" && headerChainID != configured {
+		return "", 0, fmt.Errorf("query latest height: chain id %q does not match configured %q", headerChainID, configured)
 	}
-	return uint64(header.GetHeight()), nil
+	return headerChainID, uint64(header.GetHeight()), nil
+}
+
+func (c *client) LatestHeight(ctx context.Context) (uint64, error) {
+	_, h, err := c.LatestBlockHeader(ctx)
+	return h, err
 }
 
 // ErrVerifyRoundNotServed is the chain refusing to look up a commit or result row for a verify
