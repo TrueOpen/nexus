@@ -42,11 +42,62 @@ func TestALongTransactionOutageLosesNoReceipt(t *testing.T) {
 	h.chain.mu.Lock()
 	h.chain.failTx = 0
 	h.chain.mu.Unlock()
-	h.eventually("all applied after the outage", true, func() bool { return h.svc.Stats().Applied == 3 })
+	// A receipt is done as APPLIED or, when an earlier send already landed, as NOOP (see
+	// TestAStaleFailureOfTheSameHashCostsOnlyAResend). Either way the chain holds it exactly once.
+	h.eventually("all done after the outage", true, func() bool { st := h.svc.Stats(); return st.Applied+st.Noop >= 3 })
+	if st := h.svc.Stats(); st.Applied+st.Noop != 3 || st.Dropped != 0 || st.Outbox != 0 || st.Debts != 0 {
+		t.Fatalf("after the outage: %+v", st)
+	}
 	for _, id := range ids {
-		if ct, ok := h.chainTask(id); !ok || !ct.attested {
-			t.Fatalf("task %s: %+v", id, ct)
+		if ct, ok := h.chainTask(id); !ok || !ct.attested || ct.attestCount != 1 || ct.units != 4 {
+			t.Fatalf("task %s must be on chain exactly once with its units: %+v", id, ct)
 		}
+	}
+}
+
+// A resend can carry the hash of a send that failed (the fake chain hashes the message alone; on the
+// real chain only when the failed transaction did not consume its sequence). Until the resend is in a
+// block, the node still answers that hash with the old failure. Taking it for the resend's result
+// costs another send and nothing else: the receipt is on chain exactly once and is not dropped.
+// That last send is done as NOOP, or as APPLIED when the resend's own result is read first.
+func TestAStaleFailureOfTheSameHashCostsOnlyAResend(t *testing.T) {
+	h := newHarness(t, nil)
+	h.start()
+	h.chain.mu.Lock()
+	h.chain.failTx = 1
+	h.chain.mu.Unlock()
+	sent := func() []string {
+		h.sub.mu.Lock()
+		defer h.sub.mu.Unlock()
+		return append([]string(nil), h.sub.broadcasts...)
+	}
+	id := h.enqueue("stale", 4, true)
+	h.eventually("first send", false, func() bool { return len(sent()) == 1 })
+	h.chain.mine() // the first send fails in this block, the only failure on this chain
+	h.eventually("first failure read", false, func() bool { return h.svc.Stats().TxFailed >= 1 })
+	h.chain.mu.Lock()
+	h.chain.height += 2 // past the backoff, with no transaction executed
+	h.chain.mu.Unlock()
+	// No block runs a resend, yet a second failure is read: the first one's, under the same hash.
+	h.eventually("old failure read again", false, func() bool { return h.svc.Stats().TxFailed >= 2 })
+	b := sent()
+	if len(b) < 2 {
+		t.Fatalf("want a resend, got %v", b)
+	}
+	for _, hash := range b {
+		if hash != b[0] {
+			t.Fatalf("want every send under one hash, got %v", b)
+		}
+	}
+	if _, ok := h.chainTask(id); ok {
+		t.Fatal("the resend is not in a block yet")
+	}
+	h.eventually("done", true, func() bool { st := h.svc.Stats(); return st.Applied+st.Noop >= 1 })
+	if st := h.svc.Stats(); st.Applied+st.Noop != 1 || st.Outbox != 0 || st.Dropped != 0 || st.Debts != 0 {
+		t.Fatalf("want the receipt done once and nothing dropped: %+v", st)
+	}
+	if ct, ok := h.chainTask(id); !ok || !ct.attested || ct.attestCount != 1 || ct.units != 4 {
+		t.Fatalf("must be on chain exactly once with its units: %+v", ct)
 	}
 }
 

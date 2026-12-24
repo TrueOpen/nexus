@@ -580,6 +580,9 @@ func TestDownloadProxyServesASlowSteadyReceiverAtTheConfiguredRate(t *testing.T)
 	run := func(rate int, base time.Duration) (int, []string) {
 		svc, _, obs, h, clock := proxyRig(t, size, 1<<20)
 		svc.proxy.minRate, svc.proxy.writeBase = rate, base
+		// The last bytes sit in this side's send buffer (up to 4 MiB) and drain at the receiver's
+		// pace, about 2.5 s here: wait for them as long as production does.
+		svc.proxy.ackTimeout = DefaultProxyAckTimeout
 		srv := proxyServer(h)
 		defer srv.Close()
 		conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
