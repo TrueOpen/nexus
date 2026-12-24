@@ -66,6 +66,8 @@ type OutputReader interface {
 	// one chunk); the Fin only when every chunk fits.
 	OutputFramesUpTo(ctx context.Context, key taskdata.ObjectKey, afterSeq *uint64, maxBytes int) ([]taskdata.OutputFrame, error)
 	OutputStreamProgressOf(ctx context.Context, key taskdata.ObjectKey) (taskdata.OutputStreamProgress, bool, error)
+	// OutputStreamRevision changes after every write of the stream, within this process.
+	OutputStreamRevision(key taskdata.ObjectKey) uint64
 }
 
 // AttemptReader reads the current attempt of a task (attempt.Book).
@@ -138,6 +140,7 @@ type Sender struct {
 	streams map[string]*outStream // streamKey -> stream
 	retries map[string]*retry     // streamKey|peer -> backoff
 	probes  map[string]time.Time  // streamKey|peer -> next probe of a member marked lost
+	idle    map[string]idleOutput // streamKey|peer -> the output last found to have nothing to send
 	workers map[string]chan struct{}
 	// qmu guards queue alone, so a caller handing over a change never waits on s.mu (held while
 	// a change is turned into items, which may read the chain).
@@ -282,7 +285,7 @@ func NewSender(cfg SenderConfig) (*Sender, error) {
 		cfg.Clock = time.Now
 	}
 	s := &Sender{
-		cfg: cfg, log: cfg.Log, streams: map[string]*outStream{}, retries: map[string]*retry{}, probes: map[string]time.Time{},
+		cfg: cfg, log: cfg.Log, streams: map[string]*outStream{}, retries: map[string]*retry{}, probes: map[string]time.Time{}, idle: map[string]idleOutput{},
 		workers: map[string]chan struct{}{}, wake: make(chan struct{}, 1), redo: map[string]event{},
 	}
 	if s.log == nil {
@@ -900,6 +903,7 @@ func (s *Sender) prune(head uint64) {
 		for _, peer := range st.Peers {
 			delete(s.retries, key+"|"+peer)
 			delete(s.probes, key+"|"+peer)
+			delete(s.idle, key+"|"+peer)
 		}
 	}
 }

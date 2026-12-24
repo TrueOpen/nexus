@@ -172,6 +172,10 @@ func (s *Service) OutputFrames(ctx context.Context, key ObjectKey, afterSeq *uin
 }
 
 // OutputStreamProgressOf reads the stream progress without opening the stream.
+func (s *Service) OutputStreamRevision(key ObjectKey) uint64 {
+	return s.store.OutputStreamRevision(key)
+}
+
 func (s *Service) OutputStreamProgressOf(ctx context.Context, key ObjectKey) (OutputStreamProgress, bool, error) {
 	return s.store.OutputStreamProgressOf(ctx, key)
 }

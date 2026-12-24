@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"hash/maphash"
 	"io"
 	"log/slog"
 	"os"
@@ -131,6 +132,8 @@ type Store struct {
 	// outputStreams holds the in-progress streamed OUTPUT write streams, keyed by object key; a Task
 	// has at most one at a time.
 	outputStreams map[string]*OutputStream
+	// streamRevs counts the writes of stored output streams, see OutputStreamRevision.
+	streamRevs streamRevisions
 	// fetchReceiptMu serializes the read-modify-write of fetch receipt indexes.
 	fetchReceiptMu sync.Mutex
 	// blobWatches are the blob collections running without the exclusive maintenance lock; a
@@ -217,7 +220,8 @@ func NewStore(log *slog.Logger, root string, backend kv.Store, cfg Config, optio
 		log = slog.Default()
 	}
 	store := &Store{
-		log: log, root: root, backend: backend, cfg: cfg, diskUsage: filesystemUsage, directorySync: syncDirectory,
+		streamRevs: streamRevisions{seed: maphash.MakeSeed()},
+		log:        log, root: root, backend: backend, cfg: cfg, diskUsage: filesystemUsage, directorySync: syncDirectory,
 		fileSync: (*os.File).Sync, reservations: make(map[string]*reservationState), activeKeys: make(map[string]string),
 		outputStreams: make(map[string]*OutputStream),
 	}
