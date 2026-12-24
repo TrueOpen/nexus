@@ -1,7 +1,9 @@
-// Command nexus-tee-verify is the standalone, zero-trust third-party verifier for TrueOpen TEE
-// Builders (AMD SEV-SNP). Given ONLY on-chain Builder registration data (queried directly from a
-// TLS chain gRPC endpoint or supplied via flags) and expected reproducible build hashes, it fetches
-// and verifies the Builder's hardware attestation 100% offline against embedded official AMD roots.
+// Command nexus-tee-verify is the standalone third-party verifier for TrueOpen TEE Builders (AMD
+// SEV-SNP). Given on-chain Builder registration data (queried from a chain gRPC endpoint or supplied
+// via flags), it fetches the Builder's hardware attestation, verifies it against the embedded AMD
+// roots, and states which claims the report proves, which it does not, and which the machine only
+// reports about itself. It prints PASSED and exits 0 only when no claim is left unproven; exit code
+// 3 means the report is valid but incomplete, 1 that a check failed (see claims.go).
 package main
 
 import (
@@ -57,6 +59,7 @@ type verifyOptions struct {
 	ServicePubKeyHex       string
 	VRFPubKeyHex           string
 	MeasurementHex         string
+	MeasurementIsFullImage bool
 	BinarySHA256Hex        string
 	ProductLine            string
 	MinTCBSpec             string
@@ -99,8 +102,9 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&opts.TLSPubKeyHashHex, "tls-pubkey-hash", "", "Expected 32-byte hex TLS SPKI SHA-256 (auto-queried with --chain-grpc)")
 	fs.StringVar(&opts.ServicePubKeyHex, "service-pubkey", "", "Expected 33-byte hex compressed secp256k1 service pubkey (auto-queried with --chain-grpc)")
 	fs.StringVar(&opts.VRFPubKeyHex, "vrf-pubkey", "", "Expected 32-byte hex Ed25519 VRF pubkey (auto-queried with --chain-grpc)")
-	fs.StringVar(&opts.MeasurementHex, "measurement", "", "Expected 48-byte hex SEV-SNP launch MEASUREMENT (LAUNCH_DIGEST)")
-	fs.StringVar(&opts.BinarySHA256Hex, "binary-sha256", "", "Expected 32-byte hex reproducible SHA-256 of the nexus binary")
+	fs.StringVar(&opts.MeasurementHex, "measurement", "", "Expected 48-byte hex SEV-SNP launch MEASUREMENT (LAUNCH_DIGEST); proves the running code only together with --measurement-is-full-image")
+	fs.BoolVar(&opts.MeasurementIsFullImage, "measurement-is-full-image", false, "State that the --measurement value covers firmware, kernel, initrd, root filesystem and nexus. Do not set it where only the guest firmware is measured (GCP Confidential VMs)")
+	fs.StringVar(&opts.BinarySHA256Hex, "binary-sha256", "", "Expected 32-byte hex SHA-256 of the nexus binary; compared with what the machine reports about itself, which never proves the running code")
 	fs.StringVar(&opts.ProductLine, "product-line", "", "Expected AMD EPYC product line (Milan, Genoa, or Turin; required when --min-tcb is set)")
 	fs.StringVar(&opts.MinTCBSpec, "min-tcb", "", "Minimum acceptable firmware/microcode TCB floor (e.g. bl=4,tee=0,snp=31,ucode=225)")
 	fs.StringVar(&opts.CRLFile, "crl-file", "", "Optional PEM or DER X.509 CRL file signed by AMD ARK/ASK for offline revocation checks")
@@ -111,14 +115,14 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&opts.AllowInsecureChainGRPC, "allow-insecure-chain-grpc", false, "Allow non-TLS remote --chain-grpc endpoint (not recommended)")
 	fs.BoolVar(&opts.AllowInactiveBuilder, "allow-inactive-builder", false, "Allow verifying a registered Builder that is not in the active BuilderSet")
 	fs.BoolVar(&opts.AllowUnsealedKeys, "allow-unsealed-keys", false, "Allow security_policy.hardware_sealing_enabled=false for ephemeral-only mode")
-	fs.BoolVar(&opts.AllowUnpinned, "allow-unpinned", false, "Allow hardware-only report inspection without complete identity and code-hash anchors")
+	fs.BoolVar(&opts.AllowUnpinned, "allow-unpinned", false, "Inspect the hardware report without all anchors and exit 0 even when claims are not proven; the result still says so")
 	fs.StringVar(&opts.RootCertChainPEM, "root-cert-chain", "", "Optional custom ASK+ARK PEM file (defaults to embedded official AMD Milan/Genoa roots)")
 	fs.DurationVar(&opts.Timeout, "timeout", 20*time.Second, "Network query timeout")
 	fs.BoolVar(&opts.JSONOutput, "json", false, "Emit machine-readable JSON verification result")
 	fs.BoolVar(&opts.PrintVersion, "version", false, "Print version information and exit")
 
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return exitUsage
 	}
 	if opts.PrintVersion {
 		v := version
@@ -149,28 +153,19 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		} else {
 			fmt.Fprintf(stderr, "VERIFICATION FAILED: %v\n", err)
 		}
-		return 1
+		return exitFailed
 	}
 
+	report := buildVerificationReport(opts, res)
 	if opts.JSONOutput {
-		payload := struct {
-			Verified bool                    `json:"verified"`
-			Result   *tee.VerificationResult `json:"result"`
-		}{Verified: true, Result: res}
-		out, _ := json.MarshalIndent(payload, "", "  ")
+		out, _ := json.MarshalIndent(report, "", "  ")
 		fmt.Fprintln(stdout, string(out))
-		return 0
+		return report.exitCode(opts.AllowUnpinned)
 	}
 
-	if res.IdentityPinned && res.CodeHashPinned {
-		fmt.Fprintln(stdout, "VERIFICATION PASSED (AMD SEV-SNP Hardware Attestation + On-Chain Identity Bound)")
-	} else {
-		fmt.Fprintf(stdout, "UNPINNED HARDWARE-ONLY INSPECTION (NOT BOUND TO FULL IDENTITY/CODE ANCHORS: identity_pinned=%v, code_hash_pinned=%v)\n",
-			res.IdentityPinned, res.CodeHashPinned)
-	}
+	report.print(stdout)
 	fmt.Fprintf(stdout, "  tee_type:         %s (%s, report v%d, VMPL=%d, DEBUG=%v)\n",
 		res.TEEType, res.ProductLine, res.ReportVersion, res.VMPL, res.DebugEnabled)
-	fmt.Fprintf(stdout, "  anchors_pinned:   identity=%v code_hash=%v\n", res.IdentityPinned, res.CodeHashPinned)
 	fmt.Fprintf(stdout, "  chain_id:         %s\n", res.ChainID)
 	fmt.Fprintf(stdout, "  builder_address:  %s (active_builder_set=%v)\n", res.BuilderAddress, res.OnChainActiveBuilder)
 	fmt.Fprintf(stdout, "  tls_pubkey_hash:  %s\n", res.TLSPubKeyHash)
@@ -188,7 +183,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	if res.NonceHex != "" {
 		fmt.Fprintf(stdout, "  challenge_nonce:  %s\n", res.NonceHex)
 	}
-	return 0
+	return report.exitCode(opts.AllowUnpinned)
 }
 
 type chainIdentityReader interface {
@@ -389,6 +384,9 @@ type chainHeaderReader interface {
 }
 
 func validateMandatoryVerificationAnchors(opts verifyOptions) error {
+	if opts.MeasurementIsFullImage && strings.TrimSpace(opts.MeasurementHex) == "" {
+		return errors.New("--measurement-is-full-image requires --measurement")
+	}
 	if opts.AllowUnpinned {
 		return nil
 	}

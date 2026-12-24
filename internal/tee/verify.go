@@ -256,32 +256,39 @@ type ExpectedPolicy struct {
 
 // VerificationResult summarizes a verified SEV-SNP Builder attestation.
 type VerificationResult struct {
-	TEEType                string   `json:"tee_type"`
-	ProductLine            string   `json:"product_line"`
-	ReportVersion          uint32   `json:"report_version"`
-	VMPL                   uint32   `json:"vmpl"`
-	Policy                 uint64   `json:"policy"`
-	DebugEnabled           bool     `json:"debug_enabled"`
-	MeasurementHex         string   `json:"measurement_hex"`
-	ChipIDHex              string   `json:"chip_id_hex"`
-	ReportedTCB            uint64   `json:"reported_tcb"`
-	ReportedTCBParts       TCBParts `json:"reported_tcb_parts"`
-	ChainID                string   `json:"chain_id"`
-	BuilderAddress         string   `json:"builder_address"`
-	TLSPubKeyHash          string   `json:"tls_pubkey_hash"`
-	ServicePubKeyHex       string   `json:"service_pubkey_hex"`
-	VRFPubKeyHex           string   `json:"vrf_pubkey_hex"`
-	MatchedVRFSlot         string   `json:"matched_vrf_slot,omitempty"`
-	OnChainActiveBuilder   bool     `json:"on_chain_active_builder"`
-	IdentityPinned         bool     `json:"identity_pinned"`
-	CodeHashPinned         bool     `json:"code_hash_pinned"`
-	AutoGenerateKeys       bool     `json:"auto_generate_keys"`
-	HardwareSealingEnabled bool     `json:"hardware_sealing_enabled"`
-	BinarySHA256Hex        string   `json:"binary_sha256_hex"`
-	NonceHex               string   `json:"nonce_hex,omitempty"`
-	ARKSubject             string   `json:"ark_subject"`
-	ASKSubject             string   `json:"ask_subject"`
-	VCEKSubject            string   `json:"vcek_subject"`
+	TEEType              string   `json:"tee_type"`
+	ProductLine          string   `json:"product_line"`
+	ReportVersion        uint32   `json:"report_version"`
+	VMPL                 uint32   `json:"vmpl"`
+	Policy               uint64   `json:"policy"`
+	DebugEnabled         bool     `json:"debug_enabled"`
+	MeasurementHex       string   `json:"measurement_hex"`
+	ChipIDHex            string   `json:"chip_id_hex"`
+	ReportedTCB          uint64   `json:"reported_tcb"`
+	ReportedTCBParts     TCBParts `json:"reported_tcb_parts"`
+	ChainID              string   `json:"chain_id"`
+	BuilderAddress       string   `json:"builder_address"`
+	TLSPubKeyHash        string   `json:"tls_pubkey_hash"`
+	ServicePubKeyHex     string   `json:"service_pubkey_hex"`
+	VRFPubKeyHex         string   `json:"vrf_pubkey_hex"`
+	MatchedVRFSlot       string   `json:"matched_vrf_slot,omitempty"`
+	OnChainActiveBuilder bool     `json:"on_chain_active_builder"`
+	IdentityPinned       bool     `json:"identity_pinned"`
+	// MeasurementMatched: the hardware launch measurement equals the expected value. It covers only
+	// what the platform measures at launch, which may be no more than the guest firmware.
+	MeasurementMatched bool `json:"measurement_matched"`
+	// ReportedBinarySHA256Matched: the binary hash the attested software states about itself equals
+	// the expected value. It is not evidence of the code that runs.
+	ReportedBinarySHA256Matched bool `json:"reported_binary_sha256_matched"`
+	// NonceMatched: the report answers the verifier's challenge nonce.
+	NonceMatched           bool   `json:"nonce_matched"`
+	AutoGenerateKeys       bool   `json:"auto_generate_keys"`
+	HardwareSealingEnabled bool   `json:"hardware_sealing_enabled"`
+	BinarySHA256Hex        string `json:"binary_sha256_hex"`
+	NonceHex               string `json:"nonce_hex,omitempty"`
+	ARKSubject             string `json:"ark_subject"`
+	ASKSubject             string `json:"ask_subject"`
+	VCEKSubject            string `json:"vcek_subject"`
 }
 
 // VerifyAttestationBundle performs complete, deterministic, 100% offline cryptographic verification
@@ -636,35 +643,37 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 		normalizeHex(expected.TLSPubKeyHashHex) != "" &&
 		normalizeHex(expected.ServicePubKeyHex) != "" &&
 		(normalizeHex(expected.VRFPubKeyHex) != "" || normalizeHex(expected.PendingVRFPubKeyHex) != "")
-	codeHashPinned := normalizeHex(expected.BinarySHA256Hex) != "" || normalizeHex(expected.MeasurementHex) != ""
 
 	return &VerificationResult{
-		TEEType:                TEETypeAMDSEVSNP,
-		ProductLine:            trustedProd,
-		ReportVersion:          report.Version,
-		VMPL:                   report.VMPL,
-		Policy:                 report.Policy,
-		DebugEnabled:           false,
-		MeasurementHex:         gotMeasurementHex,
-		ChipIDHex:              hex.EncodeToString(report.ChipID[:]),
-		ReportedTCB:            report.ReportedTCB,
-		ReportedTCBParts:       reportedParts,
-		ChainID:                bundle.ChainID,
-		BuilderAddress:         bundle.BuilderAddress,
-		TLSPubKeyHash:          computedTLSHashHex,
-		ServicePubKeyHex:       hex.EncodeToString(servicePub),
-		VRFPubKeyHex:           gotVRFHex,
-		MatchedVRFSlot:         matchedVRFSlot,
-		OnChainActiveBuilder:   expected.OnChainActiveBuilder,
-		IdentityPinned:         identityPinned,
-		CodeHashPinned:         codeHashPinned,
-		AutoGenerateKeys:       bundle.SecurityPolicy.AutoGenerateKeys,
-		HardwareSealingEnabled: bundle.SecurityPolicy.HardwareSealingEnabled,
-		BinarySHA256Hex:        hex.EncodeToString(binarySHA256[:]),
-		NonceHex:               hex.EncodeToString(nonceBytes),
-		ARKSubject:             trustedRoots.ARK.Subject.String(),
-		ASKSubject:             trustedRoots.ASK.Subject.String(),
-		VCEKSubject:            vcek.Subject.String(),
+		TEEType:              TEETypeAMDSEVSNP,
+		ProductLine:          trustedProd,
+		ReportVersion:        report.Version,
+		VMPL:                 report.VMPL,
+		Policy:               report.Policy,
+		DebugEnabled:         false,
+		MeasurementHex:       gotMeasurementHex,
+		ChipIDHex:            hex.EncodeToString(report.ChipID[:]),
+		ReportedTCB:          report.ReportedTCB,
+		ReportedTCBParts:     reportedParts,
+		ChainID:              bundle.ChainID,
+		BuilderAddress:       bundle.BuilderAddress,
+		TLSPubKeyHash:        computedTLSHashHex,
+		ServicePubKeyHex:     hex.EncodeToString(servicePub),
+		VRFPubKeyHex:         gotVRFHex,
+		MatchedVRFSlot:       matchedVRFSlot,
+		OnChainActiveBuilder: expected.OnChainActiveBuilder,
+		IdentityPinned:       identityPinned,
+		// A given value that did not match was rejected above.
+		MeasurementMatched:          normalizeHex(expected.MeasurementHex) != "",
+		ReportedBinarySHA256Matched: normalizeHex(expected.BinarySHA256Hex) != "",
+		NonceMatched:                normalizeHex(expected.ExpectedNonceHex) != "",
+		AutoGenerateKeys:            bundle.SecurityPolicy.AutoGenerateKeys,
+		HardwareSealingEnabled:      bundle.SecurityPolicy.HardwareSealingEnabled,
+		BinarySHA256Hex:             hex.EncodeToString(binarySHA256[:]),
+		NonceHex:                    hex.EncodeToString(nonceBytes),
+		ARKSubject:                  trustedRoots.ARK.Subject.String(),
+		ASKSubject:                  trustedRoots.ASK.Subject.String(),
+		VCEKSubject:                 vcek.Subject.String(),
 	}, nil
 }
 

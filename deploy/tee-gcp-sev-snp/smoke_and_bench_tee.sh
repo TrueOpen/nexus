@@ -37,59 +37,59 @@ if [[ "${BUILDER_URL}" == https://127.* || "${BUILDER_URL}" == https://localhost
   EXTRA_VERIFY_ARGS+=(--allow-private-ip)
 fi
 
+# Exit codes of nexus-tee-verify: 0 every claim proven, 3 the report is valid but some claims are not
+# proven (expected here: on GCP the measurement covers only the guest firmware, so the running code is
+# never proven), 1 a check failed.
+IDENTITY_ARGS=(
+  --chain-id "${CHAIN_ID}"
+  --builder-address "${BUILDER_ADDR}"
+  --service-pubkey "${SERVICE_PUB}"
+  --vrf-pubkey "${VRF_PUB}"
+)
+expect_rejected() {
+  local what="$1" rc=0
+  shift
+  "${VERIFY_BIN}" "$@" >/dev/null 2>&1 || rc=$?
+  if [[ "${rc}" -ne 1 ]]; then
+    echo "FAIL: ${what}: verifier exited ${rc}, want 1" >&2
+    exit 1
+  fi
+  echo "  [OK] ${what} rejected."
+}
+
 echo "=== [2/4] Verifying live HTTPS attestation + fresh 32B hardware challenge nonce + TLS SPKI pin ==="
+VERIFY_RC=0
 "${VERIFY_BIN}" \
   --url "${BUILDER_URL}" \
-  --chain-id "${CHAIN_ID}" \
-  --builder-address "${BUILDER_ADDR}" \
+  "${IDENTITY_ARGS[@]}" \
   --tls-pubkey-hash "${TLS_PIN}" \
-  --service-pubkey "${SERVICE_PUB}" \
-  --vrf-pubkey "${VRF_PUB}" \
   --binary-sha256 "${BINARY_SHA256}" \
-  "${EXTRA_VERIFY_ARGS[@]}"
+  "${EXTRA_VERIFY_ARGS[@]}" || VERIFY_RC=$?
+if [[ "${VERIFY_RC}" -ne 0 && "${VERIFY_RC}" -ne 3 ]]; then
+  echo "FAIL: verifier exited ${VERIFY_RC}" >&2
+  exit 1
+fi
 
 echo "=== [3/4] Running negative tamper checks (must all FAIL verification) ==="
-if "${VERIFY_BIN}" \
-  --bundle-file "${TMP_DIR}/static_attestation.json" \
-  --static >/dev/null 2>&1; then
-  echo "FAIL: verifier accepted unpinned bundle without --allow-unpinned!" >&2
-  exit 1
-fi
-echo "  [OK] Unpinned verification without --allow-unpinned rejected."
+expect_rejected "Verification without anchors" \
+  --bundle-file "${TMP_DIR}/static_attestation.json" --static
 
-BAD_BIN_HASH="ffffffff${BINARY_SHA256:8}"
-if "${VERIFY_BIN}" \
-  --bundle-file "${TMP_DIR}/static_attestation.json" \
-  --static \
-  --chain-id "${CHAIN_ID}" \
-  --builder-address "${BUILDER_ADDR}" \
+expect_rejected "Altered binary SHA-256" \
+  --bundle-file "${TMP_DIR}/static_attestation.json" --static \
+  "${IDENTITY_ARGS[@]}" \
   --tls-pubkey-hash "${TLS_PIN}" \
-  --service-pubkey "${SERVICE_PUB}" \
-  --vrf-pubkey "${VRF_PUB}" \
-  --binary-sha256 "${BAD_BIN_HASH}" >/dev/null 2>&1; then
-  echo "FAIL: verifier accepted tampered binary_sha256!" >&2
-  exit 1
-fi
-echo "  [OK] Altered binary SHA-256 rejected."
+  --binary-sha256 "ffffffff${BINARY_SHA256:8}"
 
-BAD_TLS_PIN="00000000${TLS_PIN:8}"
-if "${VERIFY_BIN}" \
+expect_rejected "Mismatched TLS SPKI pin" \
   --url "${BUILDER_URL}" \
-  --chain-id "${CHAIN_ID}" \
-  --builder-address "${BUILDER_ADDR}" \
-  --tls-pubkey-hash "${BAD_TLS_PIN}" \
-  --service-pubkey "${SERVICE_PUB}" \
-  --vrf-pubkey "${VRF_PUB}" \
+  "${IDENTITY_ARGS[@]}" \
+  --tls-pubkey-hash "00000000${TLS_PIN:8}" \
   --binary-sha256 "${BINARY_SHA256}" \
-  "${EXTRA_VERIFY_ARGS[@]}" >/dev/null 2>&1; then
-  echo "FAIL: verifier accepted mismatched TLS SPKI pin!" >&2
-  exit 1
-fi
-echo "  [OK] Mismatched TLS SPKI pin rejected."
+  "${EXTRA_VERIFY_ARGS[@]}"
 
 echo "=== [4/4] Measuring cached /v1/tee/attestation and /healthz response latency (20 samples) ==="
 for i in $(seq 1 20); do
   curl -sk -o /dev/null -w "%{time_total}\n" "${BUILDER_URL}/v1/tee/attestation"
 done | awk '{sum+=$1; a[NR]=$1} END {asort(a); printf "  cached attestation latency: p50=%.2f ms, p95=%.2f ms, avg=%.2f ms\n", a[int(NR*0.5)]*1000, a[int(NR*0.95)]*1000, (sum/NR)*1000}'
 
-echo "ALL PHASE 1/2 ATTESTATION SMOKE CHECKS PASSED."
+echo "ALL PHASE 1/2 ATTESTATION SMOKE CHECKS PASSED (verifier exit code ${VERIFY_RC}: see the claims it lists as not proven)."

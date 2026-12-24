@@ -17,6 +17,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -147,14 +148,14 @@ func TestVerifierDefaultFailClosedPinningAndAllowUnpinnedOutput(t *testing.T) {
 		t.Fatalf("expected fail-closed missing code hash error, got rc=%d stdout=%q stderr=%q", rc, stdout.String(), stderr.String())
 	}
 
-	// 3. Explicit --allow-unpinned inspection succeeds, NEVER prints "On-Chain Identity Bound", and reports pinned booleans=false in JSON.
+	// 3. Explicit --allow-unpinned inspection succeeds, never prints PASSED, and reports verified=false in JSON.
 	stdout.Reset()
 	stderr.Reset()
 	rc = runCLI([]string{"--bundle-file", bundleFile, "--static", "--root-cert-chain", rootPEMFile, "--allow-unpinned"}, &stdout, &stderr)
 	if rc != 0 {
 		t.Fatalf("--allow-unpinned text mode failed: rc=%d stderr=%q", rc, stderr.String())
 	}
-	if strings.Contains(stdout.String(), "On-Chain Identity Bound") || !strings.Contains(stdout.String(), "UNPINNED HARDWARE-ONLY INSPECTION") {
+	if strings.Contains(stdout.String(), "PASSED") || !strings.Contains(stdout.String(), "VERIFICATION INCOMPLETE") {
 		t.Fatalf("unpinned banner misleadingly claimed identity binding: %q", stdout.String())
 	}
 
@@ -164,18 +165,17 @@ func TestVerifierDefaultFailClosedPinningAndAllowUnpinnedOutput(t *testing.T) {
 	if rc != 0 {
 		t.Fatalf("--allow-unpinned JSON mode failed: rc=%d stderr=%q", rc, stderr.String())
 	}
-	var jsonPayload struct {
-		Verified bool                    `json:"verified"`
-		Result   *tee.VerificationResult `json:"result"`
-	}
+	var jsonPayload verificationReport
 	if err := json.Unmarshal(stdout.Bytes(), &jsonPayload); err != nil {
 		t.Fatal(err)
 	}
-	if !jsonPayload.Verified || jsonPayload.Result.IdentityPinned || jsonPayload.Result.CodeHashPinned {
-		t.Fatalf("expected IdentityPinned=false and CodeHashPinned=false in --allow-unpinned JSON, got %+v", jsonPayload.Result)
+	if jsonPayload.Verified || !jsonPayload.HardwareVerified || jsonPayload.Result.IdentityPinned ||
+		jsonPayload.Result.MeasurementMatched || jsonPayload.Result.ReportedBinarySHA256Matched {
+		t.Fatalf("expected verified=false and nothing pinned in --allow-unpinned JSON, got %+v", jsonPayload)
 	}
 
-	// 4. Full 5-identity + code-hash pinned invocation succeeds with IdentityPinned=true, CodeHashPinned=true.
+	// 4. All 5 identity anchors plus the self-reported binary hash: every check passes, but the code
+	// is not proven, so the exit code is 3 and verified stays false.
 	stdout.Reset()
 	stderr.Reset()
 	rc = runCLI([]string{
@@ -187,14 +187,47 @@ func TestVerifierDefaultFailClosedPinningAndAllowUnpinnedOutput(t *testing.T) {
 		"--vrf-pubkey", hex.EncodeToString(vrfPub),
 		"--binary-sha256", hex.EncodeToString(binHash[:]),
 	}, &stdout, &stderr)
-	if rc != 0 {
-		t.Fatalf("fully pinned CLI invocation failed: rc=%d stderr=%q", rc, stderr.String())
+	if rc != exitIncomplete {
+		t.Fatalf("binary hash alone: rc=%d, want %d; stderr=%q", rc, exitIncomplete, stderr.String())
 	}
+	jsonPayload = verificationReport{}
 	if err := json.Unmarshal(stdout.Bytes(), &jsonPayload); err != nil {
 		t.Fatal(err)
 	}
-	if !jsonPayload.Result.IdentityPinned || !jsonPayload.Result.CodeHashPinned {
-		t.Fatalf("expected IdentityPinned=true and CodeHashPinned=true, got %+v", jsonPayload.Result)
+	if jsonPayload.Verified || !jsonPayload.Result.IdentityPinned || !jsonPayload.Result.ReportedBinarySHA256Matched ||
+		jsonPayload.Result.MeasurementMatched || !slices.Contains(claimNames(jsonPayload.NotProven), "code") {
+		t.Fatalf("binary hash alone must leave the code unproven, got %+v", jsonPayload)
+	}
+
+	// 5. A matching measurement without --measurement-is-full-image leaves the code unproven; with
+	// it the code is proven, and what is still missing keeps the result incomplete.
+	for _, fullImage := range []bool{false, true} {
+		stdout.Reset()
+		stderr.Reset()
+		args := []string{
+			"--bundle-file", bundleFile, "--static", "--root-cert-chain", rootPEMFile, "--json",
+			"--chain-id", "trueopen-testnet-1",
+			"--builder-address", opSG.Address(),
+			"--tls-pubkey-hash", tlsMat.PubKeyHash,
+			"--service-pubkey", hex.EncodeToString(svcSG.PubKeyCompressed()),
+			"--vrf-pubkey", hex.EncodeToString(vrfPub),
+			"--measurement", hex.EncodeToString(meas[:]),
+		}
+		if fullImage {
+			args = append(args, "--measurement-is-full-image")
+		}
+		if rc = runCLI(args, &stdout, &stderr); rc != exitIncomplete {
+			t.Fatalf("measurement (full image %v): rc=%d stderr=%q", fullImage, rc, stderr.String())
+		}
+		jsonPayload = verificationReport{}
+		if err := json.Unmarshal(stdout.Bytes(), &jsonPayload); err != nil {
+			t.Fatal(err)
+		}
+		if jsonPayload.Verified || slices.Contains(claimNames(jsonPayload.Proven), "code") != fullImage ||
+			!slices.Contains(claimNames(jsonPayload.NotProven), "freshness") ||
+			!slices.Contains(claimNames(jsonPayload.NotProven), "amd_root") {
+			t.Fatalf("measurement (full image %v): %+v", fullImage, jsonPayload)
+		}
 	}
 }
 

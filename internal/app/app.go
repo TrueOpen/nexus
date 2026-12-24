@@ -531,7 +531,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			}
 			ingressOpts = append(ingressOpts, ingress.WithBuilderDescriptor(descriptorBody))
 		}
-		taskSubmitter = coordinator.NewSignedSubmitter(log, taskChain, registrationChain, serviceRing, serviceRing, cfg.Chain)
+		taskSubmitter = coordinator.NewSignedSubmitter(log, taskChain, registrationChain,
+			protocolTxSigner(sg, serviceRing, sharedServiceKey), serviceRing, cfg.Chain)
 		if !sharedServiceKey {
 			coordinator.SetPaidAccountFallback(taskSubmitter, log, taskChain, sg, cfg.Chain)
 		}
@@ -1420,6 +1421,17 @@ var (
 	serviceKeyStartupWait = 15 * time.Second
 	serviceKeyRetry       = 5 * time.Second
 )
+
+// protocolTxSigner is the account that signs protocol transactions. A dedicated service key signs
+// them through the ring, since the chain expects the service address. With one key for both roles the
+// account signs itself: the address is the same, and it does not wait for the ring's first read of
+// the chain binding.
+func protocolTxSigner(account signer.Signer, ring *servicekey.Ring, shared bool) chaincli.TxSigner {
+	if shared {
+		return account
+	}
+	return ring
+}
 
 // serviceKeyModule reads the BUILDER service key binding before anything is served: the ring
 // signs nothing before its first read. A chain that does not answer in time does not stop the

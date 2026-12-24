@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha512"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
@@ -287,8 +288,8 @@ type fakeAppV1Node struct {
 	vrfPubKey     []byte
 	descriptor    *hubv1.ServiceDescriptorV1
 
-	mu             sync.Mutex
-	queriedAddrs   []string
+	mu               sync.Mutex
+	queriedAddrs     []string
 	broadcastSigners [][]byte
 	broadcastTypes   []string
 }
@@ -522,24 +523,59 @@ func writeKeystoreForSigner(t *testing.T, dir, name string, rawPrivSeed byte, pa
 	return sg, ksPath, pwPath
 }
 
-func TestColdOperatorAndDualKeyV1WiringSignsWithServiceKey(t *testing.T) {
+// TestTEEDisabledSharedKeySignsBeforeServiceKeyBindingIsRead: a Builder with one key for both roles
+// signs transactions as soon as it starts, as before TEE support; a dedicated service key waits until
+// the ring read the chain binding.
+func TestTEEDisabledSharedKeySignsBeforeServiceKeyBindingIsRead(t *testing.T) {
+	account := mustSigner(t, 0x31)
+	chain := &wiringChain{Client: chaincli.NewStub(slog.New(slog.DiscardHandler), config.ChainConfig{})}
+	shared, err := servicekey.NewRing(chain, wiringPrefix, account.Address(), nil, account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txSigner := protocolTxSigner(account, shared, true)
+	if txSigner.Address() != account.Address() {
+		t.Fatalf("shared key signs as %s, want the operator %s", txSigner.Address(), account.Address())
+	}
+	if _, err := txSigner.SignDigest([32]byte{1}); err != nil {
+		t.Fatalf("shared key refused to sign before the ring read the binding: %v", err)
+	}
+
+	service := mustSigner(t, 0x32)
+	dedicated, err := servicekey.NewRing(chain, wiringPrefix, account.Address(), nil, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	txSigner = protocolTxSigner(account, dedicated, false)
+	if txSigner.Address() != service.Address() {
+		t.Fatalf("dedicated key signs as %s, want the service address %s", txSigner.Address(), service.Address())
+	}
+	if _, err := txSigner.SignDigest([32]byte{1}); !errors.Is(err, servicekey.ErrNotRefreshed) {
+		t.Fatalf("dedicated key before the ring read the binding: err = %v, want ErrNotRefreshed", err)
+	}
+}
+
+// TestColdOperatorDualKeyAndSharedKeyV1Wiring runs all three key layouts with tee.enabled=false. The
+// shared-key case is the deployment from before TEE support: the operator key signs, and nothing of
+// TEE is reachable.
+func TestColdOperatorDualKeyAndSharedKeyV1Wiring(t *testing.T) {
 	withV1Chain(t, true, nil, true)
 	for _, p := range []string{"APP_C4_ADMIN", "APP_C4_UP", "APP_C4_DOWN"} {
 		t.Setenv(p+"_ACCESS_KEY", "test-access")
 		t.Setenv(p+"_SECRET_KEY", "test-secret")
 	}
 
-	for _, coldOperatorMode := range []bool{true, false} {
-		name := "dual-key"
-		if coldOperatorMode {
-			name = "cold-operator"
-		}
+	for _, name := range []string{"cold-operator", "dual-key", "shared-key"} {
+		coldOperatorMode, sharedKeyMode := name == "cold-operator", name == "shared-key"
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			operatorSG, opKS, opPW := writeKeystoreForSigner(t, root, "operator", 0x21, "op-pass-123456")
 			serviceSG, svcKS, svcPW := writeKeystoreForSigner(t, root, "service", 0x22, "svc-pass-123456")
 			if operatorSG.Address() == serviceSG.Address() {
 				t.Fatal("operator and service addresses must be distinct")
+			}
+			if sharedKeyMode {
+				serviceSG, svcKS, svcPW = operatorSG, "", ""
 			}
 
 			vrfSeed := bytes.Repeat([]byte{0x33}, ed25519.SeedSize)
@@ -631,6 +667,9 @@ func TestColdOperatorAndDualKeyV1WiringSignsWithServiceKey(t *testing.T) {
 				DownloaderEnv: "APP_C4_DOWN",
 			}}
 
+			if cfg.TEE.Enabled {
+				t.Fatal("tee.enabled must default to false")
+			}
 			log := slog.New(slog.NewTextHandler(io.Discard, nil))
 			application, err := New(cfg, log)
 			if err != nil {
@@ -667,6 +706,25 @@ func TestColdOperatorAndDualKeyV1WiringSignsWithServiceKey(t *testing.T) {
 				if !bytes.Equal(pk, serviceSG.PubKeyCompressed()) {
 					t.Fatalf("%s tx[%d] (%s) signed by %x, want hot service pubkey %x", name, i, types[i], pk, serviceSG.PubKeyCompressed())
 				}
+			}
+
+			if application.TEEService() != nil {
+				t.Fatal("a TEE service exists with tee.enabled=false")
+			}
+			httpClient := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+				DisableKeepAlives: true,
+				TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, // loopback test server
+			}}
+			resp, err := httpClient.Get("https://" + application.IngressAddr() + tee.AttestationPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusNotFound {
+				t.Fatalf("%s returned %d with tee.enabled=false, want 404", tee.AttestationPath, resp.StatusCode)
+			}
+			if sharedKeyMode {
+				return // the account signer is the service key: there is no separate paid account
 			}
 
 			// Also verify SweepDeadline behavior on NewSignedSubmitter + SetPaidAccountFallback.
