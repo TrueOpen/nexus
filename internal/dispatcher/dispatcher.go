@@ -253,6 +253,15 @@ type Keys interface {
 	CortexRotation(ctx context.Context, operator string) (uint64, error)
 }
 
+// OfferReads names the candidate whose checks before an offer read the chain.
+type OfferReads struct {
+	Operator       string
+	ModelID        []byte
+	ProfileVersion uint32
+	// Stakeless orders are not checked against the bond floor.
+	Stakeless bool
+}
+
 // Inputs opens the stored INPUT of an order version.
 type Inputs interface {
 	OpenInput(ctx context.Context, sessionID, taskID, taskHash string) (io.ReadCloser, uint64, error)
@@ -367,6 +376,11 @@ type Config struct {
 	// order's exact value (Pricing), else the largest value the chain can derive. nil checks
 	// nothing.
 	BondMultiple BondMultiple
+	// Preread, when set, starts together the chain reads that the checks of a candidate (its key
+	// rotation, bond rules and quota) need. The checks run with the returned context, which hands
+	// them the answers; the returned function ends the reads nobody waits for. nil: each check
+	// reads when it is its turn.
+	Preread func(ctx context.Context, r OfferReads) (context.Context, func())
 	// Liability filters candidates before offering tickets under stakeless admission based on live
 	// ServiceBond available bond (bonded) or CortexNode in-flight duty count (unbonded). nil checks nothing.
 	Liability LiabilityFilter

@@ -12,6 +12,8 @@ import (
 	hubv1 "github.com/TrueOpen/nexus/gen/trueopen/hub/v1"
 	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/dispatcher"
+	"github.com/TrueOpen/nexus/internal/preread"
+	"github.com/TrueOpen/nexus/internal/servicekey"
 	"github.com/TrueOpen/nexus/internal/workerquota"
 )
 
@@ -31,7 +33,8 @@ func workerQuota(deps orderDispatchDeps, od *orderDispatch) (dispatcher.Quota, d
 	refresh := time.Duration(deps.Config.WorkerQuotaRefreshMs) * time.Millisecond
 	var floor dispatcher.BondFloor
 	if reader, ok := chain.(chaincli.WorkerBondFloorReader); ok {
-		floor = newWorkerBondFloor(chain, reader, refresh, time.Now, od.chainHead)
+		od.bondRules = newWorkerBondFloor(chain, reader, refresh, time.Now, od.chainHead)
+		floor = od.bondRules
 	}
 	reader, ok := chain.(chaincli.WorkerQuotaReader)
 	if !ok {
@@ -44,7 +47,8 @@ func workerQuota(deps orderDispatchDeps, od *orderDispatch) (dispatcher.Quota, d
 // workerBondMultiple builds the reader of the chain's worker_bond_order_value_multiple rule; nil
 // when the chain client cannot read it. Unlike the quota and the floor it is not switched by
 // dispatch.worker_quota_refresh_ms: a Worker's bond row is then read again every
-// bondFloorParamsRefresh.
+// bondFloorParamsRefresh. With the floor's reader it shares that one's bond rows, so an order
+// checked against both rules reads the row once.
 func workerBondMultiple(deps orderDispatchDeps, od *orderDispatch) dispatcher.BondMultiple {
 	chain := deps.HubChain
 	if chain == nil {
@@ -54,13 +58,37 @@ func workerBondMultiple(deps orderDispatchDeps, od *orderDispatch) dispatcher.Bo
 	if !ok {
 		return nil
 	}
-	refresh := time.Duration(deps.Config.WorkerQuotaRefreshMs) * time.Millisecond
-	if refresh == 0 {
-		refresh = bondFloorParamsRefresh
+	if od.bondRules == nil {
+		refresh := time.Duration(deps.Config.WorkerQuotaRefreshMs) * time.Millisecond
+		if refresh == 0 {
+			refresh = bondFloorParamsRefresh
+		}
+		od.bondRules = newWorkerBondFloor(chain, nil, refresh, time.Now, od.chainHead)
 	}
-	f := newWorkerBondFloor(chain, nil, refresh, time.Now, od.chainHead)
-	f.multiples = reader
-	return f
+	od.bondRules.multiples = reader
+	return od.bondRules
+}
+
+// maxPrereads bounds the chain reads under way ahead of the checks, over all orders. One ticket
+// needs at most five.
+const maxPrereads = 20
+
+// prereadOffer returns the dispatcher's Preread: it starts together the chain reads its checks of
+// a candidate make one after the other.
+func prereadOffer(od *orderDispatch, keys servicekey.Resolver) func(context.Context, dispatcher.OfferReads) (context.Context, func()) {
+	limit := preread.NewLimiter(maxPrereads)
+	cache, _ := keys.(*servicekey.Cache)
+	return func(ctx context.Context, r dispatcher.OfferReads) (context.Context, func()) {
+		g := preread.Open(ctx, limit)
+		if cache != nil {
+			cache.Preread(g, servicekey.ParticipantCortex, r.Operator)
+		}
+		if od.bondRules != nil {
+			od.bondRules.preread(g, r)
+		}
+		od.Quota.Preread(g, r.Operator)
+		return g.Context(ctx), g.Close
+	}
 }
 
 // bondFloorParamsRefresh bounds how long the Hub's Worker bond parameters (floors, the order
@@ -205,10 +233,18 @@ func (f *workerBondFloor) readMultiple(ctx context.Context) (uint32, bool) {
 	if known && at.fresh(stamp.at, stamp.height, bondFloorParamsRefresh) {
 		return k, true
 	}
-	fresh, err := f.multiples.QueryWorkerBondOrderValueMultiple(ctx)
-	if err != nil {
+	read, taken := preread.Take[stamped[uint32]](ctx, prereadMultiple)
+	if !taken {
+		read.Value.stamp = stamp
+		read.Value.value, read.Err = f.multiples.QueryWorkerBondOrderValueMultiple(ctx)
+	}
+	if read.Err != nil {
 		return k, known // keep an older answer rather than none
 	}
+	if known && at.at.After(read.Value.stamp.at) {
+		return k, true // another order's read was started after this one
+	}
+	fresh, stamp := read.Value.value, read.Value.stamp
 	f.mu.Lock()
 	f.multiple, f.multipleKnown, f.multipleAt = fresh, true, stamp
 	f.mu.Unlock()
@@ -276,10 +312,18 @@ func (f *workerBondFloor) readFloors(ctx context.Context) (chaincli.WorkerBondFl
 	if floors != nil && at.fresh(stamp.at, stamp.height, bondFloorParamsRefresh) {
 		return floors, true
 	}
-	fresh, err := f.params.QueryWorkerBondFloors(ctx)
-	if err != nil || fresh == nil {
+	read, taken := preread.Take[stamped[chaincli.WorkerBondFloors]](ctx, prereadFloors)
+	if !taken {
+		read.Value.stamp = stamp
+		read.Value.value, read.Err = f.params.QueryWorkerBondFloors(ctx)
+	}
+	if read.Err != nil || read.Value.value == nil {
 		return floors, floors != nil // keep an older answer rather than none
 	}
+	if floors != nil && at.at.After(read.Value.stamp.at) {
+		return floors, true // another order's read was started after this one
+	}
+	fresh, stamp := read.Value.value, read.Value.stamp
 	f.mu.Lock()
 	f.floors, f.floorsAt = fresh, stamp
 	f.mu.Unlock()
@@ -287,7 +331,7 @@ func (f *workerBondFloor) readFloors(ctx context.Context) (chaincli.WorkerBondFl
 }
 
 func (f *workerBondFloor) readTier(ctx context.Context, modelID []byte, profileVersion uint32) (uint32, bool) {
-	key := fmt.Sprintf("%x@%d", modelID, profileVersion)
+	key := tierKey(modelID, profileVersion)
 	f.mu.Lock()
 	tier, ok := f.tiers[key]
 	f.mu.Unlock()
@@ -312,18 +356,77 @@ func (f *workerBondFloor) readBond(ctx context.Context, operator string) (cached
 	if ok && cached.at.fresh(stamp.at, stamp.height, f.refresh) {
 		return cached, true
 	}
-	state, err := f.chain.QueryServiceBond(ctx, operator)
+	read, taken := preread.Take[stamped[*hubv1.ServiceBondState]](ctx, prereadBond+operator)
+	if !taken {
+		read.Value.stamp = stamp
+		read.Value.value, read.Err = f.chain.QueryServiceBond(ctx, operator)
+	}
+	state, stamp := read.Value.value, read.Value.stamp
 	switch {
-	case errors.Is(err, chaincli.ErrNotFound):
+	case errors.Is(read.Err, chaincli.ErrNotFound):
 		state = &hubv1.ServiceBondState{} // no bond row: a bond of zero
-	case err != nil:
+	case read.Err != nil:
 		return cached, ok // keep an older answer rather than none
+	}
+	if ok && cached.at.at.After(stamp.at) {
+		return cached, true // another order's read was started after this one
 	}
 	fresh := cachedBond{active: state.GetActiveBond(), effective: state.GetEffectiveActiveBond(), effectiveEpoch: state.GetEffectiveBondEpoch(), at: stamp}
 	f.mu.Lock()
 	f.bonds[operator] = fresh
 	f.mu.Unlock()
 	return fresh, true
+}
+
+// stamped is a chain answer read ahead with the stamp of its start.
+type stamped[T any] struct {
+	value T
+	stamp readStamp
+}
+
+const (
+	prereadFloors   = "worker-bond-floors"
+	prereadMultiple = "worker-bond-multiple"
+	prereadBond     = "service-bond/"
+)
+
+func startStamped[T any](g *preread.Group, key string, stamp readStamp, fn func(context.Context) (T, error)) {
+	preread.Start(g, key, func(ctx context.Context) (stamped[T], error) {
+		value, err := fn(ctx)
+		return stamped[T]{value, stamp}, err
+	})
+}
+
+// preread starts, in g, the chain reads BelowFloor and BelowMultiple need now for r. The bond row
+// is read ahead only when a rule last seen in force needs it, so no order reads more than its
+// checks do; the Profile's tier and the epoch length are left to them.
+func (f *workerBondFloor) preread(g *preread.Group, r dispatcher.OfferReads) {
+	stamp := f.stamp()
+	f.mu.Lock()
+	floors, multiple := f.floors, f.multiple
+	bond, haveBond := f.bonds[r.Operator]
+	tier, haveTier := f.tiers[tierKey(r.ModelID, r.ProfileVersion)]
+	floorsFresh := floors != nil && f.floorsAt.fresh(stamp.at, stamp.height, bondFloorParamsRefresh)
+	multipleFresh := f.multipleKnown && f.multipleAt.fresh(stamp.at, stamp.height, bondFloorParamsRefresh)
+	f.mu.Unlock()
+
+	checksFloor := f.params != nil && !r.Stakeless
+	if checksFloor && !floorsFresh {
+		startStamped(g, prereadFloors, stamp, f.params.QueryWorkerBondFloors)
+	}
+	if f.multiples != nil && !multipleFresh {
+		startStamped(g, prereadMultiple, stamp, f.multiples.QueryWorkerBondOrderValueMultiple)
+	}
+	needsBond := checksFloor && haveTier && floors[tier] > 0 || f.multiples != nil && multiple > 0
+	if needsBond && !(haveBond && bond.at.fresh(stamp.at, stamp.height, f.refresh)) {
+		startStamped(g, prereadBond+r.Operator, stamp, func(ctx context.Context) (*hubv1.ServiceBondState, error) {
+			return f.chain.QueryServiceBond(ctx, r.Operator)
+		})
+	}
+}
+
+func tierKey(modelID []byte, profileVersion uint32) string {
+	return fmt.Sprintf("%x@%d", modelID, profileVersion)
 }
 
 // workerQuotaViews is the public statistics' reader of the ledger; nil without one.

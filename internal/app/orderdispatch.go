@@ -68,6 +68,8 @@ type orderDispatch struct {
 	// Quota is the Worker quota ledger the dispatcher asks before a ticket goes out; nil when the
 	// check is off or the chain client cannot read the quota.
 	Quota *workerquota.Ledger
+	// bondRules reads the Worker bond floor and the bond multiple; nil when neither is checked.
+	bondRules *workerBondFloor
 	// Liability caches ServiceBond and CortexNode liability facts per block for pre-dispatch
 	// filtering under stakeless admission; nil when HubChain cannot read liability params.
 	Liability *workerLiability
@@ -345,6 +347,7 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 		Sync: od.Sync, Metrics: deps.Metrics, Draining: od.draining, Log: deps.Log,
 		Quota: dispatcherQuota, Pricing: pricing, BondFloor: bondFloor, BondMultiple: workerBondMultiple(deps, od), Liability: liabilityFilter,
 		Estimator: dispatcherEstimator, BillingDemoter: billingDemoter,
+		Preread: prereadOffer(od, deps.Keys.Resolver),
 	}, params.walk)
 	if err != nil {
 		return nil, err

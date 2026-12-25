@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/TrueOpen/nexus/internal/chaincli"
+	"github.com/TrueOpen/nexus/internal/preread"
 )
 
 // DefaultCacheTTL bounds how long a cached current service key may be served when the rotation
@@ -53,16 +54,49 @@ func (c *Cache) QueryCurrentServiceKey(ctx context.Context, participantType, ope
 	if ok && c.now().Before(entry.expires) {
 		return entry.state, nil
 	}
-	state, err := c.resolver.QueryCurrentServiceKey(ctx, participantType, operator)
-	if err != nil {
-		return chaincli.ServiceKeyState{}, err
+	read, taken := preread.Take[generationState](ctx, key.preread())
+	if !taken || read.Value.generation != generation {
+		// Not read ahead, or a key changed since that read was started: it may show the old one.
+		read.Value.state, read.Err = c.resolver.QueryCurrentServiceKey(ctx, participantType, operator)
+		read.Value.at = c.now()
 	}
+	if read.Err != nil {
+		return chaincli.ServiceKeyState{}, read.Err
+	}
+	state := read.Value.state
 	c.mu.Lock()
 	if c.generation == generation {
-		c.entries[key] = cacheEntry{state: state, expires: c.now().Add(c.ttl)}
+		c.entries[key] = cacheEntry{state: state, expires: read.Value.at.Add(c.ttl)}
 	}
 	c.mu.Unlock()
 	return state, nil
+}
+
+// generationState is a key read ahead: the cache generation it was started in and when it was
+// answered.
+type generationState struct {
+	state      chaincli.ServiceKeyState
+	generation uint64
+	at         time.Time
+}
+
+func (k cacheKey) preread() string { return "service-key/" + k.participantType + "/" + k.operator }
+
+// Preread starts, in g, the chain read that QueryCurrentServiceKey needs now; none while the key
+// is cached.
+func (c *Cache) Preread(g *preread.Group, participantType, operator string) {
+	key := cacheKey{participantType, operator}
+	c.mu.Lock()
+	entry, ok := c.entries[key]
+	generation := c.generation
+	c.mu.Unlock()
+	if ok && c.now().Before(entry.expires) {
+		return
+	}
+	preread.Start(g, key.preread(), func(ctx context.Context) (generationState, error) {
+		state, err := c.resolver.QueryCurrentServiceKey(ctx, participantType, operator)
+		return generationState{state, generation, c.now()}, err
+	})
 }
 
 // Invalidate drops every cached key of operator, in all participant domains.

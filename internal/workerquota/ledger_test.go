@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/TrueOpen/nexus/internal/preread"
 )
 
 type fakeSource struct {
@@ -227,3 +229,37 @@ func TestSnapshotShowsChainAndLocalFigures(t *testing.T) {
 		t.Fatalf("snapshot = %+v", got)
 	}
 }
+
+// A figure read ahead is not used once another order's later read was answered: that answer
+// already counts recorded orders whose reservations it dropped here, and the older one does not.
+func TestReadAheadDoesNotUndoALaterRead(t *testing.T) {
+	now := time.Unix(1000, 0)
+	src := &aheadSource{facts: Facts{Enforced: true, Quota: 100, Remaining: 100}}
+	l := New(src, Options{Refresh: time.Nanosecond, Now: func() time.Time { return now }})
+	if d := l.Admit(context.Background(), "w", "first", 80, time.Hour); !d.OK {
+		t.Fatalf("first order: %+v", d)
+	}
+	now = now.Add(time.Second)
+	g := preread.Open(context.Background(), preread.NewLimiter(1))
+	defer g.Close()
+	l.Preread(g, "w")
+	ctx := g.Context(context.Background())
+	if r, ok := preread.Take[quotaRead](ctx, prereadKey("w")); !ok || r.Value.facts.Remaining != 100 {
+		t.Fatalf("read ahead = %+v, %v", r, ok)
+	}
+	// The chain records the first order and another order's check reads the new figure.
+	now = now.Add(time.Second)
+	l.Settle("first")
+	src.facts.Remaining = 20
+	now = now.Add(time.Second)
+	if d := l.Check(context.Background(), "w", "other", 10); !d.OK || d.Local != 0 {
+		t.Fatalf("the later read: %+v", d)
+	}
+	if d := l.Admit(ctx, "w", "second", 80, time.Hour); d.OK || d.Facts.Remaining != 20 {
+		t.Fatalf("second order = %+v, want refused at 20 remaining", d)
+	}
+}
+
+type aheadSource struct{ facts Facts }
+
+func (s *aheadSource) WorkerQuota(context.Context, string) (Facts, error) { return s.facts, nil }
