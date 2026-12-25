@@ -81,8 +81,17 @@ func TestOutstandingLeavesOutTheOutputOfAMemberThatKeepsNone(t *testing.T) {
 // the members applied its items nothing is outstanding, also for a stream stored by a version that
 // did not keep the order's kind.
 func TestOutstandingLeavesOutTheOutputOfAnOrderThatDeliversAFile(t *testing.T) {
+	for _, kind := range []sharedv1.TaskType{
+		sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION, sharedv1.TaskType_TASK_TYPE_VIDEO_GENERATION,
+		sharedv1.TaskType_TASK_TYPE_SPEECH_GENERATION, sharedv1.TaskType_TASK_TYPE_SPEECH_TRANSCRIPTION,
+	} {
+		t.Run(kind.String(), func(t *testing.T) { testNoOutputOwed(t, kind) })
+	}
+}
+
+func testNoOutputOwed(t *testing.T, kind sharedv1.TaskType) {
 	e := newEnv(t)
-	e.taskType = sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION
+	e.taskType = kind
 	e.fx = newFixture(e)
 	f := e.fx
 	f.putAccepted()
@@ -103,7 +112,7 @@ func TestOutstandingLeavesOutTheOutputOfAnOrderThatDeliversAFile(t *testing.T) {
 		t.Fatalf("stream = %+v, want a recorded winner and a member that would keep output", st)
 	}
 	if got := owed(); len(got) != 0 {
-		t.Fatalf("M applied every item of an image order but is listed: %+v", got)
+		t.Fatalf("M applied every item of the order but is listed: %+v", got)
 	}
 
 	old := e.s.streams[key].clone()
@@ -118,6 +127,42 @@ func TestOutstandingLeavesOutTheOutputOfAnOrderThatDeliversAFile(t *testing.T) {
 	e.openSender()
 	if got := owed(); len(got) != 0 {
 		t.Fatalf("after a restart over an older store M is listed: %+v", got)
+	}
+}
+
+// A text order streams its output: it stays outstanding until the output is sealed at the member, also
+// after a restart, which looks for file orders among the stored streams.
+func TestOutstandingKeepsTheUnsealedOutputOfATextOrder(t *testing.T) {
+	e := newEnv(t)
+	f := e.fx
+	if kind := f.order.GetTaskType(); kind != sharedv1.TaskType_TASK_TYPE_CHAT {
+		t.Fatalf("fixture order is %s, want a chat order", kind)
+	}
+	f.putAccepted()
+	f.recordOnChain()
+	f.writeOutput(e.dData, e.worker, []string{"hello"}, false)
+	e.s.OrderChanged(f.accepted())
+	e.s.Recorded(f.recordedAttempt())
+	e.sync()
+	owed := func() bool {
+		for _, o := range e.s.Outstanding() {
+			if o.Peer == e.m.op && o.Output {
+				return true
+			}
+		}
+		return false
+	}
+	if !owed() {
+		t.Fatal("the unsealed output is not outstanding")
+	}
+	e.openSender()
+	if e.s.streams[streamKey(f.sessionHex(), f.sequence)].FileOutput || !owed() {
+		t.Fatal("after a restart the unsealed output is not outstanding")
+	}
+	f.writeOutput(e.dData, e.worker, []string{"hello", "!"}, true)
+	e.s.deliverPeer(context.Background(), e.m.op)
+	if owed() {
+		t.Fatal("the sealed output is still outstanding")
 	}
 }
 
