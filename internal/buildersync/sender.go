@@ -393,8 +393,9 @@ func (s *Sender) Counts() SenderCounts {
 }
 
 // Outstanding is what one member has not acknowledged of one order's sync stream: Items sync items,
-// and Output while the recorded winner's output is not sealed at the member. Peer is empty for a
-// change still queued, not turned into items yet.
+// and Output while the recorded winner's output is not sealed at the member. A member that answered
+// that it keeps no output replicas is sent no output, so none is outstanding for it. Peer is empty
+// for a change still queued, not turned into items yet.
 type Outstanding struct {
 	SessionID string
 	Sequence  uint64
@@ -430,7 +431,8 @@ func (s *Sender) Outstanding() []Outstanding {
 			if acked := st.Acked[peer]; acked < st.Last {
 				o.Items = st.Last - acked
 			}
-			o.Output = st.Winner != nil && !st.Output[peer].Sealed
+			output := st.Output[peer]
+			o.Output = st.Winner != nil && !output.Sealed && !output.NotHeld
 			if o.Items > 0 || o.Output {
 				out = append(out, o)
 			}
