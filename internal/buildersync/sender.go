@@ -20,6 +20,7 @@ import (
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/attempt"
 	"github.com/TrueOpen/nexus/internal/chaincli"
+	"github.com/TrueOpen/nexus/internal/diffusion"
 	"github.com/TrueOpen/nexus/internal/dispatchevidence"
 	"github.com/TrueOpen/nexus/internal/kv"
 	"github.com/TrueOpen/nexus/internal/opsmetrics"
@@ -208,6 +209,9 @@ type outStream struct {
 	// Winner is set once the order item was queued: the chain recorded it.
 	Winner       *winnerRef `json:"winner,omitempty"`
 	ExpireHeight uint64     `json:"expire_height"`
+	// FileOutput is set for an image, video or speech order: its Worker delivers one file to every
+	// member itself, so there is no output stream to pass on.
+	FileOutput bool `json:"file_output,omitempty"`
 }
 
 // winnerRef is the recorded winner whose output follows the order item.
@@ -310,7 +314,22 @@ func NewSender(cfg SenderConfig) (*Sender, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, st := range s.streams {
+		// A stream stored before FileOutput was kept does not carry it: the order's evidence tells.
+		if st.Winner == nil || st.FileOutput {
+			continue
+		}
+		if ev, _, found, err := cfg.Evidence.ByTicket(st.Winner.TicketHash); err == nil && found {
+			var signed taskv1.SignedOrderV2
+			st.FileOutput = proto.Unmarshal(ev.SignedOrder, &signed) == nil && deliversFile(signed.GetOrder())
+		}
+	}
 	return s, nil
+}
+
+// deliversFile reports whether an order's Worker delivers a file and streams no output.
+func deliversFile(order *taskv1.TaskOrderV3) bool {
+	return diffusion.IsDiffusionTaskType(order.GetTaskType())
 }
 
 func setDefault[T comparable](v *T, def T) {
@@ -393,8 +412,10 @@ func (s *Sender) Counts() SenderCounts {
 }
 
 // Outstanding is what one member has not acknowledged of one order's sync stream: Items sync items,
-// and Output while the recorded winner's output is not sealed at the member. Peer is empty for a
-// change still queued, not turned into items yet.
+// and Output while the recorded winner's output is not sealed at the member. No output is
+// outstanding for an order that streams none (FileOutput), nor for a member that answered that it
+// keeps no output replicas: neither is ever sent any. Peer is empty
+// for a change still queued, not turned into items yet.
 type Outstanding struct {
 	SessionID string
 	Sequence  uint64
@@ -430,7 +451,8 @@ func (s *Sender) Outstanding() []Outstanding {
 			if acked := st.Acked[peer]; acked < st.Last {
 				o.Items = st.Last - acked
 			}
-			o.Output = st.Winner != nil && !st.Output[peer].Sealed
+			output := st.Output[peer]
+			o.Output = st.Winner != nil && !st.FileOutput && !output.Sealed && !output.NotHeld
 			if o.Items > 0 || o.Output {
 				out = append(out, o)
 			}
@@ -672,6 +694,7 @@ func (s *Sender) newStream(ctx context.Context, view *dispatchevidence.Order) (*
 		BuilderSetID: group.BuilderSetID, BuilderSetHash: append([]byte(nil), group.BuilderSetHash[:]...), Peers: peers,
 		Acked: map[string]uint64{}, Output: map[string]outputAck{}, Lost: map[string]bool{},
 		Rounds: map[string]bool{}, Inputs: map[string]bool{}, Attempts: map[string]string{},
+		FileOutput: deliversFile(signed.GetOrder()),
 	}
 	return st, nil
 }

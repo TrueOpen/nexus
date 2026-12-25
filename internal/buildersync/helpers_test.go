@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	nexusv1 "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1"
+	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/internal/attempt"
 	"github.com/TrueOpen/nexus/internal/chaincli"
@@ -327,15 +328,16 @@ func (m *member) frames() []taskdata.OutputFrame {
 
 // env is a dispatching Builder D syncing to member M of a group {D, M, X}.
 type env struct {
-	t       *testing.T
-	d, m, x party
-	worker  party
-	other   party // a Cortex that is not the winner
-	keys    *fakeKeys
-	groups  *fakeGroups
-	records *fakeRecords
-	peers   *loopPeers
-	clock   *fakeClock
+	taskType sharedv1.TaskType // of the fixture's order; zero keeps the vector's
+	t        *testing.T
+	d, m, x  party
+	worker   party
+	other    party // a Cortex that is not the winner
+	keys     *fakeKeys
+	groups   *fakeGroups
+	records  *fakeRecords
+	peers    *loopPeers
+	clock    *fakeClock
 
 	dStore    kv.Store
 	dEvidence *dispatchevidence.Store
@@ -516,6 +518,9 @@ func newFixtureBound(e *env, bound uint64) *fixture {
 	f.order.ChainId, f.order.UserAddress, f.order.SessionId, f.order.OrderSequence = testChainID, f.user, f.sessionID, f.sequence
 	f.order.InputHash, f.order.InputSizeBytes, f.order.EarliestSubmitHeight = inputHash[:], uint64(len(f.input)), testESH
 	f.order.BuilderSetId, f.order.BuilderSetHash = "set-1", fill(0x5e)
+	if e.taskType != 0 {
+		f.order.TaskType = e.taskType
+	}
 	taskHash, err := nodecontract.TaskOrderHashV3(f.order)
 	if err != nil {
 		t.Fatal(err)
