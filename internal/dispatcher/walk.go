@@ -795,14 +795,24 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 			skip = opsmetrics.SkipOfferGateWait
 		}
 	}
+	readCtx, endReads := ctx, func() {}
+	if skip == "" && d.cfg.Preread != nil {
+		// The chain reads of the checks below start together; the checks still run in their order,
+		// so what refuses a member first, and how an unreadable answer counts, stays the same. A
+		// refusal ends the reads the remaining checks would have used.
+		order := o.signed.GetOrder()
+		readCtx, endReads = d.cfg.Preread(ctx, OfferReads{Operator: operator, ModelID: order.GetModelId(),
+			ProfileVersion: order.GetProfileVersion(), Stakeless: st.stakeless()})
+	}
+	defer endReads()
 	switch {
 	case skip != "":
-	case d.cortexPending(ctx, operator, o.signed.GetOrder().GetEarliestSubmitHeight()):
+	case d.cortexPending(readCtx, operator, o.signed.GetOrder().GetEarliestSubmitHeight()):
 		skip = opsmetrics.SkipRotationPending
 	default:
 		// Last, so a member that is skipped anyway holds no quota. The hold covers the accept
 		// window; an accept extends it until the entry is recorded.
-		skip = d.quotaSkip(ctx, o, operator, time.Duration(timeoutMs)*time.Millisecond+quotaOfferMargin)
+		skip = d.quotaSkip(readCtx, o, operator, time.Duration(timeoutMs)*time.Millisecond+quotaOfferMargin)
 		if skip != "" {
 			break
 		}
@@ -818,6 +828,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		}
 		reservation, reserved = r, true
 	}
+	endReads()
 	if skip != "" {
 		// Passed over for any reason: the order no longer waits for this candidate's gate.
 		d.kickAll(d.offers.leave(operator, o.key(), now))

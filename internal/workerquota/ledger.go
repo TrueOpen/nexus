@@ -25,6 +25,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/TrueOpen/nexus/internal/preread"
 )
 
 // ErrUnsupported is the Source's answer on a chain that does not serve the Worker quota query.
@@ -310,11 +312,23 @@ func (l *Ledger) read(ctx context.Context, operator string, now time.Time) (Fact
 	}
 	l.mu.Unlock()
 
-	start := l.opts.Now()
-	facts, err := l.src.WorkerQuota(ctx, operator)
-	at := l.opts.Now()
+	var facts Facts
+	var err error
+	var start, at time.Time
+	if ahead, ok := preread.Take[quotaRead](ctx, prereadKey(operator)); ok {
+		facts, err, start, at = ahead.Value.facts, ahead.Err, ahead.Value.start, ahead.Value.at
+	} else {
+		start = l.opts.Now()
+		facts, err = l.src.WorkerQuota(ctx, operator)
+		at = l.opts.Now()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if c, ok := l.facts[operator]; ok && c.known && err == nil && c.at.After(at) {
+		// Another order's read was answered after this one. The reservations it already counts may
+		// be gone, so the older figure must not be used, nor replace it.
+		return c.facts, true
+	}
 	switch {
 	case errors.Is(err, ErrUnsupported):
 		l.unsupportedUntil = at.Add(l.opts.UnsupportedRetry)
@@ -336,6 +350,35 @@ func (l *Ledger) read(ctx context.Context, operator string, now time.Time) (Fact
 		}
 	}
 	return facts, true
+}
+
+// quotaRead is a chain figure read ahead, with when it was started and answered.
+type quotaRead struct {
+	facts     Facts
+	start, at time.Time
+}
+
+func prereadKey(operator string) string { return "worker-quota/" + operator }
+
+// Preread starts, in g, the chain read that Admit or Check of operator needs now; none while the
+// figure is cached.
+func (l *Ledger) Preread(g *preread.Group, operator string) {
+	if l == nil || l.src == nil {
+		return
+	}
+	now := l.opts.Now()
+	l.mu.Lock()
+	c, ok := l.facts[operator]
+	fresh := now.Before(l.unsupportedUntil) || ok && now.Sub(c.at) < l.opts.Refresh
+	l.mu.Unlock()
+	if fresh {
+		return
+	}
+	preread.Start(g, prereadKey(operator), func(ctx context.Context) (quotaRead, error) {
+		start := l.opts.Now()
+		facts, err := l.src.WorkerQuota(ctx, operator)
+		return quotaRead{facts: facts, start: start, at: l.opts.Now()}, err
+	})
 }
 
 func (l *Ledger) expireLocked(now time.Time) {
