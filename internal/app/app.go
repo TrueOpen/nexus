@@ -786,6 +786,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 			SessionGrants: taskdata.SessionGrantEnv{
 				Chain: userChain, MaxBlocks: sessionGrantBlocks,
 				SessionKeys: sessionKeys.cache, LocalTask: localTaskRecord(coord.TaskOwner),
+				HeldOutput: taskStore.HoldsOutput, ChainTask: chainTaskByID(taskChain),
 			},
 			Attempts:        attempts,
 			AnchorPanels:    anchorPanels,
