@@ -1139,6 +1139,15 @@ func (s *Store) unindex(key ObjectKey) {
 	}
 }
 
+// HoldsOutput reports whether ref is the OUTPUT this Builder stores for its (session, task).
+func (s *Store) HoldsOutput(ref ObjectRef) (bool, error) {
+	if ref.Kind != ObjectKindOutput {
+		return false, nil
+	}
+	held, found, err := s.indexedRef(objectIndexKey(ref.SessionID, ref.TaskID, ObjectKindOutput))
+	return err == nil && found && held == ref, err
+}
+
 func (s *Store) indexedRef(indexKey string) (ObjectRef, bool, error) {
 	raw, found, err := s.backend.GetWithError(kv.NSTaskDataObjectIndex, indexKey)
 	if err != nil {

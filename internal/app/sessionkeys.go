@@ -69,3 +69,16 @@ func localTaskRecord(owner func(ctx context.Context, sessionID, taskID string) (
 		return err == nil, err
 	}
 }
+
+// chainTaskByID is the chain's record of a Task read by task_id alone, nil when the client cannot
+// read it that way (a registered-key request then needs a local record). QueryTask with a session
+// is not used here: it fills a session missing from the chain's answer with the one asked for.
+func chainTaskByID(chain chaincli.Client) func(context.Context, string) (chaincli.OnChainTask, error) {
+	reader, ok := chain.(interface {
+		QueryTaskByID(ctx context.Context, taskID string) (chaincli.OnChainTask, error)
+	})
+	if !ok {
+		return nil
+	}
+	return reader.QueryTaskByID
+}

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/TrueOpen/nexus/internal/chaincli"
 	"github.com/TrueOpen/nexus/internal/eip712"
 	"github.com/TrueOpen/nexus/internal/nodecontract"
 	"github.com/TrueOpen/nexus/internal/sdkauth"
@@ -109,6 +110,11 @@ type SessionGrantEnv struct {
 	// LocalTask reports whether this Builder holds a local record of the Task; an error is a
 	// failed read, not an absent record.
 	LocalTask func(ctx context.Context, sessionID, taskID string) (bool, error)
+	// HeldOutput and ChainTask, when both set, let a Builder without a local record of the Task
+	// answer such a request for an OUTPUT it stores: HeldOutput reports whether exactly this ref is
+	// stored here, ChainTask reads the Task by task_id alone and names its session and user.
+	HeldOutput func(ref ObjectRef) (bool, error)
+	ChainTask  func(ctx context.Context, taskID string) (chaincli.OnChainTask, error)
 }
 
 // sessionAllowed reports whether a session key may sign this request: only metadata and fetch of an
