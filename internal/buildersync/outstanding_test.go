@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	sharedv1 "github.com/TrueOpen/nexus/gen/trueopen/shared/v1"
 	"github.com/TrueOpen/nexus/internal/taskdata"
 )
 
@@ -73,6 +74,50 @@ func TestOutstandingLeavesOutTheOutputOfAMemberThatKeepsNone(t *testing.T) {
 		if o.Peer == e.m.op {
 			t.Fatalf("M is owed nothing but is listed: %+v", o)
 		}
+	}
+}
+
+// An image, video or speech order streams no output: its Worker delivers the file to every member. Once
+// the members applied its items nothing is outstanding, also for a stream stored by a version that
+// did not keep the order's kind.
+func TestOutstandingLeavesOutTheOutputOfAnOrderThatDeliversAFile(t *testing.T) {
+	e := newEnv(t)
+	e.taskType = sharedv1.TaskType_TASK_TYPE_IMAGE_GENERATION
+	e.fx = newFixture(e)
+	f := e.fx
+	f.putAccepted()
+	f.recordOnChain()
+	e.s.OrderChanged(f.accepted())
+	e.s.Recorded(f.recordedAttempt())
+	e.sync()
+	key := streamKey(f.sessionHex(), f.sequence)
+	owed := func() (out []Outstanding) {
+		for _, o := range e.s.Outstanding() {
+			if o.Peer == e.m.op {
+				out = append(out, o)
+			}
+		}
+		return out
+	}
+	if st := e.s.streams[key]; st.Winner == nil || st.Output[e.m.op].NotHeld || st.Output[e.m.op].Sealed {
+		t.Fatalf("stream = %+v, want a recorded winner and a member that would keep output", st)
+	}
+	if got := owed(); len(got) != 0 {
+		t.Fatalf("M applied every item of an image order but is listed: %+v", got)
+	}
+
+	old := e.s.streams[key].clone()
+	old.FileOutput = false
+	op, err := streamOp(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.dStore.WriteBatch(op); err != nil {
+		t.Fatal(err)
+	}
+	e.openSender()
+	if got := owed(); len(got) != 0 {
+		t.Fatalf("after a restart over an older store M is listed: %+v", got)
 	}
 }
 
