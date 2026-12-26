@@ -12,9 +12,11 @@ import (
 // The storage may belong to somebody the gateway does not trust. Its version id is signed into the
 // material receipt that the Worker submits itself when the gateway does not. The chain has no limit
 // of its own for the field (validator x/task/keeper/v1c4_self_rescue.go), but it charges 10 gas for
-// every transaction byte: a Worker's gas limit of 250000 ends at about 25 kB, the largest fee-exempt
-// gas of 1000000 at about 100 kB, and CometBFT's default mempool refuses more than 1 MiB. A response
-// header can be larger than all three.
+// every transaction byte. A Worker sizes its gas by simulation, 1.3 times the gas used, so beyond
+// about 75 kB it exceeds the 1000000 gas that is free of fees and the Worker must pay. Its
+// configured gas limit, often 250000, applies only when the simulation fails: then about 25 kB is
+// the end. CometBFT's default mempool refuses more than 1 MiB in any case. A response header can be
+// larger than all of these.
 func TestHostileVersionIDsAreRefused(t *testing.T) {
 	for name, tc := range map[string]struct {
 		id string

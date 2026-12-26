@@ -44,9 +44,16 @@ back with the hash the Worker declared and the chain locked, so changed bytes ar
 
 **An honest Worker can still lose money to a hostile storage.** The storage can answer the health probe correctly and spoil only
 real uploads. The gateway then keeps sending heartbeats, so the chain does not stop the Worker's clock, and the Worker turns to
-the next gateway selected for the order. If the storage of every selected gateway is hostile, the upload window ends, the chain
-pauses the Worker, and repeated cases are charged to its bond. Before mainnet, the gateways selected for one order must not all
-belong to one operator or use one storage. Copies of the material on several gateways reduce the risk but do not remove it.
+the next gateway selected for the order. If the storage of every selected gateway is hostile, the upload window ends and the chain
+pauses the Worker. With the parameters of the testnet genesis file (the current parameters on the chain decide):
+
+- Material that arrives in the late window (172800 blocks, about 24 hours) costs 5% of the bond per settlement period. The first
+  two late periods in the rolling window are free.
+- Material that has still not arrived when the late window ends costs 50% of the bond **the first time**. The second time within
+  the window (5184000 blocks, about 30 days) the whole bond is slashed and the Worker is removed for good.
+
+**Required before mainnet: the gateways selected for one order must not all belong to one operator or use one storage.** The chain
+does not check this today. Copies of the material on several gateways reduce the risk but do not remove it.
 
 The values never reach dispatch, signatures, keys or the chain connection, which come from the measured configuration.
 
