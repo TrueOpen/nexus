@@ -33,6 +33,14 @@ func TestValidateTEEAcceptsHardenedProductionConfig(t *testing.T) {
 	if !bytes.Equal(raw1, raw2) {
 		t.Fatalf("canonical policy JSON is not deterministic: %s vs %s", raw1, raw2)
 	}
+	// Verifiers built before these fields existed must still accept a gateway without a boot chain.
+	if s := string(raw1); strings.Contains(s, "boot_chain") || strings.Contains(s, "key_sealing") {
+		t.Fatalf("policy of a gateway without a boot chain changed: %s", s)
+	}
+	cfg.TEE.BootChain = TEEBootChainGCEVTPM
+	if snap, _, err := cfg.CanonicalTEESecurityPolicy(); err != nil || snap.KeySealing != TEEKeySealingVTPM {
+		t.Fatalf("policy with a boot chain: %+v, %v", snap, err)
+	}
 	if !snap1.GRPCReflectionDisabled || !snap1.ProtectedStorageRequired || !snap1.IngressTLSEnabled || !snap1.AutoGenerateKeys || !snap1.HardwareSealingEnabled {
 		t.Fatalf("unexpected policy snapshot flags: %+v", snap1)
 	}

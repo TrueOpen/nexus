@@ -61,6 +61,9 @@ type verifyOptions struct {
 	MeasurementHex         string
 	MeasurementIsFullImage bool
 	BinarySHA256Hex        string
+	ImageManifestFile      string
+	FirmwareEndorsement    string
+	RejectMeasurements     string
 	ProductLine            string
 	MinTCBSpec             string
 	CRLFile                string
@@ -103,7 +106,10 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&opts.ServicePubKeyHex, "service-pubkey", "", "Expected 33-byte hex compressed secp256k1 service pubkey (auto-queried with --chain-grpc)")
 	fs.StringVar(&opts.VRFPubKeyHex, "vrf-pubkey", "", "Expected 32-byte hex Ed25519 VRF pubkey (auto-queried with --chain-grpc)")
 	fs.StringVar(&opts.MeasurementHex, "measurement", "", "Expected 48-byte hex SEV-SNP launch MEASUREMENT (LAUNCH_DIGEST); proves the running code only together with --measurement-is-full-image")
-	fs.BoolVar(&opts.MeasurementIsFullImage, "measurement-is-full-image", false, "State that the --measurement value covers firmware, kernel, initrd, root filesystem and nexus. Do not set it where only the guest firmware is measured (GCP Confidential VMs)")
+	fs.BoolVar(&opts.MeasurementIsFullImage, "measurement-is-full-image", false, "State that the --measurement value covers firmware, kernel, initrd, root filesystem and nexus. Refused for Compute Engine, where it covers only the guest firmware; use --image-manifest there")
+	fs.StringVar(&opts.ImageManifestFile, "image-manifest", "", "Manifest of the expected image (image.json of the image build); proves the running code through the vTPM quote of the boot chain")
+	fs.StringVar(&opts.FirmwareEndorsement, "firmware-endorsement", "", "File with Google's signed endorsement of the guest firmware, or \"auto\" to download it for the reported measurement (the signature is checked against the embedded Google root)")
+	fs.StringVar(&opts.RejectMeasurements, "reject-measurements", "", "File with SEV-SNP launch measurements to refuse even though Google signed them, one 48-byte hex value per line, # starts a comment")
 	fs.StringVar(&opts.BinarySHA256Hex, "binary-sha256", "", "Expected 32-byte hex SHA-256 of the nexus binary; compared with what the machine reports about itself, which never proves the running code")
 	fs.StringVar(&opts.ProductLine, "product-line", "", "Expected AMD EPYC product line (Milan, Genoa, or Turin; required when --min-tcb is set)")
 	fs.StringVar(&opts.MinTCBSpec, "min-tcb", "", "Minimum acceptable firmware/microcode TCB floor (e.g. bl=4,tee=0,snp=31,ucode=225)")
@@ -180,6 +186,10 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "  reported_tcb:     0x%016x (bl=%d tee=%d snp=%d ucode=%d)\n",
 		res.ReportedTCB, res.ReportedTCBParts.BlSPL, res.ReportedTCBParts.TeeSPL,
 		res.ReportedTCBParts.SnpSPL, res.ReportedTCBParts.UcodeSPL)
+	if res.BootChain != nil {
+		vm := res.BootChain.Instance
+		fmt.Fprintf(stdout, "  google_vm:        %s (id %d, zone %s, project %s)\n", vm.Name, vm.InstanceID, vm.Zone, vm.ProjectID)
+	}
 	if res.NonceHex != "" {
 		fmt.Fprintf(stdout, "  challenge_nonce:  %s\n", res.NonceHex)
 	}
@@ -302,7 +312,29 @@ func executeVerifyWithOutput(ctx context.Context, opts verifyOptions, customChai
 		requireLivePeerTLS = true
 	}
 
+	var image *tee.ImageManifest
+	if path := strings.TrimSpace(opts.ImageManifestFile); path != "" {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read --image-manifest: %w", err)
+		}
+		if image, err = tee.ParseImageManifest(raw); err != nil {
+			return nil, err
+		}
+	}
+	endorsement, err := loadFirmwareEndorsement(ctx, strings.TrimSpace(opts.FirmwareEndorsement), &bundle)
+	if err != nil {
+		return nil, err
+	}
+
+	rejected, err := loadRejectedMeasurements(opts.RejectMeasurements)
+	if err != nil {
+		return nil, err
+	}
 	expected := tee.ExpectedPolicy{
+		Image:                image,
+		FirmwareEndorsement:  endorsement,
+		RejectedMeasurements: rejected,
 		ChainID:              opts.ChainID,
 		BuilderAddress:       opts.BuilderAddress,
 		TLSPubKeyHashHex:     opts.TLSPubKeyHashHex,
@@ -323,7 +355,73 @@ func executeVerifyWithOutput(ctx context.Context, opts verifyOptions, customChai
 		OnChainActiveBuilder: opts.onChainActiveBuilder,
 		TrustedRootChain:     customRoots,
 	}
-	return tee.VerifyAttestationBundle(&bundle, expected)
+	res, err := tee.VerifyAttestationBundle(&bundle, expected)
+	if err != nil {
+		return nil, err
+	}
+	if opts.MeasurementIsFullImage && res.Platform == tee.PlatformGCE {
+		return nil, errors.New("--measurement-is-full-image is wrong for Compute Engine: the SEV-SNP measurement covers only the guest firmware there; use --image-manifest")
+	}
+	return res, nil
+}
+
+const maxFirmwareEndorsementBytes = 64 << 10
+
+// loadRejectedMeasurements reads --reject-measurements. A line it cannot read is an error: skipping
+// it would accept what the caller wanted refused.
+func loadRejectedMeasurements(path string) ([]string, error) {
+	if path == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read --reject-measurements: %w", err)
+	}
+	var out []string
+	for n, line := range strings.Split(string(raw), "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		if line = strings.ToLower(strings.TrimSpace(line)); line == "" {
+			continue
+		}
+		if m, err := hex.DecodeString(line); err != nil || len(m) != 48 {
+			return nil, fmt.Errorf("--reject-measurements line %d is not a 48-byte hex value", n+1)
+		}
+		out = append(out, line)
+	}
+	return out, nil
+}
+
+// loadFirmwareEndorsement reads Google's firmware endorsement from a file, or with "auto" downloads
+// the one for the bundle's measurement. Where it comes from does not matter: its signature is
+// checked against the embedded root.
+func loadFirmwareEndorsement(ctx context.Context, source string, bundle *tee.AttestationBundle) ([]byte, error) {
+	if source == "" {
+		return nil, nil
+	}
+	if source != "auto" {
+		raw, err := os.ReadFile(source)
+		if err != nil {
+			return nil, fmt.Errorf("read --firmware-endorsement: %w", err)
+		}
+		return raw, nil
+	}
+	raw, err := hex.DecodeString(bundle.MeasurementHex)
+	if err != nil || len(raw) != 48 {
+		return nil, fmt.Errorf("attestation has no valid measurement_hex")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, tee.FirmwareEndorsementURL([48]byte(raw)), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("download firmware endorsement: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("Google publishes no firmware endorsement for measurement %s (HTTP %d)", bundle.MeasurementHex, resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, maxFirmwareEndorsementBytes))
 }
 
 func validateChainGRPCAddr(addr string, allowInsecure bool, warnOut io.Writer) error {
@@ -411,8 +509,8 @@ func validateMandatoryVerificationAnchors(opts verifyOptions) error {
 			"incomplete identity anchors (missing %s): pass --chain-grpc with --builder-address (or supply all 5 identity flags), or explicitly pass --allow-unpinned for unpinned hardware-only inspection",
 			strings.Join(missingIdentity, ", "))
 	}
-	if strings.TrimSpace(opts.BinarySHA256Hex) == "" && strings.TrimSpace(opts.MeasurementHex) == "" {
-		return errors.New("missing code integrity anchor: specify --binary-sha256 and/or --measurement (or explicitly pass --allow-unpinned for unpinned hardware-only inspection)")
+	if strings.TrimSpace(opts.BinarySHA256Hex) == "" && strings.TrimSpace(opts.MeasurementHex) == "" && strings.TrimSpace(opts.ImageManifestFile) == "" {
+		return errors.New("missing code integrity anchor: specify --image-manifest, --measurement or --binary-sha256 (or explicitly pass --allow-unpinned for unpinned hardware-only inspection)")
 	}
 	return nil
 }

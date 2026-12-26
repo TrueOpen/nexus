@@ -35,7 +35,8 @@ type QuoteProvider interface {
 	GetSNPQuote(ctx context.Context, reportData [64]byte) (RawSNPQuote, error)
 }
 
-// SealingKeyDeriver derives a 32-byte hardware-rooted key inside an SEV-SNP guest via PSP MSG_KEY_REQ.
+// SealingKeyDeriver derives the 32-byte key that seals the key file: from the AMD PSP (MSG_KEY_REQ), or,
+// with tee.boot_chain gce-vtpm, from the vTPM. In the second case it also implements BootChainQuoter.
 type SealingKeyDeriver interface {
 	DeriveSealingKey(fieldSelect uint64) ([32]byte, error)
 }

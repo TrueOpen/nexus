@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +39,7 @@ var (
 
 // AttestationBundle is the self-contained (< 16 KiB) JSON payload served by GET /v1/tee/attestation
 // and suitable for offline third-party verification as well as future MsgRecordBuilderTee recording.
+// ASKDERBase64 and ARKDERBase64 are empty in a bundle with a boot chain: the verifier has both built in.
 type AttestationBundle struct {
 	SchemaVersion    string                           `json:"schema_version"`
 	TEEType          string                           `json:"tee_type"`
@@ -63,6 +65,9 @@ type AttestationBundle struct {
 	BinarySHA256Hex  string                           `json:"binary_sha256_hex"`
 	SecurityPolicy   config.TEESecurityPolicySnapshot `json:"security_policy"`
 	ReportDataHex    string                           `json:"report_data_hex"`
+	// Platform is what the VM says about its cloud; informative only.
+	Platform  string             `json:"platform,omitempty"`
+	BootChain *BootChainEvidence `json:"boot_chain,omitempty"`
 }
 
 // VCEKExtensions holds the parsed AMD KDS X.509v3 extensions of a VCEK leaf certificate.
@@ -223,6 +228,17 @@ type ExpectedPolicy struct {
 	// BinarySHA256Hex (optional, 64-char hex = 32 bytes): expected reproducible SHA-256 of the nexus binary.
 	BinarySHA256Hex string
 
+	// Image (optional): the image the VM must have booted, checked against its vTPM quote.
+	Image *ImageManifest
+	// FirmwareEndorsement (optional): Google's signed statement that MEASUREMENT is its firmware.
+	FirmwareEndorsement []byte
+	// RejectedMeasurements (optional): launch MEASUREMENT values that must not be accepted even
+	// though Google signed them, such as firmware with a known vulnerability.
+	RejectedMeasurements []string
+	// BootChainRoot and FirmwareRoot override the embedded Google roots (unit tests only).
+	BootChainRoot *x509.Certificate
+	FirmwareRoot  *x509.Certificate
+
 	// ProductLine (optional, e.g. "Milan" or "Genoa"): required when MinTCBParts is set.
 	ProductLine string
 
@@ -277,6 +293,12 @@ type VerificationResult struct {
 	// MeasurementMatched: the hardware launch measurement equals the expected value. It covers only
 	// what the platform measures at launch, which may be no more than the guest firmware.
 	MeasurementMatched bool `json:"measurement_matched"`
+	// FirmwareEndorsed: Google signed the launch measurement as its own guest firmware.
+	FirmwareEndorsed bool `json:"firmware_endorsed"`
+	// Platform is what the VM says about its cloud, or what its evidence shows.
+	Platform string `json:"platform,omitempty"`
+	// BootChain is the verified vTPM quote; nil when the bundle has none.
+	BootChain *BootChainResult `json:"boot_chain,omitempty"`
 	// ReportedBinarySHA256Matched: the binary hash the attested software states about itself equals
 	// the expected value. It is not evidence of the code that runs.
 	ReportedBinarySHA256Matched bool `json:"reported_binary_sha256_matched"`
@@ -533,7 +555,7 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 	}
 
 	// 6. Security Policy Invariant Verification
-	if err := validateAttestedSecurityPolicy(bundle.SecurityPolicy, bundle.ChainID, expected.AllowUnsealedKeys); err != nil {
+	if err := validateAttestedSecurityPolicy(bundle, expected.AllowUnsealedKeys); err != nil {
 		return nil, fmt.Errorf("tee verify: security policy violation: %w", err)
 	}
 
@@ -619,13 +641,17 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 	if err != nil {
 		return nil, fmt.Errorf("tee verify: marshal security_policy: %w", err)
 	}
-	wantReportData, err := ComputeReportData(IdentityBinding{
+	akSPKI, err := bootChainAKSPKI(bundle.BootChain)
+	if err != nil {
+		return nil, fmt.Errorf("tee verify: boot chain: %w", err)
+	}
+	wantReportData, err := ComputeReportDataWithBootChain(IdentityBinding{
 		TLSPubKeySPKI:  tlsSPKI,
 		ServicePubKey:  servicePub,
 		VRFPubKey:      vrfPub,
 		ChainID:        bundle.ChainID,
 		BuilderAddress: bundle.BuilderAddress,
-	}, binarySHA256, canonicalPolicyJSON, nonceBytes)
+	}, binarySHA256, canonicalPolicyJSON, nonceBytes, akSPKI)
 	if err != nil {
 		return nil, fmt.Errorf("tee verify: compute expected REPORT_DATA: %w", err)
 	}
@@ -636,6 +662,31 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 	if !bytes.Equal(report.ReportData[32:64], wantReportData[32:64]) {
 		return nil, fmt.Errorf("tee verify: REPORT_DATA[32:64] binary/config/nonce binding mismatch: report=%x, expected=%x",
 			report.ReportData[32:64], wantReportData[32:64])
+	}
+
+	// 8. Guest firmware endorsement and vTPM boot chain.
+	for _, m := range expected.RejectedMeasurements {
+		if normalizeHex(m) == gotMeasurementHex {
+			return nil, fmt.Errorf("tee verify: guest firmware measurement %s is on the list of rejected ones", gotMeasurementHex)
+		}
+	}
+	if len(expected.FirmwareEndorsement) > 0 {
+		if err := VerifyFirmwareEndorsement(expected.FirmwareEndorsement, report.Measurement, expected.FirmwareRoot, verifyNow); err != nil {
+			return nil, fmt.Errorf("tee verify: %w", err)
+		}
+	}
+	var bootChain *BootChainResult
+	if bundle.BootChain != nil {
+		bootChain, err = VerifyBootChain(bundle.BootChain, rawReport, expected.Image, expected.BootChainRoot, verifyNow)
+		if err != nil {
+			return nil, fmt.Errorf("tee verify: boot chain: %w", err)
+		}
+	} else if expected.Image != nil {
+		return nil, fmt.Errorf("tee verify: an image was given to compare with, but the attestation has no boot chain evidence")
+	}
+	platform := bundle.Platform
+	if bootChain != nil || len(expected.FirmwareEndorsement) > 0 || slices.Contains(knownGCEFirmware, gotMeasurementHex) {
+		platform = PlatformGCE
 	}
 
 	identityPinned := strings.TrimSpace(expected.ChainID) != "" &&
@@ -665,6 +716,9 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 		IdentityPinned:       identityPinned,
 		// A given value that did not match was rejected above.
 		MeasurementMatched:          normalizeHex(expected.MeasurementHex) != "",
+		FirmwareEndorsed:            len(expected.FirmwareEndorsement) > 0,
+		Platform:                    platform,
+		BootChain:                   bootChain,
 		ReportedBinarySHA256Matched: normalizeHex(expected.BinarySHA256Hex) != "",
 		NonceMatched:                normalizeHex(expected.ExpectedNonceHex) != "",
 		AutoGenerateKeys:            bundle.SecurityPolicy.AutoGenerateKeys,
@@ -874,7 +928,18 @@ func isStandardHandledCRLCriticalOID(id asn1.ObjectIdentifier) bool {
 		id.Equal(asn1.ObjectIdentifier{2, 5, 29, 20})
 }
 
-func validateAttestedSecurityPolicy(p config.TEESecurityPolicySnapshot, chainID string, allowUnsealedKeys bool) error {
+func validateAttestedSecurityPolicy(bundle *AttestationBundle, allowUnsealedKeys bool) error {
+	p, chainID := bundle.SecurityPolicy, bundle.ChainID
+	kind := ""
+	if bundle.BootChain != nil {
+		kind = bundle.BootChain.Kind
+	}
+	if p.BootChain != kind {
+		return fmt.Errorf("boot_chain=%q, but the attestation carries %q", p.BootChain, kind)
+	}
+	if kind != "" && p.HardwareSealingEnabled && p.KeySealing != config.TEEKeySealingVTPM {
+		return fmt.Errorf("key_sealing=%q does not depend on the boot chain, want %s", p.KeySealing, config.TEEKeySealingVTPM)
+	}
 	if p.SchemaVersion != "trueopen.tee.config.v1" {
 		return fmt.Errorf("unsupported security_policy.schema_version %q", p.SchemaVersion)
 	}

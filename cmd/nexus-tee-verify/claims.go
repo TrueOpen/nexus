@@ -16,14 +16,22 @@ const (
 	exitIncomplete = 3 // every check that ran passed, but some claims are not proven
 )
 
+// Who stands behind a proven claim. A verification can pass only as a whole, but its parts do not
+// rest on the same party, and the output says so.
+const (
+	byAMD    = "AMD hardware"
+	byGoogle = "Google (vTPM run by its host software)"
+)
+
 // claim is one statement about the Builder and why it is, or is not, proven.
 type claim struct {
-	Name   string `json:"name"`
-	Detail string `json:"detail"`
+	Name         string `json:"name"`
+	GuaranteedBy string `json:"guaranteed_by,omitempty"`
+	Detail       string `json:"detail"`
 }
 
 // verificationReport splits the outcome of a successful tee.VerifyAttestationBundle into what the
-// hardware report proves and what it does not. Verified is true only when nothing is left unproven.
+// evidence proves and what it does not. Verified is true only when nothing is left unproven.
 type verificationReport struct {
 	Verified         bool                    `json:"verified"`
 	HardwareVerified bool                    `json:"hardware_verified"`
@@ -36,42 +44,56 @@ type verificationReport struct {
 // buildVerificationReport classifies the claims of a verified bundle. The nexus binary hash is
 // computed by the software inside the VM, so a match is never evidence of which code runs: a
 // modified binary can report the hash of the genuine one. The launch measurement is set by the AMD
-// firmware, but covers only what is measured at launch; on clouds that load just the guest firmware
-// that way (GCP included) it says nothing about the kernel, disk or nexus. It is evidence of the
-// code only when the caller states that the pinned value covers the whole image.
+// firmware, but on Compute Engine it covers only the guest firmware; there the kernel, the command
+// line, the root filesystem, nexus and its configuration are proven by the vTPM quote, which rests
+// on Google. Elsewhere the measurement is evidence of the code only when the caller states that the
+// pinned value covers the whole image.
 func buildVerificationReport(opts verifyOptions, res *tee.VerificationResult) verificationReport {
 	r := verificationReport{HardwareVerified: true, Result: res}
-	check := func(ok bool, name, proven, notProven string) {
+	check := func(ok bool, name, by, proven, notProven string) {
 		if ok {
-			r.Proven = append(r.Proven, claim{name, proven})
+			r.Proven = append(r.Proven, claim{Name: name, GuaranteedBy: by, Detail: proven})
 		} else {
-			r.NotProven = append(r.NotProven, claim{name, notProven})
+			r.NotProven = append(r.NotProven, claim{Name: name, Detail: notProven})
 		}
 	}
 
-	check(strings.TrimSpace(opts.RootCertChainPEM) == "", "amd_root",
-		"the report is signed by a chip key that chains to the embedded AMD root",
+	check(strings.TrimSpace(opts.RootCertChainPEM) == "", "amd_root", byAMD,
+		"the report is signed by a chip key that chains to the embedded AMD root; the VM's memory is encrypted and not debuggable",
 		"the report chains to the roots of --root-cert-chain, not to the embedded AMD root")
-	check(res.IdentityPinned, "identity",
+
+	firmwareProven := "the launch measurement equals --measurement"
+	if res.FirmwareEndorsed {
+		firmwareProven = "the launch measurement is a guest firmware that Google signed"
+	}
+	check(res.FirmwareEndorsed || res.MeasurementMatched, "firmware", byAMD, firmwareProven,
+		"neither --firmware-endorsement nor --measurement was given; the guest firmware is unknown")
+
+	fullImage := res.MeasurementMatched && opts.MeasurementIsFullImage && res.Platform != tee.PlatformGCE
+	switch {
+	case fullImage:
+		check(true, "code", byAMD, "the launch measurement matches a value the caller states covers the whole image, nexus included", "")
+	case res.BootChain != nil:
+		check(res.BootChain.ImageMatched, "code", byGoogle,
+			"the VM booted image "+res.BootChain.ImageName+": kernel, command line, root filesystem, nexus and its configuration, and nothing else was started or passed in",
+			"the boot chain was quoted, but no --image-manifest was given to compare it with")
+	case res.MeasurementMatched:
+		check(false, "code", "", "", "the launch measurement matches, but it may cover only the guest firmware, and there is no boot chain evidence")
+	default:
+		check(false, "code", "", "", "nothing shows which kernel, root filesystem, nexus or configuration runs")
+	}
+
+	check(res.IdentityPinned, "identity", byAMD,
 		"chain id, Builder address, TLS key, service key and VRF key match the expected values and are bound into the report",
 		"not all five identity values were given to compare with")
-
-	codeMissing := "neither --measurement nor a full-image statement was given; nothing shows which code runs"
-	if res.MeasurementMatched {
-		codeMissing = "the launch measurement matches, but it may cover only the guest firmware; pass --measurement-is-full-image " +
-			"only if that value covers firmware, kernel, initrd, root filesystem and nexus"
-	}
-	check(res.MeasurementMatched && opts.MeasurementIsFullImage, "code",
-		"the launch measurement matches a value the caller states covers the whole image, nexus included", codeMissing)
-
-	check(res.NonceMatched, "freshness",
+	check(res.NonceMatched, "freshness", byAMD,
 		"the report answers this run's challenge nonce",
 		"no challenge nonce was checked; the report may be old")
-	check(strings.TrimSpace(opts.MinTCBSpec) != "", "tcb_floor",
+	check(strings.TrimSpace(opts.MinTCBSpec) != "", "tcb_floor", byAMD,
 		"the platform firmware and microcode are at or above --min-tcb",
 		"no --min-tcb was given; the platform may run firmware with known vulnerabilities")
-	check(strings.TrimSpace(opts.CRLFile) != "", "revocation",
-		"the certificates are not revoked in --crl-file",
+	check(strings.TrimSpace(opts.CRLFile) != "", "revocation", byAMD,
+		"the AMD certificates are not revoked in --crl-file",
 		"no --crl-file was given; revocation was not checked")
 
 	binaryDetail := res.BinarySHA256Hex + " (computed by the software being verified"
@@ -79,12 +101,29 @@ func buildVerificationReport(opts verifyOptions, res *tee.VerificationResult) ve
 		binaryDetail += "; equals --binary-sha256, which is not proof"
 	}
 	r.SelfReported = []claim{
-		{"binary_sha256", binaryDetail + ")"},
-		{"security_policy", fmt.Sprintf("auto_generate_keys=%v hardware_sealing_enabled=%v (stated by the software being verified)",
+		{Name: "binary_sha256", Detail: binaryDetail + ")"},
+		{Name: "security_policy", Detail: fmt.Sprintf("auto_generate_keys=%v hardware_sealing_enabled=%v (stated by the software being verified)",
 			res.AutoGenerateKeys, res.HardwareSealingEnabled)},
 	}
 	r.Verified = len(r.NotProven) == 0
 	return r
+}
+
+// guarantors lists, per guaranteeing party, the names of the proven claims.
+func (r verificationReport) guarantors() []string {
+	var out []string
+	for _, by := range []string{byAMD, byGoogle} {
+		var names []string
+		for _, c := range r.Proven {
+			if c.GuaranteedBy == by {
+				names = append(names, c.Name)
+			}
+		}
+		if len(names) > 0 {
+			out = append(out, fmt.Sprintf("  guaranteed by %s: %s", by, strings.Join(names, ", ")))
+		}
+	}
+	return out
 }
 
 // exitCode is exitPassed only for a complete verification, unless the caller explicitly accepted an
@@ -99,6 +138,9 @@ func (r verificationReport) exitCode(allowUnpinned bool) int {
 func (r verificationReport) print(w io.Writer) {
 	if r.Verified {
 		fmt.Fprintln(w, "VERIFICATION PASSED (every claim below is proven)")
+		for _, line := range r.guarantors() {
+			fmt.Fprintln(w, line)
+		}
 	} else {
 		names := make([]string, 0, len(r.NotProven))
 		for _, c := range r.NotProven {
@@ -119,7 +161,11 @@ func (r verificationReport) print(w io.Writer) {
 		}
 		fmt.Fprintf(w, "%s:\n", group.title)
 		for _, c := range group.claims {
-			fmt.Fprintf(w, "  %-16s %s\n", c.Name, c.Detail)
+			detail := c.Detail
+			if c.GuaranteedBy != "" {
+				detail += " [" + c.GuaranteedBy + "]"
+			}
+			fmt.Fprintf(w, "  %-16s %s\n", c.Name, detail)
 		}
 	}
 	fmt.Fprintln(w, "report:")

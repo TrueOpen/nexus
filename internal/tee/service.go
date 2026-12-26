@@ -28,8 +28,10 @@ const AttestationPath = "/v1/tee/attestation"
 
 // ServiceDeps wires the TEE attestation service.
 type ServiceDeps struct {
-	Config         config.Config
-	Provider       QuoteProvider
+	Config   config.Config
+	Provider QuoteProvider
+	// BootChain adds vTPM evidence of the boot chain; required when tee.boot_chain is set.
+	BootChain      BootChainQuoter
 	Collateral     *CollateralResolver
 	BuilderAddress string
 	TLSPubKeySPKI  []byte
@@ -53,6 +55,7 @@ type cachedStaticQuote struct {
 type Service struct {
 	cfg             config.Config
 	provider        QuoteProvider
+	bootChain       BootChainQuoter
 	collateral      *CollateralResolver
 	builderAddress  string
 	tlsPubKeySPKI   []byte
@@ -62,14 +65,16 @@ type Service struct {
 	now             func() time.Time
 	log             *slog.Logger
 
-	mu             sync.Mutex
-	servicePubKey  []byte
-	serviceAddress string
-	vrfPubKey      []byte
-	keyGeneration  uint64
-	staticDirty    bool
-	retryRunning   bool
-	staticQuote    atomic.Pointer[cachedStaticQuote]
+	mu                sync.Mutex
+	servicePubKey     []byte
+	serviceAddress    string
+	vrfPubKey         []byte
+	keyGeneration     uint64
+	staticDirty       bool
+	retryRunning      bool
+	staticQuote       atomic.Pointer[cachedStaticQuote]
+	liveSigned        atomic.Uint64
+	liveReportPending atomic.Bool
 
 	stopOnce   sync.Once
 	stopCh     chan struct{}
@@ -88,6 +93,9 @@ type Service struct {
 func NewService(ctx context.Context, deps ServiceDeps) (*Service, error) {
 	if deps.Provider == nil {
 		return nil, fmt.Errorf("tee service: QuoteProvider is required")
+	}
+	if (deps.Config.TEE.BootChain != "") != (deps.BootChain != nil) {
+		return nil, fmt.Errorf("tee service: tee.boot_chain %q does not match the available boot chain evidence", deps.Config.TEE.BootChain)
 	}
 	if deps.Collateral == nil {
 		deps.Collateral = NewCollateralResolver(deps.Config.TEE, nil, nil)
@@ -120,6 +128,9 @@ func NewService(ctx context.Context, deps ServiceDeps) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	if v, ok := deps.BootChain.(interface{ SetLogger(*slog.Logger) }); ok {
+		v.SetLogger(log)
+	}
 	rateInt, burstInt := deps.Config.TEE.EffectiveNonceRate()
 
 	refreshSem := make(chan struct{}, 1)
@@ -127,6 +138,7 @@ func NewService(ctx context.Context, deps ServiceDeps) (*Service, error) {
 	svc := &Service{
 		cfg:             deps.Config,
 		provider:        deps.Provider,
+		bootChain:       deps.BootChain,
 		collateral:      deps.Collateral,
 		builderAddress:  strings.TrimSpace(deps.BuilderAddress),
 		tlsPubKeySPKI:   append([]byte(nil), deps.TLSPubKeySPKI...),
@@ -457,7 +469,20 @@ func (s *Service) Handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(raw)
+		s.noteLiveAttestation()
 	})
+}
+
+// noteLiveAttestation records that challenge quotes were signed, in one log line a minute at most:
+// anyone can ask for them.
+func (s *Service) noteLiveAttestation() {
+	s.liveSigned.Add(1)
+	if s.liveReportPending.CompareAndSwap(false, true) {
+		time.AfterFunc(time.Minute, func() {
+			s.liveReportPending.Store(false)
+			s.log.Info("tee live attestations signed", "total", s.liveSigned.Load())
+		})
+	}
 }
 
 func (s *Service) buildBundle(ctx context.Context, servicePubKey []byte, serviceAddr string, vrfPubKey []byte, nonce []byte) (*AttestationBundle, []byte, error) {
@@ -468,7 +493,11 @@ func (s *Service) buildBundle(ctx context.Context, servicePubKey []byte, service
 		ChainID:        s.cfg.Chain.ChainID,
 		BuilderAddress: s.builderAddress,
 	}
-	reportData, err := ComputeReportData(id, s.binarySHA256, s.canonicalPolicy, nonce)
+	var akSPKI []byte
+	if s.bootChain != nil {
+		akSPKI = s.bootChain.AKPublicKeyDER()
+	}
+	reportData, err := ComputeReportDataWithBootChain(id, s.binarySHA256, s.canonicalPolicy, nonce, akSPKI)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -485,6 +514,18 @@ func (s *Service) buildBundle(ctx context.Context, servicePubKey []byte, service
 		return nil, nil, err
 	}
 
+	// The verifier has AMD's root and intermediate built in and does not need them from here. A
+	// bundle with a boot chain drops them to stay well below the size limit; others keep their format.
+	askDER, arkDER := col.ASKDER, col.ARKDER
+	var bootChain *BootChainEvidence
+	if s.bootChain != nil {
+		askDER, arkDER = nil, nil
+		bootChain, err = s.bootChain.QuoteBootChain(ctx, ComputeQuoteQualifyingData(rawQuote.Report[:]))
+		if err != nil {
+			return nil, nil, fmt.Errorf("quote boot chain: %w", err)
+		}
+	}
+
 	bundle := &AttestationBundle{
 		SchemaVersion:    "trueopen.tee.attestation.v1",
 		TEEType:          TEETypeAMDSEVSNP,
@@ -495,8 +536,8 @@ func (s *Service) buildBundle(ctx context.Context, servicePubKey []byte, service
 		NonceHex:         hex.EncodeToString(nonce),
 		ReportBase64:     base64.StdEncoding.EncodeToString(rawQuote.Report[:]),
 		VCEKDERBase64:    base64.StdEncoding.EncodeToString(col.VCEKDER),
-		ASKDERBase64:     base64.StdEncoding.EncodeToString(col.ASKDER),
-		ARKDERBase64:     base64.StdEncoding.EncodeToString(col.ARKDER),
+		ASKDERBase64:     base64.StdEncoding.EncodeToString(askDER),
+		ARKDERBase64:     base64.StdEncoding.EncodeToString(arkDER),
 		ChainID:          strings.TrimSpace(s.cfg.Chain.ChainID),
 		BuilderAddress:   s.builderAddress,
 		TLSPubKeyHash:    id.TLSPubKeyHashHex(),
@@ -510,6 +551,8 @@ func (s *Service) buildBundle(ctx context.Context, servicePubKey []byte, service
 		BinarySHA256Hex:  hex.EncodeToString(s.binarySHA256[:]),
 		SecurityPolicy:   s.policySnapshot,
 		ReportDataHex:    hex.EncodeToString(parsed.ReportData[:]),
+		Platform:         platformName(),
+		BootChain:        bootChain,
 	}
 
 	rawJSON, err := json.Marshal(bundle)

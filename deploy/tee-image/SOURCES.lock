@@ -1,0 +1,5 @@
+# sha256  url
+6d4884569dc80aea9913e03c0a83b6ada443c3f75a6c78bfc374c927b6e3ee1b  https://snapshot.ubuntu.com/ubuntu/20261225T000000Z/pool/main/l/linux-signed-gcp-7.0/linux-image-7.0.0-1021-gcp_7.0.0-1021.23~24.04.1_amd64.deb
+96ae6aabc1f1fe50d85a23fba5d8765b12d76311754bde83ce4c1bcc94616ac0  https://snapshot.ubuntu.com/ubuntu/20261225T000000Z/pool/main/l/linux-gcp-7.0/linux-modules-7.0.0-1021-gcp_7.0.0-1021.23~24.04.1_amd64.deb
+bf0b34686502dc217f4978d23c4e5e6bbaab2086ae6e47d3a472b923a3899391  https://snapshot.ubuntu.com/ubuntu/20261225T000000Z/pool/universe/s/systemd/systemd-boot-efi_255.4-1ubuntu8.19_amd64.deb
+6feae1120bdccd6ed2c8895b965f83868e6d9bbe02ea95a37c1546ac86608364  https://snapshot.ubuntu.com/ubuntu/20261225T000000Z/pool/main/c/ca-certificates/ca-certificates_20261130ubuntu0.24.04.1_all.deb

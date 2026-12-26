@@ -1,0 +1,96 @@
+# Measured nexus configuration. teeinit replaces the two @...@ values, which come from the instance's
+# attributes and are not measured; everything else can change only by building another image.
+# Chain addresses are the loopback ends of the tunnels in network.json.
+data_dir: /mnt/trueopen-tee-data/nexus
+
+security:
+  mode: production
+
+log:
+  level: info
+  format: json
+  file: ""
+
+ingress:
+  listen_addr: ":8080"
+  require_sdk_envelope: true
+  tls:
+    enabled: true
+
+payload_storage:
+  max_bytes: 16777216
+
+output_delivery:
+  require_plaintext_output: false
+  output_max_bytes: 1048576
+  plaintext_ttl: 4h
+  tombstone_ttl: 24h
+  sweep_interval: 1m
+
+task_data:
+  inline_max_bytes: 1048576
+  chunk_size_bytes: 262144
+  max_range_bytes: 8388608
+  max_blob_bytes: 1073741824
+  spool_reservation_bytes: 2147483648
+  disk_accept_watermark_percent: 85
+  request_ttl_blocks: 120
+  user_requests_per_minute: 600
+  retention_lease_blocks: 1000
+  sweep_interval: 1m
+  tombstone_retention_blocks: 120960
+  output_stream:
+    enabled: true
+    max_attachment_bytes: 65536
+    subscriber_buffer_frames: 256
+
+chain:
+  grpc_addr: 127.0.0.1:9090
+  chain_id: trueopen-localnet-1
+  gas_limit: 200000
+  fee_denom: uusdc
+  fee_amount: "0"
+  height_poll_interval: 500ms
+  tx_confirm:
+    block_interval: 500ms
+    wait_blocks: 30
+
+hub:
+  enabled: false
+  grpc_addr: ""
+  chain_id: ""
+
+identity:
+  bech32_prefix: trueopen
+  builder_address: "@BUILDER_ADDRESS@"
+  public_endpoint: "@PUBLIC_ENDPOINT@"
+
+fast_track:
+  enabled: false
+
+sublease:
+  enabled: false
+
+microbatch:
+  enabled: false
+
+aggregator:
+  enabled: false
+
+canary:
+  enabled: false
+
+tee:
+  enabled: true
+  provider: sev-guest
+  # The kernel, this file and nexus are measured into the vTPM; keys are sealed to those values.
+  boot_chain: gce-vtpm
+  key_dir: /mnt/trueopen-ramfs/nexus-tee-keys
+  cache_dir: /mnt/trueopen-ramfs/nexus-tee-cache
+  seal_file: /run/trueopen-seal/sealed_keys.bin
+  kds_base_url: https://kdsintf.amd.com
+  auto_generate_keys: true
+  # The operator key holds funds and never enters the VM.
+  generate_account_key: false
+  nonce_rate_per_second: 2
+  nonce_burst: 5

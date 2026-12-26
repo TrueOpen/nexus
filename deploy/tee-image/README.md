@@ -1,0 +1,64 @@
+# Measured TEE gateway image (Compute Engine, AMD SEV-SNP)
+
+One file, `\EFI\BOOT\BOOTX64.EFI`, holds the kernel, its command line, the first process (`teeinit`), `nexus`, its
+configuration template and the chain nodes it may use. There is no other root file system, no shell, no ssh server, no
+package manager and no cloud guest agent. A verifier learns from the attestation whether a gateway runs exactly this file.
+
+## Build
+
+    deploy/tee-image/build.sh deploy/tee-image/networks/<network> <out-dir>
+
+Needs Linux x86_64, Go 1.26.0, curl and dpkg-deb. The same commit and network directory give the same bytes on any machine.
+`VERSION`, `COMMIT_ID` and `NAME` from the
+environment also go into the image; the build prints them.
+`<out-dir>/image.json` is the manifest a verifier needs, `disk.raw` the disk to import. A network directory holds:
+
+- `network.json`: the chain nodes, each with address and TLS key hash. They are measured, because whoever chooses the chain
+  node can show the gateway an invented chain. A tunnel leads to one node. For several nodes list several tunnels and enter
+  their `listen` addresses in the nexus configuration under `chain.backups`: nexus changes nodes only after comparing heights.
+- `nexus.yaml.tmpl`: the nexus configuration. `@BUILDER_ADDRESS@` and `@PUBLIC_ENDPOINT@` are filled in at start.
+
+## What the operator controls
+
+Two instance attributes, `trueopen-builder-address` and `trueopen-public-endpoint`. They are untrusted: teeinit accepts only a
+Builder address and an https URL of a host and port. The verifier compares the address with the chain. Everything else on the
+instance (ssh keys, startup scripts, serial port input) is ignored.
+
+The VM needs `--confidential-compute-type=SEV_SNP`, `--shielded-vtpm`, a GVNIC network interface and an image imported with the
+guest OS features `UEFI_COMPATIBLE,SEV_SNP_CAPABLE,GVNIC`.
+
+## What is proven, and by whom
+
+| part | evidence | guaranteed by |
+|---|---|---|
+| memory encryption, no debugging, the guest firmware | SEV-SNP report, Google's signature over the firmware | AMD hardware |
+| keys and gateway identity belong to this VM | hashed into the SEV-SNP report | AMD hardware |
+| kernel, command line, teeinit, nexus, configuration, chain nodes | vTPM quote of PCR 0, 2, 3, 4, 11, 12, 13, tied to the report in both directions | Google, whose host software runs the vTPM |
+
+On Compute Engine the SEV-SNP launch measurement covers only the firmware. Trusting this image therefore means trusting Google.
+
+`image.json` lists the accepted values of PCR 0 (firmware version and "this is a SEV-SNP VM") apart from the others, because
+they come from Google and not from the image. If Google raises the firmware version, running gateways keep their keys, but
+verification fails until the new value is in `firmware_pcr0_sha256`. The quote is evidence only because Google certifies the
+vTPM keys of Confidential VMs alone: an ordinary VM can start in BIOS mode, where root may set every PCR to the values of a
+genuine image. `BootChainPCRs` in `internal/tee/bootchain.go` has the details.
+
+## Keys
+
+Keys are created inside the VM and stored in the `trueopen-state` partition, encrypted under a vTPM key that exists only for
+the same VM instance in the same measured state.
+
+- Restart, stop and start: the same keys.
+- A few hard resets in a row put the vTPM into its password lockout. nexus clears it, since these keys have no password.
+- If Google's certificate server is unreachable at start, teeinit tries again for about six minutes and then powers off. Keys
+  that cannot be opened power it off at once.
+- Any other image, including an upgrade, and any new instance: new keys. The operator key, which never enters the VM, registers
+  them on chain. `teeinit` prints the public identity on the serial console as `TRUEOPEN_PUBLIC_IDENTITY`.
+
+## Serial console
+
+The only output. Texts that are not on an allow list are replaced by their length, because the operator reads this console.
+Error texts are shown in full only until nexus has opened its port: before that no user data has entered the VM.
+The port carries about 11 KB/s; under load ordinary lines are dropped, counted in the heartbeat (`log_lines_dropped`), and
+boot measurements, key, attestation and configuration events are always written. `listening sockets:` shows every socket that
+accepts traffic.
