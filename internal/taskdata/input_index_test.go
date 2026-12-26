@@ -258,7 +258,7 @@ func TestRecoverMovesStaleInputIndexToTheAcceptedVersion(t *testing.T) {
 	if ref, found := resolvedInput(t, store); !found || ref != failed.Key {
 		t.Fatalf("index with no accepted version = %#v, %t; want it left", ref, found)
 	}
-	if got := strings.Count(logs.String(), "level=WARN"); got != 1 || strings.Contains(logs.String(), "level=ERROR") {
+	if got := strings.Count(logs.String(), "task input index names a version"); got != 1 || strings.Contains(logs.String(), "level=ERROR") {
 		t.Fatalf("index with no accepted version logged %d warnings: %s", got, logs.String())
 	}
 
@@ -396,7 +396,9 @@ func TestMemberCopiesAreLookedUpOneAtATimeAfterRecover(t *testing.T) {
 	if len(resolver.calls) != 0 || strings.Contains(logs.String(), "level=WARN") {
 		t.Fatalf("Recover looked up %d member copies: %s", len(resolver.calls), logs.String())
 	}
-	store.CheckMemberCopies(context.Background(), resolver, time.Millisecond)
+	if check := store.CheckMemberCopies(context.Background(), resolver, time.Millisecond); check != (MemberCheck{Stale: len(stale), Done: true}) {
+		t.Fatalf("check = %+v, want %d stale", check, len(stale))
+	}
 	if resolver.most != 1 {
 		t.Fatalf("%d lookups at once, want 1", resolver.most)
 	}
@@ -455,7 +457,9 @@ func TestCheckMemberCopiesStopsAndSkipsWhatChanged(t *testing.T) {
 	if err := store.Recover(ctx, stopping); err != nil {
 		t.Fatal(err)
 	}
-	store.CheckMemberCopies(ctx, stopping, 0)
+	if check := store.CheckMemberCopies(ctx, stopping, 0); check != (MemberCheck{}) {
+		t.Fatalf("stopped check = %+v, want nothing found and not done", check)
+	}
 	if stopping.calls != 1 || strings.Contains(logs.String(), "level=WARN") || strings.Contains(logs.String(), "indexes checked") {
 		t.Fatalf("stopped check: %d lookups, %s", stopping.calls, logs.String())
 	}

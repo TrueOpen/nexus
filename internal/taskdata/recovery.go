@@ -194,26 +194,34 @@ func (s *Store) checkInputIndex(ctx context.Context, resolver RecoveryResolver, 
 	s.mu.Unlock()
 }
 
+// MemberCheck is what one CheckMemberCopies found: indexes naming a version without an accepted
+// order, and lookups that got no answer.
+type MemberCheck struct {
+	Stale, Failed int
+	Done          bool
+}
+
 // CheckMemberCopies looks up the INPUT indexes the last Recover left without an accepted order, one
 // at a time with pause after each, and warns about every one that names no copy held as a group
 // member: a version whose order never reached the chain is released by retention once its retention
 // ends, and the index with it. A lookup reads the chain once the member record of the copy is
 // pruned, so there can be one per order in retention. It changes nothing, and is meant to run in the
-// background: neither the start nor the chain node should wait for it. It stops when ctx ends.
-func (s *Store) CheckMemberCopies(ctx context.Context, resolver RecoveryResolver, pause time.Duration) {
+// background: neither the start nor the chain node should wait for it. It stops when ctx ends, and
+// Done is then false.
+func (s *Store) CheckMemberCopies(ctx context.Context, resolver RecoveryResolver, pause time.Duration) (check MemberCheck) {
 	s.mu.Lock()
 	left, indexes := s.uncheckedInputs, s.checkedIndexes
 	s.uncheckedInputs = nil
 	s.mu.Unlock()
 	if len(left) == 0 {
-		return
+		return MemberCheck{Done: true}
 	}
 	started := time.Now()
 	for i, ref := range left {
 		if i > 0 {
 			select {
 			case <-ctx.Done():
-				return
+				return check
 			case <-time.After(pause):
 			}
 		}
@@ -223,7 +231,12 @@ func (s *Store) CheckMemberCopies(ctx context.Context, resolver RecoveryResolver
 		}
 		held, err := resolver.HeldAsMember(ctx, ref)
 		if ctx.Err() != nil {
-			return
+			return check
+		}
+		if err != nil {
+			check.Failed++
+		} else if !held {
+			check.Stale++
 		}
 		if err == nil && held {
 			s.log.Debug("task input index names a copy held as a group member",
@@ -234,7 +247,7 @@ func (s *Store) CheckMemberCopies(ctx context.Context, resolver RecoveryResolver
 			"session_id", ref.SessionID, "task_id", ref.TaskID, "task_hash", ref.TaskHash, "content_hash", ref.ContentHash, "err", err)
 	}
 
-	attrs := []any{"indexes", indexes, "member_lookups", len(left), "duration_ms", time.Since(started).Milliseconds()}
+	attrs := []any{"indexes", indexes, "member_lookups", len(left), "stale", check.Stale, "failed", check.Failed, "duration_ms", time.Since(started).Milliseconds()}
 	if reader, ok := resolver.(memberTaskReader); ok {
 		reads := reader.TakeMemberTaskReads()
 		attrs = append(attrs, "chain_reads", len(reads))
@@ -244,7 +257,13 @@ func (s *Store) CheckMemberCopies(ctx context.Context, resolver RecoveryResolver
 				"read_p90_ms", reads[len(reads)*9/10].Milliseconds(), "read_max_ms", reads[len(reads)-1].Milliseconds())
 		}
 	}
-	s.log.Info("task input indexes checked", attrs...)
+	if check.Stale+check.Failed > 0 {
+		s.log.Warn("task input indexes checked", append(attrs, "alert", "task_input_index_stale")...)
+	} else {
+		s.log.Info("task input indexes checked", attrs...)
+	}
+	check.Done = true
+	return check
 }
 
 // acceptedReadyVersion is the only READY INPUT version of ref's task, other than ref, that the

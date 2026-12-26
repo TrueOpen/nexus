@@ -152,6 +152,7 @@ type taskDataLifecycle struct {
 	authority taskDataTaskAuthority
 	interval  time.Duration
 	second    uint32 // of the minute a sweep starts at, see sweepDelay
+	metrics   *opsmetrics.Registry
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -166,7 +167,12 @@ func (l *taskDataLifecycle) Start(ctx context.Context) error {
 	l.wg.Add(2)
 	go func() {
 		defer l.wg.Done()
-		l.store.CheckMemberCopies(loopCtx, l.policy, memberCheckPause)
+		check := l.store.CheckMemberCopies(loopCtx, l.policy, memberCheckPause)
+		l.metrics.Add(opsmetrics.CounterInputIndexCheck, "stale", uint64(check.Stale))
+		l.metrics.Add(opsmetrics.CounterInputIndexCheck, "failed", uint64(check.Failed))
+		if check.Done {
+			l.metrics.Inc(opsmetrics.CounterInputIndexCheck, "done")
+		}
 	}()
 	go func() {
 		defer l.wg.Done()
@@ -902,7 +908,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	recoveryPolicy.SetCleanupRecheck(cfg.TaskData.CleanupRecheckInterval)
 	taskDataModule := &taskDataLifecycle{
 		log: log, store: taskStore, policy: recoveryPolicy, authority: taskAuthority,
-		interval: cfg.TaskData.SweepInterval, second: cfg.TaskData.SweepSecond,
+		interval: cfg.TaskData.SweepInterval, second: cfg.TaskData.SweepSecond, metrics: metrics,
 	}
 	outputs.SetPreparedResolver(coord.HasAcceptedOutput)
 	outputs.SetTaskTerminal(coord.IsTaskTerminal)
