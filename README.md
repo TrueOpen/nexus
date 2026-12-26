@@ -1,14 +1,21 @@
-# nexus
+# TrueOpen gateway
 
-The off-chain coordinator process co-located with the local `node` on a TrueOpen Builder machine.
+The TrueOpen gateway (formerly nexus) takes users' orders, hands them to GPU nodes and delivers the results.
+
+> This repository was previously named `TrueOpen/nexus`. Only the name has changed so far: the program is
+> still `nexus`, and the Go module path, configuration keys and `NEXUS_*` environment variables are the same
+> as before. GPU nodes were previously called Cortex nodes, and the validator repository was previously
+> `TrueOpen/node`; their program and setting names are unchanged too.
+
+It is the off-chain coordinator process co-located with the local chain node (TrueOpen/validator) on a TrueOpen Builder machine.
 Integration notes live in `docs/`; the protocol wire (proto, domain registry and golden vectors) is published in the public
 [TrueOpen/wire](https://github.com/TrueOpen/wire) repository.
 
 > Current state: a **runnable skeleton**. Module boundaries, lifecycle and the order ingress are in place;
 > chaincli is wired to the local node for query / broadcast / subscription transport. Order dispatch to
-> Cortex nodes is not implemented yet: a new order is refused with `Unimplemented`
-> (`NEXUS_INGRESS_DISPATCH_NOT_IMPLEMENTED`), and the Cortex dispatch stream is not served (Builder
-> messages to Cortex are signed and then dropped).
+> GPU nodes is not implemented yet: a new order is refused with `Unimplemented`
+> (`NEXUS_INGRESS_DISPATCH_NOT_IMPLEMENTED`), and the GPU node dispatch stream is not served (Builder
+> messages to GPU nodes are signed and then dropped).
 
 ## Commands (cobra)
 
@@ -55,7 +62,7 @@ and the Builder messages of tasks recorded before it. No drain is needed:
    ticket and restarts its rounds from 0) binds the latest root as usual. Should the local height reach the effective height before the chain's
    binding shows the cutover, no root is signed until it does (logged once as `handraise roots wait
    until the chain shows the Builder service key cutover`). The pending state is read from the
-   chain's binding on every order, so a restart in the window refuses as well. A Cortex that
+   chain's binding on every order, so a restart in the window refuses as well. A GPU node that
    registered a rotation keeps its stream for its tasks under way, but its standing handraise is
    not admitted in the roots (`SERVICE_KEY_ROTATION_PENDING`) until its rotation activates. `nexus
    status` warns when the registered key is not held locally. Rotate one BuilderSet member at a
@@ -63,7 +70,7 @@ and the Builder messages of tasks recorded before it. No drain is needed:
    still.
 3. At the effective height the daemon signs with the new key without a restart: tickets, records,
    roots (signed again), result headers, input chunks, record notices and record transactions
-   from the new service account. Cortex streams stay up. Keep the old key configured (as either
+   from the new service account. GPU node streams stay up. Keep the old key configured (as either
    keystore) while tasks recorded before the cutover are still open: their Builder messages keep
    its nonce. Since either slot may hold the retired key, the daemon signs nothing until it has
    read the chain's binding: it reads it at startup and, if the chain does not answer, keeps
@@ -73,9 +80,9 @@ An emergency revocation (`MsgRevokeServiceKey`) is different: the revoked key st
 replacement comes with it. From this Builder's own `SERVICE_KEY_REVOKED` event (or the next read of
 its binding, at startup too) until a replacement is current, the daemon signs nothing new: no
 tickets, roots, records, result headers, input chunks, record notices, group sync requests,
-Builder messages to Cortex or transactions from the service account. What it signed before is
+Builder messages to GPU nodes or transactions from the service account. What it signed before is
 never signed again: stored result headers are still served as first signed, unacknowledged stream
-messages keep their bytes for when Cortex nodes, which close their streams to a revoked Builder,
+messages keep their bytes for when GPU nodes, which close their streams to a revoked Builder,
 bind again, and sync items wait for the first sync request signed after the replacement. While
 revoked:
 
@@ -120,11 +127,11 @@ chunks and record notices) name the key generation that signed them and are neve
 stored result headers, unacknowledged stream messages and group sync items go out byte for byte
 as first signed, and still prove orders below the cutover under the retired key. New messages are
 signed with the new key; only the group sync request is signed again, with the current key, at
-every send. nexus sends no revoke yet.
+every send. The gateway sends no revoke yet.
 
-A Cortex stream is bound by the Cortex's current ACTIVE key and checked once, so the daemon ends
+A GPU node stream is bound by the GPU node's current ACTIVE key and checked once, so the daemon ends
 it as soon as it sees that key rotated out or revoked (from the chain's key events, and on each
-keepalive tick in case an event was missed); the Cortex binds again under its new key.
+keepalive tick in case an event was missed); the GPU node binds again under its new key.
 
 The commands talk to the daemon through `<data_dir>/ops` (a request file taken on the daemon's
 next tick, and `status.json` it rewrites every two seconds); no port is opened. The drain state
@@ -181,7 +188,7 @@ make install-tools   # install protoc-gen-go / protoc-gen-go-grpc / grpcurl (onc
 make proto           # buf generate → gen/
 make proto-lint
 ```
-The Nexus API proto lives in `proto/nexus/v1/`; the Node public wire mirror lives in
+The gateway API proto lives in `proto/nexus/v1/`; the validator node's public wire mirror lives in
 `proto/task/v1/`, `proto/hub/v1/` and `proto/shared/v1/`. Generated code lives in
 `gen/` (committed, so builds do not need to run buf first) and must not be edited by hand.
 
@@ -195,24 +202,24 @@ values together.
 ### Consuming the contract (`gen/trueopen` standalone module)
 
 `gen/trueopen` is a standalone Go module (`github.com/TrueOpen/nexus/gen/trueopen`). External Go consumers
-(such as Cortex) depend on it to get the IngressAPI Connect client without pulling in Nexus server dependencies.
+(such as the GPU node) depend on it to get the IngressAPI Connect client without pulling in gateway server dependencies.
 Usage and access requirements are in [gen/trueopen/README.md](gen/trueopen/README.md).
 
 ## Compatibility
 
-nexus is built against TrueOpen/wire commit `55d875b` (Go pseudo-version
-`v0.5.2-0.20261029040229-55d875b768e5`, see `go.mod`). TrueOpen/node must pin the same wire
-commit in `wire/pin.json`. Node, Nexus, the user SDK and Cortex share this one wire contract and must be deployed
+The gateway is built against TrueOpen/wire commit `55d875b` (Go pseudo-version
+`v0.5.2-0.20261029040229-55d875b768e5`, see `go.mod`). TrueOpen/validator (formerly TrueOpen/node) must pin the same wire
+commit in `wire/pin.json`. The validator node, the gateway, the user SDK and the GPU node share this one wire contract and must be deployed
 from matching releases; there is no compatibility layer for other signing domains, task IDs or event
 ABIs. The full wire, signatures, on-chain / local field boundaries and operating steps are in
 [`docs/node-message-integration.md`](docs/node-message-integration.md).
 
 ### Local state across upgrades
 
-The kv store records the version of the local state layout. A newer nexus migrates older state in
-place at startup, one step at a time, so upgrading nexus or upgrading the chain in place keeps the
-local state. An older nexus refuses to start on state written by a newer one. Before upgrading to a nexus
-that raises the local state version, back up `data_dir`: going back to the older nexus is only
+The kv store records the version of the local state layout. A newer gateway migrates older state in
+place at startup, one step at a time, so upgrading the gateway or upgrading the chain in place keeps the
+local state. An older gateway refuses to start on state written by a newer one. Before upgrading to a gateway
+that raises the local state version, back up `data_dir`: going back to the older gateway is only
 possible by restoring that backup. Only a reset of the chain (a different block
 at height 1) moves the local state aside.
 
@@ -221,7 +228,7 @@ Deploy note for the Phase 1 builds: the dispatch evidence key now includes the b
 not raised for it. Evidence written by an earlier Phase 1 build would no longer be found by ticket,
 so claims on those tickets would go unrebutted and be paid. A fresh genesis moves the old state
 aside by itself; to run this version against a chain an earlier Phase 1 build already used, stop
-nexus, move `data_dir` aside (keep it as a backup) and start with an empty one.
+gateway, move `data_dir` aside (keep it as a backup) and start with an empty one.
 
 ## Interface alignment
 
@@ -231,7 +238,7 @@ public TrueOpen/wire definitions.
 Open items:
 
 - `OpenTask` refuses every new order with `Unimplemented` (`NEXUS_INGRESS_DISPATCH_NOT_IMPLEMENTED`)
-  before storing its input: dispatching orders to Cortex nodes is not implemented yet. An exact retry
+  before storing its input: dispatching orders to GPU nodes is not implemented yet. An exact retry
   of a task this Builder already tracks or finished still succeeds.
 - `DispatchStream`, `ResumeOutput` and `GetDispatchRoster` return `Unimplemented`.
 - `SubscribeOutput` and `AckOutput` serve only the streaming OUTPUT data plane
@@ -288,14 +295,14 @@ Open items:
 
 ## Model support relay
 
-`IngressAPI.SubmitModelSupportConfirmation` lets a Cortex node whose key cannot sign Cosmos
+`IngressAPI.SubmitModelSupportConfirmation` lets a GPU node whose key cannot sign Cosmos
 transactions keep its model support fresh: it sends its service-key-signed
 `hub.v1.ModelSupportConfirmationV1` (protobuf bytes) for the current epoch, and this Builder batches
 it into `MsgBatchConfirmModelSupport`, signed and paid for by the Builder account. It needs the
 account signer and `support_relay.enabled` (default on); otherwise the RPC is `Unimplemented`.
 
 - Before accepting, the confirmation is decoded strictly (no unknown or repeated singular fields,
-  canonical values) and checked against live chain state: the current epoch, a registered Cortex
+  canonical values) and checked against live chain state: the current epoch, a registered GPU node
   operator, its current ACTIVE service key and binding nonce as read from the chain (never a key
   the caller presents, never a previous one), the signature over the
   `TRUEOPEN_DAILY_SUPPORT_CONFIRMATION_V1` digest, the expiry window, `inclusion_margin_blocks`
@@ -319,7 +326,7 @@ account signer and `support_relay.enabled` (default on); otherwise the RPC is `U
 
 ## Node inventory reports
 
-`IngressAPI.ReportNodeInventory` lets a Cortex node publish the GPUs of its host
+`IngressAPI.ReportNodeInventory` lets a GPU node publish the GPUs of its host
 (`nexus.v1.NodeInventoryReportV1`), signed by its operator's current service key. This Builder keeps
 the latest report of each operator and serves it to anyone through `ListNodeInventories` and
 `GetNodeInventory`, so explorers can collect reports from every Builder and verify each against the
@@ -328,7 +335,7 @@ message, and accepting it is not proof that the hardware exists. With `node_inve
 false the three RPCs answer `Unimplemented`.
 
 - Admission, in order: the stateless bounds of the contract (validity window at most
-  `max_validity_blocks`), the report's `chain_id` equal to this Builder's chain, a registered Cortex
+  `max_validity_blocks`), the report's `chain_id` equal to this Builder's chain, a registered GPU node
   operator, its current ACTIVE service key with the report's `service_authorization_nonce` as its
   binding nonce (never a key the caller presents, never a previous one), the signature over the
   `TRUEOPEN_NODE_INVENTORY_REPORT_V1` digest, `issued_height` at most 20 blocks above this Builder's
@@ -347,7 +354,7 @@ false the three RPCs answer `Unimplemented`.
   | --- | --- |
   | `NEXUS_INVENTORY_MALFORMED` (outside the contract's bounds, bad page token or address) | `INVALID_ARGUMENT` |
   | `NEXUS_INVENTORY_WRONG_CHAIN` | `INVALID_ARGUMENT` |
-  | `NEXUS_INVENTORY_UNKNOWN_OPERATOR` (not a registered Cortex node) | `FAILED_PRECONDITION` |
+  | `NEXUS_INVENTORY_UNKNOWN_OPERATOR` (not a registered GPU node) | `FAILED_PRECONDITION` |
   | `NEXUS_INVENTORY_NONCE_MISMATCH` (key rotated or revoked: re-sign with the current key) | `FAILED_PRECONDITION` |
   | `NEXUS_INVENTORY_BAD_SIGNATURE` | `PERMISSION_DENIED` |
   | `NEXUS_INVENTORY_HEIGHT_AHEAD` (`issued_height` more than 20 blocks ahead) | `FAILED_PRECONDITION` |
@@ -359,9 +366,9 @@ false the three RPCs answer `Unimplemented`.
   | `NEXUS_INVENTORY_NOT_FOUND` (`GetNodeInventory`) | `NOT_FOUND` |
   | chain state not readable | `UNAVAILABLE` |
 
-- Access: `ReportNodeInventory` goes through the API key and IP allowlist like every other Cortex
+- Access: `ReportNodeInventory` goes through the API key and IP allowlist like every other GPU node
   call, is authenticated by the report's own signature and is rate limited per source address
-  (`report_rate`) before any chain read; its Cortex node and service key reads are cached briefly.
+  (`report_rate`) before any chain read; its GPU node and service key reads are cached briefly.
   `ListNodeInventories` and `GetNodeInventory` are public: they need no API key and are served
   outside the IP allowlist, rate limited per source address (`read_rate`) and over all sources
   (`read_global_rate`).
@@ -376,7 +383,7 @@ false the three RPCs answer `Unimplemented`.
   handraise. The last handraise is kept in memory only: after a restart those fields are 0 until the
   node's next handraise, and they are always 0 without direct dispatch.
 - Retention: an hourly pass deletes the reports that expired and were received more than
-  `retention` ago, and the reports of operators the chain no longer holds as Cortex nodes.
+  `retention` ago, and the reports of operators the chain no longer holds as GPU nodes.
 - Configuration (`node_inventory`): `enabled` (true), `max_validity_blocks` (1800; at most 14400,
   a larger value stops startup), `min_report_interval` (60s), `report_rate` (1/s, burst 10),
   `read_rate` (5/s, burst 20), `read_global_rate` (50/s, burst 100), `key_status_ttl` (30s),
@@ -423,7 +430,7 @@ Environment variables can still override YAML or keep an existing deployment sty
 | `NEXUS_API_KEYS` | (empty) | Comma-separated list of valid api-keys; empty = no check |
 | `NEXUS_IP_WHITELIST` | (empty) | Comma-separated allowed IPs/CIDRs; empty = unrestricted |
 | `NEXUS_PAYLOAD_MAX_BYTES` | `16777216` | Max bytes of a single encrypted task input; also derives the Ingress message/body limit; inputs are retained until the on-chain deadline or task terminal state |
-| `NEXUS_OUTPUT_REQUIRE_PLAINTEXT` | `false` | Whether outputdelivery requires plaintext; after the Cortex contract removed the Worker-side inline plaintext entry this switch has no production caller |
+| `NEXUS_OUTPUT_REQUIRE_PLAINTEXT` | `false` | Whether outputdelivery requires plaintext; after the GPU node contract removed the Worker-side inline plaintext entry this switch has no production caller |
 | `NEXUS_OUTPUT_MAX_BYTES` | `1048576` | Max bytes of a single UTF-8 plaintext output |
 | `NEXUS_OUTPUT_PLAINTEXT_TTL` | `4h` | Hard retention cap for un-ACKed plaintext; on expiry it is forced unreadable and cleaned up |
 | `NEXUS_OUTPUT_TOMBSTONE_TTL` | `24h` | Minimum retention for ACKed / expired / no-result tombstones |
@@ -444,14 +451,14 @@ Environment variables can still override YAML or keep an existing deployment sty
 | `NEXUS_PRIVATE_KEY_FILE` | (empty) | Cosmos armor private key file, or a hex file exported with `--unsafe --unarmored-hex`; used when no keystore is configured |
 | `NEXUS_PRIVATE_KEY` | (empty) | Cosmos armor private key content, or hex content exported with `--unsafe --unarmored-hex` |
 | `NEXUS_PRIVATE_KEY_HEX` | (empty) | Legacy compatibility: 32-byte secp256k1 hex; for dev/test |
-| `NEXUS_PUBLIC_ENDPOINT` | (empty) | Public absolute `http/https` endpoint of nexus; written to the Builder Registry as SHA-256 |
+| `NEXUS_PUBLIC_ENDPOINT` | (empty) | Public absolute `http/https` endpoint of the gateway; written to the Builder Registry as SHA-256 |
 | `NEXUS_BUILDER_BOND_DENOM` | (empty) | Legacy compatibility; the current node's `MsgBondBuilder` does not accept a denom |
 | `NEXUS_BUILDER_BOND_AMOUNT` | (empty) | Initial Builder bond amount, sent as uint64 to `MsgBondBuilder.amount` |
 | `NEXUS_BUILDER_MONIKER` | (empty) | Forms the canonical metadata together with the P2P hint, written to the Registry as SHA-256 |
 | `NEXUS_BUILDER_P2P_HINT` | (empty) | P2P access hint in the Builder metadata |
-| `NEXUS_DISPATCH_HANDRAISE_HEARTBEAT_MS` | `10000` | How often a Cortex node re-signs an unchanged standing handraise; must match the Cortex nodes' `handraise.heartbeat_ms` |
-| `NEXUS_DISPATCH_HANDRAISE_TTL_MS` | `30000` | A standing handraise not re-signed within this time leaves the roster; must exceed the heartbeat and match the Cortex nodes' `handraise.ttl_ms` |
-| `NEXUS_DISPATCH_HANDRAISE_MIN_CHANGE_INTERVAL_MS` | `500` | Minimum spacing of re-signs caused by a state change, not above the heartbeat; must match the Cortex nodes' `handraise.min_change_interval_ms` |
+| `NEXUS_DISPATCH_HANDRAISE_HEARTBEAT_MS` | `10000` | How often a GPU node re-signs an unchanged standing handraise; must match the GPU nodes' `handraise.heartbeat_ms` |
+| `NEXUS_DISPATCH_HANDRAISE_TTL_MS` | `30000` | A standing handraise not re-signed within this time leaves the roster; must exceed the heartbeat and match the GPU nodes' `handraise.ttl_ms` |
+| `NEXUS_DISPATCH_HANDRAISE_MIN_CHANGE_INTERVAL_MS` | `500` | Minimum spacing of re-signs caused by a state change, not above the heartbeat; must match the GPU nodes' `handraise.min_change_interval_ms` |
 | `NEXUS_SUPPORT_RELAY_ENABLED` | `true` | Serve `SubmitModelSupportConfirmation` (needs the account signer) |
 | `NEXUS_SUPPORT_RELAY_FLUSH_INTERVAL` | `5s` | Longest wait of an accepted support confirmation before it is batched |
 | `NEXUS_SUPPORT_RELAY_FLUSH_ITEMS` | `64` | Held support confirmations that start a batch at once |
@@ -485,7 +492,7 @@ Legacy plaintext retrieval flow:
    `output_id`; ACK is idempotent within the tombstone retention period, and repeated calls return `already_acked=true`.
 
 These two RPCs always enforce a valid SDK envelope; even `require_sdk_envelope=false` cannot bypass it.
-Nexus only allows the original ordering address to subscribe and ACK. Plaintext is written to local Pebble and is currently **not encrypted at rest**;
+The gateway only allows the original ordering address to subscribe and ACK. Plaintext is written to local Pebble and is currently **not encrypted at rest**;
 after the first ACK it is immediately removed from the read path and physical deletion is attempted, and un-ACKed data is
 force-cleaned after the default 4-hour hard TTL. A tombstone is kept for at least 24 hours by default to block replay recovery; it contains no plaintext.
 Production deployments should restrict data directory permissions, disk backup scope and operator access to the node.
@@ -539,7 +546,7 @@ low-S) over the EIP-712 `SDKRequest` typed data in the domain `"TrueOpen SDK Req
 with `chainId` = the envelope's `signature_chain_id`. The signer chooses that value (a browser
 wallet uses its active network, so the user never switches networks) and it must be in
 `1..MaxInt64`; it isolates nothing, since the typed `chainId` string is always this chain's
-`chain_id`, and it enters no replay key. Nexus recovers the signer
+`chain_id`, and it enters no replay key. The gateway recovers the signer
 and requires it to match the account's public key stored on chain; an account with no stored key is
 rejected. The body digest of each method uses its own `TRUEOPEN_SDK_BODY_*_V1` domain.
 
@@ -575,7 +582,7 @@ rejected. The body digest of each method uses its own `TRUEOPEN_SDK_BODY_*_V1` d
   another version is refused with `DATA_ACCESS_DENIED`. A Builder whose own order was another
   version deletes that input and never reports itself data-ready for verification of the task.
 
-This is not compatible with SDK releases built for wire v0.3.x; nexus and the SDK must be upgraded
+This is not compatible with SDK releases built for wire v0.3.x; the gateway and the SDK must be upgraded
 together.
 
 ### Registered session keys
@@ -618,7 +625,7 @@ envelope and the order.
 Known limits:
 
 - The chain delivers `session_key_updated` (event 106) only on the per-session task event stream,
-  and Nexus subscribes only to sessions it tracks tasks for. For those sessions an update or a
+  and the gateway subscribes only to sessions it tracks tasks for. For those sessions an update or a
   stream reconnect drops the cached state, and nothing is cached while the stream is down. For other
   sessions the block expiry is the only bound: there it covers the OpenTask precheck and the cached
   "no key" answers; other requests for untracked sessions already fail for lack of a local task.
@@ -631,7 +638,7 @@ Known limits:
   read and a session lookup before the request envelope is checked. Misses are bounded by
   `ingress.session_key_lookups_per_second`; when garbage orders spend that budget, genuine
   registered-key requests get `Unavailable` until it refills.
-- Upgrade order: Nexus must run this mirror before the Node emits event 106. An older Nexus treats
+- Upgrade order: the gateway must run this mirror before the validator node emits event 106. An older gateway treats
   an unknown event without `task_id` as malformed and its stream for that session stalls on the
   event; this version skips such events with a warning.
 

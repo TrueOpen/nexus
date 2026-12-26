@@ -1,13 +1,13 @@
 # github.com/TrueOpen/nexus/gen/trueopen
 
-The generated contract for the Nexus IngressAPI (Connect client/handler plus protobuf
-types) together with the mirror of the Node's public wire (`task/v1`,
+The generated contract for the gateway (formerly nexus) IngressAPI (Connect client/handler plus protobuf
+types) together with the mirror of the validator node's public wire (`task/v1`,
 `shared/v1`, `hub/v1`), as a standalone Go module. IngressAPI relay messages
 reference on-chain types, so consumers get everything by depending on this module alone.
 
 The dependency surface is only `connectrpc.com/connect`, `google.golang.org/protobuf`
 and two real wire types from cosmos-sdk (`cosmos.base.v1beta1.Coin`,
-`cosmos.base.query.v1beta1.PageRequest`); it carries no dependency on the Nexus server
+`cosmos.base.query.v1beta1.PageRequest`); it carries no dependency on the gateway server
 (chain client / NATS / storage), and `contract_guard_test.go` locks that down. The
 mirrored protos strip the gogoproto / cosmos_proto / amino / google.api annotations —
 they are generator options only and do not change the wire encoding, but they would drag
