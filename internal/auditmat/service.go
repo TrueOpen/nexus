@@ -325,6 +325,11 @@ func business(code connect.Code, format string, args ...any) error {
 	return &rpcError{code: code, business: true, err: fmt.Errorf(format, args...)}
 }
 
+// errStoredBytesDiffer answers a confirmation whose stored object is not the declared one. The
+// Worker or the storage may be at fault, so no failed check is named: a Worker gives up on a bundle
+// with a failed check, and takes this error to the next Task Builder.
+var errStoredBytesDiffer = business(connect.CodeFailedPrecondition, "the stored object is not the declared bundle")
+
 func internal(format string, args ...any) error {
 	return &rpcError{code: connect.CodeUnavailable, err: fmt.Errorf(format, args...)}
 }
@@ -699,7 +704,7 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 	}
 	if stagingSize != t.size {
 		s.dropStaging(ctx, t)
-		return &nexusv1.AuditUploadConfirmResponseV1{FailedCheckItem: auditmaterial.ItemOuter}, nil
+		return nil, errStoredBytesDiffer
 	}
 	lockedKey := lockedKeyOf(s.cfg.BuilderOperator, th, bundleHex)
 	lockedVersion, err := t.dc.S3.LockCopy(ctx, t.stagingKey, stagingVersion, lockedKey, now.Add(s.cfg.LockRetention))
@@ -731,10 +736,9 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 		return nil, s.fault(ctx, "locked read", err)
 	}
 	if sha256.Sum256(envelope) != t.cipherHash {
-		// The Worker uploaded other bytes than it declared.
 		s.dropLocked(ctx, th, bundleHex, t.dc, lockedKey, lockedVersion)
 		settled = true
-		return &nexusv1.AuditUploadConfirmResponseV1{FailedCheckItem: auditmaterial.ItemOuter}, nil
+		return nil, errStoredBytesDiffer
 	}
 	checkFacts := resolveFacts(s.cfg.ChainID, taskID, key, envelope, facts)
 	checkFacts.EnvelopeSize, checkFacts.EnvelopeHash = t.size, t.cipherHash
