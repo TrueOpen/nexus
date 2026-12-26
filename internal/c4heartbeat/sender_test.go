@@ -81,7 +81,9 @@ type fakeTx struct {
 	beats   []*taskv1.MsgBuilderHeartbeat
 	outages []*taskv1.MsgSetInfraOutage
 	failTx  bool
-	chain   *fakeChain
+	// loseLifts is how many lifts the node takes and then loses.
+	loseLifts int
+	chain     *fakeChain
 	// operator is the operator address the chain maps the signer to (the
 	// declaration row's key); empty is the signer itself.
 	operator string
@@ -100,6 +102,10 @@ func (t *fakeTx) SendInfraOutage(_ context.Context, m *taskv1.MsgSetInfraOutage)
 		return errors.New("broadcast failed")
 	}
 	t.outages = append(t.outages, m)
+	if !m.GetActive() && t.loseLifts > 0 {
+		t.loseLifts--
+		return nil
+	}
 	if t.chain != nil {
 		declarer := t.operator
 		if declarer == "" {
@@ -796,5 +802,56 @@ func TestLatencyGateDoesNotCountTheMemoryWait(t *testing.T) {
 	m.Sized(id, 1<<20)
 	if bad, _ := m.Stats(100, now.Add(time.Minute)).Degraded(); !bad {
 		t.Fatal("a slow confirmation that did not wait was not counted")
+	}
+}
+
+// A lift the node took but that never reached a block is sent again until the
+// chain shows the row gone; nothing is sent or read after that.
+func TestALostLiftIsSentAgain(t *testing.T) {
+	r := newRig(t)
+	r.advance(t, 20)
+	r.health.probe = false
+	r.advance(t, 10)
+	r.health.probe = true
+	r.tx.loseLifts = 2
+	r.advance(t, 1)
+	if len(r.chain.rows) != 1 {
+		t.Fatal("the first lift was meant to be lost")
+	}
+	// The row cannot be read for a while: neither done nor sent again.
+	r.chain.switchErr = errors.New("query failed")
+	r.advance(t, 2*liftRetryBlocks)
+	if st := r.s.Stats(); st.Lifts != 1 {
+		t.Fatalf("a failed read sent a lift: %+v", st)
+	}
+	r.chain.switchErr = nil
+	r.advance(t, 3*liftRetryBlocks)
+	if len(r.chain.rows) != 0 {
+		t.Fatalf("the outage is still in force: %v", r.chain.rows)
+	}
+	if st := r.s.Stats(); st.Lifts != 3 || st.Outages != 1 {
+		t.Fatalf("stats %+v, want 3 lifts of 1 declaration", st)
+	}
+	reads, sent := r.chain.switchReads, len(r.tx.outages)
+	r.advance(t, 50)
+	if r.chain.switchReads != reads || len(r.tx.outages) != sent {
+		t.Fatalf("%d reads and %d sends after the lift was seen", r.chain.switchReads-reads, len(r.tx.outages)-sent)
+	}
+}
+
+// Another Builder's outage in force does not keep this one's lift going.
+func TestALiftEndsWhileAnotherBuildersOutageIsInForce(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		r := newRig(t)
+		r.chain.legacy = legacy
+		r.advance(t, 20)
+		r.health.probe = false
+		r.advance(t, 10)
+		r.chain.rows["trueopen1other"] = r.chain.head + 10_000
+		r.health.probe = true
+		r.advance(t, 60)
+		if st := r.s.Stats(); st.Lifts != 1 {
+			t.Fatalf("legacy=%v: %d lifts, want 1", legacy, st.Lifts)
+		}
 	}
 }

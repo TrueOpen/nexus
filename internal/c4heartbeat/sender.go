@@ -152,9 +152,11 @@ type Sender struct {
 	// used while the parameter cannot be read (round-01 L3).
 	maxDuration uint64
 	// liftPending is set when the Builder recovered while an outage it
-	// declared may still be in force; liftTriedAt is the last attempt.
+	// declared may still be in force; liftTriedAt is the last attempt, and
+	// liftSent is set while a lift the node took has not been seen on chain.
 	liftPending bool
 	liftTriedAt uint64
+	liftSent    bool
 	stats       Stats
 }
 
@@ -284,7 +286,7 @@ func (s *Sender) Tick(ctx context.Context, now time.Time) error {
 	}
 	if s.declaredAt != 0 && head < max(s.declaredAt+s.durationLocked(), s.ownExpires) {
 		// The outage this Builder declared is still in force: lift it.
-		s.liftPending, s.liftTriedAt = true, 0
+		s.liftPending, s.liftTriedAt, s.liftSent = true, 0, false
 	}
 	s.unhealthy, s.firstBad, s.reason, s.declaredAt, s.checkedAt, s.ownExpires = false, 0, "", 0, 0, 0
 	s.stats.Healthy, s.stats.LastReason = true, ""
@@ -325,19 +327,35 @@ func (s *Sender) readOutageLocked(ctx context.Context, head uint64) (OutageState
 // liftLocked sends MsgSetInfraOutage(active=false) once the Builder that
 // declared the outage is healthy again (C4 code audit H3), so that the pause
 // it started does not run on to its expiry. A failed send is retried every
-// liftRetryBlocks blocks.
+// liftRetryBlocks blocks. A lift the node took is not done until the chain
+// shows this Builder's row gone (or expired): the node can still lose the
+// transaction, and then it is sent again.
 func (s *Sender) liftLocked(ctx context.Context, head uint64) {
 	if !s.liftPending || (s.liftTriedAt != 0 && head < s.liftTriedAt+liftRetryBlocks) {
 		return
 	}
 	s.liftTriedAt = head
+	if s.liftSent {
+		st, err := s.chain.ManualOutage(ctx, s.declarer())
+		if err != nil {
+			s.log.Debug("manual outage not read after the lift; reading again", "error", err)
+			return
+		}
+		// A chain without per-declarer rows shows only the aggregate, which
+		// may be another Builder's: the lift stands as sent.
+		if !st.perDeclarer() || !st.ownInForce(head) {
+			s.liftPending, s.liftSent = false, false
+			return
+		}
+		s.log.Warn("the outage lift is not on chain; sending it again", "height", head, "own_expires", st.OwnExpires)
+	}
 	msg := &taskv1.MsgSetInfraOutage{Active: false, Reason: "RECOVERED", SubmitterAddress: s.tx.BuilderAddress()}
 	if err := s.tx.SendInfraOutage(ctx, msg); err != nil {
 		s.stats.LiftErrors++
 		s.log.Warn("infra outage lift failed; retrying", "error", err)
 		return
 	}
-	s.liftPending = false
+	s.liftSent = true
 	s.stats.Lifts++
 }
 
