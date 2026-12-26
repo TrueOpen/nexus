@@ -303,6 +303,80 @@ func TestSessionCacheRefreshesAfterARecord(t *testing.T) {
 	}
 }
 
+// A refresh answered by a node that has not applied the record yet must not count as the state after
+// it: it is read again at the next block, not StateTTLBlocks later, and not on every lookup.
+func TestSessionCacheReadsAgainAfterAStateBehindTheRecord(t *testing.T) {
+	chain := &fakeChain{state: baseSessionState(), found: true, height: 100}
+	cache, ledger := newTestCache(t, chain)
+	warm(t, cache)
+	var refreshed []string
+	cache.OnRefresh(func(id string) { refreshed = append(refreshed, id) })
+	if err := ledger.put(testSession, Entry{Sequence: 5, TaskHash: "h", MaxFee: 10, Deadline: 130, State: StateAccepted}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.HandleChainEvent(sessionEvent(101, chaincli.DispatchRecorded{SessionID: testSession, OrderSequence: 5, ReservedAmount: "10"})); err != nil {
+		t.Fatal(err)
+	}
+	cache.Lookup(context.Background(), testSession) // the refresh still reads next 5
+	if len(refreshed) != 0 {
+		t.Fatalf("a state behind the record was announced: %v", refreshed)
+	}
+	chain.set(func(s *chaincli.SessionState) { s.NextExpectedSequence = 6 })
+	reads := chain.readCount()
+	cache.Lookup(context.Background(), testSession)
+	if chain.readCount() != reads {
+		t.Fatal("read again within the same block")
+	}
+	cache.ObserveHeight(102)
+	cache.Lookup(context.Background(), testSession)
+	s, head, _ := cache.Lookup(context.Background(), testSession)
+	if s.NextExpectedSequence != 6 {
+		t.Fatalf("at head %d the cache still serves next %d", head, s.NextExpectedSequence)
+	}
+	if len(refreshed) != 1 || refreshed[0] != testSession {
+		t.Fatalf("refreshed = %v", refreshed)
+	}
+	reads = chain.readCount()
+	cache.ObserveHeight(103)
+	cache.Lookup(context.Background(), testSession)
+	if chain.readCount() != reads {
+		t.Fatal("a state that includes the record is read again")
+	}
+}
+
+// The head can be ahead of the node a state was read from: a record at or below the head of the read
+// still asks for a new read when the state does not include it.
+func TestSessionCacheSeesARecordBelowTheReadHeight(t *testing.T) {
+	chain := &fakeChain{state: baseSessionState(), found: true, height: 100}
+	cache, ledger := newTestCache(t, chain)
+	cache.ObserveHeight(105)
+	warm(t, cache) // read at head 105, from a node that has not applied height 104
+	if err := ledger.put(testSession, Entry{Sequence: 5, TaskHash: "h", MaxFee: 10, Deadline: 130, State: StateAccepted}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.HandleChainEvent(sessionEvent(104, chaincli.DispatchRecorded{SessionID: testSession, OrderSequence: 5, ReservedAmount: "10"})); err != nil {
+		t.Fatal(err)
+	}
+	chain.set(func(s *chaincli.SessionState) { s.NextExpectedSequence = 6 })
+	cache.Lookup(context.Background(), testSession)
+	if s, _, _ := cache.Lookup(context.Background(), testSession); s.NextExpectedSequence != 6 {
+		t.Fatalf("next = %d", s.NextExpectedSequence)
+	}
+}
+
+// An older answer never replaces a newer kept state.
+func TestSessionCacheKeepsTheNewerState(t *testing.T) {
+	chain := &fakeChain{state: baseSessionState(), found: true, height: 100}
+	cache, _ := newTestCache(t, chain)
+	warm(t, cache)
+	chain.set(func(s *chaincli.SessionState) { s.NextExpectedSequence = 4 })
+	cache.ObserveHeight(100 + DefaultStateTTLBlocks)
+	cache.Lookup(context.Background(), testSession)
+	if s, _, _ := cache.Lookup(context.Background(), testSession); s.NextExpectedSequence != 5 {
+		t.Fatalf("next = %d", s.NextExpectedSequence)
+	}
+}
+
 // A prune runs only against the state it was computed from: a session change since (an event,
 // another stored read) skips it, so the ledger never drops orders the cached state does not
 // include yet.

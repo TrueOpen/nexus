@@ -210,6 +210,10 @@ func (d *Dispatcher) kickParked(sessionID string) {
 	}
 }
 
+// SessionRefreshed lets the parked orders of a session try again: the session state they may wait
+// for was read. It takes the orders' locks, so it must not run under one.
+func (d *Dispatcher) SessionRefreshed(sessionID string) { d.kickParked(sessionID) }
+
 // onBlock lets every parked order try again at a new head.
 func (d *Dispatcher) onBlock() {
 	d.retryUnbooked()
@@ -478,8 +482,15 @@ func (d *Dispatcher) openRound(ctx context.Context, o *order) (bool, done) {
 		} else {
 			sticky, wait := d.stickySnapshot(o, session)
 			if wait {
+				if o.earlierWaitSince.IsZero() {
+					o.earlierWaitSince = d.clock.Now()
+				}
 				o.parked = true
 				return false, done{}
+			}
+			if !o.earlierWaitSince.IsZero() {
+				o.timing.Add("wait_for_earlier_order", d.clock.Now().Sub(o.earlierWaitSince))
+				o.earlierWaitSince = time.Time{}
 			}
 			stickyDec = stickyDecision{deterministic: sticky}
 		}

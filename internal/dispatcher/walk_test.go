@@ -1356,3 +1356,28 @@ func TestInputRequestForAnUnrecordedForgottenTicketIsRefused(t *testing.T) {
 		t.Fatalf("input for a rejected ticket = %v", err)
 	}
 }
+
+// An order whose predecessor was recorded waits while the session state does not include the record
+// yet, and goes on as soon as the state is read again, without a new block.
+func TestOrderGoesOnWhenTheSessionStateIncludesItsPredecessor(t *testing.T) {
+	e := newEnv(t)
+	s := e.session(0xaa, 0)
+	first, second := e.order(s, 0, 1), e.order(s, 1, 1)
+	e.dispatch(first)
+	e.accept()
+	if err := e.d.Recorded(s, 0, 117); err != nil {
+		t.Fatal(err)
+	}
+	e.dispatch(second) // the state read still names sequence 0 as the next one
+	if n := len(e.streams.offers()); n != 1 {
+		t.Fatalf("%d offers while the state does not include the predecessor", n)
+	}
+	e.chain.update(s, func(st *chaincli.SessionState) {
+		st.NextExpectedSequence, st.LastRecordWinner = 1, op7
+		st.StickyAnchorSequence, st.StickyAnchorHeight, st.StickyRunCount = 0, 117, 1
+	})
+	e.d.SessionRefreshed(s)
+	if n := len(e.streams.offers()); n != 2 {
+		t.Fatalf("%d offers after the state was read again", n)
+	}
+}

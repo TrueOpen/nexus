@@ -479,6 +479,9 @@ type order struct {
 	timing   *stagetiming.Recorder
 	offers   int
 	refusals []string
+	// earlierWaitSince is when the order started waiting for an earlier order of its session to be
+	// decided or included in the session state, zero while it does not. It feeds the stage timings.
+	earlierWaitSince time.Time
 	// eshWaitSince is when the order started waiting for the head to reach its
 	// earliest_submit_height minus one (zero while it does not wait).
 	eshWaitSince   time.Time
