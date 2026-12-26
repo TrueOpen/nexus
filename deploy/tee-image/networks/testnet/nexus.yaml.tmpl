@@ -13,9 +13,39 @@ log:
 
 ingress:
   listen_addr: ":8080"
-  require_sdk_envelope: true
+  # As on the running gateways. Only GetTaskEvents and PrepareChallenge, which return task metadata,
+  # answer without a signed SDK envelope. OpenTask and the output calls always need a signature.
+  # mkimage refuses false for a mainnet image.
+  require_sdk_envelope: false
   tls:
     enabled: true
+  diffusion_timeout:
+    block_interval: 800ms
+    allowance: 10s
+    queue_wait: 60m
+    work_factor: 3
+
+# Dispatch and inline delivery as on the running gateways (2026-12-26).
+dispatch:
+  record_idle_flush: true
+  offer_input_max_bytes: 8388608
+  input_refusal_limit: 2
+  handraise_heartbeat_ms: 10000
+  handraise_ttl_ms: 30000
+  handraise_min_change_interval_ms: 500
+  builder_rtt_admit_ms: 1500
+  accept_timeout_margin_ms: 8000
+  accept_timeout_ms_by_rtt_tier:
+    - {max_rtt_ms: 50, accept_timeout_ms: 1500}
+    - {max_rtt_ms: 150, accept_timeout_ms: 2000}
+    - {max_rtt_ms: 300, accept_timeout_ms: 2500}
+
+inline_media:
+  max_output_bytes: 8388608
+  # The output is held in memory only.
+  require_output_chunk_signature: true
+  # No allowed_workers: a list here would need a new image for every new Worker. The API decides
+  # which deliveries it serves and has its own list.
 
 payload_storage:
   max_bytes: 16777216
@@ -30,7 +60,7 @@ output_delivery:
 task_data:
   inline_max_bytes: 1048576
   chunk_size_bytes: 262144
-  max_range_bytes: 8388608
+  max_range_bytes: 67108864
   max_blob_bytes: 1073741824
   spool_reservation_bytes: 2147483648
   disk_accept_watermark_percent: 85
@@ -55,6 +85,7 @@ chain:
       comet_rpc: http://127.0.0.1:26659
     - grpc_addr: 127.0.0.1:9093
       comet_rpc: http://127.0.0.1:26660
+  switch_lag_blocks: 8
   chain_id: trueopen-testnet-1
   gas_limit: 2000000
   fee_denom: uusdc

@@ -62,6 +62,9 @@ func build(in inputs) error {
 	if in.name == "" || in.out == "" {
 		return fmt.Errorf("-name and -out are required")
 	}
+	if err := checkSDKEnvelope(tmpl); err != nil {
+		return err
+	}
 	cmdline := strings.Join(strings.Fields(string(cmdlineRaw)), " ")
 
 	var c cpio
