@@ -26,6 +26,9 @@ const (
 	OutageReasonS3Probe     = "S3_PROBE_FAIL"
 	OutageReasonChainLag    = "CHAIN_RPC_FAIL"
 	OutageReasonOutboxStall = "RECEIPT_OUTBOX_STALLED"
+	// ReasonStorageKeys is a mistake in this Builder's own configuration. It stops the heartbeats
+	// but is never declared: an outage declaration pauses the audit windows of the whole network.
+	ReasonStorageKeys = "STORAGE_KEYS_REFUSED"
 	// renewBefore re-declares a still-running outage this many blocks before
 	// the previous declaration expires.
 	renewBefore = 60
@@ -97,6 +100,9 @@ type Health interface {
 	// DCProbeHealthy reports whether at least one data center answered its
 	// read/write probe within ProbeFreshness.
 	DCProbeHealthy(now time.Time) bool
+	// StorageKeysRefused reports that the storage refuses the keys this Builder
+	// is configured with, so that it takes no material.
+	StorageKeysRefused() bool
 	// OldestOutboxPending is the age of the oldest receipt not yet attested on
 	// chain (0 when the outbox is empty).
 	OldestOutboxPending(now time.Time) time.Duration
@@ -208,6 +214,9 @@ func (s *Sender) evaluate(head, lag uint64, now time.Time) (string, uint64) {
 	if s.health == nil {
 		return "", 0
 	}
+	if s.health.StorageKeysRefused() {
+		return ReasonStorageKeys, head
+	}
 	if !s.health.DCProbeHealthy(now) {
 		return OutageReasonS3Probe, head
 	}
@@ -245,9 +254,19 @@ func (s *Sender) Tick(ctx context.Context, now time.Time) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if reason == ReasonStorageKeys {
+		if s.reason != reason {
+			s.log.Error("the audit storage refuses this Builder's keys; heartbeats stop and no outage is declared", "height", head)
+		}
+		s.withdrawLocked(head)
+		s.unhealthy, s.reason = true, reason
+		s.stats.Healthy, s.stats.LastReason = false, reason
+		s.liftLocked(ctx, head)
+		return nil
+	}
 	if reason != "" {
 		s.liftPending = false
-		if !s.unhealthy {
+		if !s.unhealthy || s.reason == ReasonStorageKeys {
 			s.unhealthy, s.firstBad, s.reason = true, firstBad, reason
 			s.log.Warn("builder self-check failed; heartbeats stop", "reason", reason, "first_bad_height", firstBad, "height", head)
 		}
@@ -284,17 +303,22 @@ func (s *Sender) Tick(ctx context.Context, now time.Time) error {
 	if s.unhealthy {
 		s.log.Info("builder self-checks pass again; heartbeats resume", "height", head)
 	}
-	if s.declaredAt != 0 && head < max(s.declaredAt+s.durationLocked(), s.ownExpires) {
-		// The outage this Builder declared is still in force: lift it.
-		s.liftPending, s.liftTriedAt, s.liftSent = true, 0, false
-	}
-	s.unhealthy, s.firstBad, s.reason, s.declaredAt, s.checkedAt, s.ownExpires = false, 0, "", 0, 0, 0
+	s.withdrawLocked(head)
 	s.stats.Healthy, s.stats.LastReason = true, ""
 	// The heartbeat goes first: both share the time ctx allows, and a lift whose
 	// chain query hangs must not use up the heartbeat's share.
 	err = s.heartbeatLocked(ctx, head, interval)
 	s.liftLocked(ctx, head)
 	return err
+}
+
+// withdrawLocked forgets the current unhealthy period and arranges the lift of an outage this
+// Builder declared in it that is still in force.
+func (s *Sender) withdrawLocked(head uint64) {
+	if s.declaredAt != 0 && head < max(s.declaredAt+s.durationLocked(), s.ownExpires) {
+		s.liftPending, s.liftTriedAt, s.liftSent = true, 0, false
+	}
+	s.unhealthy, s.firstBad, s.reason, s.declaredAt, s.checkedAt, s.ownExpires = false, 0, "", 0, 0, 0
 }
 
 // liftRetryBlocks spaces the retries of a failed lift.

@@ -7,9 +7,13 @@ import (
 	"encoding/hex"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -146,4 +150,42 @@ func startMeasuredConfiguration(t *testing.T, path string, change func(*config.C
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return application.Stop(ctx)
+}
+
+// A storage that refuses a key stops the start before the gateway listens, so no order can come in
+// whose material nobody could store or read.
+func TestAMeasuredImageDoesNotStartWithRefusedStorageKeys(t *testing.T) {
+	withV1Chain(t, true, nil, true)
+	for _, p := range []string{"AUDIT_S3_ADMIN", "AUDIT_S3_UPLOADER", "AUDIT_S3_DOWNLOADER"} {
+		t.Setenv(p+"_ACCESS_KEY", "a")
+		t.Setenv(p+"_SECRET_KEY", "s")
+	}
+	reserved, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingressAddr := reserved.Addr().String()
+	_ = reserved.Close()
+	var asked, open atomic.Bool
+	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Store(true)
+		if conn, err := net.DialTimeout("tcp", ingressAddr, time.Second); err == nil {
+			_ = conn.Close()
+			open.Store(true)
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer storage.Close()
+	err = startMeasuredConfiguration(t, "../../deploy/tee-image/networks/example/nexus.yaml.tmpl", func(c *config.Config) {
+		c.Ingress.ListenAddr = ingressAddr
+		for i := range c.AuditMaterial.DataCenters {
+			c.AuditMaterial.DataCenters[i].Endpoint = storage.URL
+		}
+	})
+	if err == nil || !strings.Contains(err.Error(), "refuses its admin key") {
+		t.Fatalf("start: %v", err)
+	}
+	if !asked.Load() || open.Load() {
+		t.Fatalf("storage asked %v, ingress open at that time %v", asked.Load(), open.Load())
+	}
 }

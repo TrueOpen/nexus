@@ -173,6 +173,8 @@ type dcState struct {
 	fails  int
 	lastOK time.Time
 	keys   keyState
+	// uncheckedLogged: it was logged once that the presigning keys could not be checked.
+	uncheckedLogged bool
 }
 
 // Service is the Task Builder's AuditMaterialService and the material

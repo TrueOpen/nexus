@@ -528,8 +528,16 @@ func (e *presignKeyError) Unwrap() error { return e.err }
 // RefusedKey names the key pair, "uploader" or "downloader", that the service refused according to a
 // CheckPresignKeys error, or "" when the error says nothing about the keys.
 func RefusedKey(err error) string {
+	if IsStatus(err, http.StatusForbidden) || IsStatus(err, http.StatusUnauthorized) {
+		return PresignKey(err)
+	}
+	return ""
+}
+
+// PresignKey names the key pair that signed the failed request of a CheckPresignKeys error, or "".
+func PresignKey(err error) string {
 	var e *presignKeyError
-	if errors.As(err, &e) && (IsStatus(err, http.StatusForbidden) || IsStatus(err, http.StatusUnauthorized)) {
+	if errors.As(err, &e) {
 		return e.name
 	}
 	return ""

@@ -1313,6 +1313,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		lifecycle: outputs,
 		complete:  coord.CompleteOutputRecovery,
 	}
+	modules = append(modules, c4.preflight...)
 	modules = append(modules, runtimeModules(taskDataModule, rl, coord, outputModule, streams, ing)...)
 	if loraGC != nil {
 		modules = append(modules, loraGC.module())
