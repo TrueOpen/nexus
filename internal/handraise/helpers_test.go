@@ -42,6 +42,8 @@ type fakeKeys struct {
 	malformed  map[string]bool
 	builderErr error
 	err        error
+	// onRotation runs in every CortexRotation read, as a slow chain query would.
+	onRotation func()
 }
 
 type fakeKey struct {
@@ -66,6 +68,9 @@ func (k *fakeKeys) CurrentCortexKey(_ context.Context, operator string) ([]byte,
 const pendingEffective = 1000
 
 func (k *fakeKeys) CortexRotation(_ context.Context, operator string) (uint64, error) {
+	if k.onRotation != nil {
+		k.onRotation()
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.unusable[operator] {
