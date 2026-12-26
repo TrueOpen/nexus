@@ -10,6 +10,7 @@ NETWORK="$(cd "$1" && pwd)"
 mkdir -p "$2"; OUT="$(cd "$2" && pwd)"
 CACHE="${CACHE:-$HERE/.cache}"
 export SOURCE_DATE_EPOCH=0 TZ=UTC LC_ALL=C GOMODCACHE=/tmp/trueopen-gomodcache
+export GOENV=off GOEXPERIMENT= GODEBUG= GOFIPS140=off GOTOOLCHAIN=local
 umask 022
 
 "$REPO_ROOT/deploy/tee-gcp-sev-snp/build_reproducible.sh"
@@ -45,6 +46,7 @@ find "$WORK/root/usr/share/ca-certificates/mozilla" -name '*.crt' | sort | while
 )
 
 NAME="${NAME:-$(basename "$NETWORK")-$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD)}"
+echo "Image name (part of the image): $NAME"
 "$WORK/mkimage" -name "$NAME" -kernel "$WORK/root/boot/"vmlinuz-* \
   -nic "$(find "$WORK/root/lib/modules" -name gve.ko.zst)" \
   -stub "$WORK/root/usr/lib/systemd/boot/efi/linuxx64.efi.stub" \

@@ -25,11 +25,12 @@ type networkConfig struct {
 }
 
 type tunnel struct {
-	Listen  string   `json:"listen"`
-	ALPN    []string `json:"alpn"`
-	Remotes []remote `json:"remotes"`
+	Listen string   `json:"listen"`
+	ALPN   []string `json:"alpn"`
+	// Remote is one node. Several nodes are several tunnels, listed in the nexus configuration as
+	// chain.backups: nexus compares block heights before it switches, a tunnel cannot.
+	Remote remote `json:"remote"`
 
-	current  atomic.Uint32 // index of the last remote that worked
 	failures atomic.Uint64
 	reported atomic.Int64 // when a failure was last logged, in Unix seconds
 }
@@ -55,16 +56,11 @@ func loadNetwork(raw []byte) (*networkConfig, error) {
 		if err != nil || host != "127.0.0.1" {
 			return nil, fmt.Errorf("network.json: listen %q must be on 127.0.0.1", t.Listen)
 		}
-		if len(t.Remotes) == 0 {
-			return nil, fmt.Errorf("network.json: tunnel %s has no remotes", t.Listen)
+		if _, _, err := net.SplitHostPort(t.Remote.Addr); err != nil {
+			return nil, fmt.Errorf("network.json: remote %q: %w", t.Remote.Addr, err)
 		}
-		for _, r := range t.Remotes {
-			if _, _, err := net.SplitHostPort(r.Addr); err != nil {
-				return nil, fmt.Errorf("network.json: remote %q: %w", r.Addr, err)
-			}
-			if pin, err := hex.DecodeString(r.SPKISHA256); err != nil || len(pin) != sha256.Size {
-				return nil, fmt.Errorf("network.json: remote %s needs a 32-byte hex spki_sha256", r.Addr)
-			}
+		if pin, err := hex.DecodeString(t.Remote.SPKISHA256); err != nil || len(pin) != sha256.Size {
+			return nil, fmt.Errorf("network.json: remote %s needs a 32-byte hex spki_sha256", t.Remote.Addr)
 		}
 	}
 	return &cfg, nil
@@ -103,12 +99,12 @@ func (t *tunnel) serve(l net.Listener) {
 
 func (t *tunnel) handle(local net.Conn) {
 	defer local.Close()
-	up, err := t.dial()
+	up, err := dialPinned(t.Remote, t.ALPN)
 	if err != nil {
 		// nexus retries at once and forever; say it once a minute.
 		n, now, last := t.failures.Add(1), time.Now().Unix(), t.reported.Load()
 		if now-last >= 60 && t.reported.CompareAndSwap(last, now) {
-			logf("chain connection %s: %v (failures so far: %d)", t.Listen, err, n)
+			logf("chain connection %s to %s: %v (failures so far: %d)", t.Listen, t.Remote.Addr, err, n)
 		}
 		return
 	}
@@ -122,21 +118,6 @@ func (t *tunnel) handle(local net.Conn) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 	}
-}
-
-func (t *tunnel) dial() (*tls.Conn, error) {
-	start := t.current.Load()
-	var errs []string
-	for i := range t.Remotes {
-		idx := (int(start) + i) % len(t.Remotes)
-		c, err := dialPinned(t.Remotes[idx], t.ALPN)
-		if err == nil {
-			t.current.Store(uint32(idx))
-			return c, nil
-		}
-		errs = append(errs, fmt.Sprintf("%s: %v", t.Remotes[idx].Addr, err))
-	}
-	return nil, fmt.Errorf("%s", strings.Join(errs, "; "))
 }
 
 // dialPinned accepts exactly the pinned key, whatever certificate carries it.

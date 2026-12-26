@@ -98,7 +98,8 @@ func build(in inputs) error {
 		UKI    string            `json:"uki_sha256"`
 		Nexus  string            `json:"nexus_sha256"`
 		PCRs   map[string]string `json:"pcrs_sha256"`
-	}{"trueopen.tee.image.v1", in.name, hex.EncodeToString(ukiSum[:]), hex.EncodeToString(nexusSum[:]), pcrs}, "", "  ")
+		PCR0   []string          `json:"firmware_pcr0_sha256"`
+	}{"trueopen.tee.image.v1", in.name, hex.EncodeToString(ukiSum[:]), hex.EncodeToString(nexusSum[:]), pcrs, []string{sevSNPFirmwarePCR0()}}, "", "  ")
 	if err != nil {
 		return err
 	}

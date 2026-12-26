@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -152,8 +153,8 @@ func tlsEcho(t *testing.T, name string) remote {
 func TestTunnelOnlyReachesPinnedNodes(t *testing.T) {
 	genuine, fake := tlsEcho(t, "genuine"), tlsEcho(t, "fake")
 	fake.SPKISHA256 = genuine.SPKISHA256
-	read := func(remotes ...remote) string {
-		tun := &tunnel{ALPN: []string{"h2"}, Remotes: remotes}
+	read := func(node remote) string {
+		tun := &tunnel{ALPN: []string{"h2"}, Remote: node}
 		l, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -175,14 +176,11 @@ func TestTunnelOnlyReachesPinnedNodes(t *testing.T) {
 	if got := read(fake); got != "" {
 		t.Fatalf("node with another key was accepted: %q", got)
 	}
-	if got := read(fake, genuine); got != "genuine" {
-		t.Fatalf("second node was not used: %q", got)
-	}
 }
 
 func TestNetworkConfigIsStrict(t *testing.T) {
 	pin := strings.Repeat("ab", 32)
-	good := `{"tunnels":[{"listen":"127.0.0.1:9090","alpn":["h2"],"remotes":[{"addr":"n:9090","spki_sha256":"` + pin + `"}]}]}`
+	good := `{"tunnels":[{"listen":"127.0.0.1:9090","alpn":["h2"],"remote":{"addr":"n:9090","spki_sha256":"` + pin + `"}}]}`
 	if _, err := loadNetwork([]byte(good)); err != nil {
 		t.Fatal(err)
 	}
@@ -253,5 +251,35 @@ func TestListeningSockets(t *testing.T) {
 	}
 	if got := listening("packet", "sk RefCnt Type Proto\nffff 3 3 0003 2 1 0 0 1\n"); len(got) != 1 {
 		t.Error(got)
+	}
+}
+
+func TestOnlyTemporaryFailuresAreRetried(t *testing.T) {
+	exit := func(code string) error { return fmt.Errorf("x: %w", exec.Command("sh", "-c", "exit "+code).Run()) }
+	for _, tc := range []struct {
+		name  string
+		fails int // attempts that fail before one succeeds
+		err   error
+		calls int
+		ok    bool
+	}{
+		{"works at once", 0, nil, 1, true},
+		{"network comes back", 3, exit("69"), 4, true},
+		{"slow once", 1, errTimeout, 2, true},
+		{"network stays away", 99, exit("69"), len(bootstrapDelays) + 1, false},
+		{"keys cannot be opened", 99, exit("1"), 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls, waits := 0, 0
+			_, err := retryTemporary(func() ([]byte, error) {
+				if calls++; calls <= tc.fails {
+					return nil, tc.err
+				}
+				return []byte("{}"), nil
+			}, func(time.Duration) { waits++ })
+			if calls != tc.calls || waits != calls-1 || (err == nil) != tc.ok {
+				t.Fatalf("calls %d, waits %d, err %v", calls, waits, err)
+			}
+		})
 	}
 }

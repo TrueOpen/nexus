@@ -20,6 +20,8 @@ export GOARCH=amd64
 export GOAMD64=v1
 export GOWORK=off
 export GOFLAGS=""
+# Settings of the caller, or of `go env -w`, that would change the compiler's output.
+export GOENV=off GOEXPERIMENT= GODEBUG= GOFIPS140=off GOTOOLCHAIN=local
 # -trimpath misses assembly that one package includes from another (gnark-crypto), so the module
 # directory ends up in the binary. It must be the same path for everyone. The build cache would bring
 # back objects compiled with another path, so each pass below starts with an empty one.
@@ -50,6 +52,7 @@ mkdir -p "${OUT_DIR}"
 VERIFY_TMP="$(mktemp -d)"
 trap 'rm -rf "${VERIFY_TMP}"' EXIT
 
+echo "Inputs of the build besides the source: VERSION=${VERSION} COMMIT_ID=${COMMIT_ID} go=${ACTUAL_GOVERSION}"
 echo "[1/3] Building deterministic binaries (pass 1) -> ${OUT_DIR}"
 (
   cd "${REPO_ROOT}"

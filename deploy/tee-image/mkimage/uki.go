@@ -174,6 +174,25 @@ func (p *pcr) measure(data []byte) {
 	p.extend(d[:])
 }
 
+// sevSNPFirmwarePCR0 is PCR 0 of a Compute Engine SEV-SNP VM. The firmware measures its version
+// and the confidential computing type of the VM. The operator chooses neither the firmware nor, on a
+// given VM, the type. If Google raises the version, the manifest needs the new value as well.
+func sevSNPFirmwarePCR0() string {
+	const version, typeSEVSNP = "GCE Virtual Firmware v2", 4
+	var utf16 []byte
+	for _, c := range []byte(version + "\x00") {
+		utf16 = append(utf16, c, 0)
+	}
+	nonHostInfo := make([]byte, 32)
+	copy(nonHostInfo, "GCE NonHostInfo\x00")
+	nonHostInfo[16] = typeSEVSNP
+	var p pcr
+	p.measure(utf16)
+	p.measure(nonHostInfo)
+	p.measure(make([]byte, 4)) // separator
+	return hex.EncodeToString(p[:])
+}
+
 // stubMeasuredSections is the order in which systemd-stub 255 measures sections into PCR 11.
 var stubMeasuredSections = []string{".linux", ".osrel", ".cmdline", ".initrd", ".splash", ".dtb", ".uname", ".sbat", ".pcrpkey"}
 

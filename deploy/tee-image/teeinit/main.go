@@ -142,7 +142,7 @@ func mountAll() error {
 
 // logPCRs prints the boot chain measurements, to compare a failed attestation with image.json.
 func logPCRs() {
-	for _, i := range []int{2, 3, 4, 11, 12, 13} {
+	for _, i := range []int{0, 2, 3, 4, 11, 12, 13} {
 		raw, err := os.ReadFile(fmt.Sprintf("/sys/class/tpm/tpm0/pcr-sha256/%d", i))
 		if err != nil {
 			logf("PCR %d not readable: %v", i, err)
@@ -219,7 +219,9 @@ func nexusCommand(args ...string) *exec.Cmd {
 // bootstrapKeys lets nexus open or create its keys, saves the sealed file, and prints the public
 // identity, which the operator needs to register the Builder with a key kept outside the VM.
 func bootstrapKeys(state string) error {
-	summary, err := runForJSON("tee", "bootstrap", "--config", nexusConf)
+	summary, err := retryTemporary(func() ([]byte, error) {
+		return runForJSON("tee", "bootstrap", "--config", nexusConf)
+	}, time.Sleep)
 	if err != nil {
 		return fmt.Errorf("nexus tee bootstrap: %w", err)
 	}
@@ -237,6 +239,32 @@ func bootstrapKeys(state string) error {
 	return nil
 }
 
+// nexusTemporary is the exit code of nexus for a failure that a later attempt may not see, such as
+// Google's certificate server being unreachable.
+const nexusTemporary = 69
+
+// errTimeout: the command did not finish in time and was killed.
+var errTimeout = errors.New("timed out")
+
+// bootstrapDelays are the waits between attempts, about six minutes in all.
+var bootstrapDelays = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second,
+	time.Minute, time.Minute, time.Minute, time.Minute, time.Minute}
+
+// retryTemporary repeats run while it fails for a temporary reason. Any other failure, such as keys
+// that cannot be opened, is final at once.
+func retryTemporary(run func() ([]byte, error), sleep func(time.Duration)) ([]byte, error) {
+	for i := 0; ; i++ {
+		out, err := run()
+		var exit *exec.ExitError
+		temporary := errors.Is(err, errTimeout) || errors.As(err, &exit) && exit.ExitCode() == nexusTemporary
+		if err == nil || !temporary || i == len(bootstrapDelays) {
+			return out, err
+		}
+		logf("keys not ready, attempt %d of %d failed, next in %s: %v", i+1, len(bootstrapDelays)+1, bootstrapDelays[i], err)
+		sleep(bootstrapDelays[i])
+	}
+}
+
 func runForJSON(args ...string) ([]byte, error) {
 	cmd := nexusCommand(args...)
 	var stdout, stderr bytes.Buffer
@@ -245,8 +273,10 @@ func runForJSON(args ...string) ([]byte, error) {
 		return nil, err
 	}
 	timer := time.AfterFunc(90*time.Second, func() { _ = cmd.Process.Kill() })
-	defer timer.Stop()
 	err := cmd.Wait()
+	if !timer.Stop() {
+		err = errTimeout
+	}
 	f := newLogFilter(out.put)
 	var doc bytes.Buffer
 	for _, line := range strings.Split(stdout.String(), "\n") {

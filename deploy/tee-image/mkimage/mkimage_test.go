@@ -74,3 +74,11 @@ func TestUKISectionsAndPCRsFollowTheContent(t *testing.T) {
 		t.Fatal("equal inputs gave different images")
 	}
 }
+
+// The value a real SEV-SNP VM reported in December 2026. An ordinary VM reports d0c70a93... and one
+// with plain SEV a0b5ff33...
+func TestFirmwarePCR0IsTheOneOfARealVM(t *testing.T) {
+	if got, want := sevSNPFirmwarePCR0(), "50597a27846e91d025eef597abbc89f72bff9af849094db97b0684d8bc4c515e"; got != want {
+		t.Fatalf("PCR 0 = %s, want %s", got, want)
+	}
+}

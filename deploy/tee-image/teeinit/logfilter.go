@@ -32,7 +32,7 @@ var keyMessages = map[string]bool{
 	"configuration loaded": true, "nexus build info": true, "nexus started": true, "ingress tls enabled": true,
 	"tee protected storage verified": true, "tee keys sealed": true, "tee keys unsealed into protected memory": true,
 	"tee in-enclave identity ready (public material only)": true, "tee static SEV-SNP attestation cached": true,
-	"tee live attestations signed": true,
+	"tee live attestations signed": true, "tee vTPM lockout cleared": true,
 }
 
 func classOf(rec map[string]any) class {
