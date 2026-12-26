@@ -7,20 +7,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: b1c95ce07f13f50fd496d39d6ce731647efa95ca
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.0"
           check-latest: false
       - run: |
           export CGO_ENABLED=0 GOAMD64=v1 GOWORK=off GOFLAGS=
-          mkdir out; nproc; go env GOCACHE GOMODCACHE; env | cut -d= -f1 | sort | tr '\n' ' '
+          mkdir out; echo '/out' >> .git/info/exclude; nproc; go env GOCACHE GOMODCACHE; env | cut -d= -f1 | sort | tr '\n' ' '
           L="-s -w -buildid= -X main.version=v0.1.0-tee -X main.commitID=b1c95ce07f13f50fd496d39d6ce731647efa95ca -X main.buildTime=1970-01-01T00:00:00Z"
           b() { go build -trimpath -buildvcs=false -mod=readonly -ldflags "$L" -o out/$1 ./cmd/nexus; sha256sum out/$1
                 go list -trimpath -buildvcs=false -mod=readonly -export -deps -f '{{if .Export}}{{.ImportPath}} {{.Export}}{{end}}' ./cmd/nexus | while read -r p e; do echo "$p $(sha256sum < "$e" | cut -c1-16)"; done > out/$1.pkgs; }
           b restored
           GOCACHE=$RUNNER_TEMP/fresh b fresh
           diff out/restored.pkgs out/fresh.pkgs || true
-          go mod verify || true
+          git rev-parse HEAD; git rev-parse HEAD^{tree}
+          deploy/tee-gcp-sev-snp/build_reproducible.sh; cp dist/tee-linux-amd64/nexus out/script
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bins
