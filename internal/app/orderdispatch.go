@@ -353,6 +353,7 @@ func newOrderDispatch(ctx context.Context, deps orderDispatchDeps) (*orderDispat
 		return nil, err
 	}
 	od.Recorder.SetOrders(od.Dispatcher)
+	od.Sessions.OnRefresh(od.Dispatcher.SessionRefreshed)
 	var track func(string) error
 	if tracker != nil {
 		track = tracker.TrackSessionEvents

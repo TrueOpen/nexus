@@ -90,7 +90,9 @@ type SessionCacheConfig struct {
 // frozen_total with task-level events only: those of the session's tasks start a refresh too, a
 // state older than StateTTLBlocks is refreshed regardless, and the precheck reads the state again
 // before refusing an order for its funds (reload). Events at or below the height a state was read
-// at are already in it and are skipped.
+// at are already in it and are skipped. The node a state is read from may be behind the events: a
+// state whose next sequence does not include a record or cancellation already seen is read again at
+// the next block.
 type SessionCache struct {
 	cfg  SessionCacheConfig
 	head atomic.Uint64
@@ -102,6 +104,8 @@ type SessionCache struct {
 	unknown  map[string]*list.Element
 	unknowns *list.List // of unknownSession, oldest at the front
 	budget   readBudget
+	// onRefresh is told of a session whose state a background refresh brought up to date.
+	onRefresh func(sessionID string)
 
 	// headMu guards the RefreshHead read under way and when the last one started.
 	headMu     sync.Mutex
@@ -132,6 +136,13 @@ type cachedSession struct {
 	gen        uint64
 	refreshDue bool
 	refreshing bool
+	// recordedNext is the least next_expected_sequence the chain has: one past the highest
+	// sequence an event recorded or cancelled. A state read below it came from a node that had not
+	// applied that event yet.
+	recordedNext uint64
+	// behindHead is the head at the last read that answered with such a state, 0 when an event asked
+	// for a read since: the state is read again at the next block, not on every lookup.
+	behindHead uint64
 	// reloadHeight is the head at the last reload; one reload per block at most.
 	reloadHeight uint64
 }
@@ -163,6 +174,15 @@ func NewSessionCache(cfg SessionCacheConfig) (*SessionCache, error) {
 		cfg: cfg, sessions: make(map[string]*cachedSession), reads: make(map[string]*sessionRead),
 		unknown: make(map[string]*list.Element), unknowns: list.New(), budget: newReadBudget(cfg.LookupsPerSecond, cfg.Now()),
 	}, nil
+}
+
+// OnRefresh sets the function told of each session whose state a background refresh brought up to
+// date, so an order waiting for that state need not wait for the next block. It is called with no
+// lock of the cache held.
+func (c *SessionCache) OnRefresh(f func(sessionID string)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.onRefresh = f
 }
 
 // Prewarm follows the session-level events of every session the ledger holds, as after a
@@ -267,8 +287,7 @@ func (c *SessionCache) ResyncLedgerSessions(ctx context.Context) error {
 			c.sessions[sessionID] = e
 		}
 		if e.up || c.cfg.Tracker == nil {
-			e.state, e.have, e.readHeight, e.refreshDue = state, true, head, false
-			e.gen = c.bumpLocked()
+			c.keepLocked(e, state, head)
 		}
 		gen := e.gen
 		c.mu.Unlock()
@@ -480,8 +499,7 @@ func (c *SessionCache) coldRead(ctx context.Context, sessionID string, head, gen
 	}
 	stored := e != nil && e.up && e.gen == gen
 	if stored {
-		e.state, e.have, e.readHeight, e.refreshDue = state, true, head, false
-		e.gen = c.bumpLocked()
+		c.keepLocked(e, state, head)
 		gen = e.gen
 	}
 	c.mu.Unlock()
@@ -560,6 +578,20 @@ func (c *SessionCache) read(ctx context.Context, sessionID string) (Session, err
 	return Session{SessionState: state, Found: true}, nil
 }
 
+// keepLocked keeps a state read at head. A state that does not include an event already seen is
+// read again on the first lookup of the next block, however recent it is, and does not replace a
+// newer kept one.
+func (c *SessionCache) keepLocked(e *cachedSession, state Session, head uint64) {
+	if !e.have || state.NextExpectedSequence >= e.state.NextExpectedSequence {
+		e.state, e.have, e.readHeight = state, true, head
+	}
+	e.refreshDue, e.behindHead = false, 0
+	if state.NextExpectedSequence < e.recordedNext {
+		e.refreshDue, e.behindHead = true, c.Head()
+	}
+	e.gen = c.bumpLocked()
+}
+
 func (c *SessionCache) bumpLocked() uint64 {
 	c.gen++
 	return c.gen
@@ -576,7 +608,7 @@ func (c *SessionCache) untracked(sessionID string) {
 // takeRefreshLocked returns the refresh a record asked for, if none is under way; the caller
 // runs it in the background once c.mu is released.
 func (c *SessionCache) takeRefreshLocked(sessionID string, e *cachedSession) func() {
-	if !e.refreshDue || e.refreshing {
+	if !e.refreshDue || e.refreshing || e.behindHead != 0 && c.Head() <= e.behindHead {
 		return nil
 	}
 	e.refreshing = true
@@ -604,13 +636,19 @@ func (c *SessionCache) refresh(sessionID string, gen, head uint64) {
 	e.refreshing = false
 	stored := err == nil && state.Found && e.up && e.gen == gen
 	if stored {
-		e.state, e.have, e.readHeight, e.refreshDue = state, true, head, false
-		e.gen = c.bumpLocked()
+		c.keepLocked(e, state, head)
 		gen = e.gen
+	}
+	onRefresh := c.onRefresh
+	if !stored || e.refreshDue {
+		onRefresh = nil
 	}
 	c.mu.Unlock()
 	if stored {
 		c.prune(sessionID, state.NextExpectedSequence, head, gen)
+	}
+	if onRefresh != nil {
+		onRefresh(sessionID)
 	}
 }
 
@@ -635,8 +673,7 @@ func (c *SessionCache) reload(ctx context.Context, sessionID string) bool {
 	e = c.sessions[sessionID]
 	stored := e != nil && e.up && e.gen == gen
 	if stored {
-		e.state, e.have, e.readHeight, e.refreshDue = state, true, head, false
-		e.gen = c.bumpLocked()
+		c.keepLocked(e, state, head)
 		gen = e.gen
 	}
 	c.mu.Unlock()
@@ -652,7 +689,7 @@ func (c *SessionCache) taskEnded(sessionID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e := c.sessions[sessionID]; e != nil && e.have {
-		e.refreshDue = true
+		e.refreshDue, e.behindHead = true, 0
 	}
 }
 
@@ -787,17 +824,31 @@ func (c *SessionCache) HandleChainEvent(ev chaincli.ChainEvent) error {
 				s.NextExpectedSequence = t.OrderSequence + 1
 			}
 		})
+		c.reached(t.SessionID, t.OrderSequence+1)
 		return c.cfg.Ledger.cancelled(t.SessionID, t.OrderSequence)
 	case chaincli.DispatchRecorded:
-		return c.recorded(t, ev.Height)
+		return c.recorded(t)
 	}
 	return nil
+}
+
+// reached notes that the chain's next_expected_sequence of the session is at least next; a kept
+// state below it is read again.
+func (c *SessionCache) reached(sessionID string, next uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.sessions[sessionID]; e != nil {
+		e.recordedNext = max(e.recordedNext, next)
+		if e.have && e.state.NextExpectedSequence < e.recordedNext {
+			e.refreshDue, e.behindHead = true, 0
+		}
+	}
 }
 
 // recorded handles the admission of a dispatch entry of the session. The ledger is updated before
 // c.mu is taken (the lock order is ledger, then cache); a recorded order still counts, so a
 // precheck in between judges the old state consistently.
-func (c *SessionCache) recorded(t chaincli.DispatchRecorded, height int64) error {
+func (c *SessionCache) recorded(t chaincli.DispatchRecorded) error {
 	entry, held := c.cfg.Ledger.Get(t.SessionID, t.OrderSequence)
 	held = held && entry.State.live()
 	if held {
@@ -810,14 +861,17 @@ func (c *SessionCache) recorded(t chaincli.DispatchRecorded, height int64) error
 	e := c.sessions[t.SessionID]
 	if e != nil {
 		e.gen = c.bumpLocked()
+		e.recordedNext = max(e.recordedNext, t.OrderSequence+1)
 	}
-	if e == nil || !e.have || height > 0 && uint64(height) <= e.readHeight || t.OrderSequence < e.state.NextExpectedSequence {
+	// The sequence, not the height, tells whether the state includes the record: the head may be
+	// ahead of the node the state was read from.
+	if e == nil || !e.have || t.OrderSequence < e.state.NextExpectedSequence {
 		return nil
 	}
 	if !held {
 		e.have = false
 		return nil
 	}
-	e.refreshDue = true
+	e.refreshDue, e.behindHead = true, 0
 	return nil
 }
