@@ -40,7 +40,10 @@ and the Builder messages of tasks recorded before it. No drain is needed:
 
 1. Put the new service key next to the current one: `identity.next_service_keystore_file` and
    `identity.next_service_keystore_password_file` (needs a dedicated `service_keystore_file`).
-   Restart once so the daemon holds both keys, then submit the rotation with the operator key.
+   Restart once so the daemon holds both keys. Then send a small amount of USDC to the new service
+   address and check that `/cosmos/auth/v1beta1/accounts/<new service address>` answers 200: an
+   address that never received coins has no account on the chain, and every transaction it signs is
+   refused, fee-exempt messages too. Only then submit the rotation with the operator key.
 2. While the rotation is pending the Builder takes no new order at all, so its current key signs no
    material of an order at or above the effective height. OpenTask answers every order it does not
    already hold (the first order of a session, the next sequence of a session bound to it, a resend
