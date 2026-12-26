@@ -21,13 +21,42 @@ func waitBroadcasts(t *testing.T, ts *timedSubmitter, n int, within time.Duratio
 	}
 }
 
+// startAndSettle starts the Recorder and returns once the flush its loop does at startup is over,
+// so an entry recorded next is not taken by that flush. The sign that the flush ran is a stop
+// that has already expired: the first pack clears it, holding packMu until it returns.
+func startAndSettle(t *testing.T, r *Recorder) {
+	t.Helper()
+	if r.latest.Load() == 0 {
+		t.Fatal("startAndSettle needs an observed height")
+	}
+	r.mu.Lock()
+	r.sizing.stoppedUntil = 1
+	r.mu.Unlock()
+	if err := r.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		r.mu.Lock()
+		packed := r.sizing.stoppedUntil == 0
+		r.mu.Unlock()
+		if packed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the startup flush never ran")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	r.packMu.Lock() // wait for that pack to return
+	defer r.packMu.Unlock()
+}
+
 // Without Config.IdleFlush an entry waits for the batch timer, as before.
 func TestRecorderIdleFlushOffWaitsForTheTimer(t *testing.T) {
 	ctx := context.Background()
 	e, ts := newTimerEnv(t, 5*time.Second, 0, 0)
-	if err := e.r.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	startAndSettle(t, e.r)
 	defer func() { _ = e.r.Stop(ctx) }()
 	if err := e.r.Record(ctx, bundle(0xa1, 0, 1, 50)); err != nil {
 		t.Fatal(err)
