@@ -773,6 +773,12 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	var reservation offerKey
 	reserved := false
 	now := d.clock.Now()
+	if o.waitsAt != "" && o.waitsAt != operator {
+		// The order waited for another Worker and the walk moved on without offering to it (it left
+		// the roster, or the rounds restarted): its place there would hold back the orders behind it.
+		d.kickAll(d.offers.leave(o.waitsAt, o.key(), now))
+	}
+	o.waitsAt = ""
 	switch {
 	case d.billingPaused(o, operator):
 		skip = opsmetrics.SkipWorkerPaused
@@ -790,6 +796,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		if wait, w := d.offers.waitClass(operator, o.key(), o.class, now); wait {
 			if !d.offers.waitedOut(w, now) {
 				d.kickAll(w.kick)
+				o.waitsAt = operator
 				d.armGateWake(o, w, now)
 				return false, errOfferDeferred
 			}
@@ -828,6 +835,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		if !ok {
 			d.quotaRelease(st)
 			d.kickAll(w.kick)
+			o.waitsAt = operator
 			d.armGateWake(o, w, now)
 			return false, errOfferDeferred
 		}
@@ -1283,11 +1291,10 @@ func (d *Dispatcher) walkExhausted(ctx context.Context, st *orderState, reason s
 func (d *Dispatcher) fail(o *order, reason error) done {
 	st := o.st
 	d.releasePendingOffer(o)
-	if d.offers.policy != nil {
-		// A failed order leaves the queues at once: one of a high class would hold back every order
-		// behind it until it is pruned.
-		d.kickAll(d.offers.forget(o.key(), d.clock.Now()))
-	}
+	// An order that fails while it waits at an offer gate leaves the queue at once: left there it
+	// would hold back the orders behind it, with the Worker idle, until it is pruned.
+	d.kickAll(d.offers.forget(o.key(), d.clock.Now()))
+	o.waitsAt = ""
 	if o.timer != nil {
 		o.timer.Stop()
 	}

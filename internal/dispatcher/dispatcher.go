@@ -466,6 +466,9 @@ type order struct {
 	timer       Timer
 	// class is the order's queue at the offer gate, set each time the order is taken.
 	class OrderClass
+	// waitsAt is the operator at whose offer gate the order waits, "" while it waits at none: an
+	// order holds a place in one queue at most.
+	waitsAt string
 	// parked is set while the order waits for the chain: an earlier order of the session, a
 	// readable chain (its epoch included), or the end of this Builder's key rotation.
 	parked bool
