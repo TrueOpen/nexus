@@ -85,10 +85,33 @@ func (c *Client) now() time.Time {
 }
 
 func (c *Client) httpClient() *http.Client {
+	h := http.Client{Timeout: 30 * time.Second}
 	if c.HTTP != nil {
-		return c.HTTP
+		h = *c.HTTP
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	// A signed request is only for Endpoint. Following a redirect would let the storage send this
+	// process to an address of its choice, such as a port on this machine.
+	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &h
+}
+
+// maxVersionIDLen bounds the version id a storage may return. S3 documents at most 1024 bytes.
+const maxVersionIDLen = 1024
+
+// answeredVersion returns the version id of an answer, or "" when there is none. The id goes into the
+// signed material receipt, and the Worker must be able to submit that receipt itself. The chain
+// charges gas for every transaction byte, so an oversized id would make the receipt unusable.
+func answeredVersion(resp *http.Response) (string, error) {
+	v := resp.Header.Get("x-amz-version-id")
+	if len(v) > maxVersionIDLen {
+		return "", fmt.Errorf("s3: x-amz-version-id has %d bytes, more than %d", len(v), maxVersionIDLen)
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] <= ' ' || v[i] > '~' {
+			return "", errors.New("s3: x-amz-version-id is not visible ASCII")
+		}
+	}
+	return v, nil
 }
 
 func (c *Client) host() (string, error) { return endpointHost(c.Endpoint) }
@@ -312,7 +335,10 @@ func (c *Client) LockCopy(ctx context.Context, srcKey, srcVersion, dstKey string
 		return "", responseError(resp)
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
-	version := resp.Header.Get("x-amz-version-id")
+	version, err := answeredVersion(resp)
+	if err != nil {
+		return "", err
+	}
 	if version == "" {
 		return "", errors.New("s3: copy returned no x-amz-version-id")
 	}
@@ -333,8 +359,12 @@ func (c *Client) Head(ctx context.Context, key, versionID string) (string, uint6
 	if resp.StatusCode/100 != 2 {
 		return "", 0, &Error{Status: resp.StatusCode}
 	}
+	version, err := answeredVersion(resp)
+	if err != nil {
+		return "", 0, err
+	}
 	size, _ := strconv.ParseUint(resp.Header.Get("Content-Length"), 10, 64)
-	return resp.Header.Get("x-amz-version-id"), size, nil
+	return version, size, nil
 }
 
 // GetVersion reads one version with the admin identity, refusing more than
@@ -457,5 +487,5 @@ func (c *Client) Put(ctx context.Context, key string, body []byte, extra map[str
 	if resp.StatusCode/100 != 2 {
 		return "", responseError(resp)
 	}
-	return resp.Header.Get("x-amz-version-id"), nil
+	return answeredVersion(resp)
 }

@@ -21,7 +21,8 @@ import (
 )
 
 // TestMeasuredImageConfigurationsStartOnAV1Chain starts a Builder with the configuration of every
-// measured image (deploy/tee-image/networks) against a chain that runs V1. A measured configuration
+// measured image (deploy/tee-image/networks) with "the chain runs V1" and "the chain has a
+// transaction index" fixed to yes; how nexus reads them is not tested here. A measured configuration
 // cannot be repaired on the machine, so a V1 requirement that one of them misses must fail here.
 // What only the VM has is replaced: chain addresses, directories, keys and the attestation.
 func TestMeasuredImageConfigurationsStartOnAV1Chain(t *testing.T) {
@@ -41,8 +42,8 @@ func TestMeasuredImageConfigurationsStartOnAV1Chain(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		// Each of these is needed: without it the start is refused. This also proves that the chain
-		// of this test does demand V1.
+		// Each of these is needed: without it the start is refused. This also proves that the
+		// V1 requirements are in force in this test.
 		for what, drop := range map[string]func(*config.Config){
 			"audit material": func(c *config.Config) { c.AuditMaterial.Enabled = false },
 			"heartbeat":      func(c *config.Config) { c.AuditMaterial.HeartbeatEnabled = false },

@@ -18,8 +18,8 @@ environment also go into the image; the build prints them.
   their `listen` addresses in the nexus configuration under `chain.backups`: nexus changes nodes only after comparing heights.
   nexus needs the gRPC and the CometBFT RPC endpoint (transaction indexing on) of each node, both with a pinned TLS key.
 - `nexus.yaml.tmpl`: the nexus configuration. The `@...@` values are filled in at start from the instance attributes.
-  `TestMeasuredImageConfigurationsStartOnAV1Chain` in `internal/app` starts nexus with every template against a V1 chain and
-  fails when one misses something V1 demands.
+  `TestMeasuredImageConfigurationsStartOnAV1Chain` in `internal/app` starts nexus with every template, with the answer to
+  "does the chain run V1" fixed to yes, and fails when one misses something V1 demands.
 
 `networks/testnet` is the configuration of trueopen-testnet-1. If a node changes its TLS key, the image must be rebuilt.
 
@@ -32,7 +32,7 @@ instance (ssh keys, startup scripts, serial port input).
 |---|---|---|---|
 | `trueopen-builder-address` | a Builder address | make the gateway useless: verifiers compare it with the chain | register keys, the operator key does that |
 | `trueopen-public-endpoint` | `https://host:port` | make the gateway unreachable | redirect clients, they take address and TLS key from the chain |
-| `trueopen-audit-storage` | JSON, below | lose, delay or withhold audit material, and show who uploads and downloads how much and when | reveal content, or blame a Worker or a Verifier |
+| `trueopen-audit-storage` | JSON, below | lose, delay or withhold audit material, and show who uploads and downloads how much and when | reveal content, or make the chain judge a Worker's material as bad |
 
     {"endpoint": "https://name[:port]", "region": "...", "bucket": "...",
      "admin": {"access_key": "...", "secret_key": "..."}, "uploader": {...}, "downloader": {...}}
@@ -40,7 +40,14 @@ instance (ssh keys, startup scripts, serial port input).
 The storage is an S3 service with versioning and Object Lock, with a publicly trusted certificate, reachable by Workers and
 Verifiers. Give every gateway a bucket of its own. It only ever holds ciphertext: the Worker encrypts each bundle with a fresh
 AES-256-GCM key and sends that key to the gateway over TLS, and the gateway keeps it in memory. nexus compares the bytes it reads
-back with the hash the Worker declared and the chain locked, so changed bytes count against the gateway and not against others.
+back with the hash the Worker declared and the chain locked, so changed bytes are never judged as the Worker's fault.
+
+**An honest Worker can still lose money to a hostile storage.** The storage can answer the health probe correctly and spoil only
+real uploads. The gateway then keeps sending heartbeats, so the chain does not stop the Worker's clock, and the Worker turns to
+the next gateway selected for the order. If the storage of every selected gateway is hostile, the upload window ends, the chain
+pauses the Worker, and repeated cases are charged to its bond. Before mainnet, the gateways selected for one order must not all
+belong to one operator or use one storage. Copies of the material on several gateways reduce the risk but do not remove it.
+
 The values never reach dispatch, signatures, keys or the chain connection, which come from the measured configuration.
 
 Audit material records and keys are in memory: after a restart the gateway cannot serve material it had locked before.

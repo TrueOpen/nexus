@@ -35,6 +35,9 @@ jobs:
           CGO_ENABLED=1 go test -race -count=1 -run 'Test.*TEE|TestServiceKey|TestColdOperator|TestAppStartFailureRollback|TestBuilderRegistration|TestMeasuredImage' ./internal/app/...
           CGO_ENABLED=1 go test -race -count=1 -run 'TestRecordSubmitter|TestSequence|TestV1' ./internal/coordinator/...
 
+      - name: Test the audit storage against a real S3 service
+        run: ./scripts/test-audit-storage.sh
+
       - name: Verify deterministic two-pass reproducible build
         run: |
           EXPECTED_GOVERSION=go1.26.0 ./deploy/tee-gcp-sev-snp/build_reproducible.sh
