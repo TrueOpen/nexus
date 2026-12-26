@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -108,17 +109,38 @@ func requestLease(ifname string) (*dhcpv4.DHCPv4, error) {
 	return lease.ACK, nil
 }
 
-// operatorInputs are the only values taken from outside the measured image. They are bound into the
-// attestation (Builder address) or visible to every client (endpoint), and cannot weaken anything:
-// a wrong value only makes the Builder unusable.
+// operatorInputs are the only values taken from outside the measured image. The Builder address is
+// bound into the attestation and the endpoint is visible to every client. The storage holds only
+// ciphertext, and nexus compares what it reads back with the hash on chain. A wrong value makes the
+// Builder unusable; it cannot reach keys, dispatch or the chain connection.
 type operatorInputs struct {
 	BuilderAddress string
 	PublicEndpoint string
+	AuditStorage   auditStorage
+}
+
+// auditStorage is the S3 service with Object Lock that keeps this Builder's encrypted audit
+// material. Each Builder needs a bucket of its own.
+type auditStorage struct {
+	Endpoint   string        `json:"endpoint"`
+	Region     string        `json:"region"`
+	Bucket     string        `json:"bucket"`
+	Admin      s3Credentials `json:"admin"`
+	Uploader   s3Credentials `json:"uploader"`
+	Downloader s3Credentials `json:"downloader"`
+}
+
+type s3Credentials struct {
+	AccessKey string `json:"access_key"`
+	SecretKey string `json:"secret_key"`
 }
 
 var (
 	builderAddressPattern = regexp.MustCompile(`^trueopen1[02-9ac-hj-np-z]{38}$`)
 	hostnamePattern       = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
+	regionPattern         = regexp.MustCompile(`^[a-z0-9-]{1,40}$`)
+	bucketPattern         = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
+	s3KeyPattern          = regexp.MustCompile(`^[A-Za-z0-9/+=_.-]{1,128}$`)
 )
 
 func (in operatorInputs) validate() error {
@@ -139,7 +161,58 @@ func (in operatorInputs) validate() error {
 	if ip, err := netip.ParseAddr(host); (err != nil || !ip.Is4()) && !hostnamePattern.MatchString(host) {
 		return fmt.Errorf("attribute trueopen-public-endpoint has an invalid host")
 	}
+	return in.AuditStorage.validate()
+}
+
+func parseAuditStorage(raw string) (auditStorage, error) {
+	var s auditStorage
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.DisallowUnknownFields()
+	// The decoder's error may quote the input, which holds secrets.
+	if dec.Decode(&s) != nil || dec.More() {
+		return s, fmt.Errorf("attribute trueopen-audit-storage is not the expected JSON document")
+	}
+	return s, nil
+}
+
+// validate never puts a value into an error: the error goes to the console.
+func (s auditStorage) validate() error {
+	const attr = "attribute trueopen-audit-storage: "
+	host, ok := strings.CutPrefix(s.Endpoint, "https://")
+	if h, port, found := strings.Cut(host, ":"); found {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return fmt.Errorf(attr + "endpoint has an invalid port")
+		}
+		host = h
+	}
+	// A name, not an address: the certificate is checked against the public CAs.
+	if _, err := netip.ParseAddr(host); !ok || err == nil || !hostnamePattern.MatchString(host) {
+		return fmt.Errorf(attr + "endpoint must be https://name[:port]")
+	}
+	if !regionPattern.MatchString(s.Region) {
+		return fmt.Errorf(attr + "invalid region")
+	}
+	if !bucketPattern.MatchString(s.Bucket) {
+		return fmt.Errorf(attr + "invalid bucket")
+	}
+	for _, c := range []s3Credentials{s.Admin, s.Uploader, s.Downloader} {
+		if !s3KeyPattern.MatchString(c.AccessKey) || !s3KeyPattern.MatchString(c.SecretKey) {
+			return fmt.Errorf(attr + "admin, uploader and downloader each need access_key and secret_key")
+		}
+	}
 	return nil
+}
+
+// environment passes the credentials under the names the measured configuration gives.
+func (s auditStorage) environment() []string {
+	var env []string
+	for _, c := range []struct {
+		name string
+		s3Credentials
+	}{{"AUDIT_S3_ADMIN", s.Admin}, {"AUDIT_S3_UPLOADER", s.Uploader}, {"AUDIT_S3_DOWNLOADER", s.Downloader}} {
+		env = append(env, c.name+"_ACCESS_KEY="+c.AccessKey, c.name+"_SECRET_KEY="+c.SecretKey)
+	}
+	return env
 }
 
 func readOperatorInputs() (operatorInputs, error) {
@@ -149,6 +222,13 @@ func readOperatorInputs() (operatorInputs, error) {
 		return in, err
 	}
 	if in.PublicEndpoint, err = metadataAttribute("trueopen-public-endpoint"); err != nil {
+		return in, err
+	}
+	storage, err := metadataAttribute("trueopen-audit-storage")
+	if err != nil {
+		return in, err
+	}
+	if in.AuditStorage, err = parseAuditStorage(storage); err != nil {
 		return in, err
 	}
 	return in, in.validate()
@@ -169,7 +249,7 @@ func metadataAttribute(name string) (string, error) {
 			time.Sleep(time.Second)
 			continue
 		}
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 		if err != nil {
 			return "", err
@@ -182,7 +262,7 @@ func metadataAttribute(name string) (string, error) {
 	return "", lastErr
 }
 
-// writeConfig fills the two operator inputs into the measured configuration template.
+// writeConfig fills the operator inputs into the measured configuration template.
 func writeConfig(in operatorInputs) error {
 	tmpl, err := os.ReadFile(bakedTemplate)
 	if err != nil {
@@ -199,10 +279,18 @@ func renderConfig(tmpl string, in operatorInputs) (string, error) {
 	if err := in.validate(); err != nil {
 		return "", err
 	}
-	for _, p := range []string{"@BUILDER_ADDRESS@", "@PUBLIC_ENDPOINT@"} {
-		if strings.Count(tmpl, p) != 1 {
-			return "", fmt.Errorf("configuration template must contain %s once", p)
+	var pairs []string
+	for _, p := range [][2]string{
+		{"@BUILDER_ADDRESS@", in.BuilderAddress},
+		{"@PUBLIC_ENDPOINT@", in.PublicEndpoint},
+		{"@AUDIT_ENDPOINT@", in.AuditStorage.Endpoint},
+		{"@AUDIT_REGION@", in.AuditStorage.Region},
+		{"@AUDIT_BUCKET@", in.AuditStorage.Bucket},
+	} {
+		if strings.Count(tmpl, p[0]) != 1 {
+			return "", fmt.Errorf("configuration template must contain %s once", p[0])
 		}
+		pairs = append(pairs, p[0], p[1])
 	}
-	return strings.NewReplacer("@BUILDER_ADDRESS@", in.BuilderAddress, "@PUBLIC_ENDPOINT@", in.PublicEndpoint).Replace(tmpl), nil
+	return strings.NewReplacer(pairs...).Replace(tmpl), nil
 }

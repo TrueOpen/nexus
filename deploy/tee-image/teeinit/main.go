@@ -84,7 +84,8 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("operator inputs: %w", err)
 	}
-	logf("operator inputs (not part of the measured image): builder_address=%s public_endpoint=%s", inputs.BuilderAddress, inputs.PublicEndpoint)
+	logf("operator inputs (not part of the measured image): builder_address=%s public_endpoint=%s audit_endpoint=%s audit_bucket=%s",
+		inputs.BuilderAddress, inputs.PublicEndpoint, inputs.AuditStorage.Endpoint, inputs.AuditStorage.Bucket)
 	if err := writeConfig(inputs); err != nil {
 		return err
 	}
@@ -102,7 +103,7 @@ func run() error {
 	if err := bootstrapKeys(state); err != nil {
 		return err
 	}
-	return supervise()
+	return supervise(inputs.AuditStorage.environment())
 }
 
 func mountAll() error {
@@ -293,13 +294,15 @@ func runForJSON(args ...string) ([]byte, error) {
 	return compactJSON(doc.Bytes())
 }
 
-func supervise() error {
+// supervise runs the Builder. The storage credentials are the only values it adds to the environment.
+func supervise(storageEnv []string) error {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, unix.SIGTERM, unix.SIGINT)
 	go watchPowerButton(stop)
 	go heartbeat()
 	for {
 		cmd := nexusCommand("start", "--config", nexusConf)
+		cmd.Env = append(cmd.Env, storageEnv...)
 		f := newLogFilter(out.put)
 		cmd.Stdout, cmd.Stderr = f, f
 		if err := cmd.Start(); err != nil {

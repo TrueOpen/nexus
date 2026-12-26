@@ -16,6 +16,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,26 +25,103 @@ import (
 
 const goodAddress = "trueopen1sspzmuggm5j5afemjd8eexym30wt7vhknxnxdm"
 
+const goodStorage = `{"endpoint":"https://s3.example.org:8443","region":"eu-central-1","bucket":"audit-1",
+ "admin":{"access_key":"a1","secret_key":"s/1+="},"uploader":{"access_key":"a2","secret_key":"s2"},"downloader":{"access_key":"a3","secret_key":"s3"}}`
+
+func goodInputs(t *testing.T) operatorInputs {
+	t.Helper()
+	storage, err := parseAuditStorage(goodStorage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return operatorInputs{goodAddress, "https://10.0.0.1:8080", storage}
+}
+
 func TestOperatorInputsCannotInjectConfiguration(t *testing.T) {
-	const tmpl = "a: \"@BUILDER_ADDRESS@\"\nb: \"@PUBLIC_ENDPOINT@\"\n"
-	out, err := renderConfig(tmpl, operatorInputs{goodAddress, "https://10.0.0.1:8080"})
-	if err != nil || out != "a: \""+goodAddress+"\"\nb: \"https://10.0.0.1:8080\"\n" {
+	const tmpl = "@BUILDER_ADDRESS@ @PUBLIC_ENDPOINT@ @AUDIT_ENDPOINT@ @AUDIT_REGION@ @AUDIT_BUCKET@"
+	out, err := renderConfig(tmpl, goodInputs(t))
+	if want := goodAddress + " https://10.0.0.1:8080 https://s3.example.org:8443 eu-central-1 audit-1"; err != nil || out != want {
 		t.Fatalf("%q, %v", out, err)
 	}
-	for _, in := range []operatorInputs{
-		{goodAddress + "\nchain: x", "https://a.example:1"},
-		{"", "https://a.example:1"},
-		{goodAddress, "http://a.example:1"},
-		{goodAddress, "https://a.example"},
-		{goodAddress, "https://a.example:0"},
-		{goodAddress, "https://a\"b:1"},
-		{goodAddress, "https://a.example:1/x"},
-		{goodAddress, "https://a.example:1\"\ntee: {}"},
-		{goodAddress, "https://[fe80::1%25eth0\"]:1"},
-		{goodAddress, "https://u@a.example:1"},
-	} {
+	refused := func(name string, change func(*operatorInputs)) {
+		in := goodInputs(t)
+		change(&in)
 		if out, err := renderConfig(tmpl, in); err == nil {
-			t.Errorf("accepted %+v: %q", in, out)
+			t.Errorf("%s: accepted: %q", name, out)
+		}
+	}
+	for _, v := range []string{"", goodAddress + "\nchain: x"} {
+		refused("address "+v, func(in *operatorInputs) { in.BuilderAddress = v })
+	}
+	for _, v := range []string{
+		"http://a.example:1", "https://a.example", "https://a.example:0", "https://a\"b:1", "https://a.example:1/x",
+		"https://a.example:1\"\ntee: {}", "https://[fe80::1%25eth0\"]:1", "https://u@a.example:1",
+	} {
+		refused("public endpoint "+v, func(in *operatorInputs) { in.PublicEndpoint = v })
+	}
+	for _, v := range []string{
+		"", "http://s3.example.org", "https://", "https://10.0.0.1", "https://127.0.0.1:26657", "https://s3.example.org:0",
+		"https://s3.example.org/x", "https://u@s3.example.org", "https://s3.example.org?x", "https://s3.example.org\"\nv1: {}",
+	} {
+		refused("storage endpoint "+v, func(in *operatorInputs) { in.AuditStorage.Endpoint = v })
+	}
+	for _, v := range []string{"", "a\"b", "a b", "a\nb"} {
+		refused("region "+v, func(in *operatorInputs) { in.AuditStorage.Region = v })
+		refused("bucket "+v, func(in *operatorInputs) { in.AuditStorage.Bucket = v })
+		refused("key "+v, func(in *operatorInputs) { in.AuditStorage.Uploader.SecretKey = v })
+	}
+}
+
+// The credentials reach nexus under fixed names, and no error repeats them: errors go to the console.
+func TestAuditStorageCredentials(t *testing.T) {
+	env := goodInputs(t).AuditStorage.environment()
+	want := []string{"AUDIT_S3_ADMIN_ACCESS_KEY=a1", "AUDIT_S3_ADMIN_SECRET_KEY=s/1+=", "AUDIT_S3_UPLOADER_ACCESS_KEY=a2",
+		"AUDIT_S3_UPLOADER_SECRET_KEY=s2", "AUDIT_S3_DOWNLOADER_ACCESS_KEY=a3", "AUDIT_S3_DOWNLOADER_SECRET_KEY=s3"}
+	if !slices.Equal(env, want) {
+		t.Fatalf("%q", env)
+	}
+	for _, raw := range []string{
+		"hunter2", `{"admin":"hunter2"}`, `{"hunter2":1}`, goodStorage + `{"x":"hunter2"}`,
+		strings.Replace(goodStorage, "s2", "hunter2 ", 1), strings.Replace(goodStorage, `"region"`, `"env":"hunter2","region"`, 1),
+	} {
+		s, err := parseAuditStorage(raw)
+		if err == nil {
+			err = s.validate()
+		}
+		if err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: %v", raw, err)
+		}
+	}
+}
+
+// Every network directory must load and take the operator inputs.
+func TestNetworkDirectories(t *testing.T) {
+	dirs, err := filepath.Glob("../networks/*")
+	if err != nil || len(dirs) == 0 {
+		t.Fatalf("%v, %v", dirs, err)
+	}
+	for _, dir := range dirs {
+		raw, err := os.ReadFile(filepath.Join(dir, "network.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := loadNetwork(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", dir, err)
+		}
+		tmpl, err := os.ReadFile(filepath.Join(dir, "nexus.yaml.tmpl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := renderConfig(string(tmpl), goodInputs(t))
+		if err != nil {
+			t.Fatalf("%s: %v", dir, err)
+		}
+		// Chain addresses in the configuration are tunnel ends, and every tunnel is used.
+		for i := range cfg.Tunnels {
+			if listen := cfg.Tunnels[i].Listen; strings.Count(out, listen+"\n") != 1 {
+				t.Errorf("%s: tunnel %s is not in nexus.yaml.tmpl exactly once", dir, listen)
+			}
 		}
 	}
 }

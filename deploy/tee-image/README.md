@@ -16,13 +16,34 @@ environment also go into the image; the build prints them.
 - `network.json`: the chain nodes, each with address and TLS key hash. They are measured, because whoever chooses the chain
   node can show the gateway an invented chain. A tunnel leads to one node. For several nodes list several tunnels and enter
   their `listen` addresses in the nexus configuration under `chain.backups`: nexus changes nodes only after comparing heights.
-- `nexus.yaml.tmpl`: the nexus configuration. `@BUILDER_ADDRESS@` and `@PUBLIC_ENDPOINT@` are filled in at start.
+  nexus needs the gRPC and the CometBFT RPC endpoint (transaction indexing on) of each node, both with a pinned TLS key.
+- `nexus.yaml.tmpl`: the nexus configuration. The `@...@` values are filled in at start from the instance attributes.
+  `TestMeasuredImageConfigurationsStartOnAV1Chain` in `internal/app` starts nexus with every template against a V1 chain and
+  fails when one misses something V1 demands.
+
+`networks/testnet` is the configuration of trueopen-testnet-1. If a node changes its TLS key, the image must be rebuilt.
 
 ## What the operator controls
 
-Two instance attributes, `trueopen-builder-address` and `trueopen-public-endpoint`. They are untrusted: teeinit accepts only a
-Builder address and an https URL of a host and port. The verifier compares the address with the chain. Everything else on the
-instance (ssh keys, startup scripts, serial port input) is ignored.
+Three instance attributes. They are untrusted and not measured: teeinit checks their form and ignores everything else on the
+instance (ssh keys, startup scripts, serial port input).
+
+| attribute | form | a wrong or hostile value can | it cannot |
+|---|---|---|---|
+| `trueopen-builder-address` | a Builder address | make the gateway useless: verifiers compare it with the chain | register keys, the operator key does that |
+| `trueopen-public-endpoint` | `https://host:port` | make the gateway unreachable | redirect clients, they take address and TLS key from the chain |
+| `trueopen-audit-storage` | JSON, below | lose, delay or withhold audit material, and show who uploads and downloads how much and when | reveal content, or blame a Worker or a Verifier |
+
+    {"endpoint": "https://name[:port]", "region": "...", "bucket": "...",
+     "admin": {"access_key": "...", "secret_key": "..."}, "uploader": {...}, "downloader": {...}}
+
+The storage is an S3 service with versioning and Object Lock, with a publicly trusted certificate, reachable by Workers and
+Verifiers. Give every gateway a bucket of its own. It only ever holds ciphertext: the Worker encrypts each bundle with a fresh
+AES-256-GCM key and sends that key to the gateway over TLS, and the gateway keeps it in memory. nexus compares the bytes it reads
+back with the hash the Worker declared and the chain locked, so changed bytes count against the gateway and not against others.
+The values never reach dispatch, signatures, keys or the chain connection, which come from the measured configuration.
+
+Audit material records and keys are in memory: after a restart the gateway cannot serve material it had locked before.
 
 The VM needs `--confidential-compute-type=SEV_SNP`, `--shielded-vtpm`, a GVNIC network interface and an image imported with the
 guest OS features `UEFI_COMPATIBLE,SEV_SNP_CAPABLE,GVNIC`.
