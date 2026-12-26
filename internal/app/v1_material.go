@@ -53,6 +53,9 @@ func registerV1Material(w *v1Wiring) error {
 	} else {
 		w.log.Warn("audit material download proxy off: Verifiers download from presigned storage addresses, so an intact material is never ruled a false report")
 	}
+	if w.events == nil && w.cfg.AuditMaterial.ReplicasEnabled {
+		return errors.New("audit_material.replicas_enabled needs v1.events.enabled (chain.comet_rpc): copies start when the chain locks a material")
+	}
 	if w.events == nil {
 		// round-01 L1: refuse unless the chain is confirmed not to run V1;
 		// then keep checking, since governance may switch V1 on later.
@@ -80,6 +83,9 @@ func registerV1Material(w *v1Wiring) error {
 		return err
 	}
 	m.svc.SetServeObserver(svc)
+	if err := registerAuditReplicas(w); err != nil {
+		return err
+	}
 	w.modules = append(w.modules, module{"v1-material", svc.Start, svc.Stop})
 	w.log.Info("V1 material reports enabled: this Task Builder rechecks and rules on the material it holds", "holder", w.selfAddr)
 	return nil

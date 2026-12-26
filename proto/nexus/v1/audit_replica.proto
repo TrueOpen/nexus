@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package nexus.v1;
+
+
+option go_package = "github.com/TrueOpen/nexus/gen/trueopen/nexus/v1;nexusv1";
+
+// AuditReplicaService lets the selected Task Builders of a sampled task keep
+// their own copy of the locked V1 audit material, so that a Verifier still
+// gets it while the holding Task Builder is unreachable. It is transport only:
+// no copy changes who holds the material on chain or who may rule on it, and
+// a copy proves itself against the bundle_hash, size_bytes and key_fingerprint
+// of the chain's MaterialLockState.
+service AuditReplicaService {
+  // FetchAuditReplica returns a short-lived, version-pinned download address
+  // of the locked envelope and its key encrypted to the caller. Only a Task
+  // Builder selected for the task, whose current service key is ACTIVE on
+  // chain, and only while the material is locked and the audit open. Any other
+  // caller is refused with PERMISSION_DENIED or UNAUTHENTICATED; a Task Builder
+  // that keeps no copy answers NOT_FOUND.
+  rpc FetchAuditReplica(AuditReplicaRequestV1) returns (AuditReplicaResponseV1);
+}
+
+// AuditReplicaRequestV1 is signed under TRUEOPEN_C4_REPLICA_REQUEST_V1 by the
+// calling Task Builder's current Builder service key.
+message AuditReplicaRequestV1 {
+  uint32 schema_version = 1;
+  string chain_id = 2;
+  bytes task_id = 3;
+  // The calling Task Builder.
+  string builder_operator_address = 4;
+  // The Task Builder asked; it refuses a request naming another one.
+  string source_operator_address = 5;
+  uint64 issued_unix_ms = 6;
+  uint64 service_authorization_nonce = 7;
+  bytes service_signature = 8;
+}
+
+// AuditReplicaResponseV1 carries the download address of the envelope and the
+// sealed key. The caller compares what it downloads and opens with the chain's
+// MaterialLockState before it keeps anything.
+message AuditReplicaResponseV1 {
+  string get_url = 1;
+  uint64 expires_unix_ms = 2;
+  bytes bundle_hash = 3;
+  uint64 bundle_size_bytes = 4;
+  // The per-object audit key sealed to the caller's registered service public
+  // key (auditmaterial.SealKeyForBuilder). The key never travels in clear,
+  // not even inside TLS.
+  bytes sealed_audit_key = 5;
+  // The winner Worker's AuditKeyService, from its signed upload confirmation:
+  // where the copy's keeper may fetch the key back after a restart.
+  string key_service_endpoint = 6;
+  bytes key_service_tls_cert_sha256 = 7;
+}

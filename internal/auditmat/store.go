@@ -44,6 +44,9 @@ type Record struct {
 	// Receipt is the signed SignedMaterialReceiptV1 (protobuf), set once the
 	// signature exists; a retried confirmation returns it unchanged.
 	Receipt []byte `json:"receipt,omitempty"`
+	// Replica marks a copy of a bundle the chain already locked (replica.go).
+	// It belongs to no upload phase of this Task Builder and has no receipt.
+	Replica bool `json:"replica,omitempty"`
 }
 
 // Phase names the upload phase of a record.
@@ -159,7 +162,7 @@ func (s *Store) PhaseRecord(taskHex string, phase Phase) (Record, bool, error) {
 		return Record{}, false, err
 	}
 	for _, r := range records {
-		if r.Phase() == phase {
+		if r.Phase() == phase && !r.Replica {
 			return r, true, nil
 		}
 	}
