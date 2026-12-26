@@ -48,6 +48,7 @@ func (d *Dispatcher) recover(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("dispatch state %s/%d: %w", st.SessionID, st.Sequence, err)
 		}
+		o.class = d.orderClass(o.signed)
 		d.register(o)
 		d.syncOrder(st)
 		switch {

@@ -271,6 +271,16 @@ dispatch:
   # over like an unsent ticket, and the walk goes on or fails NO_CAPACITY.
   max_offers_out_per_worker: 0
   max_offer_gate_wait_ms: 0
+  # Order the orders waiting for one Worker by channel tier, P0 (tier 3) to P3 (no channel) instead
+  # of by arrival. Shares are basis points of the places a Worker gives while several classes wait:
+  # P0 takes at most p0_max_share_bps, a waiting class at least its minimum (P3 always has one: 0 =
+  # 1000). Nothing reads channel tiers from the chain yet, so enabling it puts every order in P3.
+  channel_priority:
+    enabled: false
+    p0_max_share_bps: 8000
+    p1_min_share_bps: 0
+    p2_min_share_bps: 1000
+    p3_min_share_bps: 1000
   # Experimental D2 dispatch switches; ALL THREE MUST STAY false until on-chain task C7 updates
   # MsgChallengeDispatchDraw, validateDispatchSticky, session MaxFee escrow, and Worker quota rules.
   enable_nonblocking_sticky: false

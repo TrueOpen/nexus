@@ -390,6 +390,9 @@ type Config struct {
 	// BillingDemoter optionally applies C6 §3.3 off-chain Worker billing-anomaly priority demotion
 	// and dispatch pause when Dispatch.BillingDemotion.Enabled is true; nil or disabled does nothing.
 	BillingDemoter BillingDemoter
+	// Classes names the dispatch queue of each order (dispatch.channel_priority); nil puts every
+	// order in the standard queue. No implementation reads the chain's channel stakes yet.
+	Classes OrderClasses
 	// Metrics takes the stage timings, skips and Worker outcomes of the walk; nil keeps none.
 	Metrics *opsmetrics.Registry
 	// Draining reports the operator's drain: no new order is taken and no ticket issued,
@@ -461,6 +464,8 @@ type order struct {
 	rosterRound uint32
 	rosterPass  uint32
 	timer       Timer
+	// class is the order's queue at the offer gate, set each time the order is taken.
+	class OrderClass
 	// waitsAt is the operator at whose offer gate the order waits, "" while it waits at none: an
 	// order holds a place in one queue at most.
 	waitsAt string
@@ -518,6 +523,10 @@ func New(cfg Config, params Params) (*Dispatcher, error) {
 		obs.Observe(d.observeHandraise)
 	}
 	d.offers = newOfferGate(cfg.Dispatch.OffersOutPerWorker(), cfg.Dispatch.OfferGateWait())
+	d.offers.policy = newClassPolicy(cfg.Dispatch.ChannelPriority, cfg.Metrics)
+	if d.offers.policy != nil && cfg.Classes == nil {
+		d.log.Warn("dispatch.channel_priority is enabled without a source of channel tiers; every order is in the standard queue")
+	}
 	d.quotaTasks = map[string]*trackedQuotaTask{}
 	d.quotaTaskOrder = list.New()
 	if err := d.initAffinity(); err != nil {
@@ -728,7 +737,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, o types.Order) error {
 			existing.mu.Unlock()
 			return err
 		}
-		existing.signed, existing.roster = &signed, nil
+		existing.signed, existing.roster, existing.class = &signed, nil, d.orderClass(&signed)
 		existing.takenAt, existing.waited = d.clock.Now(), false
 		existing.timing, existing.offers, existing.refusals = stagetiming.New(), 0, nil
 		existing.mu.Unlock()
@@ -744,7 +753,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, o types.Order) error {
 		if err := saveStateDeferred(d.cfg.Store, st); err != nil {
 			return err
 		}
-		existing = &order{st: st, signed: &signed, takenAt: d.clock.Now(), timing: stagetiming.New()}
+		existing = &order{st: st, signed: &signed, class: d.orderClass(&signed), takenAt: d.clock.Now(), timing: stagetiming.New()}
 		d.register(existing)
 	}
 	if err := d.cfg.Ledger.Commit(&inflight.Reservation{SessionID: o.SessionID, Sequence: o.OrderSequence, TaskHash: o.TaskHash}); err != nil {

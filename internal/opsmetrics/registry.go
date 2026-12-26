@@ -9,6 +9,7 @@
 package opsmetrics
 
 import (
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,7 +34,15 @@ const (
 	StageRecordToAdmitted = "record_to_admitted"
 	// StageAcceptToFirstOutput is from an accept until the Worker's first output frame was stored.
 	StageAcceptToFirstOutput = "accept_to_first_output"
+	// StageOfferQueueWait, with "_" and a class (p0 to p3) after it, is from an order asking for a
+	// Worker's place until it got it, zero for one that did not wait. Only with
+	// dispatch.channel_priority enabled.
+	StageOfferQueueWait = "offer_queue_wait"
 )
+
+// GaugeOfferQueueLength is the number of orders waiting for a Worker's place now, by class. Only
+// with dispatch.channel_priority enabled.
+const GaugeOfferQueueLength = "offer_queue_length"
 
 // Counters and their labels.
 const (
@@ -75,6 +84,13 @@ const (
 	// CounterReplayCache counts "nonces_not_persisted": accepted request nonces whose record did not
 	// reach the disk. A restart before they expire would accept those requests once more.
 	CounterReplayCache = "replay_cache"
+	// CounterOfferQueueOvertaken counts, by the class of the order that kept waiting, the places
+	// that went to an order that had arrived after it; one order can be counted several times.
+	// CounterOfferQueueWaitedOut counts, by class, the orders that waited
+	// dispatch.max_offer_gate_wait_ms and passed the Worker over. Both only with
+	// dispatch.channel_priority enabled.
+	CounterOfferQueueOvertaken = "offer_queue_overtaken"
+	CounterOfferQueueWaitedOut = "offer_queue_waited_out"
 )
 
 // Winner class labels for CounterWinnerClass.
@@ -191,6 +207,8 @@ type Snapshot struct {
 	Stages   map[string]Timing            `json:"stages"`
 	Counters map[string]map[string]uint64 `json:"counters"`
 	Workers  map[string]WorkerStats       `json:"workers"`
+	// Gauges are current values by label; absent while none was set.
+	Gauges map[string]map[string]int64 `json:"gauges,omitempty"`
 }
 
 // Registry holds the statistics.
@@ -202,6 +220,7 @@ type Registry struct {
 	stages   map[string]*Timing
 	counters map[string]map[string]uint64
 	workers  map[string]*WorkerStats
+	gauges   map[string]map[string]int64
 
 	// acceptedAt maps a task id to its accept time until its first output frame, awaiting counts
 	// its entries. Every output frame looks it up, so it takes no lock shared with the rest.
@@ -251,6 +270,22 @@ func (r *Registry) Add(counter, label string, n uint64) {
 		r.counters[counter] = c
 	}
 	c[label] += n
+}
+
+// SetGauge sets gauge under label to v.
+func (r *Registry) SetGauge(gauge, label string, v int64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gauges == nil {
+		r.gauges = map[string]map[string]int64{}
+	}
+	if r.gauges[gauge] == nil {
+		r.gauges[gauge] = map[string]int64{}
+	}
+	r.gauges[gauge][label] = v
 }
 
 // WorkerOutcome records how a ticket offered to operator under accept timeout tier ended.
@@ -354,6 +389,12 @@ func (r *Registry) Snapshot() Snapshot {
 	}
 	for name, labels := range r.counters {
 		s.Counters[name] = copyMap(labels)
+	}
+	for name, labels := range r.gauges {
+		if s.Gauges == nil {
+			s.Gauges = map[string]map[string]int64{}
+		}
+		s.Gauges[name] = maps.Clone(labels)
 	}
 	for operator, w := range r.workers {
 		c := *w
