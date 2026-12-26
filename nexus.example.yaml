@@ -370,6 +370,17 @@ chain:
   # NODED_TASK_EVENT_GRPC_PROTOCOL_EVENTS_ENABLED=true.
   grpc_addr: 127.0.0.1:9090         # once node has TLS enabled, use https://host:9090 (verified against system root CAs)
   chain_id: trueopen-localnet-1
+  # Other nodes of the same chain, in order of preference; they need comet_rpc here as well. The
+  # node above is left when it stops answering, or falls more than switch_lag_blocks behind the
+  # best of them, for three polls (about 6 s); it is used again after it has kept up for
+  # return_after. One node serves every query, event stream and transaction at a time. Every node
+  # needs tx_index on; one that has it off is reported in the log and is not used.
+  # backups:
+  #   - grpc_addr: https://node2.example.org:9090
+  #     comet_rpc: https://node2.example.org:26657
+  #     ca_file: /etc/nexus/node2.pem   # empty: verified against the system root CAs
+  # switch_lag_blocks: 8            # keep it below the lag at which GPU nodes stop taking work
+  # return_after: 2m
   gas_limit: 200000
   fee_denom: utrueopen
   fee_amount: "5000"

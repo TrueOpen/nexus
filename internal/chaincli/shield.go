@@ -15,6 +15,7 @@ import (
 	"github.com/TrueOpen/nexus/gen/trueopen/shield/v1/shieldv1connect"
 	taskv1 "github.com/TrueOpen/nexus/gen/trueopen/task/v1"
 	"github.com/TrueOpen/nexus/gen/trueopen/task/v1/taskv1connect"
+	"github.com/TrueOpen/nexus/internal/config"
 )
 
 const (
@@ -66,16 +67,25 @@ type ShieldQueryClient struct {
 
 // NewShieldQueryClient creates a lazy gRPC query client for shield.v1.Query and task.v1.Query.
 func NewShieldQueryClient(grpcAddr string) *ShieldQueryClient {
-	base := grpcBaseURL(grpcAddr)
-	tr := newGRPCTransport(base)
+	return NewConfiguredShieldQueryClient(config.ChainConfig{GRPCAddr: grpcAddr})
+}
+
+// NewConfiguredShieldQueryClient queries the node of cfg, with chain.backups the one in use.
+func NewConfiguredShieldQueryClient(cfg config.ChainConfig) *ShieldQueryClient {
+	base := grpcBaseURL(cfg.GRPCAddr)
+	tr := nodeTransport(cfg, base)
 	httpClient := &http.Client{
 		Transport: tr,
 		Timeout:   10 * time.Second,
 	}
+	var closeIdle func()
+	if c, ok := tr.(interface{ CloseIdleConnections() }); ok {
+		closeIdle = c.CloseIdleConnections
+	}
 	return &ShieldQueryClient{
 		q:         shieldv1connect.NewQueryClient(httpClient, base, connect.WithGRPC()),
 		taskQ:     taskv1connect.NewQueryClient(httpClient, base, connect.WithGRPC()),
-		closeIdle: tr.CloseIdleConnections,
+		closeIdle: closeIdle,
 	}
 }
 

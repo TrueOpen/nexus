@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"time"
 
 	"github.com/TrueOpen/nexus/internal/attempt"
 	"github.com/TrueOpen/nexus/internal/billingcheck"
@@ -63,7 +65,12 @@ func newV1Wiring(w *v1Wiring) error {
 	}
 	if w.cfg.V1.Events.Enabled {
 		ec := w.cfg.V1.Events
+		var busHTTP *http.Client
+		if t := w.cfg.Chain.Transport; t != nil {
+			busHTTP = &http.Client{Timeout: 10 * time.Second, Transport: t}
+		}
 		bus, err := v1events.New(w.log, w.store, v1events.Config{
+			HTTPClient:            busHTTP,
 			RPCURL:                w.cfg.Chain.CometRPC,
 			ChainID:               w.cfg.Chain.ChainID,
 			PollInterval:          ec.PollInterval,

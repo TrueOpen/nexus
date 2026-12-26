@@ -358,6 +358,22 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if tlsMaterial.Enabled() {
 		log.Info("ingress tls enabled", "tls_pubkey_hash", tlsMaterial.PubKeyHash, "not_after", tlsMaterial.Leaf.NotAfter.UTC().Format(time.RFC3339))
 	}
+	// metrics are the order path's stage timings, skips and Worker outcomes, for the operator
+	// status and the public statistics.
+	metrics := opsmetrics.New()
+	// Every client of the task chain below takes its transport from cfg.Chain.
+	nodeSwitch, err := chaincli.NewNodeSwitch(log, cfg.Chain, func(from, to int) {
+		metrics.Inc(opsmetrics.CounterChainNodeChanges, fmt.Sprintf("%d->%d", from, to))
+	}, func(from, to int) {
+		metrics.Inc(opsmetrics.CounterChainNodeFailedChanges, fmt.Sprintf("%d->%d", from, to))
+	})
+	if err != nil {
+		return nil, err
+	}
+	if nodeSwitch != nil {
+		nodeSwitch.Start(context.Background())
+		cfg.Chain.Transport = nodeSwitch
+	}
 	// Local persistence: open pebble under DataDir (for crash recovery); failing to open it is treated as a config error and fails outright --
 	// silently degrading to memory would quietly disable restart recovery in production.
 	// Local state belongs to one chain: it is checked against the chain's identity before anything reads it.
@@ -484,9 +500,6 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	// serviceRing is serviceSG: it signs with whichever local service key the chain holds current.
 	var serviceRing *servicekey.Ring
 	var taskSubmitter coordinator.Submitter
-	// metrics are the order path's stage timings, skips and Worker outcomes, for the operator
-	// status and the public statistics.
-	metrics := opsmetrics.New()
 	ingressOpts := []ingress.Option{
 		ingress.WithMetrics(metrics),
 		ingress.WithPayloadMaxBytes(inlinePayloadMax(cfg.PayloadStorage.MaxBytes, cfg.TaskData.InlineMaxBytes)),
@@ -1269,6 +1282,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 
 	modules := []module{
 		{"task-chaincli", taskChain.Start, taskChain.Stop},
+	}
+	if nodeSwitch != nil {
+		modules = insertBefore(modules, "task-chaincli", nodeSwitchModule(nodeSwitch))
 	}
 	if hubChain != nil {
 		modules = append(modules, module{"hub-chaincli", hubChain.Start, hubChain.Stop})

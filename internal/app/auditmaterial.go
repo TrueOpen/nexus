@@ -93,7 +93,7 @@ func newC4Modules(d c4Deps) (c4Wiring, error) {
 	}
 	query := chaincli.NewTaskQueryClient(d.cfg.Chain)
 	chain := &c4Chain{query: query, height: d.taskHeight, chainID: d.cfg.Chain.ChainID,
-		local: chaincli.NewNodeSync(d.cfg.Chain.GRPCAddr, 2*time.Second)}
+		local: chaincli.NewConfiguredNodeSync(d.cfg.Chain, 2*time.Second)}
 	for _, addr := range ac.ReferenceGRPCAddrs {
 		chain.refs = append(chain.refs, chaincli.NewNodeSync(addr, 2*time.Second))
 	}
