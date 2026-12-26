@@ -162,6 +162,9 @@ type DispatchConfig struct {
 	// NO_CAPACITY, so an order never waits at the gate until its record deadline. Waiting orders
 	// are offered in the order they arrived. 0 takes DefaultMaxOfferGateWaitMs.
 	MaxOfferGateWaitMs uint64 `yaml:"max_offer_gate_wait_ms"`
+	// ChannelPriority orders the orders waiting for one Worker (max_offers_out_per_worker) by the
+	// stake tier of their channel. Off by default: they are offered in the order they arrived.
+	ChannelPriority ChannelPriorityConfig `yaml:"channel_priority"`
 	// RecordBatchMaxEntries caps the entries packed into one MsgRecordDispatch transaction (0 uses
 	// the chain's max_dispatch_entries_per_record; when positive, min(this, chain limit) applies,
 	// and reaching the cap wakes the Recorder immediately before the timer tick).
@@ -254,6 +257,59 @@ const (
 	DefaultBillingModelBreakerMinWorkers = uint32(3)
 	DefaultBillingModelBreakerShareBps   = uint32(2500)
 )
+
+// ChannelPriorityConfig configures the dispatch queues P0 (tier 3 channels) to P3 (no channel, or
+// above a channel's quota). The highest class waiting for a Worker goes first, within the shares
+// below, in basis points of the places a Worker gives while several classes wait for it.
+type ChannelPriorityConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// P0MaxShareBps is the most P0 takes while any other class waits; 0 takes
+	// DefaultP0MaxShareBps, 10000 is no cap (the minimum shares still hold).
+	P0MaxShareBps uint32 `yaml:"p0_max_share_bps"`
+	// P1MinShareBps and P2MinShareBps are the least share of a waiting class; 0 is none.
+	P1MinShareBps uint32 `yaml:"p1_min_share_bps"`
+	P2MinShareBps uint32 `yaml:"p2_min_share_bps"`
+	// P3MinShareBps is the same for the standard queue, which always has one: 0 takes
+	// DefaultP3MinShareBps.
+	P3MinShareBps uint32 `yaml:"p3_min_share_bps"`
+}
+
+// Defaults of ChannelPriorityConfig. P2 has a minimum share too, so that a paying channel is not
+// worse off than the standard queue while P0 and P1 are busy.
+const (
+	DefaultP0MaxShareBps = 8_000
+	DefaultP2MinShareBps = 1_000
+	DefaultP3MinShareBps = 1_000
+)
+
+// P0MaxShare is the P0 cap in force.
+func (c ChannelPriorityConfig) P0MaxShare() uint32 {
+	if c.P0MaxShareBps == 0 {
+		return DefaultP0MaxShareBps
+	}
+	return c.P0MaxShareBps
+}
+
+// P3MinShare is the standard queue's minimum share in force.
+func (c ChannelPriorityConfig) P3MinShare() uint32 {
+	if c.P3MinShareBps == 0 {
+		return DefaultP3MinShareBps
+	}
+	return c.P3MinShareBps
+}
+
+func (c ChannelPriorityConfig) validate(offersOut int) error {
+	if c.P0MaxShareBps > 10_000 {
+		return fmt.Errorf("dispatch channel_priority.p0_max_share_bps must not exceed 10000")
+	}
+	if sum := uint64(c.P1MinShareBps) + uint64(c.P2MinShareBps) + uint64(c.P3MinShare()); sum >= 10_000 {
+		return fmt.Errorf("dispatch channel_priority minimum shares add up to %d bps; they must stay below 10000", sum)
+	}
+	if c.Enabled && offersOut == 0 {
+		return fmt.Errorf("dispatch channel_priority needs max_offers_out_per_worker: without that bound no order waits")
+	}
+	return nil
+}
 
 // BillingDemotionConfig configures the C6 binomial anomaly-rate Worker demotion and model-level
 // rule circuit breaking, fed by the D5 billing check outcomes. Disabled by default
@@ -355,6 +411,7 @@ func defaultDispatch() DispatchConfig {
 		RecordBatchIntervalMs:                DefaultRecordBatchIntervalMs,
 		QuotaEstimate:                        defaultQuotaEstimate(),
 		BillingDemotion:                      defaultBillingDemotion(),
+		ChannelPriority:                      ChannelPriorityConfig{P0MaxShareBps: DefaultP0MaxShareBps, P2MinShareBps: DefaultP2MinShareBps, P3MinShareBps: DefaultP3MinShareBps},
 		AnswerGasBase:                        300_000,
 		AnswerGasPerByte:                     30,
 		FailedOrderRetention:                 DefaultFailedOrderRetention,
@@ -574,6 +631,9 @@ func (c DispatchConfig) Validate() error {
 	case c.FailedOrderRetention <= 0 || c.FailedOrderRetention > maxFailedOrderRetention:
 		return fmt.Errorf("dispatch failed_order_retention must be positive and not exceed %s", maxFailedOrderRetention)
 	}
+	if err := c.ChannelPriority.validate(c.OffersOutPerWorker()); err != nil {
+		return err
+	}
 	for i, tier := range c.AcceptTimeoutMsByRTTTier {
 		if tier.AcceptTimeoutMs == 0 || tier.AcceptTimeoutMs > maxAcceptTimeoutMsByRTTTier {
 			return fmt.Errorf("dispatch accept_timeout_ms_by_rtt_tier[%d] accept_timeout_ms must be between 1 and %d", i, maxAcceptTimeoutMsByRTTTier)
@@ -690,6 +750,11 @@ func applyDispatchEnv(c *DispatchConfig) {
 	c.QuotaEstimate.MinOutputTokens = envUint64("NEXUS_DISPATCH_QUOTA_ESTIMATE_MIN_TOKENS", c.QuotaEstimate.MinOutputTokens)
 	c.QuotaEstimate.SafetyFactorBps = envUint32Clamped("NEXUS_DISPATCH_QUOTA_ESTIMATE_SAFETY_FACTOR_BPS", c.QuotaEstimate.SafetyFactorBps)
 	c.QuotaEstimate.WindowSamples = envUint32Clamped("NEXUS_DISPATCH_QUOTA_ESTIMATE_WINDOW_SAMPLES", c.QuotaEstimate.WindowSamples)
+	c.ChannelPriority.Enabled = envBool("NEXUS_DISPATCH_CHANNEL_PRIORITY_ENABLED", c.ChannelPriority.Enabled)
+	c.ChannelPriority.P0MaxShareBps = envUint32Clamped("NEXUS_DISPATCH_CHANNEL_PRIORITY_P0_MAX_SHARE_BPS", c.ChannelPriority.P0MaxShareBps)
+	c.ChannelPriority.P1MinShareBps = envUint32Clamped("NEXUS_DISPATCH_CHANNEL_PRIORITY_P1_MIN_SHARE_BPS", c.ChannelPriority.P1MinShareBps)
+	c.ChannelPriority.P2MinShareBps = envUint32Clamped("NEXUS_DISPATCH_CHANNEL_PRIORITY_P2_MIN_SHARE_BPS", c.ChannelPriority.P2MinShareBps)
+	c.ChannelPriority.P3MinShareBps = envUint32Clamped("NEXUS_DISPATCH_CHANNEL_PRIORITY_P3_MIN_SHARE_BPS", c.ChannelPriority.P3MinShareBps)
 	c.BillingDemotion.Enabled = envBool("NEXUS_DISPATCH_BILLING_DEMOTION_ENABLED", c.BillingDemotion.Enabled)
 	c.BillingDemotion.AnomalyMinSamples = envUint32Clamped("NEXUS_DISPATCH_BILLING_ANOMALY_MIN_SAMPLES", c.BillingDemotion.AnomalyMinSamples)
 	c.BillingDemotion.WindowOrders = envUint32Clamped("NEXUS_DISPATCH_BILLING_WINDOW_ORDERS", c.BillingDemotion.WindowOrders)

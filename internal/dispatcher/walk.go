@@ -787,12 +787,16 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		// quota a candidate costs, so a kick that does not let it through is cheap (D9 round-01
 		// #11). One that waited dispatch.max_offer_gate_wait_ms passes the candidate over like an
 		// unsent ticket and the walk goes on, or fails NO_CAPACITY (#2).
-		if wait, w := d.offers.wait(operator, o.key(), now); wait {
+		if wait, w := d.offers.waitClass(operator, o.key(), o.class, now); wait {
 			if !d.offers.waitedOut(w, now) {
+				d.kickAll(w.kick)
 				d.armGateWake(o, w, now)
 				return false, errOfferDeferred
 			}
 			skip = opsmetrics.SkipOfferGateWait
+			if p := d.offers.policy; p != nil {
+				p.metrics.Inc(opsmetrics.CounterOfferQueueWaitedOut, o.class.String())
+			}
 		}
 	}
 	readCtx, endReads := ctx, func() {}
@@ -820,9 +824,10 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		// answer: the order waits (parked) until one of them is answered or times out, and its
 		// ticket is stamped then, so its accept window is not spent queued behind the others. The
 		// quota held for this offer goes back meanwhile.
-		r, ok, w := d.offers.reserve(operator, o.key(), now)
+		r, ok, w := d.offers.reserveClass(operator, o.key(), o.class, now)
 		if !ok {
 			d.quotaRelease(st)
+			d.kickAll(w.kick)
 			d.armGateWake(o, w, now)
 			return false, errOfferDeferred
 		}
@@ -1278,6 +1283,11 @@ func (d *Dispatcher) walkExhausted(ctx context.Context, st *orderState, reason s
 func (d *Dispatcher) fail(o *order, reason error) done {
 	st := o.st
 	d.releasePendingOffer(o)
+	if d.offers.policy != nil {
+		// A failed order leaves the queues at once: one of a high class would hold back every order
+		// behind it until it is pruned.
+		d.kickAll(d.offers.forget(o.key(), d.clock.Now()))
+	}
 	if o.timer != nil {
 		o.timer.Stop()
 	}

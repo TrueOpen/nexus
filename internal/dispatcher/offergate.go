@@ -4,6 +4,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/TrueOpen/nexus/internal/opsmetrics"
 )
 
 // offerGate bounds how many offers this Builder has out to one Worker at a time
@@ -31,23 +33,35 @@ type offerGate struct {
 	// to be stamped and sent) until commit, then the ticket hash, each with when it stops counting.
 	out map[string]map[offerKey]time.Time
 	// waiting holds, per operator, the orders that found the gate full, in arrival order: a place
-	// that frees goes to the first of them, and a release kicks only the ones it lets through.
+	// that frees goes to the first of them (with a policy, to the one it puts first), and a release
+	// kicks only the ones it lets through.
 	waiting map[string][]gateWaiter
 	next    uint64
+	// policy orders the waiting orders by class (dispatch.channel_priority); nil keeps the arrival
+	// order. shares holds, per operator with waiting orders, what its policy counts, and lengths
+	// the waiting orders of all operators by class.
+	policy  *classPolicy
+	shares  map[string]*classShares
+	lengths [numClasses]int64
 }
 
 // gateWaiter is one order waiting at the gate for an operator, and since when.
 type gateWaiter struct {
 	key   string
 	since time.Time
+	class OrderClass
 }
 
-// gateWait is reserve's answer for an order that has to wait.
+// gateWait is reserveClass's answer for an order that has to wait.
 type gateWait struct {
 	// since is when the order started waiting for this operator.
 	since time.Time
 	// queued reports that this call put the order in the queue (it was not waiting before).
 	queued bool
+	// kick are the orders the free places go to instead, to be kicked. Only with a policy and
+	// several places: an order that arrived since the last kicks can change who is next, so one
+	// kicked then finds its place owed to one that was not.
+	kick []string
 }
 
 // offerKey names one counted offer: a reservation number before the ticket exists, then its hash.
@@ -65,36 +79,32 @@ const offerGateGrace = acceptTimerGraceMs*time.Millisecond + time.Second
 const reservationTTL = 10 * time.Second
 
 func newOfferGate(limit int, maxWait time.Duration) *offerGate {
-	return &offerGate{limit: limit, maxWait: maxWait, out: map[string]map[offerKey]time.Time{}, waiting: map[string][]gateWaiter{}}
+	return &offerGate{limit: limit, maxWait: maxWait, out: map[string]map[offerKey]time.Time{}, waiting: map[string][]gateWaiter{}, shares: map[string]*classShares{}}
 }
 
-// reserve takes one place for an offer to operator for the order key, or reports false when
-// operator has the limit out, or as many as are left are owed to orders that came first; the
-// order then waits in arrival order and is kicked when a place is its turn. A reservation is
-// committed (commit) once the offer is on its way or given back (cancel).
-func (g *offerGate) reserve(operator, key string, now time.Time) (offerKey, bool, gateWait) {
+// reserveClass takes one place for an offer to operator for the order key of class, or reports
+// false when operator has the limit out, or as many as are left are owed to other waiting orders
+// (those that came first; with a policy, those it puts first); the order then waits and is kicked
+// when a place is its turn. A reservation is committed (commit) once the offer is on its way or
+// given back (cancel).
+func (g *offerGate) reserveClass(operator, key string, class OrderClass, now time.Time) (offerKey, bool, gateWait) {
 	if g == nil || g.limit <= 0 {
 		return offerKey{}, true, gateWait{}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.pruneWaitingLocked(operator, now)
-	live := g.liveLocked(operator, now)
-	queue := g.waiting[operator]
-	pos := slices.IndexFunc(queue, func(w gateWaiter) bool { return w.key == key })
-	ahead := pos
-	if pos < 0 {
-		ahead = len(queue)
+	t := g.turnLocked(operator, key, class, now)
+	if !t.now {
+		return offerKey{}, false, g.enqueueLocked(operator, t, now)
 	}
-	if live+ahead >= g.limit {
-		if pos >= 0 {
-			return offerKey{}, false, gateWait{since: queue[pos].since}
+	if g.policy != nil {
+		g.policy.observePlace(t.queue, t.picks, t.pos, now)
+		if s := g.shares[operator]; s != nil {
+			g.policy.given(s, t.queue[t.pos].class, waitingClasses(t.queue))
 		}
-		g.waiting[operator] = append(queue, gateWaiter{key: key, since: now})
-		return offerKey{}, false, gateWait{since: now, queued: true}
 	}
-	if pos >= 0 {
-		g.removeWaiterLocked(operator, pos)
+	if t.waited {
+		g.removeWaiterLocked(operator, t.pos)
 	}
 	g.next++
 	k := offerKey{reservation: g.next}
@@ -107,6 +117,70 @@ func (g *offerGate) reserve(operator, key string, now time.Time) (offerKey, bool
 	return k, true, gateWait{}
 }
 
+// gateTurn is where an order stands at an operator's gate.
+type gateTurn struct {
+	// queue is the operator's queue with the order in it, at pos; waited reports that it was
+	// already waiting (otherwise it is at the end here and not in g.waiting yet).
+	queue  []gateWaiter
+	pos    int
+	waited bool
+	// picks are the positions in queue the free places go to; now reports that pos is one.
+	picks []int
+	now   bool
+}
+
+// turnLocked finds where the order key stands at operator's gate. Caller holds g.mu.
+func (g *offerGate) turnLocked(operator, key string, class OrderClass, now time.Time) gateTurn {
+	g.pruneWaitingLocked(operator, now)
+	t := gateTurn{queue: g.waiting[operator]}
+	t.pos = slices.IndexFunc(t.queue, func(w gateWaiter) bool { return w.key == key })
+	if t.waited = t.pos >= 0; !t.waited {
+		t.pos = len(t.queue)
+		t.queue = append(t.queue, gateWaiter{key: key, since: now, class: class})
+	}
+	t.picks = g.policy.picks(g.sharesLocked(operator), t.queue, g.limit-g.liveLocked(operator, now))
+	t.now = slices.Contains(t.picks, t.pos)
+	return t
+}
+
+// enqueueLocked leaves the order of t waiting (once). Caller holds g.mu.
+func (g *offerGate) enqueueLocked(operator string, t gateTurn, now time.Time) gateWait {
+	var kick []string
+	if g.policy != nil {
+		for _, i := range t.picks {
+			kick = append(kick, t.queue[i].key)
+		}
+	}
+	if t.waited {
+		return gateWait{since: t.queue[t.pos].since, kick: kick}
+	}
+	g.waiting[operator] = t.queue
+	if g.policy != nil {
+		if g.shares[operator] == nil {
+			g.shares[operator] = &classShares{}
+		}
+		g.countLocked(t.queue[t.pos].class, 1)
+	}
+	return gateWait{since: now, queued: true, kick: kick}
+}
+
+// sharesLocked is a copy of what the policy counted for operator. Caller holds g.mu.
+func (g *offerGate) sharesLocked(operator string) classShares {
+	if s := g.shares[operator]; s != nil {
+		return *s
+	}
+	return classShares{}
+}
+
+// countLocked moves the queue length of class by n. Caller holds g.mu.
+func (g *offerGate) countLocked(class OrderClass, n int64) {
+	if g.policy == nil {
+		return
+	}
+	g.lengths[class] += n
+	g.policy.metrics.SetGauge(opsmetrics.GaugeOfferQueueLength, class.String(), g.lengths[class])
+}
+
 // mustWait reports, without changing anything, whether the order key would wait at operator's
 // gate now, and since when it has been waiting there (zero when it is not queued). The walk asks
 // it before the reads and quota a candidate costs, so an order kicked while it still has to wait
@@ -117,40 +191,28 @@ func (g *offerGate) mustWait(operator, key string, now time.Time) (bool, time.Ti
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.pruneWaitingLocked(operator, now)
-	queue := g.waiting[operator]
-	pos := slices.IndexFunc(queue, func(w gateWaiter) bool { return w.key == key })
-	ahead, since := len(queue), time.Time{}
-	if pos >= 0 {
-		ahead, since = pos, queue[pos].since
+	t := g.turnLocked(operator, key, ClassP3, now)
+	if t.waited {
+		return !t.now, t.queue[t.pos].since
 	}
-	return g.liveLocked(operator, now)+ahead >= g.limit, since
+	return !t.now, time.Time{}
 }
 
-// wait reports whether the order key has to wait at operator's gate now (the limit is out, or the
-// places left are owed to orders that came first) and, when it does, queues it (once) and returns
-// since when it has waited. It takes no place: reserve does, once the order's turn comes.
-func (g *offerGate) wait(operator, key string, now time.Time) (bool, gateWait) {
+// waitClass reports whether the order key of class has to wait at operator's gate now (the limit is
+// out, or the places left are owed to orders that go first) and, when it does, queues it (once)
+// and returns since when it has waited. It takes no place: reserveClass does, once the order's
+// turn comes.
+func (g *offerGate) waitClass(operator, key string, class OrderClass, now time.Time) (bool, gateWait) {
 	if g == nil || g.limit <= 0 {
 		return false, gateWait{}
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.pruneWaitingLocked(operator, now)
-	queue := g.waiting[operator]
-	pos := slices.IndexFunc(queue, func(w gateWaiter) bool { return w.key == key })
-	ahead := pos
-	if pos < 0 {
-		ahead = len(queue)
-	}
-	if g.liveLocked(operator, now)+ahead < g.limit {
+	t := g.turnLocked(operator, key, class, now)
+	if t.now {
 		return false, gateWait{}
 	}
-	if pos >= 0 {
-		return true, gateWait{since: queue[pos].since}
-	}
-	g.waiting[operator] = append(queue, gateWaiter{key: key, since: now})
-	return true, gateWait{since: now, queued: true}
+	return true, g.enqueueLocked(operator, t, now)
 }
 
 // waitedOut reports whether a wait that started at w.since has reached the bound.
@@ -215,17 +277,17 @@ func (g *offerGate) drop(operator string, k offerKey, now time.Time) []string {
 	return g.admittedLocked(operator, now)
 }
 
-// admittedLocked returns the orders at the head of operator's queue that the places free now let
-// through: they are kicked, and the rest keep waiting for their turn. Caller holds g.mu.
+// admittedLocked returns the waiting orders the places free now go to: they are kicked, and the
+// rest keep waiting for their turn. Caller holds g.mu.
 func (g *offerGate) admittedLocked(operator string, now time.Time) []string {
 	queue := g.waiting[operator]
-	free := g.limit - g.liveLocked(operator, now)
-	if len(queue) == 0 || free <= 0 {
+	picks := g.policy.picks(g.sharesLocked(operator), queue, g.limit-g.liveLocked(operator, now))
+	if len(picks) == 0 {
 		return nil
 	}
-	keys := make([]string, 0, min(free, len(queue)))
-	for _, w := range queue[:min(free, len(queue))] {
-		keys = append(keys, w.key)
+	keys := make([]string, 0, len(picks))
+	for _, i := range picks {
+		keys = append(keys, queue[i].key)
 	}
 	return keys
 }
@@ -242,11 +304,14 @@ func (g *offerGate) pruneWaitingLocked(operator string, now time.Time) {
 	for _, w := range queue {
 		if now.Sub(w.since) <= 2*g.maxWait+time.Second {
 			kept = append(kept, w)
+		} else {
+			g.countLocked(w.class, -1)
 		}
 	}
 	clear(queue[len(kept):])
 	if len(kept) == 0 {
 		delete(g.waiting, operator)
+		delete(g.shares, operator)
 		return
 	}
 	g.waiting[operator] = kept
@@ -254,9 +319,11 @@ func (g *offerGate) pruneWaitingLocked(operator string, now time.Time) {
 
 // removeWaiterLocked removes the waiter at pos of operator's queue. Caller holds g.mu.
 func (g *offerGate) removeWaiterLocked(operator string, pos int) {
+	g.countLocked(g.waiting[operator][pos].class, -1)
 	queue := slices.Delete(g.waiting[operator], pos, pos+1)
 	if len(queue) == 0 {
 		delete(g.waiting, operator)
+		delete(g.shares, operator)
 		return
 	}
 	g.waiting[operator] = queue
