@@ -172,6 +172,7 @@ type ticket struct {
 type dcState struct {
 	fails  int
 	lastOK time.Time
+	keys   keyState
 }
 
 // Service is the Task Builder's AuditMaterialService and the material
@@ -525,7 +526,7 @@ func (s *Service) issue(ctx context.Context, m *nexusv1.AuditUploadTicketRequest
 	now := s.cfg.Now()
 	dc := s.pickDC(now)
 	if dc == nil {
-		return nil, internal("no data center configured")
+		return nil, internal("no data center accepts material")
 	}
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {

@@ -3,6 +3,7 @@ package auditmat
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"time"
@@ -346,25 +347,80 @@ func (s *Service) sweepUnrecordedLocked(ctx context.Context, dc *DC, t TicketRec
 	return false, nil
 }
 
-// ProbeDCs runs one read/write probe per data center.
+// ProbeDCs runs one read/write probe per data center with the admin key pair, and tries the key
+// pairs that sign the addresses of Workers and Verifiers until they have worked once.
 func (s *Service) ProbeDCs(ctx context.Context) {
 	for _, dc := range s.dcs {
 		err := dc.S3.Probe(ctx, c4heartbeat.ProbeFreshness)
-		s.recordProbe(dc.ID, err == nil)
 		if err != nil {
 			s.log.Warn("audit bucket probe failed", "dc", dc.ID, "error", err)
+		} else {
+			err = s.checkPresignKeys(ctx, dc)
 		}
+		s.recordProbe(dc.ID, err == nil)
 	}
+}
+
+// keyState is what the storage of a data center has said about the presigning key pairs.
+type keyState int
+
+const (
+	keysUnknown keyState = iota
+	keysAccepted
+	keysRefused
+)
+
+// checkPresignKeys returns an error only when the storage refuses a key pair. Until it accepts them,
+// the data center gets no upload ticket: a Worker whose upload is refused goes to another gateway,
+// but material locked where the Verifiers' addresses are refused could never be checked.
+func (s *Service) checkPresignKeys(ctx context.Context, dc *DC) error {
+	s.mu.Lock()
+	before, proxied := s.dcStateLocked(dc.ID).keys, s.proxy != nil
+	s.mu.Unlock()
+	if before == keysAccepted {
+		return nil
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return err
+	}
+	// The key layout of a real object, for access policies that name the gateway. The download proxy
+	// reads with the admin key pair, so nothing is signed with the downloader while it is on.
+	err := dc.S3.CheckPresignKeys(ctx, objectScope(s.cfg.BuilderOperator)+"probe-"+hex.EncodeToString(nonce[:]), !proxied, c4heartbeat.ProbeFreshness)
+	after := keysAccepted
+	switch {
+	case err == nil:
+		s.log.Info("audit bucket accepts the presigning keys", "dc", dc.ID, "downloader_checked", !proxied)
+	case s3lock.KeyRefused(err):
+		after = keysRefused
+		if before != keysRefused {
+			s.log.Error("audit bucket refuses a presigning key; no upload ticket is issued for it", "dc", dc.ID, "error", err)
+		}
+	default:
+		// The public address of the storage may not be reachable from here, which says nothing
+		// about the keys. The next probe tries again.
+		s.log.Debug("audit bucket presigning keys not checked", "dc", dc.ID, "error", err)
+		return nil
+	}
+	s.mu.Lock()
+	s.dcStateLocked(dc.ID).keys = after
+	s.mu.Unlock()
+	return err
+}
+
+func (s *Service) dcStateLocked(id string) *dcState {
+	st := s.dcState[id]
+	if st == nil {
+		st = &dcState{}
+		s.dcState[id] = st
+	}
+	return st
 }
 
 func (s *Service) recordProbe(dcID string, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := s.dcState[dcID]
-	if st == nil {
-		st = &dcState{}
-		s.dcState[dcID] = st
-	}
+	st := s.dcStateLocked(dcID)
 	if ok {
 		st.fails, st.lastOK = 0, s.cfg.Now()
 		return
@@ -389,18 +445,24 @@ func (s *Service) dcUpLocked(id string, now time.Time) bool {
 	return now.Sub(last) <= (ProbeFailuresMax+1)*c4heartbeat.ProbeFreshness
 }
 
+// pickDC returns the first data center that is up, else the first one, never one whose storage
+// refuses a presigning key.
 func (s *Service) pickDC(now time.Time) *DC {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var fallback *DC
 	for _, dc := range s.dcs {
+		if s.dcStateLocked(dc.ID).keys == keysRefused {
+			continue
+		}
 		if s.dcUpLocked(dc.ID, now) {
 			return dc
 		}
+		if fallback == nil {
+			fallback = dc
+		}
 	}
-	if len(s.dcs) > 0 {
-		return s.dcs[0]
-	}
-	return nil
+	return fallback
 }
 
 // DCProbeHealthy implements c4heartbeat.Health: at least one data center is
