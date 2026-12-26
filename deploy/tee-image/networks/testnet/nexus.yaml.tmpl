@@ -13,7 +13,9 @@ log:
 
 ingress:
   listen_addr: ":8080"
-  # As on the running gateways: clients that send no signed SDK envelope are still served.
+  # As on the running gateways. Only GetTaskEvents and PrepareChallenge, which return task metadata,
+  # answer without a signed SDK envelope. OpenTask and the output calls always need a signature.
+  # mkimage refuses false for a mainnet image.
   require_sdk_envelope: false
   tls:
     enabled: true
