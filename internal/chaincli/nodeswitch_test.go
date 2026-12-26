@@ -15,6 +15,7 @@ import (
 
 	"connectrpc.com/connect"
 	cmtv1beta1 "cosmossdk.io/api/cosmos/base/tendermint/v1beta1"
+	cmttypes "cosmossdk.io/api/tendermint/types"
 
 	"github.com/TrueOpen/nexus/internal/config"
 )
@@ -31,7 +32,7 @@ func chainNode(t *testing.T, height int64) (*httptest.Server, string) {
 	})
 	const path = "/cosmos.base.tendermint.v1beta1.Service/GetLatestBlock"
 	mux.Handle(path, connect.NewUnaryHandler(path, func(context.Context, *connect.Request[cmtv1beta1.GetLatestBlockRequest]) (*connect.Response[cmtv1beta1.GetLatestBlockResponse], error) {
-		return connect.NewResponse(&cmtv1beta1.GetLatestBlockResponse{Block: &cmtv1beta1.Block{Header: &cmtv1beta1.Header{Height: height}}}), nil
+		return connect.NewResponse(&cmtv1beta1.GetLatestBlockResponse{Block: &cmttypes.Block{Header: &cmttypes.Header{Height: height}}}), nil
 	}))
 	s := httptest.NewUnstartedServer(mux)
 	s.EnableHTTP2 = true

@@ -253,8 +253,8 @@ func TestRequestsOutDuringAChange(t *testing.T) {
 			post <- err.Error()
 			return
 		}
-		defer r.Body.Close()
 		b, _ := io.ReadAll(r.Body)
+		r.Body.Close()
 		post <- string(b)
 	}()
 	<-h.a.started
