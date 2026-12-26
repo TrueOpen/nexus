@@ -1152,6 +1152,33 @@ func TestSeaweedBadBundleIsRefusedWithItsCheckAndDeleted(t *testing.T) {
 	}
 }
 
+// Bytes that changed in the storage are not the Worker's invalid bundle: naming a failed check would
+// stop it from going to the next Task Builder.
+func TestSeaweedChangedStoredBytesNameNoFailedCheck(t *testing.T) {
+	r := newRig(t, []byte("the output"), nil)
+	ticket, err := r.ticketFor(r.envelope, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := bytes.Clone(r.envelope)
+	changed[len(changed)-1] ^= 1
+	r.put(ticket, changed)
+	out, err := r.confirm(ticket.GetUploadNonce(), r.key)
+	if connect.CodeOf(err) != connect.CodeFailedPrecondition || out != nil {
+		t.Fatalf("changed bytes: %v, %v", out, err)
+	}
+	if records, _ := r.store.TaskRecords(hex.EncodeToString(r.task)); len(records) != 0 {
+		t.Fatal("changed bundle recorded")
+	}
+	if st := r.svc.Monitor().Stats(1000, time.Now()); st.Internal != 0 {
+		t.Fatalf("%+v", st)
+	}
+	// The honest bundle still goes through afterwards.
+	if out := r.upload(false); out.GetReceipt() == nil {
+		t.Fatalf("no receipt after the retry: item %d", out.GetFailedCheckItem())
+	}
+}
+
 func TestSeaweedReuploadPhaseMustMatch(t *testing.T) {
 	r := newRig(t, []byte("o"), nil)
 	if _, err := r.ticketFor(r.envelope, true); connect.CodeOf(err) != connect.CodeFailedPrecondition {
