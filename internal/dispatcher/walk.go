@@ -1278,6 +1278,9 @@ func (d *Dispatcher) walkExhausted(ctx context.Context, st *orderState, reason s
 func (d *Dispatcher) fail(o *order, reason error) done {
 	st := o.st
 	d.releasePendingOffer(o)
+	// An order that fails while it waits at an offer gate leaves the queue at once: left there it
+	// would hold back the orders behind it, with the Worker idle, until it is pruned.
+	d.kickAll(d.offers.forget(o.key(), d.clock.Now()))
 	if o.timer != nil {
 		o.timer.Stop()
 	}
