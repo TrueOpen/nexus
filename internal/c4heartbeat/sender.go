@@ -290,8 +290,11 @@ func (s *Sender) Tick(ctx context.Context, now time.Time) error {
 	}
 	s.unhealthy, s.firstBad, s.reason, s.declaredAt, s.checkedAt, s.ownExpires = false, 0, "", 0, 0, 0
 	s.stats.Healthy, s.stats.LastReason = true, ""
+	// The heartbeat goes first: both share the time ctx allows, and a lift whose
+	// chain query hangs must not use up the heartbeat's share.
+	err = s.heartbeatLocked(ctx, head, interval)
 	s.liftLocked(ctx, head)
-	return s.heartbeatLocked(ctx, head, interval)
+	return err
 }
 
 // liftRetryBlocks spaces the retries of a failed lift.
@@ -326,24 +329,25 @@ func (s *Sender) readOutageLocked(ctx context.Context, head uint64) (OutageState
 
 // liftLocked sends MsgSetInfraOutage(active=false) once the Builder that
 // declared the outage is healthy again (C4 code audit H3), so that the pause
-// it started does not run on to its expiry. A failed send is retried every
-// liftRetryBlocks blocks. A lift the node took is not done until the chain
-// shows this Builder's row gone (or expired): the node can still lose the
-// transaction, and then it is sent again.
+// it started does not run on to its expiry. The lift is not done until the
+// chain shows this Builder's row gone (or expired): the node can refuse the
+// transaction, or take it and still lose it. The row is read every
+// liftRetryBlocks blocks and the lift is sent again while it is in force.
 func (s *Sender) liftLocked(ctx context.Context, head uint64) {
 	if !s.liftPending || (s.liftTriedAt != 0 && head < s.liftTriedAt+liftRetryBlocks) {
 		return
 	}
+	retry := s.liftTriedAt != 0
 	s.liftTriedAt = head
-	if s.liftSent {
+	if retry {
 		st, err := s.chain.ManualOutage(ctx, s.declarer())
 		if err != nil {
 			s.log.Debug("manual outage not read after the lift; reading again", "error", err)
 			return
 		}
 		// A chain without per-declarer rows shows only the aggregate, which
-		// may be another Builder's: the lift stands as sent.
-		if !st.perDeclarer() || !st.ownInForce(head) {
+		// may be another Builder's: a lift the node took stands as sent.
+		if !st.ownInForce(head) || (s.liftSent && !st.perDeclarer()) {
 			s.liftPending, s.liftSent = false, false
 			return
 		}

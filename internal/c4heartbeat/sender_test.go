@@ -29,6 +29,8 @@ type fakeChain struct {
 	legacy      bool
 	switchErr   error
 	switchReads int
+	// switchHangs makes the outage query use up the caller's time.
+	switchHangs bool
 	asked       []string
 	// maxDuration is outage_extension_max_blocks (0 unset).
 	maxDuration uint64
@@ -46,8 +48,12 @@ func (c *fakeChain) Head(context.Context) (uint64, uint64, error) { return c.hea
 func (c *fakeChain) HeartbeatIntervalBlocks(context.Context) (uint64, error) {
 	return c.interval, nil
 }
-func (c *fakeChain) ManualOutage(_ context.Context, declarer string) (OutageState, error) {
+func (c *fakeChain) ManualOutage(ctx context.Context, declarer string) (OutageState, error) {
 	c.switchReads++
+	if c.switchHangs {
+		<-ctx.Done()
+		return OutageState{}, ctx.Err()
+	}
 	c.asked = append(c.asked, declarer)
 	if c.switchErr != nil {
 		return OutageState{}, c.switchErr
@@ -90,7 +96,10 @@ type fakeTx struct {
 }
 
 func (t *fakeTx) BuilderAddress() string { return "trueopen1builder" }
-func (t *fakeTx) SendHeartbeat(_ context.Context, m *taskv1.MsgBuilderHeartbeat) error {
+func (t *fakeTx) SendHeartbeat(ctx context.Context, m *taskv1.MsgBuilderHeartbeat) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if t.failTx {
 		return errors.New("broadcast failed")
 	}
@@ -853,5 +862,51 @@ func TestALiftEndsWhileAnotherBuildersOutageIsInForce(t *testing.T) {
 		if st := r.s.Stats(); st.Lifts != 1 {
 			t.Fatalf("legacy=%v: %d lifts, want 1", legacy, st.Lifts)
 		}
+	}
+}
+
+// A lift the node keeps refusing is given up once the declaration has expired.
+func TestARefusedLiftStopsWhenTheDeclarationExpires(t *testing.T) {
+	r := newRig(t)
+	r.advance(t, 20)
+	r.health.probe = false
+	r.advance(t, 10)
+	r.health.probe = true
+	r.tx.failTx = true
+	r.advance(t, 5*liftRetryBlocks)
+	if st := r.s.Stats(); st.LiftErrors != 5 {
+		t.Fatalf("%d refused lifts in %d blocks, want 5", st.LiftErrors, 5*liftRetryBlocks)
+	}
+	r.advance(t, OutageDurationBlocks)
+	refused, reads := r.s.Stats().LiftErrors, r.chain.switchReads
+	r.advance(t, 50)
+	if st := r.s.Stats(); st.LiftErrors != refused || r.chain.switchReads != reads {
+		t.Fatalf("%d more lifts and %d more reads after the expiry", st.LiftErrors-refused, r.chain.switchReads-reads)
+	}
+}
+
+// While the query that confirms a lift hangs, every tick uses up its time and
+// the next one is due for a query again; heartbeats still go out.
+func TestAHangingLiftQueryDoesNotStopHeartbeats(t *testing.T) {
+	r := newRig(t)
+	r.advance(t, 20)
+	r.health.probe = false
+	r.advance(t, 10)
+	r.health.probe = true
+	r.tx.loseLifts = 1
+	r.advance(t, 1)
+	r.chain.switchHangs = true
+	from, reads := r.chain.head, r.chain.switchReads
+	for range 10 {
+		r.chain.head += 9
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		_ = r.s.Tick(ctx, r.now)
+		cancel()
+	}
+	if r.chain.switchReads-reads != 10 {
+		t.Fatalf("%d hanging queries, want one per tick", r.chain.switchReads-reads)
+	}
+	if n := beatsAfter(r, from); n != 5 {
+		t.Fatalf("%d heartbeats in 90 blocks, want 5", n)
 	}
 }
