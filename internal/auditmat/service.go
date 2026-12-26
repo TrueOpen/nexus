@@ -166,6 +166,9 @@ type ticket struct {
 	dc         *DC
 	stagingKey string
 	expires    time.Time
+	// replica: the bundle is already locked on chain; this upload only makes
+	// a copy of it here (replica.go).
+	replica bool
 }
 
 // dcState is the probe state of one data center (M6).
@@ -216,6 +219,8 @@ type Service struct {
 	proxy *downloadProxy
 	// lastHeight is the last chain height read (round-01 D1-b).
 	lastHeight atomic.Uint64
+	// replicas is set by EnableReplicas (replica.go).
+	replicas atomic.Pointer[replicaPlane]
 }
 
 // ServeOutcome is how this Task Builder answered one authenticated download
@@ -510,14 +515,21 @@ func (s *Service) issue(ctx context.Context, m *nexusv1.AuditUploadTicketRequest
 	if view.GetMaterial().GetWorker() != m.GetWorkerOperatorAddress() {
 		return nil, business(connect.CodePermissionDenied, "UNAUTHORIZED: caller is not the task's Worker")
 	}
-	if !phaseAwaits(view, m.GetIsReupload()) {
+	replica := !phaseAwaits(view, m.GetIsReupload()) && s.awaitsReplicaUpload(view, m.GetBundleCipherSha256(), m.GetBundleSizeBytes())
+	if !replica && !phaseAwaits(view, m.GetIsReupload()) {
 		return nil, business(connect.CodeFailedPrecondition, "the chain does not await this upload (phase or is_reupload)")
 	}
 	if err := s.selected(ctx, m.GetTaskId()); err != nil {
 		return nil, err
 	}
 	th := taskHex(m.GetTaskId())
-	if rec, found, err := s.store.PhaseRecord(th, awaitedPhase(view, m.GetIsReupload())); err != nil {
+	if replica {
+		if _, found, err := s.store.Record(th, hex.EncodeToString(m.GetBundleCipherSha256())); err != nil {
+			return nil, internal("store: %v", err)
+		} else if found {
+			return nil, business(connect.CodeAlreadyExists, "the locked bundle is already kept here")
+		}
+	} else if rec, found, err := s.store.PhaseRecord(th, awaitedPhase(view, m.GetIsReupload())); err != nil {
 		return nil, internal("store: %v", err)
 	} else if found && rec.BundleHash != hex.EncodeToString(m.GetBundleCipherSha256()) {
 		return nil, business(connect.CodeFailedPrecondition, "another bundle is already confirmed for this task and phase")
@@ -543,7 +555,7 @@ func (s *Service) issue(ctx context.Context, m *nexusv1.AuditUploadTicketRequest
 		return nil, internal("wal: %v", err)
 	}
 	t := &ticket{nonce: nonceHex, taskHex: th, worker: m.GetWorkerOperatorAddress(), size: m.GetBundleSizeBytes(), isReupload: m.GetIsReupload(),
-		dc: dc, stagingKey: stagingKey, expires: now.Add(s.cfg.TicketTTL)}
+		dc: dc, stagingKey: stagingKey, expires: now.Add(s.cfg.TicketTTL), replica: replica}
 	copy(t.cipherHash[:], m.GetBundleCipherSha256())
 	s.mu.Lock()
 	s.tickets[nonceHex] = t
@@ -640,6 +652,10 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 		}
 		for _, rec := range records {
 			if rec.Worker == m.GetWorkerOperatorAddress() && rec.KeyFingerprint == hex.EncodeToString(fp[:]) {
+				if rec.Replica {
+					// A copy has no receipt; the chain has the one it locked.
+					return &nexusv1.AuditUploadConfirmResponseV1{}, nil
+				}
 				return s.receiptOf(rec, taskID)
 			}
 		}
@@ -658,11 +674,14 @@ func (s *Service) confirm(ctx context.Context, m *nexusv1.AuditUploadConfirmRequ
 	if err != nil {
 		return nil, s.fault(ctx, "chain view", err)
 	}
-	if !phaseAwaits(view, t.isReupload) {
+	if !t.replica && !phaseAwaits(view, t.isReupload) {
 		return nil, business(connect.CodeFailedPrecondition, "the chain no longer awaits this upload")
 	}
 	if err := s.selected(ctx, m.GetTaskId()); err != nil {
 		return nil, err
+	}
+	if t.replica {
+		return s.confirmReplica(ctx, m.GetTaskId(), t, view, key, fp, target)
 	}
 	phase := awaitedPhase(view, t.isReupload)
 	bundleHex := hex.EncodeToString(t.cipherHash[:])
@@ -1045,7 +1064,8 @@ func (s *Service) dcByID(id string) *DC {
 // Contract with the Verifier (C3): the address, versionId, size, hash and key
 // returned here are transport only. Before a Verifier uses the material it
 // MUST send this request to the Task Builder the chain names in
-// MaterialLockState.holder_builder (any other one answers NOT_HOLDER), and
+// MaterialLockState.holder_builder first (another selected one answers
+// NOT_HOLDER unless it keeps a copy, replica.go), and
 // MUST (1) compare the SHA-256 and length of the downloaded envelope with the
 // chain's MaterialLockState bundle_hash and size_bytes, (2) after opening it,
 // compare SHA-256(input.bin) with TaskCoreState.accepted_input_hash, (3) for an
@@ -1093,8 +1113,9 @@ func (s *Service) download(ctx context.Context, m *nexusv1.AuditDownloadRequestV
 		s.observeServe(ctx, m, ServeRefused, "material not locked")
 		return nil, business(connect.CodeFailedPrecondition, "the task's material is not locked")
 	}
-	if err := s.notHolder(lock); err != nil {
+	if err := s.notHolder(lock); err != nil && !s.servesReplica(taskHex(m.GetTaskId()), lock) {
 		s.observeServe(ctx, m, ServeRefused, "not the holder")
+		s.queueReplica(m.GetTaskId())
 		return nil, err
 	}
 	resp, err := s.serve(ctx, m, view, lock)
@@ -1111,7 +1132,7 @@ func (s *Service) download(ctx context.Context, m *nexusv1.AuditDownloadRequestV
 }
 
 // serve returns the version-pinned download address of the locked material
-// this Task Builder holds.
+// this Task Builder holds or keeps a copy of.
 func (s *Service) serve(ctx context.Context, m *nexusv1.AuditDownloadRequestV1, view *taskv1.V1AuditMaterialViewV1, lock *taskv1.MaterialLockState) (*nexusv1.AuditDownloadResponseV1, error) {
 	th := taskHex(m.GetTaskId())
 	rec, found, err := s.store.Record(th, hex.EncodeToString(lock.GetBundleHash()))
@@ -1119,6 +1140,8 @@ func (s *Service) serve(ctx context.Context, m *nexusv1.AuditDownloadRequestV1, 
 		return nil, internal("store: %v", err)
 	}
 	if !found {
+		// With replicas on, a holder that lost its record rebuilds it.
+		s.queueReplica(m.GetTaskId())
 		return nil, business(connect.CodeNotFound, "no record of the chain's locked material here")
 	}
 	dc := s.dcByID(rec.DCID)

@@ -110,6 +110,43 @@ unavailable" reports, the download proxy, and manual outages.
   one 8 MiB slice in memory, counted against
   `audit_material.confirm_memory_bytes`.
 
+## Copies of the material (`audit_material.replicas_enabled`)
+
+The chain records one holding Task Builder per task. While that one is down
+nobody can verify the task, so every other selected Task Builder can keep a copy:
+
+```yaml
+audit_material:
+  replicas_enabled: true   # default false
+```
+
+- **Give every Task Builder its own storage** (`data_centers`: own machine, own
+  provider or region). Buckets on one shared storage service fail together, and
+  the copies then protect against nothing but a stopped gateway process.
+- Copies help only while at least one selected Task Builder of the task has
+  working storage.
+- Turn it on at every Task Builder; one that has it off hands out nothing and
+  copies nothing. It needs `v1.events.enabled` and a service signer that opens
+  sealed keys (software keys and TEE keystores do); otherwise the start fails.
+- The copy is fetched from the source's presigned storage address, so
+  `presign_endpoint` must be reachable from the other Task Builders. A private
+  address must lie in `key_service_allowed_private_cidrs` of the reader.
+- Storage use: every sampled task's envelope once per selected Task Builder
+  instead of once. A copy is deleted when its audit concludes, at the latest at
+  `max_audit_lifecycle_blocks`.
+- Who sees plaintext: the audit key opens the order's input and output. It is
+  handed, sealed to the registered service key, only to a selected Task Builder
+  of the same task with an ACTIVE key on chain. The operator of a Task Builder
+  outside a TEE can read it there. The check of TEE attestation records has its
+  place in `internal/app/auditreplica.go` (`replicaAuthorizer.attested`) and is
+  not active yet.
+- A holder that lost its `data_dir` and `key_dir` rebuilds its record when the
+  next Verifier asks, from its bucket and another Task Builder's copy of the key.
+- A copy never rules on a report; only the holder on chain does.
+- Logs: `audit material copied from another Task Builder` (info), `audit replica
+  not copied yet` (warn, with the reason per source), `audit key not handed out`
+  (warn).
+
 ## How a report is ruled
 
 - A report is ruled a false report (the Verifier is charged a miss) only when
