@@ -172,6 +172,9 @@ type ticket struct {
 type dcState struct {
 	fails  int
 	lastOK time.Time
+	keys   keyState
+	// uncheckedLogged: it was logged once that the presigning keys could not be checked.
+	uncheckedLogged bool
 }
 
 // Service is the Task Builder's AuditMaterialService and the material
@@ -199,6 +202,8 @@ type Service struct {
 	// cfg.KeyMirror when set.
 	auditKeys map[string]*auditmaterial.Key
 	dcState   map[string]*dcState
+	// fatal delivers ErrStorageKeysRefused, once.
+	fatal chan error
 	// confirming holds the nonces of confirmations in progress; the sweep
 	// leaves their ticket records alone (N6).
 	confirming map[string]bool
@@ -290,7 +295,7 @@ func New(cfg Config, chain Chain, keys Keys, signer servicekey.Signer, fetcher K
 	}
 	s := &Service{cfg: cfg, chain: chain, keys: keys, signer: signer, fetcher: fetcher, panel: panel, store: store, dcs: dcs,
 		monitor: monitor, log: log, started: cfg.Now(), tickets: map[string]*ticket{}, auditKeys: map[string]*auditmaterial.Key{},
-		dcState: map[string]*dcState{}, confirming: map[string]bool{}, confirmingLocked: map[string]int{}, budget: newMemoryBudget(int64(min(cfg.ConfirmMemoryBytes, 1<<62)))}
+		dcState: map[string]*dcState{}, fatal: make(chan error, 1), confirming: map[string]bool{}, confirmingLocked: map[string]int{}, budget: newMemoryBudget(int64(min(cfg.ConfirmMemoryBytes, 1<<62)))}
 	if cfg.KeyMirror != nil {
 		loaded, err := cfg.KeyMirror.Load()
 		if err != nil {
@@ -525,7 +530,7 @@ func (s *Service) issue(ctx context.Context, m *nexusv1.AuditUploadTicketRequest
 	now := s.cfg.Now()
 	dc := s.pickDC(now)
 	if dc == nil {
-		return nil, internal("no data center configured")
+		return nil, internal("no data center accepts material")
 	}
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {

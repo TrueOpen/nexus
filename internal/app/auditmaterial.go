@@ -59,7 +59,9 @@ type c4Deps struct {
 // material plane package B wires its recheck trigger to (app/v1_material.go);
 // nil unless audit_material.enabled.
 type c4Wiring struct {
-	modules     []module
+	modules []module
+	// preflight runs before the ingress listener opens.
+	preflight   []module
 	ingressOpts []ingress.Option
 	material    *c4Material
 }
@@ -138,6 +140,7 @@ func newC4Modules(d c4Deps) (c4Wiring, error) {
 		w.material = &c4Material{svc: svc, chain: chain, tx: tx, panel: panel}
 		path, handler := nexusv1connect.NewAuditMaterialServiceHandler(svc, connect.WithReadMaxBytes(c4MaterialReadMaxBytes))
 		w.ingressOpts = append(w.ingressOpts, ingress.WithRoute(path, http.MaxBytesHandler(handler, 2*c4MaterialReadMaxBytes)))
+		w.preflight = append(w.preflight, module{name: "c4-storage-keys", start: svc.CheckStorageKeys, stop: func(context.Context) error { return nil }})
 		w.modules = append(w.modules, c4ServiceModule(svc, store, tx, chain))
 	}
 	if ac.HeartbeatEnabled {

@@ -477,6 +477,98 @@ func (c *Client) Probe(ctx context.Context, deadline time.Duration) error {
 	return c.DeleteVersion(ctx, "probe/health", version, false)
 }
 
+// CheckPresignKeys uses the uploader, and with download the downloader, the way Workers and
+// Verifiers use the addresses signed with them: one upload under staging/ and one download of a
+// pinned version under locked/, both below prefix, which must be a fresh name. The objects are deleted with the admin
+// identity. RefusedKey tells whether an error means that the service refused a key pair.
+func (c *Client) CheckPresignKeys(ctx context.Context, prefix string, download bool, deadline time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+	body := []byte("ok")
+	staging, locked := "staging/"+prefix+"/check", "locked/"+prefix+"/check"
+	upload, headers, err := c.PresignUpload(staging, uint64(len(body)), time.Minute)
+	if err != nil {
+		return &presignKeyError{"uploader", err}
+	}
+	version, err := c.usePresigned(ctx, http.MethodPut, upload, body, headers)
+	if err != nil {
+		return &presignKeyError{"uploader", err}
+	}
+	if err := c.DeleteVersion(ctx, staging, version, false); err != nil {
+		return fmt.Errorf("delete the uploaded check object: %v", err)
+	}
+	if !download {
+		return nil
+	}
+	if version, err = c.Put(ctx, locked, body, nil); err != nil {
+		return fmt.Errorf("write the check object to download: %v", err)
+	}
+	address, err := c.PresignDownload(locked, version, time.Minute)
+	if err == nil {
+		_, err = c.usePresigned(ctx, http.MethodGet, address, nil, nil)
+	}
+	if err != nil {
+		err = &presignKeyError{"downloader", err}
+	}
+	if derr := c.DeleteVersion(ctx, locked, version, true); derr != nil && err == nil {
+		err = fmt.Errorf("delete the downloaded check object: %v", derr)
+	}
+	return err
+}
+
+// presignKeyError is a failed request signed with the presigning key pair name.
+type presignKeyError struct {
+	name string
+	err  error
+}
+
+func (e *presignKeyError) Error() string { return e.name + ": " + e.err.Error() }
+func (e *presignKeyError) Unwrap() error { return e.err }
+
+// RefusedKey names the key pair, "uploader" or "downloader", that the service refused according to a
+// CheckPresignKeys error, or "" when the error says nothing about the keys.
+func RefusedKey(err error) string {
+	if IsStatus(err, http.StatusForbidden) || IsStatus(err, http.StatusUnauthorized) {
+		return PresignKey(err)
+	}
+	return ""
+}
+
+// PresignKey names the key pair that signed the failed request of a CheckPresignKeys error, or "".
+func PresignKey(err error) string {
+	var e *presignKeyError
+	if errors.As(err, &e) {
+		return e.name
+	}
+	return ""
+}
+
+// usePresigned sends one request to a presigned address and returns the version id it answers.
+func (c *Client) usePresigned(ctx context.Context, method, address string, body []byte, headers map[string]string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	if len(body) == 0 {
+		req.Body = http.NoBody
+	}
+	for k, v := range headers {
+		if !strings.EqualFold(k, "Content-Length") { // net/http sends it from the body
+			req.Header.Set(k, v)
+		}
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return "", responseError(resp)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return answeredVersion(resp)
+}
+
 // Put writes an object with the admin identity (tests and probe only).
 func (c *Client) Put(ctx context.Context, key string, body []byte, extra map[string]string) (string, error) {
 	resp, err := c.do(ctx, http.MethodPut, key, nil, body, extra)

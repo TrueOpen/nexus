@@ -134,11 +134,13 @@ func (t *fakeTx) SendInfraOutage(_ context.Context, m *taskv1.MsgSetInfraOutage)
 
 type fakeHealth struct {
 	probe   bool
+	refused bool
 	outbox  time.Duration
 	monitor *Monitor
 }
 
 func (h *fakeHealth) DCProbeHealthy(time.Time) bool               { return h.probe }
+func (h *fakeHealth) StorageKeysRefused() bool                    { return h.refused }
 func (h *fakeHealth) OldestOutboxPending(time.Time) time.Duration { return h.outbox }
 func (h *fakeHealth) Confirm(head uint64, now time.Time) WindowStats {
 	return h.monitor.Stats(head, now)
@@ -908,5 +910,43 @@ func TestAHangingLiftQueryDoesNotStopHeartbeats(t *testing.T) {
 	}
 	if n := beatsAfter(r, from); n != 5 {
 		t.Fatalf("%d heartbeats in 90 blocks, want 5", n)
+	}
+}
+
+// Refused storage keys are this Builder's own mistake, on which it exits. Until it has, it declares
+// nothing, since that would pause the audit windows of the whole network, and sends no heartbeat.
+func TestRefusedStorageKeysAreNotDeclared(t *testing.T) {
+	r := newRig(t)
+	r.advance(t, 20)
+	r.health.refused, r.health.probe = true, false
+	beats := len(r.tx.beats)
+	r.advance(t, 50)
+	if len(r.tx.outages) != 0 || len(r.tx.beats) != beats {
+		t.Fatalf("%d outage messages, %d heartbeats while the keys are refused", len(r.tx.outages), len(r.tx.beats)-beats)
+	}
+	if st := r.s.Stats(); st.Healthy || st.LastReason != ReasonStorageKeys {
+		t.Fatalf("stats %+v", st)
+	}
+}
+
+// The storage is unreachable, then answers and refuses the keys. The gateway still takes no material,
+// so the declared outage must stay in force: gateways that share the storage would otherwise all be
+// without uploads while the upload windows of honest Workers run.
+func TestRefusedStorageKeysKeepADeclaredOutage(t *testing.T) {
+	r := newRig(t)
+	r.advance(t, 20)
+	r.health.probe = false
+	r.advance(t, 10)
+	if len(r.chain.rows) != 1 {
+		t.Fatal("no declaration to keep")
+	}
+	r.health.refused = true
+	sent := len(r.tx.outages)
+	r.advance(t, 50)
+	if len(r.chain.rows) != 1 || len(r.tx.outages) != sent {
+		t.Fatalf("rows %v, %d more outage messages", r.chain.rows, len(r.tx.outages)-sent)
+	}
+	if st := r.s.Stats(); st.Lifts != 0 || st.Outages != 1 {
+		t.Fatalf("stats %+v", st)
 	}
 }
