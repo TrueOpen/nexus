@@ -773,6 +773,12 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 	var reservation offerKey
 	reserved := false
 	now := d.clock.Now()
+	if o.waitsAt != "" && o.waitsAt != operator {
+		// The order waited for another Worker and the walk moved on without offering to it (it left
+		// the roster, or the rounds restarted): its place there would hold back the orders behind it.
+		d.kickAll(d.offers.leave(o.waitsAt, o.key(), now))
+	}
+	o.waitsAt = ""
 	switch {
 	case d.billingPaused(o, operator):
 		skip = opsmetrics.SkipWorkerPaused
@@ -789,6 +795,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		// unsent ticket and the walk goes on, or fails NO_CAPACITY (#2).
 		if wait, w := d.offers.wait(operator, o.key(), now); wait {
 			if !d.offers.waitedOut(w, now) {
+				o.waitsAt = operator
 				d.armGateWake(o, w, now)
 				return false, errOfferDeferred
 			}
@@ -823,6 +830,7 @@ func (d *Dispatcher) issue(ctx context.Context, o *order, cand dispatchdraw.Cand
 		r, ok, w := d.offers.reserve(operator, o.key(), now)
 		if !ok {
 			d.quotaRelease(st)
+			o.waitsAt = operator
 			d.armGateWake(o, w, now)
 			return false, errOfferDeferred
 		}
@@ -1281,6 +1289,7 @@ func (d *Dispatcher) fail(o *order, reason error) done {
 	// An order that fails while it waits at an offer gate leaves the queue at once: left there it
 	// would hold back the orders behind it, with the Worker idle, until it is pruned.
 	d.kickAll(d.offers.forget(o.key(), d.clock.Now()))
+	o.waitsAt = ""
 	if o.timer != nil {
 		o.timer.Stop()
 	}
