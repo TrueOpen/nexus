@@ -63,6 +63,9 @@ func (c V1EventsConfig) Validate(chain ChainConfig) error {
 			return fmt.Errorf("chain.comet_rpc %q must be an http(s) URL", chain.CometRPC)
 		}
 	}
+	if err := chain.ValidateBackups(); err != nil {
+		return err
+	}
 	switch {
 	case c.Enabled && strings.TrimSpace(chain.CometRPC) == "":
 		return fmt.Errorf("v1.events.enabled needs chain.comet_rpc")

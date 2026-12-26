@@ -117,6 +117,33 @@ func TestRootVersionIncrementsWithinHeightAndResets(t *testing.T) {
 	}
 }
 
+// Blocks pass while the root's chain reads run. The root carries the height its handraises were
+// collected at: with the height from before the reads, an order opened meanwhile on the previous
+// root would look like it left out a handraise the Builder already held.
+func TestRootCarriesTheHeightAfterItsChainReads(t *testing.T) {
+	e := newEnv(t)
+	a := e.addCortex(0x11, 1)
+	e.mustAccept(a, e.handraise(a, 100, 1))
+	previous := e.mustIssue()
+
+	b := e.addCortex(0x12, 2)
+	late := e.handraise(b, 100, 1)
+	reads := 0
+	e.keys.onRotation = func() {
+		if reads++; reads == 1 {
+			e.height.set(106) // an order with earliest_submit_height 107 opens here, on previous
+			e.mustAccept(b, late)
+		}
+	}
+	next := e.mustIssue()
+	if got := next.Root.GetRootHeight(); got != 106 {
+		t.Fatalf("root height = %d, want 106", got)
+	}
+	if len(previous.Leaves) != 1 || len(next.Leaves) != 2 {
+		t.Fatalf("leaves = %d then %d, want 1 then 2", len(previous.Leaves), len(next.Leaves))
+	}
+}
+
 // A chain height that goes backwards (another node behind the last one) never lowers root order.
 func TestRootHeightNeverGoesBackwards(t *testing.T) {
 	e := newEnv(t)

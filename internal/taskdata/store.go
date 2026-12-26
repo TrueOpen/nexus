@@ -129,6 +129,10 @@ type Store struct {
 	reservations map[string]*reservationState
 	activeKeys   map[string]string
 	reserved     uint64
+	// uncheckedInputs are the INPUT indexes the last Recover left for CheckMemberCopies, of the
+	// checkedIndexes it read.
+	uncheckedInputs []ObjectRef
+	checkedIndexes  int
 	// outputStreams holds the in-progress streamed OUTPUT write streams, keyed by object key; a Task
 	// has at most one at a time.
 	outputStreams map[string]*OutputStream

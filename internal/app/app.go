@@ -141,6 +141,10 @@ func (a taskDataAuthority) QueryProfile(ctx context.Context, modelID string, pro
 	return a.profiles.QueryProfile(ctx, modelID, profileVersion)
 }
 
+// memberCheckPause spaces out the lookups of the start-up check of the task input indexes: at most
+// ten chain reads a second, whatever number of orders is in retention.
+const memberCheckPause = 100 * time.Millisecond
+
 type taskDataLifecycle struct {
 	log       *slog.Logger
 	store     *taskdata.Store
@@ -148,6 +152,7 @@ type taskDataLifecycle struct {
 	authority taskDataTaskAuthority
 	interval  time.Duration
 	second    uint32 // of the minute a sweep starts at, see sweepDelay
+	metrics   *opsmetrics.Registry
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -159,7 +164,16 @@ func (l *taskDataLifecycle) Start(ctx context.Context) error {
 	}
 	loopCtx, cancel := context.WithCancel(context.Background())
 	l.cancel = cancel
-	l.wg.Add(1)
+	l.wg.Add(2)
+	go func() {
+		defer l.wg.Done()
+		check := l.store.CheckMemberCopies(loopCtx, l.policy, memberCheckPause)
+		l.metrics.Add(opsmetrics.CounterInputIndexCheck, "stale", uint64(check.Stale))
+		l.metrics.Add(opsmetrics.CounterInputIndexCheck, "failed", uint64(check.Failed))
+		if check.Done {
+			l.metrics.Inc(opsmetrics.CounterInputIndexCheck, "done")
+		}
+	}()
 	go func() {
 		defer l.wg.Done()
 		timer := time.NewTimer(sweepDelay(time.Now(), l.interval, l.second))
@@ -358,6 +372,22 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	if tlsMaterial.Enabled() {
 		log.Info("ingress tls enabled", "tls_pubkey_hash", tlsMaterial.PubKeyHash, "not_after", tlsMaterial.Leaf.NotAfter.UTC().Format(time.RFC3339))
 	}
+	// metrics are the order path's stage timings, skips and Worker outcomes, for the operator
+	// status and the public statistics.
+	metrics := opsmetrics.New()
+	// Every client of the task chain below takes its transport from cfg.Chain.
+	nodeSwitch, err := chaincli.NewNodeSwitch(log, cfg.Chain, func(from, to int) {
+		metrics.Inc(opsmetrics.CounterChainNodeChanges, fmt.Sprintf("%d->%d", from, to))
+	}, func(from, to int) {
+		metrics.Inc(opsmetrics.CounterChainNodeFailedChanges, fmt.Sprintf("%d->%d", from, to))
+	})
+	if err != nil {
+		return nil, err
+	}
+	if nodeSwitch != nil {
+		nodeSwitch.Start(context.Background())
+		cfg.Chain.Transport = nodeSwitch
+	}
 	// Local persistence: open pebble under DataDir (for crash recovery); failing to open it is treated as a config error and fails outright --
 	// silently degrading to memory would quietly disable restart recovery in production.
 	// Local state belongs to one chain: it is checked against the chain's identity before anything reads it.
@@ -484,9 +514,6 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	// serviceRing is serviceSG: it signs with whichever local service key the chain holds current.
 	var serviceRing *servicekey.Ring
 	var taskSubmitter coordinator.Submitter
-	// metrics are the order path's stage timings, skips and Worker outcomes, for the operator
-	// status and the public statistics.
-	metrics := opsmetrics.New()
 	ingressOpts := []ingress.Option{
 		ingress.WithMetrics(metrics),
 		ingress.WithPayloadMaxBytes(inlinePayloadMax(cfg.PayloadStorage.MaxBytes, cfg.TaskData.InlineMaxBytes)),
@@ -881,7 +908,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	recoveryPolicy.SetCleanupRecheck(cfg.TaskData.CleanupRecheckInterval)
 	taskDataModule := &taskDataLifecycle{
 		log: log, store: taskStore, policy: recoveryPolicy, authority: taskAuthority,
-		interval: cfg.TaskData.SweepInterval, second: cfg.TaskData.SweepSecond,
+		interval: cfg.TaskData.SweepInterval, second: cfg.TaskData.SweepSecond, metrics: metrics,
 	}
 	outputs.SetPreparedResolver(coord.HasAcceptedOutput)
 	outputs.SetTaskTerminal(coord.IsTaskTerminal)
@@ -1269,6 +1296,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 
 	modules := []module{
 		{"task-chaincli", taskChain.Start, taskChain.Stop},
+	}
+	if nodeSwitch != nil {
+		modules = insertBefore(modules, "task-chaincli", nodeSwitchModule(nodeSwitch))
 	}
 	if hubChain != nil {
 		modules = append(modules, module{"hub-chaincli", hubChain.Start, hubChain.Stop})
