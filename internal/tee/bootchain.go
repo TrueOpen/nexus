@@ -13,9 +13,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -42,11 +42,35 @@ const (
 	ImageManifestSchema = "trueopen.tee.image.v1"
 )
 
-// BootChainPCRs are the SHA-256 PCRs that together pin what ran before and including nexus:
-// 2 and 3 firmware drivers and option ROMs loaded from outside the firmware, 4 every EFI program
-// started (the unified kernel image), 11 the sections of that image, 12 command line, credentials
-// and add-ons passed from outside the image, 13 system extensions.
-var BootChainPCRs = []int{2, 3, 4, 11, 12, 13}
+// ErrTemporary marks a failure that a later attempt may not see, such as an unreachable server.
+var ErrTemporary = errors.New("temporary failure")
+
+// firmwarePCR holds the firmware version and the confidential computing type of the VM.
+const firmwarePCR = 0
+
+// ImagePCRs are the SHA-256 PCRs whose values follow from the image: 2 and 3 firmware drivers and
+// option ROMs loaded from outside the firmware, 4 every EFI program started (the unified kernel
+// image), 11 the sections of that image, 12 command line, credentials and add-ons passed from
+// outside the image, 13 system extensions. The sealing key depends on these only: a firmware update
+// by Google must not cost a Builder its keys.
+var ImagePCRs = []int{2, 3, 4, 11, 12, 13}
+
+// BootChainPCRs are the PCRs a quote covers: firmwarePCR and ImagePCRs.
+//
+// Nothing in the SEV-SNP report shows which VM an attestation key belongs to: the software that asked
+// for the report chose the key. A SEV-SNP VM running anything could name the key of another VM, so
+// that other VM must not be able to show PCR values of its choice. Two facts together ensure this:
+//
+//   - Google issues attestation key certificates to Confidential VMs only, and those start through
+//     UEFI firmware, which has filled the PCRs before any code of the operator runs. An ordinary VM
+//     can start in legacy BIOS mode with empty PCRs and a working vTPM; root there can extend every
+//     PCR, PCR 0 included, to the values of a genuine image. It has no certificate.
+//   - PCR 0 shows the confidential computing type, so the quoted VM is a SEV-SNP VM and not one of a
+//     type whose memory this package does not judge.
+//
+// Observed on Compute Engine in December 2026, where the type of a VM is fixed at its creation. If
+// Google ever certifies the keys of VMs that can start in BIOS mode, this evidence is void.
+var BootChainPCRs = []int{firmwarePCR, 2, 3, 4, 11, 12, 13}
 
 //go:embed certs/gce_ek_ak_root.pem
 var gceAKRootPEM []byte
@@ -77,7 +101,7 @@ type BootChainResult struct {
 	Kind     string            `json:"kind"`
 	Instance GCEInstance       `json:"instance"`
 	PCRs     map[string]string `json:"pcrs_sha256"`
-	// ImageMatched: every PCR of BootChainPCRs equals the expected image manifest.
+	// ImageMatched: every PCR of BootChainPCRs has a value the expected image manifest accepts.
 	ImageMatched bool   `json:"image_matched"`
 	ImageName    string `json:"image_name,omitempty"`
 }
@@ -98,9 +122,12 @@ type ImageManifest struct {
 	UKISHA256     string            `json:"uki_sha256"`
 	NexusSHA256   string            `json:"nexus_sha256"`
 	PCRs          map[string]string `json:"pcrs_sha256"`
+	// FirmwarePCR0 are the accepted values of PCR 0: SEV-SNP VMs with a known firmware version.
+	FirmwarePCR0 []string `json:"firmware_pcr0_sha256"`
 }
 
-// ParseImageManifest decodes a manifest and requires a value for every PCR of BootChainPCRs.
+// ParseImageManifest decodes a manifest and requires a value for every PCR of ImagePCRs and at least
+// one for PCR 0.
 func ParseImageManifest(raw []byte) (*ImageManifest, error) {
 	var m ImageManifest
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -111,21 +138,54 @@ func ParseImageManifest(raw []byte) (*ImageManifest, error) {
 	if m.SchemaVersion != ImageManifestSchema {
 		return nil, fmt.Errorf("image manifest schema_version %q, want %q", m.SchemaVersion, ImageManifestSchema)
 	}
-	if _, err := decodePCRMap(m.PCRs); err != nil {
+	if err := m.validate(); err != nil {
 		return nil, fmt.Errorf("image manifest: %w", err)
 	}
 	return &m, nil
 }
 
+func (m *ImageManifest) validate() error {
+	if _, err := decodePCRMap(m.PCRs, ImagePCRs); err != nil {
+		return err
+	}
+	if len(m.FirmwarePCR0) == 0 {
+		return fmt.Errorf("no value for PCR 0 in firmware_pcr0_sha256")
+	}
+	for _, v := range m.FirmwarePCR0 {
+		if _, err := decodeFixedHex(v, sha256.Size, "firmware_pcr0_sha256"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// mismatches lists the quoted values that differ from the manifest.
+func (m *ImageManifest) mismatches(quoted map[int][]byte) ([]string, error) {
+	if err := m.validate(); err != nil {
+		return nil, fmt.Errorf("image manifest: %w", err)
+	}
+	var diff []string
+	if v := hex.EncodeToString(quoted[firmwarePCR]); !slices.ContainsFunc(m.FirmwarePCR0, func(w string) bool { return strings.EqualFold(w, v) }) {
+		diff = append(diff, fmt.Sprintf("PCR %d (%s): quoted %s, image %s", firmwarePCR, pcrMeaning(firmwarePCR), v, strings.Join(m.FirmwarePCR0, " or ")))
+	}
+	for _, i := range ImagePCRs {
+		v, want := hex.EncodeToString(quoted[i]), m.PCRs[pcrKey(i)]
+		if !strings.EqualFold(v, want) {
+			diff = append(diff, fmt.Sprintf("PCR %d (%s): quoted %s, image %s", i, pcrMeaning(i), v, want))
+		}
+	}
+	return diff, nil
+}
+
 func pcrKey(i int) string { return fmt.Sprintf("%d", i) }
 
-// decodePCRMap requires exactly the PCRs of BootChainPCRs, each 32 bytes.
-func decodePCRMap(m map[string]string) (map[int][]byte, error) {
-	if len(m) != len(BootChainPCRs) {
-		return nil, fmt.Errorf("%d PCR values, want exactly PCRs %v", len(m), BootChainPCRs)
+// decodePCRMap requires exactly the PCRs of want, each 32 bytes.
+func decodePCRMap(m map[string]string, want []int) (map[int][]byte, error) {
+	if len(m) != len(want) {
+		return nil, fmt.Errorf("%d PCR values, want exactly PCRs %v", len(m), want)
 	}
-	out := make(map[int][]byte, len(BootChainPCRs))
-	for _, i := range BootChainPCRs {
+	out := make(map[int][]byte, len(want))
+	for _, i := range want {
 		v, ok := m[pcrKey(i)]
 		if !ok {
 			return nil, fmt.Errorf("no value for PCR %d", i)
@@ -198,6 +258,13 @@ func parsePinnedRoot(raw []byte) (*x509.Certificate, error) {
 	return x509.ParseCertificate(block.Bytes)
 }
 
+// gceSecurity is the part of the instance extension that describes the environment. Google appends
+// further fields, which asn1 skips.
+type gceSecurity struct {
+	Version    int64 `asn1:"optional,explicit,tag:0"`
+	Production bool  `asn1:"optional,explicit,tag:1"`
+}
+
 // VerifyAKCertificate checks that Google's vTPM CA issued ak for a VM, and returns that VM.
 // root overrides the embedded Google root in tests.
 func VerifyAKCertificate(ak, issuer, root *x509.Certificate, now time.Time) (GCEInstance, error) {
@@ -239,11 +306,14 @@ func VerifyAKCertificate(ak, issuer, root *x509.Certificate, now time.Time) (GCE
 			ProjectNumber int64
 			ProjectID     string `asn1:"utf8"`
 			InstanceID    int64
-			InstanceName  string        `asn1:"utf8"`
-			Security      asn1.RawValue `asn1:"optional,explicit,tag:0"`
+			InstanceName  string      `asn1:"utf8"`
+			Security      gceSecurity `asn1:"optional,explicit,tag:0"`
 		}
 		if _, err := asn1.Unmarshal(ext.Value, &info); err != nil {
 			return inst, fmt.Errorf("vTPM certificate instance extension: %w", err)
+		}
+		if !info.Security.Production {
+			return inst, fmt.Errorf("vTPM certificate is not marked as issued in Google's production environment")
 		}
 		return GCEInstance{Zone: info.Zone, ProjectID: info.ProjectID, InstanceID: uint64(info.InstanceID), Name: info.InstanceName}, nil
 	}
@@ -312,12 +382,12 @@ func VerifyBootChain(ev *BootChainEvidence, snpReport []byte, image *ImageManife
 	if err := checkQuotedSelection(info.PCRSelect); err != nil {
 		return nil, err
 	}
-	values, err := decodePCRMap(ev.PCRs)
+	values, err := decodePCRMap(ev.PCRs, BootChainPCRs)
 	if err != nil {
 		return nil, fmt.Errorf("boot chain evidence: %w", err)
 	}
 	h := sha256.New()
-	for _, i := range sortedBootChainPCRs() {
+	for _, i := range BootChainPCRs {
 		h.Write(values[i])
 	}
 	if !bytes.Equal(h.Sum(nil), info.PCRDigest.Buffer) {
@@ -329,15 +399,9 @@ func VerifyBootChain(ev *BootChainEvidence, snpReport []byte, image *ImageManife
 		res.PCRs[pcrKey(i)] = hex.EncodeToString(v)
 	}
 	if image != nil {
-		wantPCRs, err := decodePCRMap(image.PCRs)
+		diff, err := image.mismatches(values)
 		if err != nil {
-			return nil, fmt.Errorf("image manifest: %w", err)
-		}
-		var diff []string
-		for _, i := range sortedBootChainPCRs() {
-			if !bytes.Equal(values[i], wantPCRs[i]) {
-				diff = append(diff, fmt.Sprintf("PCR %d (%s): quoted %x, image %x", i, pcrMeaning(i), values[i], wantPCRs[i]))
-			}
+			return nil, err
 		}
 		if len(diff) > 0 {
 			return nil, fmt.Errorf("the VM did not boot the expected image: %s", strings.Join(diff, "; "))
@@ -349,6 +413,8 @@ func VerifyBootChain(ev *BootChainEvidence, snpReport []byte, image *ImageManife
 
 func pcrMeaning(i int) string {
 	switch i {
+	case firmwarePCR:
+		return "firmware version and confidential computing type"
 	case 2, 3:
 		return "firmware drivers"
 	case 4:
@@ -363,15 +429,11 @@ func pcrMeaning(i int) string {
 	return "other"
 }
 
-func sortedBootChainPCRs() []int {
-	s := slices.Clone(BootChainPCRs)
-	sort.Ints(s)
-	return s
-}
-
-func bootChainPCRSelection() tpm2.TPMLPCRSelection {
-	idx := make([]uint, 0, len(BootChainPCRs))
-	for _, i := range sortedBootChainPCRs() {
+// pcrSelection selects SHA-256 PCRs. The TPM hashes them in ascending order, the order of the lists
+// above.
+func pcrSelection(pcrs []int) tpm2.TPMLPCRSelection {
+	idx := make([]uint, 0, len(pcrs))
+	for _, i := range pcrs {
 		idx = append(idx, uint(i))
 	}
 	return tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{{
@@ -381,7 +443,7 @@ func bootChainPCRSelection() tpm2.TPMLPCRSelection {
 }
 
 func checkQuotedSelection(sel tpm2.TPMLPCRSelection) error {
-	want := bootChainPCRSelection()
+	want := pcrSelection(BootChainPCRs)
 	if len(sel.PCRSelections) != 1 || sel.PCRSelections[0].Hash != tpm2.TPMAlgSHA256 ||
 		!bytes.Equal(sel.PCRSelections[0].PCRSelect, want.PCRSelections[0].PCRSelect) {
 		return fmt.Errorf("vTPM quote does not cover exactly SHA-256 PCRs %v", BootChainPCRs)

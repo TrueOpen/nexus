@@ -98,7 +98,10 @@ tee:
   # new physical EPYC CPU (new CHIP_ID/VCEK) or host microcode TCB advance changes the
   # hardware-derived sealing key and invalidates sealed_keys.bin by design. The operating system and
   # nexus do NOT affect this key: on GCP the measurement covers only the guest firmware, so any
-  # program run as root on this VM can unseal. deploy/tee-image binds the keys to the image instead.
+  # program run as root on this VM can unseal, and nexus logs a warning. This template is for
+  # development VMs. A gateway offered to others uses the image of deploy/tee-image, whose
+  # configuration sets tee.boot_chain: gce-vtpm and binds the keys to the image. That setting cannot
+  # open an existing seal_file: changing to it means new keys and registering them on chain.
   # Therefore generate_account_key MUST remain false in production so funded operator stake/deposit
   # stays on an external cold wallet (set generate_account_key: true ONLY for disposable localnet
   # testing that holds zero real funds).

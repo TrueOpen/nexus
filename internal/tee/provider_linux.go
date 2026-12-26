@@ -315,10 +315,6 @@ func NewHardwareProvider(cfg config.TEEConfig) (QuoteProvider, SealingKeyDeriver
 		}
 		return provider, vtpm, nil
 	}
-	if cfg.KeySealing() == config.TEEKeySealingSNP && platformName() == PlatformGCE {
-		return nil, nil, errors.New("on Compute Engine the SEV-SNP derived key is bound to the guest firmware only, " +
-			"so any system booted on the same chip could open tee.seal_file; set tee.boot_chain: " + config.TEEBootChainGCEVTPM)
-	}
 	return provider, sealer, nil
 }
 

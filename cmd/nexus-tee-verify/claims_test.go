@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -115,5 +117,26 @@ func TestMeasurementIsFullImageNeedsAMeasurement(t *testing.T) {
 	rc := runCLI([]string{"--measurement-is-full-image", "--allow-unpinned", "--bundle-file", "unused.json"}, &stdout, &stderr)
 	if rc != exitFailed || !strings.Contains(stderr.String(), "--measurement-is-full-image requires --measurement") {
 		t.Fatalf("rc=%d stderr=%q", rc, stderr.String())
+	}
+}
+
+func TestRejectedMeasurementsFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rejected")
+	write := func(s string) {
+		if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := strings.Repeat("AB", 48)
+	write("# old firmware\n\n" + m + " # CVE\n")
+	if got, err := loadRejectedMeasurements(path); err != nil || len(got) != 1 || got[0] != strings.ToLower(m) {
+		t.Fatalf("%v, %v", got, err)
+	}
+	write(m + "\n" + m[2:] + "\n")
+	if _, err := loadRejectedMeasurements(path); err == nil || !strings.Contains(err.Error(), "line 2") {
+		t.Fatalf("unreadable line was skipped: %v", err)
+	}
+	if _, err := loadRejectedMeasurements(path + ".missing"); err == nil {
+		t.Fatal("missing file was ignored")
 	}
 }

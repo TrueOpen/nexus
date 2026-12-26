@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -68,26 +69,39 @@ type softVTPM struct {
 	edit func(*tpm2.TPMSAttest)
 }
 
+// gceInstanceExtension is laid out like the one in a real certificate, whose security part has more
+// fields than this package knows.
+func gceInstanceExtension(t *testing.T, production bool) []byte {
+	t.Helper()
+	type security struct {
+		Version    int  `asn1:"explicit,tag:0"`
+		Production bool `asn1:"explicit,tag:1"`
+		Later      bool `asn1:"explicit,tag:2"`
+	}
+	raw, err := asn1.Marshal(struct {
+		Zone          string `asn1:"utf8"`
+		ProjectNumber int64
+		ProjectID     string `asn1:"utf8"`
+		InstanceID    int64
+		InstanceName  string   `asn1:"utf8"`
+		Security      security `asn1:"explicit,tag:0"`
+	}{"zone-b", 7, "project", 42, "vm", security{0, production, true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func newSoftVTPM(t *testing.T, now time.Time) *softVTPM {
 	t.Helper()
 	v := &softVTPM{pcrs: map[string]string{}}
 	v.root = issueTestCert(t, caTemplate("root", now), nil)
 	v.intermediate = issueTestCert(t, caTemplate("intermediate", now), v.root)
-	info, err := asn1.Marshal(struct {
-		Zone          string `asn1:"utf8"`
-		ProjectNumber int64
-		ProjectID     string `asn1:"utf8"`
-		InstanceID    int64
-		InstanceName  string `asn1:"utf8"`
-	}{"zone-b", 7, "project", 42, "vm"})
-	if err != nil {
-		t.Fatal(err)
-	}
 	v.ak = issueTestCert(t, &x509.Certificate{
 		SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "ak"},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, BasicConstraintsValid: true,
-		ExtraExtensions: []pkix.Extension{{Id: oidGCEInstance, Value: info}},
+		ExtraExtensions: []pkix.Extension{{Id: oidGCEInstance, Value: gceInstanceExtension(t, true)}},
 	}, v.intermediate)
 	for _, i := range BootChainPCRs {
 		sum := sha256.Sum256([]byte{byte(i)})
@@ -102,7 +116,7 @@ func (v *softVTPM) DeriveSealingKey(uint64) ([32]byte, error) { return [32]byte{
 
 func (v *softVTPM) QuoteBootChain(_ context.Context, qualifying [32]byte) (*BootChainEvidence, error) {
 	h := sha256.New()
-	for _, i := range sortedBootChainPCRs() {
+	for _, i := range BootChainPCRs {
 		raw, err := hex.DecodeString(v.pcrs[pcrKey(i)])
 		if err != nil {
 			return nil, err
@@ -114,7 +128,7 @@ func (v *softVTPM) QuoteBootChain(_ context.Context, qualifying [32]byte) (*Boot
 		Type:      tpm2.TPMSTAttestQuote,
 		ExtraData: tpm2.TPM2BData{Buffer: qualifying[:]},
 		Attested: tpm2.NewTPMUAttest(tpm2.TPMSTAttestQuote, &tpm2.TPMSQuoteInfo{
-			PCRSelect: bootChainPCRSelection(),
+			PCRSelect: pcrSelection(BootChainPCRs),
 			PCRDigest: tpm2.TPM2BDigest{Buffer: h.Sum(nil)},
 		}),
 	}
@@ -139,7 +153,12 @@ func (v *softVTPM) QuoteBootChain(_ context.Context, qualifying [32]byte) (*Boot
 }
 
 func (v *softVTPM) manifest() *ImageManifest {
-	return &ImageManifest{SchemaVersion: ImageManifestSchema, Name: "test-image", PCRs: v.pcrs}
+	m := &ImageManifest{SchemaVersion: ImageManifestSchema, Name: "test-image", PCRs: map[string]string{},
+		FirmwarePCR0: []string{strings.Repeat("ab", 32), v.pcrs["0"]}}
+	for _, i := range ImagePCRs {
+		m.PCRs[pcrKey(i)] = v.pcrs[pcrKey(i)]
+	}
+	return m
 }
 
 func newBootChainBundle(t *testing.T, now time.Time, fix *syntheticSNPFixture, v *softVTPM) (*AttestationBundle, ExpectedPolicy) {
@@ -166,8 +185,8 @@ func newBootChainBundle(t *testing.T, now time.Time, fix *syntheticSNPFixture, v
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(payload) >= MaxOnChainAttestationBytes {
-		t.Fatalf("attestation with boot chain has %d bytes, limit %d", len(payload), MaxOnChainAttestationBytes)
+	if len(payload) >= MaxOnChainAttestationBytes*8/10 {
+		t.Fatalf("attestation with boot chain has %d bytes, want a fifth of the limit %d left", len(payload), MaxOnChainAttestationBytes)
 	}
 	return bundle, ExpectedPolicy{
 		TrustedRootChain: fix.roots, VerifyAt: now,
@@ -227,7 +246,20 @@ func TestBootChainEvidenceProvesTheImage(t *testing.T) {
 		{"PCR values edited to the expected ones", "not the quoted ones", func(b *AttestationBundle, e *ExpectedPolicy) {
 			m := cloneJSON(t, e.Image)
 			m.PCRs["12"] = strings.Repeat("00", 32)
-			e.Image, b.BootChain.PCRs = m, m.PCRs
+			e.Image, b.BootChain.PCRs["12"] = m, m.PCRs["12"]
+		}},
+		{"VM that is not SEV-SNP or has unknown firmware", "did not boot the expected image: PCR 0", func(_ *AttestationBundle, e *ExpectedPolicy) {
+			m := cloneJSON(t, e.Image)
+			m.FirmwarePCR0 = []string{strings.Repeat("cd", 32)}
+			e.Image = m
+		}},
+		{"manifest without PCR 0", "no value for PCR 0", func(_ *AttestationBundle, e *ExpectedPolicy) {
+			m := cloneJSON(t, e.Image)
+			m.FirmwarePCR0 = nil
+			e.Image = m
+		}},
+		{"rejected firmware", "on the list of rejected ones", func(b *AttestationBundle, e *ExpectedPolicy) {
+			e.RejectedMeasurements = []string{b.MeasurementHex}
 		}},
 		{"signature changed", "signature is invalid", func(b *AttestationBundle, _ *ExpectedPolicy) {
 			b.BootChain.SignatureBase64 = base64.StdEncoding.EncodeToString(make([]byte, 256))
@@ -277,6 +309,69 @@ func TestBootChainQuoteMustBeForThisReport(t *testing.T) {
 			_, err = VerifyBootChain(ev, report, v.manifest(), v.root.cert, now)
 			if valid := tc.edit == nil; valid != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The attack that PCR 0 stops: the operator boots a SEV-SNP VM with a system of their own, whose
+// report names the key of a second VM, and the second VM signs a quote for that report. Every
+// signature and both links are then genuine.
+func TestQuoteFromAVMThatIsNotSEVSNP(t *testing.T) {
+	now := time.Date(2026, 12, 22, 8, 30, 0, 0, time.UTC)
+	second := newSoftVTPM(t, now)
+	image := second.manifest()
+	second.pcrs["0"] = "d0c70a9310cd0b55767084333022ce53f42befbb69c059ee6c0a32766f160783" // ordinary VM
+	bundle, expected := newBootChainBundle(t, now, newSyntheticSNPFixture(t, true), second)
+	expected.Image = nil
+	if _, err := VerifyAttestationBundle(bundle, expected); err != nil {
+		t.Fatalf("the links between report and quote are genuine: %v", err)
+	}
+	expected.Image = image
+	if _, err := VerifyAttestationBundle(bundle, expected); err == nil || !strings.Contains(err.Error(), "PCR 0") || strings.Contains(err.Error(), "PCR 4") {
+		t.Fatalf("got %v, want a mismatch of PCR 0 only", err)
+	}
+}
+
+// Keys must survive a firmware update by Google.
+func TestSealingDoesNotDependOnTheFirmwareVersion(t *testing.T) {
+	want := tpm2.PCClientCompatible.PCRs(2, 3, 4, 11, 12, 13)
+	if got := pcrSelection(ImagePCRs).PCRSelections[0].PCRSelect; !bytes.Equal(got, want) {
+		t.Fatalf("sealing PCRs %x, want %x: a change makes every Builder lose its keys", got, want)
+	}
+}
+
+func TestAKCertificateMustBeFromProduction(t *testing.T) {
+	now := time.Date(2026, 12, 22, 8, 30, 0, 0, time.UTC)
+	v := newSoftVTPM(t, now)
+	if _, err := VerifyAKCertificate(v.ak.cert, v.intermediate.cert, v.root.cert, now); err != nil {
+		t.Fatal(err)
+	}
+	staging := issueTestCert(t, &x509.Certificate{
+		SerialNumber: big.NewInt(5), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, BasicConstraintsValid: true,
+		ExtraExtensions: []pkix.Extension{{Id: oidGCEInstance, Value: gceInstanceExtension(t, false)}},
+	}, v.intermediate)
+	if _, err := VerifyAKCertificate(staging.cert, v.intermediate.cert, v.root.cert, now); err == nil || !strings.Contains(err.Error(), "production") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestFirmwareOnlySealingWarnsAndDoesNotRefuse(t *testing.T) {
+	for _, tc := range []struct {
+		name, platform, sealFile, bootChain string
+		warn                                bool
+	}{
+		{"Compute Engine without a boot chain", PlatformGCE, "/seal", "", true},
+		{"with a boot chain", PlatformGCE, "/seal", config.TEEBootChainGCEVTPM, false},
+		{"nothing sealed", PlatformGCE, "", "", false},
+		{"other platform", "", "/seal", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			warnFirmwareOnlySealing(slog.New(slog.NewJSONHandler(&out, nil)), config.TEEConfig{SealFile: tc.sealFile, BootChain: tc.bootChain}, tc.platform)
+			if got := strings.Contains(out.String(), "firmware only"); got != tc.warn {
+				t.Fatalf("warned %v, want %v: %s", got, tc.warn, out.String())
 			}
 		})
 	}

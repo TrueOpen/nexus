@@ -13,6 +13,7 @@ import (
 	"github.com/TrueOpen/nexus/internal/chainreset"
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/logging"
+	"github.com/TrueOpen/nexus/internal/tee"
 )
 
 // Global (persistent) flags; each one overrides the corresponding environment variable.
@@ -166,13 +167,23 @@ func validateLog(c config.LogConfig) error {
 func cfgFrom(cmd *cobra.Command) config.Config { return cmd.Context().Value(cfgKey).(config.Config) }
 func logFrom(cmd *cobra.Command) *slog.Logger  { return cmd.Context().Value(logKey).(*slog.Logger) }
 
+// exitTemporary (EX_UNAVAILABLE) tells the caller to try again. deploy/tee-image/teeinit relies on it.
+const exitTemporary = 69
+
 // Execute is the binary's entry point.
 func Execute() {
 	if err := newRootCmd().Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
-		if errors.Is(err, chainreset.ErrChainReset) {
-			os.Exit(chainreset.ExitCode)
-		}
-		os.Exit(1)
+		os.Exit(exitCode(err))
 	}
+}
+
+func exitCode(err error) int {
+	switch {
+	case errors.Is(err, chainreset.ErrChainReset):
+		return chainreset.ExitCode
+	case errors.Is(err, tee.ErrTemporary):
+		return exitTemporary
+	}
+	return 1
 }

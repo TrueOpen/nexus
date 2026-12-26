@@ -39,6 +39,7 @@ var (
 
 // AttestationBundle is the self-contained (< 16 KiB) JSON payload served by GET /v1/tee/attestation
 // and suitable for offline third-party verification as well as future MsgRecordBuilderTee recording.
+// ASKDERBase64 and ARKDERBase64 are empty in a bundle with a boot chain: the verifier has both built in.
 type AttestationBundle struct {
 	SchemaVersion    string                           `json:"schema_version"`
 	TEEType          string                           `json:"tee_type"`
@@ -231,6 +232,9 @@ type ExpectedPolicy struct {
 	Image *ImageManifest
 	// FirmwareEndorsement (optional): Google's signed statement that MEASUREMENT is its firmware.
 	FirmwareEndorsement []byte
+	// RejectedMeasurements (optional): launch MEASUREMENT values that must not be accepted even
+	// though Google signed them, such as firmware with a known vulnerability.
+	RejectedMeasurements []string
 	// BootChainRoot and FirmwareRoot override the embedded Google roots (unit tests only).
 	BootChainRoot *x509.Certificate
 	FirmwareRoot  *x509.Certificate
@@ -661,6 +665,11 @@ func VerifyAttestationBundle(bundle *AttestationBundle, expected ExpectedPolicy)
 	}
 
 	// 8. Guest firmware endorsement and vTPM boot chain.
+	for _, m := range expected.RejectedMeasurements {
+		if normalizeHex(m) == gotMeasurementHex {
+			return nil, fmt.Errorf("tee verify: guest firmware measurement %s is on the list of rejected ones", gotMeasurementHex)
+		}
+	}
 	if len(expected.FirmwareEndorsement) > 0 {
 		if err := VerifyFirmwareEndorsement(expected.FirmwareEndorsement, report.Measurement, expected.FirmwareRoot, verifyNow); err != nil {
 			return nil, fmt.Errorf("tee verify: %w", err)

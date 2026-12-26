@@ -63,6 +63,7 @@ type verifyOptions struct {
 	BinarySHA256Hex        string
 	ImageManifestFile      string
 	FirmwareEndorsement    string
+	RejectMeasurements     string
 	ProductLine            string
 	MinTCBSpec             string
 	CRLFile                string
@@ -108,6 +109,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&opts.MeasurementIsFullImage, "measurement-is-full-image", false, "State that the --measurement value covers firmware, kernel, initrd, root filesystem and nexus. Refused for Compute Engine, where it covers only the guest firmware; use --image-manifest there")
 	fs.StringVar(&opts.ImageManifestFile, "image-manifest", "", "Manifest of the expected image (image.json of the image build); proves the running code through the vTPM quote of the boot chain")
 	fs.StringVar(&opts.FirmwareEndorsement, "firmware-endorsement", "", "File with Google's signed endorsement of the guest firmware, or \"auto\" to download it for the reported measurement (the signature is checked against the embedded Google root)")
+	fs.StringVar(&opts.RejectMeasurements, "reject-measurements", "", "File with SEV-SNP launch measurements to refuse even though Google signed them, one 48-byte hex value per line, # starts a comment")
 	fs.StringVar(&opts.BinarySHA256Hex, "binary-sha256", "", "Expected 32-byte hex SHA-256 of the nexus binary; compared with what the machine reports about itself, which never proves the running code")
 	fs.StringVar(&opts.ProductLine, "product-line", "", "Expected AMD EPYC product line (Milan, Genoa, or Turin; required when --min-tcb is set)")
 	fs.StringVar(&opts.MinTCBSpec, "min-tcb", "", "Minimum acceptable firmware/microcode TCB floor (e.g. bl=4,tee=0,snp=31,ucode=225)")
@@ -325,9 +327,14 @@ func executeVerifyWithOutput(ctx context.Context, opts verifyOptions, customChai
 		return nil, err
 	}
 
+	rejected, err := loadRejectedMeasurements(opts.RejectMeasurements)
+	if err != nil {
+		return nil, err
+	}
 	expected := tee.ExpectedPolicy{
 		Image:                image,
 		FirmwareEndorsement:  endorsement,
+		RejectedMeasurements: rejected,
 		ChainID:              opts.ChainID,
 		BuilderAddress:       opts.BuilderAddress,
 		TLSPubKeyHashHex:     opts.TLSPubKeyHashHex,
@@ -359,6 +366,30 @@ func executeVerifyWithOutput(ctx context.Context, opts verifyOptions, customChai
 }
 
 const maxFirmwareEndorsementBytes = 64 << 10
+
+// loadRejectedMeasurements reads --reject-measurements. A line it cannot read is an error: skipping
+// it would accept what the caller wanted refused.
+func loadRejectedMeasurements(path string) ([]string, error) {
+	if path == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read --reject-measurements: %w", err)
+	}
+	var out []string
+	for n, line := range strings.Split(string(raw), "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		if line = strings.ToLower(strings.TrimSpace(line)); line == "" {
+			continue
+		}
+		if m, err := hex.DecodeString(line); err != nil || len(m) != 48 {
+			return nil, fmt.Errorf("--reject-measurements line %d is not a 48-byte hex value", n+1)
+		}
+		out = append(out, line)
+	}
+	return out, nil
+}
 
 // loadFirmwareEndorsement reads Google's firmware endorsement from a file, or with "auto" downloads
 // the one for the bundle's measurement. Where it comes from does not matter: its signature is

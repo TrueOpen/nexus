@@ -128,6 +128,9 @@ func NewService(ctx context.Context, deps ServiceDeps) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	if v, ok := deps.BootChain.(interface{ SetLogger(*slog.Logger) }); ok {
+		v.SetLogger(log)
+	}
 	rateInt, burstInt := deps.Config.TEE.EffectiveNonceRate()
 
 	refreshSem := make(chan struct{}, 1)
@@ -511,8 +514,12 @@ func (s *Service) buildBundle(ctx context.Context, servicePubKey []byte, service
 		return nil, nil, err
 	}
 
+	// The verifier has AMD's root and intermediate built in and does not need them from here. A
+	// bundle with a boot chain drops them to stay well below the size limit; others keep their format.
+	askDER, arkDER := col.ASKDER, col.ARKDER
 	var bootChain *BootChainEvidence
 	if s.bootChain != nil {
+		askDER, arkDER = nil, nil
 		bootChain, err = s.bootChain.QuoteBootChain(ctx, ComputeQuoteQualifyingData(rawQuote.Report[:]))
 		if err != nil {
 			return nil, nil, fmt.Errorf("quote boot chain: %w", err)
@@ -529,8 +536,8 @@ func (s *Service) buildBundle(ctx context.Context, servicePubKey []byte, service
 		NonceHex:         hex.EncodeToString(nonce),
 		ReportBase64:     base64.StdEncoding.EncodeToString(rawQuote.Report[:]),
 		VCEKDERBase64:    base64.StdEncoding.EncodeToString(col.VCEKDER),
-		ASKDERBase64:     base64.StdEncoding.EncodeToString(col.ASKDER),
-		ARKDERBase64:     base64.StdEncoding.EncodeToString(col.ARKDER),
+		ASKDERBase64:     base64.StdEncoding.EncodeToString(askDER),
+		ARKDERBase64:     base64.StdEncoding.EncodeToString(arkDER),
 		ChainID:          strings.TrimSpace(s.cfg.Chain.ChainID),
 		BuilderAddress:   s.builderAddress,
 		TLSPubKeyHash:    id.TLSPubKeyHashHex(),

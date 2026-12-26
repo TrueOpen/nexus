@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -40,10 +41,15 @@ type VTPM struct {
 
 	akCert   *x509.Certificate
 	akIssuer []byte
+	log      *slog.Logger
 }
 
+// SetLogger makes v report a cleared TPM lockout.
+func (v *VTPM) SetLogger(log *slog.Logger) { v.log = log }
+
 // OpenVTPM reads the attestation key certificate and its issuer. The issuer is fetched once from
-// the address in the certificate; it is only accepted if it chains to the embedded Google root.
+// the address in the certificate; it is only accepted if it chains to the embedded Google root. If
+// that download fails the error is ErrTemporary.
 func OpenVTPM(ctx context.Context, path string, client *http.Client) (*VTPM, error) {
 	if strings.TrimSpace(path) == "" {
 		path = DefaultVTPMDevice
@@ -72,8 +78,11 @@ func OpenVTPM(ctx context.Context, path string, client *http.Client) (*VTPM, err
 			break
 		}
 	}
-	if err != nil || len(v.akIssuer) == 0 {
-		return nil, fmt.Errorf("vTPM: fetch attestation key issuer: %w", err)
+	if len(v.akCert.IssuingCertificateURL) == 0 {
+		return nil, errors.New("vTPM: attestation key certificate does not say where its issuer is")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("vTPM: fetch attestation key issuer: %w: %w", ErrTemporary, err)
 	}
 	issuer, err := x509.ParseCertificate(v.akIssuer)
 	if err != nil {
@@ -181,7 +190,6 @@ func (v *VTPM) QuoteBootChain(ctx context.Context, qualifying [32]byte) (*BootCh
 		}
 		defer func() { _, _ = tpm2.FlushContext{FlushHandle: ak.ObjectHandle}.Execute(t) }()
 
-		sel := bootChainPCRSelection()
 		if ev.PCRs, err = readBootChainPCRs(t); err != nil {
 			return err
 		}
@@ -189,13 +197,16 @@ func (v *VTPM) QuoteBootChain(ctx context.Context, qualifying [32]byte) (*BootCh
 			SignHandle:     tpm2.AuthHandle{Handle: ak.ObjectHandle, Name: ak.Name, Auth: tpm2.PasswordAuth(nil)},
 			QualifyingData: tpm2.TPM2BData{Buffer: qualifying[:]},
 			InScheme:       tpm2.TPMTSigScheme{Scheme: tpm2.TPMAlgNull},
-			PCRSelect:      sel,
+			PCRSelect:      pcrSelection(BootChainPCRs),
 		}
 		rsp, err := quote.Execute(t)
 		if errors.Is(err, tpm2.TPMRCLockout) {
 			// Every power loss or reset counts as a failed password attempt. After a few of them the
 			// TPM refuses the key for a while, although it has no password to protect.
 			if err = resetTPMLockout(t); err == nil {
+				if v.log != nil {
+					v.log.Warn("tee vTPM lockout cleared")
+				}
 				rsp, err = quote.Execute(t)
 			}
 		}
@@ -218,7 +229,7 @@ func (v *VTPM) QuoteBootChain(ctx context.Context, qualifying [32]byte) (*BootCh
 
 func readBootChainPCRs(t transport.TPM) (map[string]string, error) {
 	out := make(map[string]string, len(BootChainPCRs))
-	for _, i := range sortedBootChainPCRs() {
+	for _, i := range BootChainPCRs {
 		rsp, err := tpm2.PCRRead{PCRSelectionIn: tpm2.TPMLPCRSelection{PCRSelections: []tpm2.TPMSPCRSelection{{
 			Hash: tpm2.TPMAlgSHA256, PCRSelect: tpm2.PCClientCompatible.PCRs(uint(i)),
 		}}}}.Execute(t)
@@ -234,14 +245,14 @@ func readBootChainPCRs(t transport.TPM) (map[string]string, error) {
 }
 
 // DeriveSealingKey implements SealingKeyDeriver. The key is an HMAC under a primary key whose use
-// requires the PCR values of the running boot chain. The TPM recreates that key from its seed on
+// requires the running values of ImagePCRs. The TPM recreates that key from its seed on
 // every boot and never exports it, so nothing has to be stored; a VM that booted anything else gets
 // a policy failure, or a different key if it asks with its own PCR values. The SEV-SNP field
 // selection does not apply: on Compute Engine it could bind the key to the firmware only.
 func (v *VTPM) DeriveSealingKey(uint64) ([32]byte, error) {
 	var out [32]byte
 	err := v.with(func(t transport.TPM) error {
-		sel := bootChainPCRSelection()
+		sel := pcrSelection(ImagePCRs)
 		trial, closeTrial, err := tpm2.PolicySession(t, tpm2.TPMAlgSHA256, 16, tpm2.Trial())
 		if err != nil {
 			return fmt.Errorf("trial session: %w", err)

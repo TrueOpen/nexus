@@ -318,7 +318,11 @@ func (c Config) CanonicalTEESecurityPolicy() (TEESecurityPolicySnapshot, []byte,
 		HardwareSealingEnabled:         strings.TrimSpace(c.TEE.SealFile) != "",
 		LogLevel:                       strings.ToLower(strings.TrimSpace(c.Log.Level)),
 		BootChain:                      c.TEE.BootChain,
-		KeySealing:                     c.TEE.KeySealing(),
+	}
+	// Only with a boot chain, so that the attestation of every other gateway stays as it was and
+	// verifiers built before these fields existed still accept it.
+	if c.TEE.BootChain != "" {
+		snap.KeySealing = c.TEE.KeySealing()
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {

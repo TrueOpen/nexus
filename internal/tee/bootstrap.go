@@ -127,6 +127,15 @@ type PublicIdentitySummary struct {
 	RegisterVRFKeyPayload         *RegisterVRFKeyPublicPayload   `json:"register_vrf_key_payload,omitempty"`
 }
 
+// warnFirmwareOnlySealing says what the seal file is worth on Compute Engine without a boot chain.
+// It only warns: gateways set up before tee.boot_chain existed must keep starting.
+func warnFirmwareOnlySealing(log *slog.Logger, cfg config.TEEConfig, platform string) {
+	if platform == PlatformGCE && cfg.KeySealing() == config.TEEKeySealingSNP {
+		log.Warn("tee keys are bound to the guest firmware only: any system booted on this chip with the same firmware can open tee.seal_file",
+			"use", "tee.boot_chain: "+config.TEEBootChainGCEVTPM+" with the image of deploy/tee-image")
+	}
+}
+
 type sealedKeyBundle struct {
 	Files map[string][]byte `json:"files"`
 }
@@ -321,6 +330,7 @@ func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDerive
 			}
 			unsealedFromHardware = true
 			log.Info("tee keys unsealed into protected memory", "seal_file", sealPath, "bound_to", cfg.TEE.KeySealing())
+			warnFirmwareOnlySealing(log, cfg.TEE, platformName())
 		} else if errors.Is(statErr, fs.ErrNotExist) {
 			if hasExistingSecretFiles(keyDir) {
 				return nil, fmt.Errorf("tee.key_dir %q already contains pre-existing files while tee.seal_file %q does not exist; external key injection is forbidden", keyDir, sealPath)
@@ -543,6 +553,7 @@ func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDerive
 		}
 		hardwareSealed = true
 		log.Info("tee keys sealed", "seal_file", sealPath, "bound_to", cfg.TEE.KeySealing())
+		warnFirmwareOnlySealing(log, cfg.TEE, platformName())
 	}
 
 	summary := &PublicIdentitySummary{
