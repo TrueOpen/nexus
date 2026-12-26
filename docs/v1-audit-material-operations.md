@@ -123,11 +123,8 @@ audit_material:
 - **Give every Task Builder its own storage** (`data_centers`: own machine, own
   provider or region). Buckets on one shared storage service fail together, and
   the copies then protect against nothing but a stopped gateway process.
-- Copies help only while at least one selected Task Builder of the task is
-  honest and has working storage. If one operator runs all of them, or all use
-  one storage provider that fails or alters objects, neither copies nor the
-  Worker's move to the next Task Builder can help, and the Worker's upload
-  window may run out.
+- Copies help only while at least one selected Task Builder of the task has
+  working storage.
 - Turn it on at every Task Builder; one that has it off hands out nothing and
   copies nothing. It needs `v1.events.enabled` and a service signer that opens
   sealed keys (software keys and TEE keystores do); otherwise the start fails.
