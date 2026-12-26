@@ -191,7 +191,7 @@ func TestSeaweedCheckPresignKeys(t *testing.T) {
 	} {
 		bad := *c
 		change(&bad)
-		if err := bad.CheckPresignKeys(ctx, prefix("bad"), true, 10*time.Second); !KeyRefused(err) {
+		if err := bad.CheckPresignKeys(ctx, prefix("bad"), true, 10*time.Second); RefusedKey(err) != strings.Fields(name)[0] {
 			t.Errorf("%s: %v, want a refusal", name, err)
 		}
 	}

@@ -480,8 +480,7 @@ func (c *Client) Probe(ctx context.Context, deadline time.Duration) error {
 // CheckPresignKeys uses the uploader, and with download the downloader, the way Workers and
 // Verifiers use the addresses signed with them: one upload under staging/ and one download of a
 // pinned version under locked/, both below prefix, which must be a fresh name. The objects are deleted with the admin
-// identity. An error for which KeyRefused is true means the service refused that key pair; any other
-// error says nothing about the keys.
+// identity. RefusedKey tells whether an error means that the service refused a key pair.
 func (c *Client) CheckPresignKeys(ctx context.Context, prefix string, download bool, deadline time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
@@ -489,11 +488,11 @@ func (c *Client) CheckPresignKeys(ctx context.Context, prefix string, download b
 	staging, locked := "staging/"+prefix+"/check", "locked/"+prefix+"/check"
 	upload, headers, err := c.PresignUpload(staging, uint64(len(body)), time.Minute)
 	if err != nil {
-		return fmt.Errorf("uploader: %w", err)
+		return &presignKeyError{"uploader", err}
 	}
 	version, err := c.usePresigned(ctx, http.MethodPut, upload, body, headers)
 	if err != nil {
-		return fmt.Errorf("uploader: %w", err)
+		return &presignKeyError{"uploader", err}
 	}
 	if err := c.DeleteVersion(ctx, staging, version, false); err != nil {
 		return fmt.Errorf("delete the uploaded check object: %v", err)
@@ -509,7 +508,7 @@ func (c *Client) CheckPresignKeys(ctx context.Context, prefix string, download b
 		_, err = c.usePresigned(ctx, http.MethodGet, address, nil, nil)
 	}
 	if err != nil {
-		err = fmt.Errorf("downloader: %w", err)
+		err = &presignKeyError{"downloader", err}
 	}
 	if derr := c.DeleteVersion(ctx, locked, version, true); derr != nil && err == nil {
 		err = fmt.Errorf("delete the downloaded check object: %v", derr)
@@ -517,9 +516,23 @@ func (c *Client) CheckPresignKeys(ctx context.Context, prefix string, download b
 	return err
 }
 
-// KeyRefused reports whether a CheckPresignKeys error is the service refusing the key pair.
-func KeyRefused(err error) bool {
-	return IsStatus(err, http.StatusForbidden) || IsStatus(err, http.StatusUnauthorized)
+// presignKeyError is a failed request signed with the presigning key pair name.
+type presignKeyError struct {
+	name string
+	err  error
+}
+
+func (e *presignKeyError) Error() string { return e.name + ": " + e.err.Error() }
+func (e *presignKeyError) Unwrap() error { return e.err }
+
+// RefusedKey names the key pair, "uploader" or "downloader", that the service refused according to a
+// CheckPresignKeys error, or "" when the error says nothing about the keys.
+func RefusedKey(err error) string {
+	var e *presignKeyError
+	if errors.As(err, &e) && (IsStatus(err, http.StatusForbidden) || IsStatus(err, http.StatusUnauthorized)) {
+		return e.name
+	}
+	return ""
 }
 
 // usePresigned sends one request to a presigned address and returns the version id it answers.

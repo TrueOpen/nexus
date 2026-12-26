@@ -391,10 +391,10 @@ func (s *Service) checkPresignKeys(ctx context.Context, dc *DC) error {
 	switch {
 	case err == nil:
 		s.log.Info("audit bucket accepts the presigning keys", "dc", dc.ID, "downloader_checked", !proxied)
-	case s3lock.KeyRefused(err):
+	case s3lock.RefusedKey(err) != "":
 		after = keysRefused
 		if before != keysRefused {
-			s.log.Error("audit bucket refuses a presigning key; no upload ticket is issued for it", "dc", dc.ID, "error", err)
+			s.log.Error("audit bucket refuses a presigning key; no upload ticket is issued for it", "dc", dc.ID, "kind", s3lock.RefusedKey(err), "error", err)
 		}
 	default:
 		// The public address of the storage may not be reachable from here, which says nothing
