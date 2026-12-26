@@ -76,7 +76,7 @@ func buildVerificationReport(opts verifyOptions, res *tee.VerificationResult) ve
 	case res.BootChain != nil:
 		check(res.BootChain.ImageMatched, "code", byGoogle,
 			"the VM booted image "+res.BootChain.ImageName+": kernel, command line, root filesystem, nexus and its configuration, and nothing else was started or passed in",
-			"the boot chain was quoted, but no --image-manifest was given to compare it with")
+			"the boot chain was quoted, but neither --release-list nor --image-manifest was given to compare it with")
 	case res.MeasurementMatched:
 		check(false, "code", "", "", "the launch measurement matches, but it may cover only the guest firmware, and there is no boot chain evidence")
 	default:
@@ -89,9 +89,9 @@ func buildVerificationReport(opts verifyOptions, res *tee.VerificationResult) ve
 	check(res.NonceMatched, "freshness", byAMD,
 		"the report answers this run's challenge nonce",
 		"no challenge nonce was checked; the report may be old")
-	check(strings.TrimSpace(opts.MinTCBSpec) != "", "tcb_floor", byAMD,
-		"the platform firmware and microcode are at or above --min-tcb",
-		"no --min-tcb was given; the platform may run firmware with known vulnerabilities")
+	check(strings.TrimSpace(opts.MinTCBSpec) != "" || opts.releases != nil, "tcb_floor", byAMD,
+		"the platform firmware and microcode are at or above --min-tcb or the floor of the release list",
+		"neither --min-tcb nor --release-list was given; the platform may run firmware with known vulnerabilities")
 	check(strings.TrimSpace(opts.CRLFile) != "", "revocation", byAMD,
 		"the AMD certificates are not revoked in --crl-file",
 		"no --crl-file was given; revocation was not checked")

@@ -38,6 +38,33 @@ before every image release:
 3. Release only on exit 0, and keep the output with the release. Exit 1: one of the two no longer holds, and existing image
    proofs can no longer be trusted either. Exit 2: undecided, or a VM may be left over: read the output and run it again.
 4. Build the release network directory on two machines with different accounts and compare `disk.raw` and `image.json`.
+5. Add the image to the signed release list and publish it.
+
+### Release list
+
+Verifiers accept the images that a signed list names, and nothing else. The list also sets the oldest AMD platform firmware
+(`min_tcb`, per product line) and names Google firmware versions to refuse. `internal/tee/releases.go` defines its fields.
+
+    nexus-tee-verify release keygen --key release.pem                # once, on an offline machine
+    nexus-tee-verify release sign --key release.pem --list list.json --out releases.json
+    nexus-tee-verify release sign --key second.pem --list releases.json --out releases.json   # a second signature
+
+- Each new list has a higher `sequence`. A verifier that keeps state refuses an older one, so publishing an old list again
+  does not bring a revoked image back. A verifier that runs once cannot tell; it sees only the expiry date.
+- To revoke an image, set `revoked` to the reason, or remove the entry. During an upgrade keep the old and the new image.
+- A list is valid for at most 90 days, so that withholding a new one has an end. Sign a new one in time: after the expiry
+  nobody can judge any gateway.
+- The signers decide what counts as a genuine image. Anyone can rebuild an image from the commit and network directory in its
+  entry and compare the manifest.
+
+Check one gateway with `--release-list <file or URL> --release-key <public key>` in place of `--image-manifest`,
+`--product-line` and `--min-tcb`. Check all of them, again and again:
+
+    nexus-tee-verify watch --chain-grpc <node> --chain-id <id> --release-list <file or URL> --release-key <key> \
+        --state watch.json --listen 127.0.0.1:9109
+
+It reports a gateway that fails, that stops offering an attestation it offered before, or that is unreachable for longer than
+`--grace`. Use a chain node you run: it names the gateways and their keys.
 
 ## What the operator controls
 
