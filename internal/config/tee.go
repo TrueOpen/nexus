@@ -12,7 +12,15 @@ const (
 	TEEProviderSevGuest    = "sev-guest"
 	TEEProviderConfigFSTSM = "configfs-tsm"
 
+	// TEEBootChainGCEVTPM quotes the boot chain with the Compute Engine virtual TPM and binds the
+	// key seal to it.
+	TEEBootChainGCEVTPM = "gce-vtpm"
+	// TEEKeySealingVTPM and TEEKeySealingSNP name what a sealed key file is bound to.
+	TEEKeySealingVTPM = "vtpm-pcr"
+	TEEKeySealingSNP  = "snp-derived-key"
+
 	DefaultTEEDevicePath         = "/dev/sev-guest"
+	DefaultTEEVTPMDevice         = "/dev/tpmrm0"
 	DefaultTEETSMPath            = "/sys/kernel/config/tsm/report"
 	DefaultTEEKeyDir             = "/mnt/trueopen-ramfs/nexus-tee-keys"
 	DefaultTEECacheDir           = "/mnt/trueopen-ramfs/nexus-tee-cache"
@@ -32,6 +40,12 @@ type TEEConfig struct {
 	Provider   string `yaml:"provider"`
 	DevicePath string `yaml:"device_path"`
 	TSMPath    string `yaml:"tsm_path"`
+	// BootChain selects the evidence for what the firmware started: "" (none) or "gce-vtpm". On
+	// Compute Engine the SEV-SNP measurement covers the firmware only, so without it neither the
+	// attestation nor the key seal depends on the kernel, the root filesystem or nexus.
+	BootChain string `yaml:"boot_chain"`
+	// VTPMDevice is the TPM device used by boot_chain gce-vtpm.
+	VTPMDevice string `yaml:"vtpm_device"`
 	// KeyDir is the ramfs/tmpfs directory holding in-TEE generated keystores, passphrases, and TLS keys.
 	KeyDir string `yaml:"key_dir"`
 	// CacheDir holds pre-fetched AMD KDS VCEK/ASK/ARK certificates so verification is 100% offline.
@@ -102,6 +116,24 @@ func (c TEEConfig) EffectiveTSMPath() string {
 	return DefaultTEETSMPath
 }
 
+func (c TEEConfig) EffectiveVTPMDevice() string {
+	if p := strings.TrimSpace(c.VTPMDevice); p != "" {
+		return p
+	}
+	return DefaultTEEVTPMDevice
+}
+
+// KeySealing names what the seal file is bound to; empty when keys are not sealed.
+func (c TEEConfig) KeySealing() string {
+	switch {
+	case strings.TrimSpace(c.SealFile) == "":
+		return ""
+	case c.BootChain == TEEBootChainGCEVTPM:
+		return TEEKeySealingVTPM
+	}
+	return TEEKeySealingSNP
+}
+
 func (c TEEConfig) EffectiveKeyDir() string {
 	if p := strings.TrimSpace(c.KeyDir); p != "" {
 		return p
@@ -153,6 +185,9 @@ func (c TEEConfig) Validate() error {
 	case TEEProviderAuto, TEEProviderSevGuest, TEEProviderConfigFSTSM:
 	default:
 		return fmt.Errorf("tee.provider %q must be one of auto, sev-guest, configfs-tsm", c.Provider)
+	}
+	if c.BootChain != "" && c.BootChain != TEEBootChainGCEVTPM {
+		return fmt.Errorf("tee.boot_chain %q must be empty or %s", c.BootChain, TEEBootChainGCEVTPM)
 	}
 	if c.NonceRatePerSecond < 0 || c.NonceRatePerSecond > MaxTEENonceRatePerSecond {
 		return fmt.Errorf("tee.nonce_rate_per_second %d must be within [0, %d]", c.NonceRatePerSecond, MaxTEENonceRatePerSecond)
@@ -255,6 +290,8 @@ type TEESecurityPolicySnapshot struct {
 	AutoGenerateKeys               bool   `json:"auto_generate_keys"`
 	HardwareSealingEnabled         bool   `json:"hardware_sealing_enabled"`
 	LogLevel                       string `json:"log_level"`
+	BootChain                      string `json:"boot_chain,omitempty"`
+	KeySealing                     string `json:"key_sealing,omitempty"`
 }
 
 // CanonicalTEESecurityPolicy returns the snapshot and its deterministic compact JSON encoding.
@@ -280,6 +317,8 @@ func (c Config) CanonicalTEESecurityPolicy() (TEESecurityPolicySnapshot, []byte,
 		AutoGenerateKeys:               c.TEE.AutoGenerateKeys,
 		HardwareSealingEnabled:         strings.TrimSpace(c.TEE.SealFile) != "",
 		LogLevel:                       strings.ToLower(strings.TrimSpace(c.Log.Level)),
+		BootChain:                      c.TEE.BootChain,
+		KeySealing:                     c.TEE.KeySealing(),
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
@@ -293,6 +332,8 @@ func applyTEEEnv(cfg *TEEConfig) {
 	cfg.Provider = env("NEXUS_TEE_PROVIDER", cfg.Provider)
 	cfg.DevicePath = env("NEXUS_TEE_DEVICE_PATH", cfg.DevicePath)
 	cfg.TSMPath = env("NEXUS_TEE_TSM_PATH", cfg.TSMPath)
+	cfg.BootChain = env("NEXUS_TEE_BOOT_CHAIN", cfg.BootChain)
+	cfg.VTPMDevice = env("NEXUS_TEE_VTPM_DEVICE", cfg.VTPMDevice)
 	cfg.KeyDir = env("NEXUS_TEE_KEY_DIR", cfg.KeyDir)
 	cfg.CacheDir = env("NEXUS_TEE_CACHE_DIR", cfg.CacheDir)
 	cfg.SealFile = env("NEXUS_TEE_SEAL_FILE", cfg.SealFile)

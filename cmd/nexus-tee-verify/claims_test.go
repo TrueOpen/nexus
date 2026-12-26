@@ -20,44 +20,80 @@ func claimNames(claims []claim) []string {
 // TestVerificationReportPassesOnlyWhenEveryClaimIsProven starts from a complete verification and
 // takes one piece of evidence away at a time: each must leave the result incomplete.
 func TestVerificationReportPassesOnlyWhenEveryClaimIsProven(t *testing.T) {
-	fullOpts := verifyOptions{MeasurementIsFullImage: true, MinTCBSpec: "bl=4,tee=0,snp=31,ucode=225", CRLFile: "amd.crl"}
-	fullRes := tee.VerificationResult{IdentityPinned: true, MeasurementMatched: true, ReportedBinarySHA256Matched: true, NonceMatched: true}
-
-	complete := buildVerificationReport(fullOpts, &fullRes)
-	if !complete.Verified || len(complete.NotProven) != 0 || complete.exitCode(false) != exitPassed {
-		t.Fatalf("complete evidence did not pass: %+v", complete)
+	const tcb = "bl=4,tee=0,snp=31,ucode=225"
+	type evidence struct {
+		opts verifyOptions
+		res  tee.VerificationResult
 	}
-	var out bytes.Buffer
-	complete.print(&out)
-	if !strings.Contains(out.String(), "VERIFICATION PASSED") {
-		t.Fatalf("complete evidence printed %q", out.String())
+	measured := func() evidence {
+		return evidence{
+			verifyOptions{MeasurementIsFullImage: true, MinTCBSpec: tcb, CRLFile: "amd.crl"},
+			tee.VerificationResult{IdentityPinned: true, MeasurementMatched: true, ReportedBinarySHA256Matched: true, NonceMatched: true},
+		}
+	}
+	google := func() evidence {
+		return evidence{
+			verifyOptions{MinTCBSpec: tcb, CRLFile: "amd.crl"},
+			tee.VerificationResult{IdentityPinned: true, NonceMatched: true, FirmwareEndorsed: true, Platform: tee.PlatformGCE,
+				BootChain: &tee.BootChainResult{Kind: tee.BootChainGCEVTPM, ImageMatched: true, ImageName: "img"}},
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		make   func() evidence
+		codeBy string
+	}{"whole image in the launch measurement": {measured, byAMD}, "Compute Engine": {google, byGoogle}} {
+		t.Run(name, func(t *testing.T) {
+			ev := tc.make()
+			got := buildVerificationReport(ev.opts, &ev.res)
+			if !got.Verified || len(got.NotProven) != 0 || got.exitCode(false) != exitPassed {
+				t.Fatalf("complete evidence did not pass: %+v", got)
+			}
+			for _, c := range got.Proven {
+				want := byAMD
+				if c.Name == "code" {
+					want = tc.codeBy
+				}
+				if c.GuaranteedBy != want {
+					t.Fatalf("%s is guaranteed by %q, want %q", c.Name, c.GuaranteedBy, want)
+				}
+			}
+			var out bytes.Buffer
+			got.print(&out)
+			if !strings.Contains(out.String(), "VERIFICATION PASSED") || !strings.Contains(out.String(), "guaranteed by "+tc.codeBy+": ") {
+				t.Fatalf("complete evidence printed %q", out.String())
+			}
+		})
 	}
 
 	for _, tc := range []struct {
-		name, missing string
-		change        func(*verifyOptions, *tee.VerificationResult)
+		name    string
+		make    func() evidence
+		missing []string
+		change  func(*evidence)
 	}{
-		{"only the self-reported binary hash", "code", func(o *verifyOptions, r *tee.VerificationResult) {
-			o.MeasurementIsFullImage, r.MeasurementMatched = false, false
+		{"only the self-reported binary hash", measured, []string{"firmware", "code"}, func(e *evidence) {
+			e.opts.MeasurementIsFullImage, e.res.MeasurementMatched = false, false
 		}},
-		{"measurement without the full-image statement", "code", func(o *verifyOptions, _ *tee.VerificationResult) {
-			o.MeasurementIsFullImage = false
+		{"measurement without the full-image statement", measured, []string{"code"}, func(e *evidence) { e.opts.MeasurementIsFullImage = false }},
+		{"full-image statement on Compute Engine", measured, []string{"code"}, func(e *evidence) { e.res.Platform = tee.PlatformGCE }},
+		{"boot chain without a manifest", google, []string{"code"}, func(e *evidence) {
+			e.res.BootChain = &tee.BootChainResult{Kind: tee.BootChainGCEVTPM}
 		}},
-		{"full-image statement without a matching measurement", "code", func(_ *verifyOptions, r *tee.VerificationResult) {
-			r.MeasurementMatched = false
-		}},
-		{"identity", "identity", func(_ *verifyOptions, r *tee.VerificationResult) { r.IdentityPinned = false }},
-		{"nonce", "freshness", func(_ *verifyOptions, r *tee.VerificationResult) { r.NonceMatched = false }},
-		{"tcb floor", "tcb_floor", func(o *verifyOptions, _ *tee.VerificationResult) { o.MinTCBSpec = "" }},
-		{"crl", "revocation", func(o *verifyOptions, _ *tee.VerificationResult) { o.CRLFile = "" }},
-		{"custom root", "amd_root", func(o *verifyOptions, _ *tee.VerificationResult) { o.RootCertChainPEM = "roots.pem" }},
+		{"no boot chain", google, []string{"code"}, func(e *evidence) { e.res.BootChain = nil }},
+		{"unknown firmware", google, []string{"firmware"}, func(e *evidence) { e.res.FirmwareEndorsed = false }},
+		{"identity", google, []string{"identity"}, func(e *evidence) { e.res.IdentityPinned = false }},
+		{"nonce", google, []string{"freshness"}, func(e *evidence) { e.res.NonceMatched = false }},
+		{"tcb floor", google, []string{"tcb_floor"}, func(e *evidence) { e.opts.MinTCBSpec = "" }},
+		{"crl", google, []string{"revocation"}, func(e *evidence) { e.opts.CRLFile = "" }},
+		{"custom root", google, []string{"amd_root"}, func(e *evidence) { e.opts.RootCertChainPEM = "roots.pem" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opts, res := fullOpts, fullRes
-			tc.change(&opts, &res)
-			got := buildVerificationReport(opts, &res)
-			if got.Verified || !slices.Equal(claimNames(got.NotProven), []string{tc.missing}) {
-				t.Fatalf("verified=%v not_proven=%v, want only %s", got.Verified, claimNames(got.NotProven), tc.missing)
+			ev := tc.make()
+			tc.change(&ev)
+			got := buildVerificationReport(ev.opts, &ev.res)
+			if got.Verified || !slices.Equal(claimNames(got.NotProven), tc.missing) {
+				t.Fatalf("verified=%v not_proven=%v, want only %v", got.Verified, claimNames(got.NotProven), tc.missing)
 			}
 			if got.exitCode(false) != exitIncomplete || got.exitCode(true) != exitPassed {
 				t.Fatalf("exit codes = %d / %d with --allow-unpinned", got.exitCode(false), got.exitCode(true))

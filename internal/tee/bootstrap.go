@@ -320,7 +320,7 @@ func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDerive
 				return nil, fmt.Errorf("tee hardware unseal %q: %w", sealPath, err)
 			}
 			unsealedFromHardware = true
-			log.Info("tee keys unsealed from hardware-derived SEV-SNP key into protected memory", "seal_file", sealPath)
+			log.Info("tee keys unsealed into protected memory", "seal_file", sealPath, "bound_to", cfg.TEE.KeySealing())
 		} else if errors.Is(statErr, fs.ErrNotExist) {
 			if hasExistingSecretFiles(keyDir) {
 				return nil, fmt.Errorf("tee.key_dir %q already contains pre-existing files while tee.seal_file %q does not exist; external key injection is forbidden", keyDir, sealPath)
@@ -542,7 +542,7 @@ func bootstrapKeys(cfg *config.Config, log *slog.Logger, sealer SealingKeyDerive
 			return nil, fmt.Errorf("tee hardware seal %q: %w", sealPath, err)
 		}
 		hardwareSealed = true
-		log.Info("tee keys hardware-sealed via SEV-SNP SNP_GET_DERIVED_KEY", "seal_file", sealPath)
+		log.Info("tee keys sealed", "seal_file", sealPath, "bound_to", cfg.TEE.KeySealing())
 	}
 
 	summary := &PublicIdentitySummary{
@@ -948,7 +948,7 @@ func unsealDirectoryFromHardware(sealPath, keyDir string, sealer SealingKeyDeriv
 	}
 	plain, err := gcm.Open(nil, sealed[:gcm.NonceSize()], sealed[gcm.NonceSize():], []byte(sealedBundleMagicAAD))
 	if err != nil {
-		return fmt.Errorf("decrypt hardware-sealed key bundle (measurement/policy or CPU mismatch): %w", err)
+		return fmt.Errorf("decrypt hardware-sealed key bundle (sealed by another image, VM or CPU): %w", err)
 	}
 	defer clear(plain)
 
@@ -1398,10 +1398,10 @@ func PopulateSummaryProofs(
 			rotHex := hex.EncodeToString(rotProof)
 			summary.ServiceRotationProofHex = rotHex
 			summary.RotateServiceKeyPayload = &RotateServiceKeyPublicPayload{
-				TypeURL:          "/hub.v1.MsgRotateServiceKey",
-				AuthorityChainID: authorityChainID,
-				ParticipantType:  "PARTICIPANT_TYPE_BUILDER",
-				OperatorAddress:  builderAddr,
+				TypeURL:                                  "/hub.v1.MsgRotateServiceKey",
+				AuthorityChainID:                         authorityChainID,
+				ParticipantType:                          "PARTICIPANT_TYPE_BUILDER",
+				OperatorAddress:                          builderAddr,
 				ExpectedCurrentServiceAuthorizationNonce: nonces.OnChainCurrentServiceNonce,
 				NextServiceAuthorizationNonce:            targetNonce,
 				NewServicePubKeyHex:                      hex.EncodeToString(svcPub),
@@ -1440,10 +1440,10 @@ func PopulateSummaryProofs(
 			if summary.RotateServiceKeyPayload == nil {
 				nextHex := hex.EncodeToString(nextProofBytes)
 				summary.RotateServiceKeyPayload = &RotateServiceKeyPublicPayload{
-					TypeURL:          "/hub.v1.MsgRotateServiceKey",
-					AuthorityChainID: authorityChainID,
-					ParticipantType:  "PARTICIPANT_TYPE_BUILDER",
-					OperatorAddress:  builderAddr,
+					TypeURL:                                  "/hub.v1.MsgRotateServiceKey",
+					AuthorityChainID:                         authorityChainID,
+					ParticipantType:                          "PARTICIPANT_TYPE_BUILDER",
+					OperatorAddress:                          builderAddr,
 					ExpectedCurrentServiceAuthorizationNonce: prevNonce,
 					NextServiceAuthorizationNonce:            nextSvcNonce,
 					NewServicePubKeyHex:                      hex.EncodeToString(nextPub),

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -299,7 +300,38 @@ func (p *ConfigFSTSMProvider) GetSNPQuote(ctx context.Context, reportData [64]by
 }
 
 // NewHardwareProvider selects /dev/sev-guest or /sys/kernel/config/tsm/report according to cfg.
+// With tee.boot_chain gce-vtpm the returned SealingKeyDeriver is the vTPM.
 func NewHardwareProvider(cfg config.TEEConfig) (QuoteProvider, SealingKeyDeriver, error) {
+	provider, sealer, err := newSNPProvider(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	if cfg.BootChain == config.TEEBootChainGCEVTPM {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		vtpm, err := OpenVTPM(ctx, cfg.EffectiveVTPMDevice(), nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		return provider, vtpm, nil
+	}
+	if cfg.KeySealing() == config.TEEKeySealingSNP && platformName() == PlatformGCE {
+		return nil, nil, errors.New("on Compute Engine the SEV-SNP derived key is bound to the guest firmware only, " +
+			"so any system booted on the same chip could open tee.seal_file; set tee.boot_chain: " + config.TEEBootChainGCEVTPM)
+	}
+	return provider, sealer, nil
+}
+
+// platformName identifies the cloud from the firmware's product name.
+func platformName() string {
+	raw, err := os.ReadFile("/sys/class/dmi/id/product_name")
+	if err == nil && strings.TrimSpace(string(raw)) == "Google Compute Engine" {
+		return PlatformGCE
+	}
+	return ""
+}
+
+func newSNPProvider(cfg config.TEEConfig) (QuoteProvider, SealingKeyDeriver, error) {
 	mode := cfg.EffectiveProvider()
 	devPath := cfg.EffectiveDevicePath()
 	tsmPath := cfg.EffectiveTSMPath()

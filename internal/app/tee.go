@@ -104,11 +104,20 @@ func buildTEEService(
 		qCancel()
 	}
 
+	var bootChain tee.BootChainQuoter
+	if cfg.TEE.BootChain != "" {
+		var ok bool
+		if bootChain, ok = rt.sealer.(tee.BootChainQuoter); !ok {
+			return nil, nil, nil, fmt.Errorf("tee.boot_chain %q is set but no boot chain evidence is available", cfg.TEE.BootChain)
+		}
+	}
+
 	initCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	svc, err := tee.NewService(initCtx, tee.ServiceDeps{
 		Config:         cfg,
 		Provider:       rt.provider,
+		BootChain:      bootChain,
 		Collateral:     tee.NewCollateralResolver(cfg.TEE, nil, teeAppTrustedRoots),
 		BuilderAddress: builderAddr,
 		TLSPubKeySPKI:  tlsMat.Leaf.RawSubjectPublicKeyInfo,
