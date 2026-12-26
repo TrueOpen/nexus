@@ -364,6 +364,8 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	// Every client of the task chain below takes its transport from cfg.Chain.
 	nodeSwitch, err := chaincli.NewNodeSwitch(log, cfg.Chain, func(from, to int) {
 		metrics.Inc(opsmetrics.CounterChainNodeChanges, fmt.Sprintf("%d->%d", from, to))
+	}, func(from, to int) {
+		metrics.Inc(opsmetrics.CounterChainNodeFailedChanges, fmt.Sprintf("%d->%d", from, to))
 	})
 	if err != nil {
 		return nil, err

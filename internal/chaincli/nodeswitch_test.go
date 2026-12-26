@@ -28,7 +28,7 @@ func chainNode(t *testing.T, height int64) (*httptest.Server, string) {
 		fmt.Fprintf(w, `{"result":{"response":{"last_block_height":"%d"}}}`, height)
 	})
 	mux.HandleFunc("/status", func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, `{"result":{"node_info":{"network":"chain-1"}}}`)
+		io.WriteString(w, `{"result":{"node_info":{"network":"chain-1","other":{"tx_index":"on"}}}}`)
 	})
 	const path = "/cosmos.base.tendermint.v1beta1.Service/GetLatestBlock"
 	mux.Handle(path, connect.NewUnaryHandler(path, func(context.Context, *connect.Request[cmtv1beta1.GetLatestBlockRequest]) (*connect.Response[cmtv1beta1.GetLatestBlockResponse], error) {
@@ -52,7 +52,7 @@ func TestNodeSwitchCarriesGRPCToTheBackup(t *testing.T) {
 	for _, file := range []string{ca, ""} {
 		cfg := config.ChainConfig{GRPCAddr: "http://127.0.0.1:1", CometRPC: "http://127.0.0.1:1", ChainID: "chain-1",
 			Backups: []config.ChainBackupConfig{{GRPCAddr: backup.URL, CometRPC: backup.URL, CAFile: file}}}
-		s, err := NewNodeSwitch(slog.New(slog.DiscardHandler), cfg, nil)
+		s, err := NewNodeSwitch(slog.New(slog.DiscardHandler), cfg, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +69,7 @@ func TestNodeSwitchCarriesGRPCToTheBackup(t *testing.T) {
 }
 
 func TestNodeSwitchConfig(t *testing.T) {
-	if s, err := NewNodeSwitch(nil, config.ChainConfig{}, nil); s != nil || err != nil {
+	if s, err := NewNodeSwitch(nil, config.ChainConfig{}, nil, nil); s != nil || err != nil {
 		t.Fatalf("no backups: %v, %v", s, err)
 	}
 	b := config.ChainBackupConfig{GRPCAddr: "b:1", CometRPC: "http://b:2"}

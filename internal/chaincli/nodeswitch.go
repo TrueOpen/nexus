@@ -24,7 +24,7 @@ func nodeTransport(cfg config.ChainConfig, base string) http.RoundTripper {
 
 // NewNodeSwitch returns the switch between cfg's node and its chain.backups, for cfg.Transport;
 // nil when there are none.
-func NewNodeSwitch(log *slog.Logger, cfg config.ChainConfig, onChange func(from, to int)) (*nodeswitch.Switch, error) {
+func NewNodeSwitch(log *slog.Logger, cfg config.ChainConfig, onChange, onFailed func(from, to int)) (*nodeswitch.Switch, error) {
 	if len(cfg.Backups) == 0 {
 		return nil, nil
 	}
@@ -54,5 +54,5 @@ func NewNodeSwitch(log *slog.Logger, cfg config.ChainConfig, onChange func(from,
 	if lag == 0 {
 		lag = config.DefaultSwitchLagBlocks
 	}
-	return nodeswitch.New(nodeswitch.Config{ChainID: cfg.ChainID, Nodes: nodes, MaxLag: lag, ReturnAfter: cfg.ReturnAfter, Logger: log, OnChange: onChange})
+	return nodeswitch.New(nodeswitch.Config{ChainID: cfg.ChainID, Nodes: nodes, MaxLag: lag, ReturnAfter: cfg.ReturnAfter, Logger: log, OnChange: onChange, OnFailed: onFailed})
 }

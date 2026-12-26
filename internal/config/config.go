@@ -903,7 +903,7 @@ type ChainBackupConfig struct {
 }
 
 // DefaultSwitchLagBlocks is chain.switch_lag_blocks when it is zero.
-const DefaultSwitchLagBlocks = 15
+const DefaultSwitchLagBlocks = 8
 
 // ValidateBackups checks chain.backups.
 func (c ChainConfig) ValidateBackups() error {
@@ -941,7 +941,7 @@ type ChainConfig struct {
 	// SwitchLagBlocks behind the best of them, and used again once it has kept up for ReturnAfter.
 	// One node serves every query, event stream and transaction at any moment.
 	Backups         []ChainBackupConfig `yaml:"backups"`
-	SwitchLagBlocks uint64              `yaml:"switch_lag_blocks"` // default 15
+	SwitchLagBlocks uint64              `yaml:"switch_lag_blocks"` // default 8
 	ReturnAfter     time.Duration       `yaml:"return_after"`      // default 2m
 	// Transport, set at start when Backups are configured, carries every request to the node; nil:
 	// each client dials GRPCAddr or CometRPC itself.

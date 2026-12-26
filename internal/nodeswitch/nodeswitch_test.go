@@ -27,6 +27,7 @@ type fakeNode struct {
 	mu      sync.Mutex
 	served  []string
 	started chan string
+	noIndex atomic.Bool
 }
 
 func newFake(t *testing.T, name string, height uint64) *fakeNode {
@@ -43,7 +44,11 @@ func newFake(t *testing.T, name string, height uint64) *fakeNode {
 			fmt.Fprintf(w, `{"result":{"response":{"last_block_height":"%d"}}}`, f.height.Load())
 			return
 		case "/status":
-			fmt.Fprintf(w, `{"result":{"node_info":{"network":%q}}}`, f.chain.Load())
+			index := "on"
+			if f.noIndex.Load() {
+				index = "off"
+			}
+			fmt.Fprintf(w, `{"result":{"node_info":{"network":%q,"other":{"tx_index":%q}}}}`, f.chain.Load(), index)
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
@@ -167,6 +172,10 @@ func TestNeverMovesToALowerHeight(t *testing.T) {
 		t.Fatal("moved to a node that may lack a block already read")
 	}
 	h.b.height.Store(105)
+	h.polls(4) // every try holds requests: the next one waits
+	if n := h.Failed(); n != 1 {
+		t.Fatalf("%d failed changes counted within the pause, want 1\n%s", n, h.log.String())
+	}
 	h.polls(1)
 	if st, _ := h.State(); !st[1].InUse {
 		t.Fatalf("did not move at the needed height\n%s", h.log.String())
@@ -177,7 +186,7 @@ func TestNeverMovesToALowerHeight(t *testing.T) {
 	h.polls(62)
 	h.want(t, "b", "the first node lacks two blocks")
 	h.a.height.Store(105)
-	h.polls(1)
+	h.polls(5)
 	h.want(t, "a", "the first node has every block")
 }
 
@@ -194,6 +203,22 @@ func TestStaysWhenNoNodeIsBetter(t *testing.T) {
 	if got := strings.Count(h.log.String(), "no other configured node is better"); got != 1 {
 		t.Fatalf("staying logged %d times, want 1", got)
 	}
+}
+
+func TestANodeWithoutATransactionIndexIsNotUsed(t *testing.T) {
+	h := setup(t, 100, 100)
+	h.b.noIndex.Store(true)
+	h.Start(context.Background())
+	if got := strings.Count(h.log.String(), "it does not index transactions"); got != 1 {
+		t.Fatalf("the backup without an index was reported %d times at start, want 1\n%s", got, h.log.String())
+	}
+	h.a.height.Store(105)
+	h.b.height.Store(200)
+	h.polls(5)
+	h.want(t, "a", "the backup does not index transactions")
+	h.b.noIndex.Store(false)
+	h.polls(5)
+	h.want(t, "b", "the backup indexes transactions now")
 }
 
 func TestANodeOfAnotherChainIsNotUsed(t *testing.T) {
