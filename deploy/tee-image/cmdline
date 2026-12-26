@@ -1,0 +1,1 @@
+console=ttyS0,115200 loglevel=4 panic=10 oops=panic lockdown=confidentiality init_on_alloc=1 init_on_free=1 random.trust_cpu=on raid=noautodetect

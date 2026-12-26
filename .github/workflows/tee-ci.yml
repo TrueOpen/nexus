@@ -41,3 +41,28 @@ jobs:
           (cd dist/tee-linux-amd64 && sha256sum -c SHA256SUMS)
           ./dist/tee-linux-amd64/nexus-tee-verify -version
           ./dist/tee-linux-amd64/nexus --version
+
+  tee-image:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go 1.26.0
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.26.0"
+          check-latest: false
+
+      - name: Test the image tools
+        working-directory: deploy/tee-image
+        run: go vet ./... && go test -race -count=1 ./...
+
+      - name: Build the example image twice and compare
+        run: |
+          deploy/tee-image/build.sh deploy/tee-image/networks/example "$RUNNER_TEMP/a"
+          git worktree add --detach "$RUNNER_TEMP/elsewhere"
+          (cd "$RUNNER_TEMP/elsewhere" && deploy/tee-image/build.sh deploy/tee-image/networks/example "$RUNNER_TEMP/b")
+          cmp "$RUNNER_TEMP/a/disk.raw" "$RUNNER_TEMP/b/disk.raw"
+          cmp "$RUNNER_TEMP/a/image.json" "$RUNNER_TEMP/b/image.json"
+          cat "$RUNNER_TEMP/a/image.json" >> "$GITHUB_STEP_SUMMARY"
