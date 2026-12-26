@@ -99,6 +99,9 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "watch" {
 		return runWatch(args[1:], stdout, stderr)
 	}
+	if len(args) > 0 && args[0] == "release" {
+		return runRelease(args[1:], stdout, stderr)
+	}
 	fs := flag.NewFlagSet("nexus-tee-verify", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 

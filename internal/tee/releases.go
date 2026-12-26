@@ -216,15 +216,24 @@ func SignReleaseList(s *SignedReleaseList, key ed25519.PrivateKey) error {
 	return nil
 }
 
+// ParseSignedReleaseList decodes a signed list without checking a signature.
+func ParseSignedReleaseList(raw []byte) (*SignedReleaseList, error) {
+	var s SignedReleaseList
+	if err := decodeStrict(raw, &s); err != nil {
+		return nil, fmt.Errorf("decode signed release list: %w", err)
+	}
+	return &s, nil
+}
+
 // OpenReleaseList returns the list in raw when at least threshold of the trusted keys signed it.
 // It also returns the signed payload.
 func OpenReleaseList(raw []byte, trusted []ed25519.PublicKey, threshold int) (*ReleaseList, []byte, error) {
 	if threshold < 1 || threshold > len(trusted) {
 		return nil, nil, fmt.Errorf("release list: %d signatures wanted from %d trusted keys", threshold, len(trusted))
 	}
-	var s SignedReleaseList
-	if err := decodeStrict(raw, &s); err != nil {
-		return nil, nil, fmt.Errorf("decode signed release list: %w", err)
+	s, err := ParseSignedReleaseList(raw)
+	if err != nil {
+		return nil, nil, err
 	}
 	msg := releaseListMessage(s.Payload)
 	var good []string
