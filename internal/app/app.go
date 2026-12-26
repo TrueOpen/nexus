@@ -141,6 +141,10 @@ func (a taskDataAuthority) QueryProfile(ctx context.Context, modelID string, pro
 	return a.profiles.QueryProfile(ctx, modelID, profileVersion)
 }
 
+// memberCheckPause spaces out the lookups of the start-up check of the task input indexes: at most
+// ten chain reads a second, whatever number of orders is in retention.
+const memberCheckPause = 100 * time.Millisecond
+
 type taskDataLifecycle struct {
 	log       *slog.Logger
 	store     *taskdata.Store
@@ -148,6 +152,7 @@ type taskDataLifecycle struct {
 	authority taskDataTaskAuthority
 	interval  time.Duration
 	second    uint32 // of the minute a sweep starts at, see sweepDelay
+	metrics   *opsmetrics.Registry
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -159,7 +164,16 @@ func (l *taskDataLifecycle) Start(ctx context.Context) error {
 	}
 	loopCtx, cancel := context.WithCancel(context.Background())
 	l.cancel = cancel
-	l.wg.Add(1)
+	l.wg.Add(2)
+	go func() {
+		defer l.wg.Done()
+		check := l.store.CheckMemberCopies(loopCtx, l.policy, memberCheckPause)
+		l.metrics.Add(opsmetrics.CounterInputIndexCheck, "stale", uint64(check.Stale))
+		l.metrics.Add(opsmetrics.CounterInputIndexCheck, "failed", uint64(check.Failed))
+		if check.Done {
+			l.metrics.Inc(opsmetrics.CounterInputIndexCheck, "done")
+		}
+	}()
 	go func() {
 		defer l.wg.Done()
 		timer := time.NewTimer(sweepDelay(time.Now(), l.interval, l.second))
@@ -894,7 +908,7 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 	recoveryPolicy.SetCleanupRecheck(cfg.TaskData.CleanupRecheckInterval)
 	taskDataModule := &taskDataLifecycle{
 		log: log, store: taskStore, policy: recoveryPolicy, authority: taskAuthority,
-		interval: cfg.TaskData.SweepInterval, second: cfg.TaskData.SweepSecond,
+		interval: cfg.TaskData.SweepInterval, second: cfg.TaskData.SweepSecond, metrics: metrics,
 	}
 	outputs.SetPreparedResolver(coord.HasAcceptedOutput)
 	outputs.SetTaskTerminal(coord.IsTaskTerminal)

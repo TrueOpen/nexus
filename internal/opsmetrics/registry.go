@@ -57,6 +57,10 @@ const (
 	CounterChainNodeChanges = "chain_node_changes"
 	// CounterChainNodeFailedChanges counts the changes that were tried and given up, same label.
 	CounterChainNodeFailedChanges = "chain_node_failed_changes"
+	// CounterInputIndexCheck counts what the check of the task input indexes after a start found, by
+	// result: "stale" (a version without an accepted order), "failed" (no answer) and "done" (the
+	// check reached the end).
+	CounterInputIndexCheck = "task_input_index_check"
 	// CounterSyncRateLimited counts the Builder sync batches a group member rate-limited, by the
 	// member's operator address; they are not failures.
 	CounterSyncRateLimited = "sync_rate_limited"
