@@ -9,13 +9,14 @@
 #
 # <bios-only-image> is a Compute Engine image made from the disk of make-bios-disk.sh. <network-args>
 # are the arguments of "gcloud compute instances create" that choose the network, for example
-# --subnet=NAME. The zone must offer n2d and c3 machines. The script creates seven small VMs without
+# --subnet=NAME. The zone must offer n2d and c3 machines. The script creates nine small VMs without
 # external address, about five minutes each, labelled trueopen-google-check, and deletes them on exit.
 #
 # Exit 0: both facts hold on all three confidential VM types. Exit 1: one does not hold; do not rely
-# on the image proof. Exit 2: something could not be decided, which is not a pass.
+# on the image proof. Exit 2: something could not be decided, or a VM of
+# this run may be left over. That is not a pass.
 set -uo pipefail
-[ $# -ge 3 ] || { sed -n 2,18p "$0"; exit 2; }
+[ $# -ge 3 ] || { sed -n 2,19p "$0"; exit 2; }
 P=$1 Z=$2 BIOS=$3; shift 3
 NET=("$@")
 LABEL=trueopen-google-check
@@ -37,22 +38,26 @@ g() {
   return 1
 }
 cleanup() {
-  local left i
+  local rc=$? left i
+  trap - EXIT
   for i in 1 2 3; do
-    left=$(gcloud compute instances list --project="$P" --filter="labels.purpose=$LABEL AND name~^$R" --format='value(name)' 2>/dev/null) || { sleep 5; continue; }
-    if [ -z "$left" ]; then echo "all VMs of this run are deleted"; rm -rf "$TMP"; return; fi
+    left=$(gcloud compute instances list --project="$P" --filter="labels.purpose=$LABEL AND name~^$R-" --format='value(name)' 2>/dev/null) || { sleep 5; continue; }
+    if [ -z "$left" ]; then echo "all VMs of this run are deleted"; rm -rf "$TMP"; exit $rc; fi
     # shellcheck disable=SC2086
     g instances delete $left >/dev/null
   done
   echo "CHECK BY HAND: VMs named $R-* may be left over in project $P"
+  [ $rc != 0 ] || rc=2
+  exit $rc
 }
 trap cleanup EXIT
 trap 'exit 2' INT TERM
 
 vm() { # <suffix> <create-args...>
-  local name=$R-$1; shift
+  local suffix=$1 name=$R-$1; shift
   g instances create "$name" --labels=purpose=$LABEL --shielded-vtpm --no-service-account --no-scopes --no-address \
-    --boot-disk-size=10GB "$@" "${NET[@]}" >/dev/null || { cat "$TMP/err" >&2; return 1; }
+    --boot-disk-size=10GB "$@" ${NET[@]+"${NET[@]}"} >/dev/null || { cat "$TMP/err" >&2; return 1; }
+  : > "$TMP/created-$suffix"
 }
 N2D=(--machine-type=n2d-standard-2 --maintenance-policy=TERMINATE)
 SNP=("${N2D[@]}" --min-cpu-platform="AMD Milan" --confidential-compute-type=SEV_SNP)
@@ -76,16 +81,25 @@ booted() {
 
 date -u
 echo "--- 1. certificates"
-if vm plain --machine-type=e2-small "${UBUNTU[@]}"; then plain=1; else plain=0; fi
+# Google might decide by machine type, so the types of the confidential VMs are tried as ordinary VMs too.
+vm plain --machine-type=e2-small "${UBUNTU[@]}"
+vm plain-n2d --machine-type=n2d-standard-2 "${UBUNTU[@]}"
+vm plain-c3 --machine-type=c3-standard-4 "${UBUNTU[@]}"
 if vm snp "${SNP[@]}" "${UBUNTU[@]}"; then snp=1; else snp=0; fi
 sleep 45
 # The control shows that a missing certificate means something: otherwise an API that returned no
 # certificates at all would look like a pass.
 if [ $snp = 1 ] && c=$(certificate snp) && [ -n "$c" ]; then ok "control: a SEV-SNP VM has a certificate"
 else undecided "control: no certificate from the SEV-SNP VM"; fi
-if [ $plain = 1 ] && c=$(certificate plain); then
-  if [ -n "$c" ]; then fail "1: an ordinary VM has a vTPM attestation certificate"; else ok "1: an ordinary VM has no vTPM attestation certificate"; fi
-else undecided "1: could not ask for the certificate of an ordinary VM"; fi
+no_certificate() { # <suffix> <description>
+  local c
+  if ! [ -e "$TMP/created-$1" ] || ! c=$(certificate "$1"); then undecided "1: could not ask for the certificate of $2"
+  elif [ -n "$c" ]; then fail "1: $2 has a vTPM attestation certificate"
+  else ok "1: $2 has no vTPM attestation certificate"; fi
+}
+no_certificate plain "an ordinary e2 VM"
+no_certificate plain-n2d "an ordinary n2d VM"
+no_certificate plain-c3 "an ordinary c3 VM"
 
 echo "--- 2. a disk that only a BIOS can start"
 vm bios-plain --machine-type=e2-small --image="$BIOS" || undecided "2: control VM not created"
@@ -93,6 +107,8 @@ case $(booted bios-plain) in
   yes) ok "control: the disk starts on an ordinary VM" ;;
   *) undecided "control: the disk does not start on an ordinary VM, so the rest proves nothing" ;;
 esac
+# This is the machine an attacker would use: root on it can write any PCR value.
+no_certificate bios-plain "an ordinary VM started by BIOS"
 for type in snp sev tdx; do
   name=$(tr a-z A-Z <<<$type)
   case $type in snp) args=("${SNP[@]}") ;; sev) args=("${SEV[@]}") ;; tdx) args=("${TDX[@]}") ;; esac
