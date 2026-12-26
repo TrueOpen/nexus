@@ -32,10 +32,10 @@ before every image release:
 1. On a Linux machine, as root: `google-check/make-bios-disk.sh <out-dir>`. Upload `disk.tar.gz` and import it with the
    command at the top of that script. The import must name all the listed guest OS features, otherwise Google refuses the
    confidential VMs and the check decides nothing.
-2. `google-check/check.sh <project> <zone> <image> --subnet=<subnet>`. It starts seven small VMs, tests SEV-SNP, SEV and TDX,
-   and deletes them.
+2. `google-check/check.sh <project> <zone> <image> --subnet=<subnet>`. It starts nine small VMs, tests SEV-SNP, SEV and TDX,
+   and deletes them. Delete the imported image and the uploaded file yourself.
 3. Release only on exit 0, and keep the output with the release. Exit 1: one of the two no longer holds, and existing image
-   proofs can no longer be trusted either. Exit 2: undecided, run it again.
+   proofs can no longer be trusted either. Exit 2: undecided, or a VM may be left over: read the output and run it again.
 4. Build the release network directory on two machines with different accounts and compare `disk.raw` and `image.json`.
 
 ## What the operator controls
