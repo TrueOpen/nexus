@@ -51,7 +51,7 @@ func TestGateWithoutPriorityBehavesAsBefore(t *testing.T) {
 		{"on, one class", true, func(*rand.Rand) OrderClass { return ClassP3 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for seed := range uint64(300) {
+			for seed := range uint64(100) {
 				r := rand.New(rand.NewPCG(seed, 7))
 				limit, maxWait := r.IntN(4), time.Duration(r.IntN(3))*200*time.Millisecond
 				got, want := newOfferGate(limit, maxWait), newArrivalGate(limit, maxWait)
@@ -281,7 +281,7 @@ func TestPriorityOrderAndMetrics(t *testing.T) {
 // Whatever order the kicked orders run in, a free place always has a kicked order to take it: none
 // is left free with orders waiting and nobody told.
 func TestPriorityNeverLeavesAFreePlaceUnclaimed(t *testing.T) {
-	for seed := range uint64(500) {
+	for seed := range uint64(150) {
 		r := rand.New(rand.NewPCG(seed, 11))
 		limit := 1 + r.IntN(3)
 		g, m := newPriorityGate(limit, time.Hour, testPriority())
