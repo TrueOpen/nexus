@@ -8,12 +8,12 @@ unavailable" reports, the download proxy, and manual outages.
 
 - `audit_material.enabled: true` and `audit_material.heartbeat_enabled: true`.
 - `v1.events.enabled: true` with `chain.comet_rpc`. Without the event bus this
-  Task Builder rules on no material report; on a V1 chain (or when nexus cannot
+  Task Builder rules on no material report; on a V1 chain (or when the gateway, formerly nexus, cannot
   confirm the chain is not V1) the start is refused. A node started on a
   pre-V1 chain without the bus logs the alert `v1_material_without_event_bus`
   every five minutes once the chain switches V1 on: restart it with the bus.
 - `audit_material.data_centers[].presign_endpoint` when Workers cannot reach
-  the S3 `endpoint` nexus itself uses (e.g. `endpoint: http://127.0.0.1:8333`
+  the S3 `endpoint` the gateway itself uses (e.g. `endpoint: http://127.0.0.1:8333`
   behind a public TLS reverse proxy). Presigned upload (and, without the
   download proxy, download) addresses then name this public address:
 
@@ -34,7 +34,7 @@ unavailable" reports, the download proxy, and manual outages.
   and `locked/` paths and to `GET`, `HEAD` and `PUT`.
 - `audit_material.key_service_allowed_private_cidrs` when a Worker registers a
   key service address that is not public. After a machine restart (the ramfs
-  keys are gone), and when it rules on a report, nexus fetches the audit key
+  keys are gone), and when it rules on a report, the gateway fetches the audit key
   from the address the Worker confirmed. It dials public addresses only,
   unless the address lies in a network listed here:
 
@@ -76,24 +76,24 @@ unavailable" reports, the download proxy, and manual outages.
         ack_timeout: 30s
   ```
 
-  nexus terminates this listener's TLS itself, with a publicly trusted
+  The gateway terminates this listener's TLS itself, with a publicly trusted
   certificate (Verifiers download with a normal HTTPS client; the ingress
   certificate is self-signed and pinned on chain, and is not used here). A
   report is ruled false only after the Verifier's TCP stack acknowledged every
-  byte **on nexus' own connection**, so:
+  byte **on the gateway's own connection**, so:
 
   - **Never put an L7 proxy, a TLS terminator or a CDN in front of the download
     proxy.** It would acknowledge the bytes itself; a Verifier whose own link
     then broke would be ruled a false report.
   - A load balancer in front is allowed only as plain TCP pass-through (L4,
     e.g. TCP mode without TLS termination and without proxying buffering); the
-    TLS session must end at nexus.
+    TLS session must end at the gateway.
   - Without `tls_cert_file`/`tls_key_file` the proxy refuses to start.
   - `allow_insecure_http: true` (plain `http://` public URL) is for
     development stacks only. It is accepted only on a chain id containing
     `localnet` or `devnet`, or with
     `NEXUS_ALLOW_INSECURE_MATERIAL_PROXY=i-understand-a-front-proxy-misjudges-deliveries`
-    in the environment, and nexus logs the alert `v1_material_proxy_plaintext`
+    in the environment, and the gateway logs the alert `v1_material_proxy_plaintext`
     every minute while it runs. **Risk:** an HTTP reverse proxy, CDN or
     anything else that terminates TCP in front of a plain-http proxy
     acknowledges the bytes itself; a Verifier whose own link then breaks is
