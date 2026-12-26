@@ -82,7 +82,8 @@ func (r *IssuedRoot) Proof(index uint32) (*taskv1.HandraiseInclusionProofV1, err
 // IssueRoot signs a new root over the handraises held now, if the leaves changed since the latest
 // root or the latest root is not signed by this Builder's current service key (the key was
 // rotated), and returns it; otherwise it returns nil.
-// root_height is the local chain height (never below the latest root's); root_version counts up
+// root_height is the local chain height when the leaves are collected (never below the latest
+// root's); root_version counts up
 // from 0 within one root_height.
 // While this Builder's own rotation is pending, roots are still signed by the current key: the
 // orders already dispatched open their next rounds on them. Such a root carries a root_height
@@ -117,6 +118,13 @@ func (r *Registry) IssueRoot(ctx context.Context) (*IssuedRoot, error) {
 		}
 		r.mu.Unlock()
 		rule2, hardBlocked = r.opts.HardBlocker.HardBlocked(ctx, snapshot)
+	}
+	// The reads above take a chain query per holder, seconds when the node is slow. The root holds
+	// the handraises collected below, so it carries the height of now, not the one before the reads:
+	// a round opened meanwhile bound the previous root, and a root two blocks below that order's
+	// earliest_submit_height would prove it withheld a handraise it had not received.
+	if height, err = r.opts.Height.LatestHeight(ctx); err != nil {
+		return nil, fmt.Errorf("read chain height: %w", err)
 	}
 
 	r.mu.Lock()
