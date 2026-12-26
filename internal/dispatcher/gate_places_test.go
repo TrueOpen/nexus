@@ -267,10 +267,19 @@ func TestOrderLeavingAWorkerLeavesItsQueue(t *testing.T) {
 // Random runs of orders, answers, timeouts, roots, disconnects, blocks, suspensions and binding
 // changes: after every event each place in a queue is that of an order waiting for that Worker.
 func TestGateQueuesHoldOnlyWaitingOrders(t *testing.T) {
+	t.Run("arrival order", func(t *testing.T) { runGateQueues(t, false) })
+	t.Run("priorities, any class", func(t *testing.T) { runGateQueues(t, true) })
+}
+
+func runGateQueues(t *testing.T, priority bool) {
 	var queued, moved int
 	for seed := range uint64(15) {
 		r := rand.New(rand.NewPCG(seed, 23))
 		e, q := newGatedEnv(t, 1+r.IntN(2))
+		if priority {
+			e.d.offers.policy = newClassPolicy(testPriority(), nil)
+			e.d.cfg.Classes = &classByInput{}
+		}
 		e.d.offers.maxWait = time.Duration(200+r.IntN(1500)) * time.Millisecond
 		ops := []string{op1, op3, op7}
 		var sessions []string
@@ -291,7 +300,11 @@ func TestGateQueuesHoldOnlyWaitingOrders(t *testing.T) {
 				s := e.session(byte(len(sessions)+1), 0)
 				sessions = append(sessions, s)
 				bound[s] = testBound
-				e.dispatch(e.order(s, 0, 1))
+				if priority {
+					e.dispatchClass(s, OrderClass(r.IntN(int(numClasses))))
+				} else {
+					e.dispatch(e.order(s, 0, 1))
+				}
 			case n < 11:
 				event = "answer"
 				if s := pick(); s != "" {
