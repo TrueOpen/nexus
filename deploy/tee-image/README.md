@@ -16,13 +16,64 @@ environment also go into the image; the build prints them.
 - `network.json`: the chain nodes, each with address and TLS key hash. They are measured, because whoever chooses the chain
   node can show the gateway an invented chain. A tunnel leads to one node. For several nodes list several tunnels and enter
   their `listen` addresses in the nexus configuration under `chain.backups`: nexus changes nodes only after comparing heights.
-- `nexus.yaml.tmpl`: the nexus configuration. `@BUILDER_ADDRESS@` and `@PUBLIC_ENDPOINT@` are filled in at start.
+  nexus needs the gRPC and the CometBFT RPC endpoint (transaction indexing on) of each node, both with a pinned TLS key.
+- `nexus.yaml.tmpl`: the nexus configuration. The `@...@` values are filled in at start from the instance attributes.
+  `TestMeasuredImageConfigurationsStartOnAV1Chain` in `internal/app` starts nexus with every template, with the answer to
+  "does the chain run V1" fixed to yes, and fails when one misses something V1 demands.
+  For any chain that is not a test chain the build stops unless `ingress.require_sdk_envelope` is `true`.
+
+`networks/testnet` is the configuration of trueopen-testnet-1. If a node changes its TLS key, the image must be rebuilt.
+
+## Release
+
+The proof rests on two things Google does today and does not promise in writing: it issues vTPM certificates to Confidential
+VMs only, and a Confidential VM does not start a disk that has no UEFI boot files. Test both before the first launch and
+before every image release:
+
+1. On a Linux machine, as root: `google-check/make-bios-disk.sh <out-dir>`. Upload `disk.tar.gz` and import it with the
+   command at the top of that script. The import must name all the listed guest OS features, otherwise Google refuses the
+   confidential VMs and the check decides nothing.
+2. `google-check/check.sh <project> <zone> <image> --subnet=<subnet>`. It starts nine small VMs, tests SEV-SNP, SEV and TDX,
+   and deletes them. Delete the imported image and the uploaded file yourself.
+3. Release only on exit 0, and keep the output with the release. Exit 1: one of the two no longer holds, and existing image
+   proofs can no longer be trusted either. Exit 2: undecided, or a VM may be left over: read the output and run it again.
+4. Build the release network directory on two machines with different accounts and compare `disk.raw` and `image.json`.
 
 ## What the operator controls
 
-Two instance attributes, `trueopen-builder-address` and `trueopen-public-endpoint`. They are untrusted: teeinit accepts only a
-Builder address and an https URL of a host and port. The verifier compares the address with the chain. Everything else on the
-instance (ssh keys, startup scripts, serial port input) is ignored.
+Three instance attributes. They are untrusted and not measured: teeinit checks their form and ignores everything else on the
+instance (ssh keys, startup scripts, serial port input).
+
+| attribute | form | a wrong or hostile value can | it cannot |
+|---|---|---|---|
+| `trueopen-builder-address` | a Builder address | make the gateway useless: verifiers compare it with the chain | register keys, the operator key does that |
+| `trueopen-public-endpoint` | `https://host:port` | make the gateway unreachable | redirect clients, they take address and TLS key from the chain |
+| `trueopen-audit-storage` | JSON, below | lose, delay or withhold audit material, and show who uploads and downloads how much and when | reveal content, or make the chain judge a Worker's material as bad |
+
+    {"endpoint": "https://name[:port]", "region": "...", "bucket": "...",
+     "admin": {"access_key": "...", "secret_key": "..."}, "uploader": {...}, "downloader": {...}}
+
+The storage is an S3 service with versioning and Object Lock, with a publicly trusted certificate, reachable by Workers and
+Verifiers. Give every gateway a bucket of its own. It only ever holds ciphertext: the Worker encrypts each bundle with a fresh
+AES-256-GCM key and sends that key to the gateway over TLS, and the gateway keeps it in memory. nexus compares the bytes it reads
+back with the hash the Worker declared and the chain locked, so changed bytes are never judged as the Worker's fault.
+
+**An honest Worker can still lose money to a hostile storage.** The storage can answer the health probe correctly and spoil only
+real uploads. The gateway then keeps sending heartbeats, so the chain does not stop the Worker's clock, and the Worker turns to
+the next gateway selected for the order. If the storage of every selected gateway is hostile, the upload window ends and the chain
+pauses the Worker. With the parameters of the testnet genesis file (the current parameters on the chain decide):
+
+- Material that arrives in the late window (172800 blocks, about 24 hours) costs 5% of the bond per settlement period. The first
+  two late periods in the rolling window are free.
+- Material that has still not arrived when the late window ends costs 50% of the bond **the first time**. The second time within
+  the window (5184000 blocks, about 30 days) the whole bond is slashed and the Worker is removed for good.
+
+**Required before mainnet: the gateways selected for one order must not all belong to one operator or use one storage.** The chain
+does not check this today. Copies of the material on several gateways reduce the risk but do not remove it.
+
+The values never reach dispatch, signatures, keys or the chain connection, which come from the measured configuration.
+
+Audit material records and keys are in memory: after a restart the gateway cannot serve material it had locked before.
 
 The VM needs `--confidential-compute-type=SEV_SNP`, `--shielded-vtpm`, a GVNIC network interface and an image imported with the
 guest OS features `UEFI_COMPATIBLE,SEV_SNP_CAPABLE,GVNIC`.

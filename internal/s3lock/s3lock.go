@@ -85,10 +85,33 @@ func (c *Client) now() time.Time {
 }
 
 func (c *Client) httpClient() *http.Client {
+	h := http.Client{Timeout: 30 * time.Second}
 	if c.HTTP != nil {
-		return c.HTTP
+		h = *c.HTTP
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	// A signed request is only for Endpoint. Following a redirect would let the storage send this
+	// process to an address of its choice, such as a port on this machine.
+	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &h
+}
+
+// maxVersionIDLen bounds the version id a storage may return. S3 documents at most 1024 bytes.
+const maxVersionIDLen = 1024
+
+// answeredVersion returns the version id of an answer, or "" when there is none. The id goes into the
+// signed material receipt, and the Worker must be able to submit that receipt itself. The chain
+// charges gas for every transaction byte, so an oversized id would make the receipt unusable.
+func answeredVersion(resp *http.Response) (string, error) {
+	v := resp.Header.Get("x-amz-version-id")
+	if len(v) > maxVersionIDLen {
+		return "", fmt.Errorf("s3: x-amz-version-id has %d bytes, more than %d", len(v), maxVersionIDLen)
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] <= ' ' || v[i] > '~' {
+			return "", errors.New("s3: x-amz-version-id is not visible ASCII")
+		}
+	}
+	return v, nil
 }
 
 func (c *Client) host() (string, error) { return endpointHost(c.Endpoint) }
@@ -312,7 +335,10 @@ func (c *Client) LockCopy(ctx context.Context, srcKey, srcVersion, dstKey string
 		return "", responseError(resp)
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
-	version := resp.Header.Get("x-amz-version-id")
+	version, err := answeredVersion(resp)
+	if err != nil {
+		return "", err
+	}
 	if version == "" {
 		return "", errors.New("s3: copy returned no x-amz-version-id")
 	}
@@ -333,8 +359,12 @@ func (c *Client) Head(ctx context.Context, key, versionID string) (string, uint6
 	if resp.StatusCode/100 != 2 {
 		return "", 0, &Error{Status: resp.StatusCode}
 	}
+	version, err := answeredVersion(resp)
+	if err != nil {
+		return "", 0, err
+	}
 	size, _ := strconv.ParseUint(resp.Header.Get("Content-Length"), 10, 64)
-	return resp.Header.Get("x-amz-version-id"), size, nil
+	return version, size, nil
 }
 
 // GetVersion reads one version with the admin identity, refusing more than
@@ -447,6 +477,98 @@ func (c *Client) Probe(ctx context.Context, deadline time.Duration) error {
 	return c.DeleteVersion(ctx, "probe/health", version, false)
 }
 
+// CheckPresignKeys uses the uploader, and with download the downloader, the way Workers and
+// Verifiers use the addresses signed with them: one upload under staging/ and one download of a
+// pinned version under locked/, both below prefix, which must be a fresh name. The objects are deleted with the admin
+// identity. RefusedKey tells whether an error means that the service refused a key pair.
+func (c *Client) CheckPresignKeys(ctx context.Context, prefix string, download bool, deadline time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+	body := []byte("ok")
+	staging, locked := "staging/"+prefix+"/check", "locked/"+prefix+"/check"
+	upload, headers, err := c.PresignUpload(staging, uint64(len(body)), time.Minute)
+	if err != nil {
+		return &presignKeyError{"uploader", err}
+	}
+	version, err := c.usePresigned(ctx, http.MethodPut, upload, body, headers)
+	if err != nil {
+		return &presignKeyError{"uploader", err}
+	}
+	if err := c.DeleteVersion(ctx, staging, version, false); err != nil {
+		return fmt.Errorf("delete the uploaded check object: %v", err)
+	}
+	if !download {
+		return nil
+	}
+	if version, err = c.Put(ctx, locked, body, nil); err != nil {
+		return fmt.Errorf("write the check object to download: %v", err)
+	}
+	address, err := c.PresignDownload(locked, version, time.Minute)
+	if err == nil {
+		_, err = c.usePresigned(ctx, http.MethodGet, address, nil, nil)
+	}
+	if err != nil {
+		err = &presignKeyError{"downloader", err}
+	}
+	if derr := c.DeleteVersion(ctx, locked, version, true); derr != nil && err == nil {
+		err = fmt.Errorf("delete the downloaded check object: %v", derr)
+	}
+	return err
+}
+
+// presignKeyError is a failed request signed with the presigning key pair name.
+type presignKeyError struct {
+	name string
+	err  error
+}
+
+func (e *presignKeyError) Error() string { return e.name + ": " + e.err.Error() }
+func (e *presignKeyError) Unwrap() error { return e.err }
+
+// RefusedKey names the key pair, "uploader" or "downloader", that the service refused according to a
+// CheckPresignKeys error, or "" when the error says nothing about the keys.
+func RefusedKey(err error) string {
+	if IsStatus(err, http.StatusForbidden) || IsStatus(err, http.StatusUnauthorized) {
+		return PresignKey(err)
+	}
+	return ""
+}
+
+// PresignKey names the key pair that signed the failed request of a CheckPresignKeys error, or "".
+func PresignKey(err error) string {
+	var e *presignKeyError
+	if errors.As(err, &e) {
+		return e.name
+	}
+	return ""
+}
+
+// usePresigned sends one request to a presigned address and returns the version id it answers.
+func (c *Client) usePresigned(ctx context.Context, method, address string, body []byte, headers map[string]string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, method, address, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	if len(body) == 0 {
+		req.Body = http.NoBody
+	}
+	for k, v := range headers {
+		if !strings.EqualFold(k, "Content-Length") { // net/http sends it from the body
+			req.Header.Set(k, v)
+		}
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return "", responseError(resp)
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	return answeredVersion(resp)
+}
+
 // Put writes an object with the admin identity (tests and probe only).
 func (c *Client) Put(ctx context.Context, key string, body []byte, extra map[string]string) (string, error) {
 	resp, err := c.do(ctx, http.MethodPut, key, nil, body, extra)
@@ -457,5 +579,5 @@ func (c *Client) Put(ctx context.Context, key string, body []byte, extra map[str
 	if resp.StatusCode/100 != 2 {
 		return "", responseError(resp)
 	}
-	return resp.Header.Get("x-amz-version-id"), nil
+	return answeredVersion(resp)
 }

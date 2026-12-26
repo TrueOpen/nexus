@@ -26,6 +26,9 @@ const (
 	OutageReasonS3Probe     = "S3_PROBE_FAIL"
 	OutageReasonChainLag    = "CHAIN_RPC_FAIL"
 	OutageReasonOutboxStall = "RECEIPT_OUTBOX_STALLED"
+	// ReasonStorageKeys is a mistake in this Builder's own configuration, on which the process is
+	// about to exit. It is never declared: a declaration pauses the audit windows of the whole network.
+	ReasonStorageKeys = "STORAGE_KEYS_REFUSED"
 	// renewBefore re-declares a still-running outage this many blocks before
 	// the previous declaration expires.
 	renewBefore = 60
@@ -97,6 +100,9 @@ type Health interface {
 	// DCProbeHealthy reports whether at least one data center answered its
 	// read/write probe within ProbeFreshness.
 	DCProbeHealthy(now time.Time) bool
+	// StorageKeysRefused reports that the storage refuses the keys this Builder
+	// is configured with, so that it takes no material.
+	StorageKeysRefused() bool
 	// OldestOutboxPending is the age of the oldest receipt not yet attested on
 	// chain (0 when the outbox is empty).
 	OldestOutboxPending(now time.Time) time.Duration
@@ -152,9 +158,11 @@ type Sender struct {
 	// used while the parameter cannot be read (round-01 L3).
 	maxDuration uint64
 	// liftPending is set when the Builder recovered while an outage it
-	// declared may still be in force; liftTriedAt is the last attempt.
+	// declared may still be in force; liftTriedAt is the last attempt, and
+	// liftSent is set while a lift the node took has not been seen on chain.
 	liftPending bool
 	liftTriedAt uint64
+	liftSent    bool
 	stats       Stats
 }
 
@@ -206,6 +214,9 @@ func (s *Sender) evaluate(head, lag uint64, now time.Time) (string, uint64) {
 	if s.health == nil {
 		return "", 0
 	}
+	if s.health.StorageKeysRefused() {
+		return ReasonStorageKeys, head
+	}
 	if !s.health.DCProbeHealthy(now) {
 		return OutageReasonS3Probe, head
 	}
@@ -243,6 +254,13 @@ func (s *Sender) Tick(ctx context.Context, now time.Time) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if reason == ReasonStorageKeys {
+		// Nothing is sent, neither a new declaration nor the lift of one in force: this Builder
+		// still takes no material, so ending the pause would let the upload windows of honest
+		// Workers run out. The declaration expires by itself.
+		s.stats.Healthy, s.stats.LastReason = false, reason
+		return nil
+	}
 	if reason != "" {
 		s.liftPending = false
 		if !s.unhealthy {
@@ -284,12 +302,15 @@ func (s *Sender) Tick(ctx context.Context, now time.Time) error {
 	}
 	if s.declaredAt != 0 && head < max(s.declaredAt+s.durationLocked(), s.ownExpires) {
 		// The outage this Builder declared is still in force: lift it.
-		s.liftPending, s.liftTriedAt = true, 0
+		s.liftPending, s.liftTriedAt, s.liftSent = true, 0, false
 	}
 	s.unhealthy, s.firstBad, s.reason, s.declaredAt, s.checkedAt, s.ownExpires = false, 0, "", 0, 0, 0
 	s.stats.Healthy, s.stats.LastReason = true, ""
+	// The heartbeat goes first: both share the time ctx allows, and a lift whose
+	// chain query hangs must not use up the heartbeat's share.
+	err = s.heartbeatLocked(ctx, head, interval)
 	s.liftLocked(ctx, head)
-	return s.heartbeatLocked(ctx, head, interval)
+	return err
 }
 
 // liftRetryBlocks spaces the retries of a failed lift.
@@ -324,20 +345,37 @@ func (s *Sender) readOutageLocked(ctx context.Context, head uint64) (OutageState
 
 // liftLocked sends MsgSetInfraOutage(active=false) once the Builder that
 // declared the outage is healthy again (C4 code audit H3), so that the pause
-// it started does not run on to its expiry. A failed send is retried every
-// liftRetryBlocks blocks.
+// it started does not run on to its expiry. The lift is not done until the
+// chain shows this Builder's row gone (or expired): the node can refuse the
+// transaction, or take it and still lose it. The row is read every
+// liftRetryBlocks blocks and the lift is sent again while it is in force.
 func (s *Sender) liftLocked(ctx context.Context, head uint64) {
 	if !s.liftPending || (s.liftTriedAt != 0 && head < s.liftTriedAt+liftRetryBlocks) {
 		return
 	}
+	retry := s.liftTriedAt != 0
 	s.liftTriedAt = head
+	if retry {
+		st, err := s.chain.ManualOutage(ctx, s.declarer())
+		if err != nil {
+			s.log.Debug("manual outage not read after the lift; reading again", "error", err)
+			return
+		}
+		// A chain without per-declarer rows shows only the aggregate, which
+		// may be another Builder's: a lift the node took stands as sent.
+		if !st.ownInForce(head) || (s.liftSent && !st.perDeclarer()) {
+			s.liftPending, s.liftSent = false, false
+			return
+		}
+		s.log.Warn("the outage lift is not on chain; sending it again", "height", head, "own_expires", st.OwnExpires)
+	}
 	msg := &taskv1.MsgSetInfraOutage{Active: false, Reason: "RECOVERED", SubmitterAddress: s.tx.BuilderAddress()}
 	if err := s.tx.SendInfraOutage(ctx, msg); err != nil {
 		s.stats.LiftErrors++
 		s.log.Warn("infra outage lift failed; retrying", "error", err)
 		return
 	}
-	s.liftPending = false
+	s.liftSent = true
 	s.stats.Lifts++
 }
 

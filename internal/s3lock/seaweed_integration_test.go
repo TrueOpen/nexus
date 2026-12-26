@@ -174,3 +174,25 @@ func TestSeaweedLockedVersionPipeline(t *testing.T) {
 	}
 	fmt.Println("seaweed pipeline ok, locked version", lockedVersion)
 }
+
+func TestSeaweedCheckPresignKeys(t *testing.T) {
+	c := seaweed(t)
+	prefix := func(n string) string { return "b1/probe-" + n + strconv.FormatInt(time.Now().UnixNano(), 10) }
+	ctx := context.Background()
+	if err := c.CheckPresignKeys(ctx, prefix("ok"), true, 10*time.Second); err != nil {
+		t.Fatalf("good keys: %v", err)
+	}
+	for name, change := range map[string]func(*Client){
+		"uploader secret":    func(c *Client) { c.Uploader.SecretKey = "wrong" },
+		"uploader unknown":   func(c *Client) { c.Uploader.AccessKey = "AKIA_NOBODY" },
+		"uploader swapped":   func(c *Client) { c.Uploader = c.Downloader },
+		"downloader secret":  func(c *Client) { c.Downloader.SecretKey = "wrong" },
+		"downloader swapped": func(c *Client) { c.Downloader = c.Uploader },
+	} {
+		bad := *c
+		change(&bad)
+		if err := bad.CheckPresignKeys(ctx, prefix("bad"), true, 10*time.Second); RefusedKey(err) != strings.Fields(name)[0] {
+			t.Errorf("%s: %v, want a refusal", name, err)
+		}
+	}
+}

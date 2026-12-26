@@ -116,9 +116,7 @@ func TestRecorderProactiveTimerImmediateCapWakeAndGracefulStop(t *testing.T) {
 
 	// 1. Proactive timer flush without any EventNewBlock.
 	e, ts := newTimerEnv(t, 50*time.Millisecond, 4, 0)
-	if err := e.r.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	startAndSettle(t, e.r)
 	t0 := time.Now()
 	if err := e.r.Record(ctx, bundle(0xaa, 0, 1, 50)); err != nil {
 		t.Fatal(err)
@@ -139,9 +137,7 @@ func TestRecorderProactiveTimerImmediateCapWakeAndGracefulStop(t *testing.T) {
 	// 2. Immediate wake when BatchMaxEntries (4) is reached well before a long 5s timer tick.
 	_ = e.r.Stop(ctx)
 	e2, ts2 := newTimerEnv(t, 5*time.Second, 4, 0)
-	if err := e2.r.Start(ctx); err != nil {
-		t.Fatal(err)
-	}
+	startAndSettle(t, e2.r)
 	tCap := time.Now()
 	for seq := uint64(0); seq < 4; seq++ {
 		if err := e2.r.Record(ctx, bundle(0xbb, seq, byte(10+seq), 50)); err != nil {
