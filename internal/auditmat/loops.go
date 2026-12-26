@@ -355,7 +355,23 @@ func (s *Service) ProbeDCs(ctx context.Context) {
 	for _, dc := range s.dcs {
 		s.recordProbe(dc.ID, s.probeDC(ctx, dc) == nil)
 	}
+	if s.StorageKeysRefused() {
+		select {
+		case s.fatal <- ErrStorageKeysRefused:
+		default:
+		}
+	}
 }
+
+// ErrStorageKeysRefused is delivered by Fatal.
+var ErrStorageKeysRefused = errors.New("audit_material: every data center refuses a configured key, so no audit material can be taken")
+
+// Fatal delivers ErrStorageKeysRefused when the storage was not reachable at the start and then
+// refuses a key pair. The process must exit, as it does when the refusal is found at the start. A
+// gateway that goes on serving takes orders and sends transactions; when all gateways of a task share
+// that storage, its Worker can upload nowhere, and the chain does not pause the upload window, because
+// it only does so when no gateway sends anything.
+func (s *Service) Fatal() <-chan error { return s.fatal }
 
 // CheckStorageKeys tries every key pair of every data center once, before the gateway takes orders.
 // It fails only when a storage refuses a key pair, which is a mistake in this gateway's own
@@ -392,9 +408,10 @@ const (
 )
 
 // probeDC probes one data center and, until its key pairs have worked once, tries them. Until then a
-// refusal is a mistake in the configuration of this gateway: no upload ticket is issued, so Workers
-// go to another gateway, and no outage is declared for the whole network (StorageKeysRefused). Once
-// the pairs have worked, a refusal is a failed probe like any other.
+// refusal is a mistake in the configuration of this gateway: no upload ticket is issued, no outage is
+// declared for the whole network (StorageKeysRefused), and the process exits (Fatal). Once the pairs
+// have worked, only the admin pair is used here, and a refusal of it is a failed probe like any other;
+// an uploader or downloader that stops working later is not noticed.
 func (s *Service) probeDC(ctx context.Context, dc *DC) error {
 	s.mu.Lock()
 	before, proxied := s.dcStateLocked(dc.ID).keys, s.proxy != nil

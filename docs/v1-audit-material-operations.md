@@ -32,6 +32,13 @@ unavailable" reports, the download proxy, and manual outages.
   `max_bundle_bytes` (`client_max_body_size 300m;`, preferably with
   `proxy_request_buffering off;`). Limit it to the audit buckets' `staging/`
   and `locked/` paths and to `GET`, `HEAD` and `PUT`.
+- Working storage keys. The gateway tries its admin, uploader and downloader keys before it listens
+  and does not start when the storage answers 401 or 403 to one of them; the log names the key. If
+  the storage was unreachable at the start and refuses a key later, the running gateway exits.
+  **Restart gateways that share a storage one at a time**, and only while the storage works: during
+  such an error every gateway that restarts stays down. They start again by themselves (the service
+  manager retries) once the storage accepts the keys. After the keys have worked once, only the
+  admin key is tried again: after changing storage permissions, restart the gateways one by one.
 - `audit_material.key_service_allowed_private_cidrs` when a Worker registers a
   key service address that is not public. After a machine restart (the ramfs
   keys are gone), and when it rules on a report, the gateway fetches the audit key

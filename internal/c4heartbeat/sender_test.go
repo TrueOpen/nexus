@@ -913,51 +913,40 @@ func TestAHangingLiftQueryDoesNotStopHeartbeats(t *testing.T) {
 	}
 }
 
-// Refused storage keys are this Builder's own mistake. An outage declaration would pause the audit
-// windows of the whole network, so the heartbeats stop and nothing is declared.
+// Refused storage keys are this Builder's own mistake, on which it exits. Until it has, it declares
+// nothing, since that would pause the audit windows of the whole network, and sends no heartbeat.
 func TestRefusedStorageKeysAreNotDeclared(t *testing.T) {
 	r := newRig(t)
 	r.advance(t, 20)
 	r.health.refused, r.health.probe = true, false
 	beats := len(r.tx.beats)
-	r.advance(t, 700)
+	r.advance(t, 50)
 	if len(r.tx.outages) != 0 || len(r.tx.beats) != beats {
 		t.Fatalf("%d outage messages, %d heartbeats while the keys are refused", len(r.tx.outages), len(r.tx.beats)-beats)
 	}
 	if st := r.s.Stats(); st.Healthy || st.LastReason != ReasonStorageKeys {
 		t.Fatalf("stats %+v", st)
 	}
-	r.health.refused, r.health.probe = false, true
-	r.advance(t, 20)
-	if len(r.tx.beats) == beats || len(r.tx.outages) != 0 {
-		t.Fatalf("%d heartbeats, %d outage messages after the repair", len(r.tx.beats)-beats, len(r.tx.outages))
-	}
 }
 
-// A storage outage that turns into a refusal: the declaration is lifted, once. A refusal that turns
-// into an outage is declared.
-func TestRefusedStorageKeysEndADeclaredOutage(t *testing.T) {
+// The storage is unreachable, then answers and refuses the keys. The gateway still takes no material,
+// so the declared outage must stay in force: gateways that share the storage would otherwise all be
+// without uploads while the upload windows of honest Workers run.
+func TestRefusedStorageKeysKeepADeclaredOutage(t *testing.T) {
 	r := newRig(t)
 	r.advance(t, 20)
 	r.health.probe = false
 	r.advance(t, 10)
 	if len(r.chain.rows) != 1 {
-		t.Fatal("no declaration to lift")
+		t.Fatal("no declaration to keep")
 	}
 	r.health.refused = true
-	r.advance(t, 700)
-	if len(r.chain.rows) != 0 {
-		t.Fatalf("still declared: %v", r.chain.rows)
+	sent := len(r.tx.outages)
+	r.advance(t, 50)
+	if len(r.chain.rows) != 1 || len(r.tx.outages) != sent {
+		t.Fatalf("rows %v, %d more outage messages", r.chain.rows, len(r.tx.outages)-sent)
 	}
-	if st := r.s.Stats(); st.Outages != 1 || st.Lifts != 1 {
+	if st := r.s.Stats(); st.Lifts != 0 || st.Outages != 1 {
 		t.Fatalf("stats %+v", st)
-	}
-	r.health.refused = false
-	r.advance(t, 2)
-	if st := r.s.Stats(); st.Outages != 2 || st.LastReason != OutageReasonS3Probe {
-		t.Fatalf("stats %+v", st)
-	}
-	if from := r.tx.outages[len(r.tx.outages)-1].GetRetroactiveFromHeight(); from != 0 {
-		t.Fatalf("backdated to %d, into the refusal", from)
 	}
 }

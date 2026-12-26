@@ -143,6 +143,38 @@ func TestARefusedKeyStaysRefusedUntilItWorks(t *testing.T) {
 	}
 }
 
+func fatalOf(svc *Service) error {
+	select {
+	case err := <-svc.Fatal():
+		return err
+	default:
+		return nil
+	}
+}
+
+// The storage is down at the start and refuses a key once it answers: the process is told to exit,
+// not before the refusal.
+func TestARefusalAfterAnOutageAtTheStartIsFatal(t *testing.T) {
+	now := time.Now()
+	svc, store, _ := keyService(t, map[string]int{"admin": 503}, &now)
+	ctx := context.Background()
+	if err := svc.CheckStorageKeys(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range ProbeFailuresMax {
+		now = now.Add(c4heartbeat.ProbeFreshness)
+		svc.ProbeDCs(ctx)
+	}
+	if err := fatalOf(svc); err != nil || svc.DCProbeHealthy(now) {
+		t.Fatalf("fatal %v, healthy %v while the storage is down", err, svc.DCProbeHealthy(now))
+	}
+	store.set(map[string]int{"up": 403})
+	svc.ProbeDCs(ctx)
+	if err := fatalOf(svc); err != ErrStorageKeysRefused {
+		t.Fatalf("fatal: %v", err)
+	}
+}
+
 // Once the keys have worked, a refusal is a failure of the storage like any other: material may
 // already be locked there, and its Verifiers need the pause an outage declaration gives.
 func TestARefusalAfterTheKeysWorkedIsAnOutage(t *testing.T) {
@@ -157,6 +189,9 @@ func TestARefusalAfterTheKeysWorkedIsAnOutage(t *testing.T) {
 	}
 	if svc.StorageKeysRefused() || svc.DCProbeHealthy(now) {
 		t.Fatalf("refused %v, healthy %v; want an ordinary outage", svc.StorageKeysRefused(), svc.DCProbeHealthy(now))
+	}
+	if err := fatalOf(svc); err != nil {
+		t.Fatalf("fatal: %v", err)
 	}
 }
 

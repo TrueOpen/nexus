@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	hubv1 "github.com/TrueOpen/nexus/gen/trueopen/hub/v1"
+	"github.com/TrueOpen/nexus/internal/auditmat"
 	"github.com/TrueOpen/nexus/internal/builderreg"
 	"github.com/TrueOpen/nexus/internal/config"
 	"github.com/TrueOpen/nexus/internal/ingresstls"
@@ -66,6 +68,20 @@ func TestMeasuredImageConfigurationsStartOnAV1Chain(t *testing.T) {
 }
 
 func startMeasuredConfiguration(t *testing.T, path string, change func(*config.Config)) error {
+	t.Helper()
+	application, err := newMeasuredApplication(t, path, change)
+	if err != nil {
+		return err
+	}
+	if err := application.Start(context.Background()); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return application.Stop(ctx)
+}
+
+func newMeasuredApplication(t *testing.T, path string, change func(*config.Config)) (*App, error) {
 	t.Helper()
 	root := t.TempDir()
 	operator, _, _ := writeKeystoreForSigner(t, root, "operator", 0x41, "op-pass-123456")
@@ -140,16 +156,7 @@ func startMeasuredConfiguration(t *testing.T, path string, change func(*config.C
 	}
 	change(&cfg)
 
-	application, err := New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if err != nil {
-		return err
-	}
-	if err := application.Start(context.Background()); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	return application.Stop(ctx)
+	return New(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
 // A storage that refuses a key stops the start before the gateway listens, so no order can come in
@@ -187,5 +194,50 @@ func TestAMeasuredImageDoesNotStartWithRefusedStorageKeys(t *testing.T) {
 	}
 	if !asked.Load() || open.Load() {
 		t.Fatalf("storage asked %v, ingress open at that time %v", asked.Load(), open.Load())
+	}
+}
+
+// The same refusal found after the start, because the storage was down then, ends the process too: a
+// gateway that went on taking orders would keep the chain from pausing the Workers' upload windows.
+func TestAMeasuredImageExitsWhenAReturningStorageRefusesItsKeys(t *testing.T) {
+	withV1Chain(t, true, nil, true)
+	for _, p := range []string{"AUDIT_S3_ADMIN", "AUDIT_S3_UPLOADER", "AUDIT_S3_DOWNLOADER"} {
+		t.Setenv(p+"_ACCESS_KEY", "a")
+		t.Setenv(p+"_SECRET_KEY", "s")
+	}
+	var status atomic.Int64
+	status.Store(http.StatusServiceUnavailable)
+	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(int(status.Load())) }))
+	defer storage.Close()
+	application, err := newMeasuredApplication(t, "../../deploy/tee-image/networks/example/nexus.yaml.tmpl", func(c *config.Config) {
+		for i := range c.AuditMaterial.DataCenters {
+			c.AuditMaterial.DataCenters[i].Endpoint = storage.URL
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := application.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_ = application.Stop(ctx)
+	}()
+	fatal := application.Fatal()
+	select {
+	case err := <-fatal:
+		t.Fatalf("exits while the storage is only down: %v", err)
+	case <-time.After(4 * time.Second):
+	}
+	status.Store(http.StatusForbidden)
+	select {
+	case err := <-fatal:
+		if !errors.Is(err, auditmat.ErrStorageKeysRefused) {
+			t.Fatal(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("goes on running with refused keys")
 	}
 }

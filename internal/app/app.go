@@ -225,6 +225,7 @@ func taskDataRoot(dataDir string) string { return filepath.Join(dataDir, "task-d
 
 type App struct {
 	chainReset       *chainreset.Monitor
+	auditFatal       <-chan error // nil when the material service is off
 	cfg              config.Config
 	log              *slog.Logger
 	kv               kv.Store
@@ -1396,6 +1397,9 @@ func New(cfg config.Config, log *slog.Logger) (*App, error) {
 		inlineMedia:      inlineRelay,
 		teeSvc:           teeSvc,
 	}
+	if c4.material != nil {
+		app.auditFatal = c4.material.svc.Fatal()
+	}
 	if dispatchModule != nil {
 		app.dispatch = dispatch
 	}
@@ -1575,9 +1579,20 @@ func newBuilderRegistrationModule(
 	return &module{name: "builder-registration", start: reg.Start, stop: reg.Stop}
 }
 
-// Fatal delivers an error that requires the process to stop, currently only
-// chainreset.ErrChainReset. It never delivers when the chain identity check is off.
-func (a *App) Fatal() <-chan error { return a.chainReset.Fatal() }
+// Fatal delivers an error that requires the process to stop: chainreset.ErrChainReset or
+// auditmat.ErrStorageKeysRefused. It never delivers when both checks are off. Call it once.
+func (a *App) Fatal() <-chan error {
+	out := make(chan error, 1)
+	go func() {
+		select {
+		case err := <-a.chainReset.Fatal():
+			out <- err
+		case err := <-a.auditFatal:
+			out <- err
+		}
+	}()
+	return out
+}
 
 // Start brings the modules up in order; if any fails, the already-started ones are rolled back.
 func (a *App) Start(ctx context.Context) error {
