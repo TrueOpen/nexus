@@ -133,7 +133,7 @@ func TestRecoverIndexesPromotedInputAndClearsRejectedOne(t *testing.T) {
 	body := []byte("abcdefgh")
 	accepted := prepareObject(t, store, testHeader(body), body)
 	resolver := recoveryResolver{accepted: map[string]bool{objectKeyString(accepted.Key): true}}
-	if err := store.Recover(context.Background(), resolver); err != nil {
+	if err := recoverAndCheck(store, resolver); err != nil {
 		t.Fatal(err)
 	}
 	if ref, found := resolvedInput(t, store); !found || ref != accepted.Key {
@@ -142,7 +142,7 @@ func TestRecoverIndexesPromotedInputAndClearsRejectedOne(t *testing.T) {
 
 	// A rejected version found by a later recovery does not take the index with it.
 	rejected := prepareObject(t, store, otherVersion([]byte("12345678")), []byte("12345678"))
-	if err := store.Recover(context.Background(), resolver); err != nil {
+	if err := recoverAndCheck(store, resolver); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Metadata(context.Background(), rejected.Key); !errors.Is(err, ErrNotFound) {
@@ -157,7 +157,7 @@ func TestSweepIndexesPromotedQuarantinedInput(t *testing.T) {
 	store, _, _ := newTestStore(t, testStoreConfig())
 	body := []byte("abcdefgh")
 	input := prepareObject(t, store, testHeader(body), body)
-	if err := store.Recover(context.Background(), recoveryResolver{acceptedErr: errors.New("authority unavailable")}); err != nil {
+	if err := recoverAndCheck(store, recoveryResolver{acceptedErr: errors.New("authority unavailable")}); err != nil {
 		t.Fatal(err)
 	}
 	if ref, found := resolvedInput(t, store); found {
@@ -204,7 +204,7 @@ func TestRecoverReportsInputIndexWithoutAcceptedOrder(t *testing.T) {
 	if _, err := store.MarkReady(context.Background(), input.Key); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Recover(context.Background(), recoveryResolver{}); err != nil {
+	if err := recoverAndCheck(store, recoveryResolver{}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "task input index names a version without an accepted order") {
@@ -218,7 +218,7 @@ func TestRecoverReportsInputIndexWithoutAcceptedOrder(t *testing.T) {
 	}
 	logs.Reset()
 	accepted := recoveryResolver{accepted: map[string]bool{objectKeyString(input.Key): true}}
-	if err := store.Recover(context.Background(), accepted); err != nil {
+	if err := recoverAndCheck(store, accepted); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(logs.String(), "task input index") {
@@ -252,7 +252,7 @@ func TestRecoverMovesStaleInputIndexToTheAcceptedVersion(t *testing.T) {
 
 	// No version has an accepted order: the index stays, for retention to release both versions.
 	stale()
-	if err := store.Recover(context.Background(), recoveryResolver{}); err != nil {
+	if err := recoverAndCheck(store, recoveryResolver{}); err != nil {
 		t.Fatal(err)
 	}
 	if ref, found := resolvedInput(t, store); !found || ref != failed.Key {
@@ -265,7 +265,7 @@ func TestRecoverMovesStaleInputIndexToTheAcceptedVersion(t *testing.T) {
 	// The retried version has the accepted order: it takes the index.
 	stale()
 	accepted := recoveryResolver{accepted: map[string]bool{objectKeyString(retried.Key): true}}
-	if err := store.Recover(context.Background(), accepted); err != nil {
+	if err := recoverAndCheck(store, accepted); err != nil {
 		t.Fatal(err)
 	}
 	if ref, found := resolvedInput(t, store); !found || ref != retried.Key {
@@ -280,7 +280,7 @@ func TestRecoverMovesStaleInputIndexToTheAcceptedVersion(t *testing.T) {
 
 	// An index check that cannot ask about the other versions changes nothing.
 	stale()
-	if err := store.Recover(context.Background(), recoveryResolver{
+	if err := recoverAndCheck(store, recoveryResolver{
 		accepted: map[string]bool{objectKeyString(retried.Key): true}, acceptedErr: errors.New("authority unavailable"),
 	}); err != nil {
 		t.Fatal(err)
@@ -302,7 +302,7 @@ func TestRecoverSkipsInputIndexOfAMemberCopy(t *testing.T) {
 	if _, err := store.MarkReady(context.Background(), input.Key); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Recover(context.Background(), recoveryResolver{held: map[string]bool{objectKeyString(input.Key): true}}); err != nil {
+	if err := recoverAndCheck(store, recoveryResolver{held: map[string]bool{objectKeyString(input.Key): true}}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "task input index names a copy held as a group member") {
@@ -313,7 +313,7 @@ func TestRecoverSkipsInputIndexOfAMemberCopy(t *testing.T) {
 	}
 
 	logs.Reset()
-	if err := store.Recover(context.Background(), recoveryResolver{heldErr: errors.New("authority unavailable")}); err != nil {
+	if err := recoverAndCheck(store, recoveryResolver{heldErr: errors.New("authority unavailable")}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "task input index names a version without an accepted order") {
@@ -357,10 +357,20 @@ func (c *countingMembers) HeldAsMember(ctx context.Context, key ObjectKey) (bool
 	return c.recoveryResolver.HeldAsMember(ctx, key)
 }
 
-// Every index left to the member lookup is looked up once, a bounded number of them at a time, and
-// each is warned about, or not, on its own answer and in the order of the indexes.
-func TestRecoverLooksUpMemberCopiesABoundedNumberAtATime(t *testing.T) {
-	const tasks = 3 * indexCheckConcurrency
+// recoverAndCheck runs Recover and the check of the indexes it left, without a pause.
+func recoverAndCheck(store *Store, resolver RecoveryResolver) error {
+	if err := store.Recover(context.Background(), resolver); err != nil {
+		return err
+	}
+	store.CheckMemberCopies(context.Background(), resolver, 0)
+	return nil
+}
+
+// Recover leaves the member lookups, which read the chain, to CheckMemberCopies. Every index left
+// is looked up once, one at a time, and each is warned about, or not, on its own answer and in the
+// order of the indexes.
+func TestMemberCopiesAreLookedUpOneAtATimeAfterRecover(t *testing.T) {
+	const tasks = 24
 	var logs bytes.Buffer
 	store, _, _ := newTestStore(t, testStoreConfig())
 	store.log = slog.New(slog.NewTextHandler(&logs, nil))
@@ -383,8 +393,12 @@ func TestRecoverLooksUpMemberCopiesABoundedNumberAtATime(t *testing.T) {
 	if err := store.Recover(context.Background(), resolver); err != nil {
 		t.Fatal(err)
 	}
-	if resolver.most < 2 || resolver.most > indexCheckConcurrency {
-		t.Fatalf("%d lookups at once, want 2 to %d", resolver.most, indexCheckConcurrency)
+	if len(resolver.calls) != 0 || strings.Contains(logs.String(), "level=WARN") {
+		t.Fatalf("Recover looked up %d member copies: %s", len(resolver.calls), logs.String())
+	}
+	store.CheckMemberCopies(context.Background(), resolver, time.Millisecond)
+	if resolver.most != 1 {
+		t.Fatalf("%d lookups at once, want 1", resolver.most)
 	}
 	for id, n := range resolver.calls {
 		if n != 1 {
@@ -402,6 +416,58 @@ func TestRecoverLooksUpMemberCopiesABoundedNumberAtATime(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), fmt.Sprintf("indexes=%d member_lookups=%d", tasks, tasks)) {
 		t.Fatalf("no summary: %s", logs.String())
+	}
+}
+
+// cancellingMembers ends the check during its first lookup.
+type cancellingMembers struct {
+	recoveryResolver
+	cancel context.CancelFunc
+	calls  int
+}
+
+func (c *cancellingMembers) HeldAsMember(ctx context.Context, _ ObjectKey) (bool, error) {
+	c.calls++
+	c.cancel()
+	return false, ctx.Err()
+}
+
+// A check stopped with the Builder warns about nothing it did not get an answer for, and an index
+// released or taken over since Recover read it is not looked up.
+func TestCheckMemberCopiesStopsAndSkipsWhatChanged(t *testing.T) {
+	var logs bytes.Buffer
+	store, _, _ := newTestStore(t, testStoreConfig())
+	store.log = slog.New(slog.NewTextHandler(&logs, nil))
+	body := []byte("abcdefgh")
+	var keys []ObjectKey
+	for i := range 3 {
+		header := testHeader(body)
+		header.Key.TaskID = fmt.Sprintf("%064x", i+1)
+		input := prepareObject(t, store, header, body)
+		if _, err := store.MarkReady(context.Background(), input.Key); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, input.Key)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopping := &cancellingMembers{cancel: cancel}
+	if err := store.Recover(ctx, stopping); err != nil {
+		t.Fatal(err)
+	}
+	store.CheckMemberCopies(ctx, stopping, 0)
+	if stopping.calls != 1 || strings.Contains(logs.String(), "level=WARN") || strings.Contains(logs.String(), "indexes checked") {
+		t.Fatalf("stopped check: %d lookups, %s", stopping.calls, logs.String())
+	}
+
+	counting := &countingMembers{recoveryResolver: recoveryResolver{held: map[string]bool{}}, calls: map[string]int{}}
+	if err := store.Recover(context.Background(), counting); err != nil {
+		t.Fatal(err)
+	}
+	store.unindex(keys[1])
+	store.CheckMemberCopies(context.Background(), counting, 0)
+	if len(counting.calls) != 2 || counting.calls[keys[1].TaskID] != 0 {
+		t.Fatalf("looked up %v, want all but the released index", counting.calls)
 	}
 }
 
@@ -427,7 +493,7 @@ func TestRecoverWithPolicyWarnsOnlyForAStaleIndex(t *testing.T) {
 	recoverLogs := func() string {
 		t.Helper()
 		logs.Reset()
-		if err := store.Recover(context.Background(), policy); err != nil {
+		if err := recoverAndCheck(store, policy); err != nil {
 			t.Fatal(err)
 		}
 		if ref, found := resolvedInput(t, store); !found || ref != input.Key {

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/TrueOpen/nexus/internal/kv"
@@ -50,10 +49,6 @@ type CleanupQueryStats struct {
 	Count          int
 	Total, Longest time.Duration
 }
-
-// indexCheckConcurrency bounds how many INPUT copies the start-up index check looks up at once.
-// A lookup reads the chain once the member record of the copy is pruned.
-const indexCheckConcurrency = 8
 
 // memberTaskReader is a resolver that says how long each chain read of HeldAsMember took since it
 // was last asked.
@@ -144,15 +139,11 @@ func (s *Store) Recover(ctx context.Context, resolver RecoveryResolver) error {
 // a version without an accepted order can be left by a release that kept the index on a failed
 // version when a re-signed retry of the order turned READY: when exactly one other READY version
 // of the task has the accepted order, the index moves to it, as a version turning READY takes it
-// (indexInput). Otherwise it is left and, unless it names a copy held as a group member, warned
-// about: a version whose order never reached the chain is released by retention once its retention
-// ends, and the index with it. An index naming a missing object is only reported. The indexes left
-// are looked up as member copies last, indexCheckConcurrency at a time, because that may read the
-// chain for each of them; it decides nothing but the warning. records are all the metadata records;
-// caller holds the exclusive maintenance lock.
+// (indexInput). Otherwise it is left for retention and noted for CheckMemberCopies, which may read
+// the chain for each of them and decides nothing but a warning. An index naming a missing object is
+// only reported. records are all the metadata records; caller holds the exclusive maintenance lock.
 func (s *Store) checkInputIndex(ctx context.Context, resolver RecoveryResolver, records map[string]metadataRecord) {
 	suffix := "|" + ObjectKindInput.String()
-	started := time.Now()
 	var refs, left []ObjectRef
 	if err := s.backend.Scan(kv.NSTaskDataObjectIndex, func(indexKey string, raw []byte) bool {
 		if !strings.HasSuffix(indexKey, suffix) {
@@ -198,37 +189,52 @@ func (s *Store) checkInputIndex(ctx context.Context, resolver RecoveryResolver, 
 		}
 	}
 
+	s.mu.Lock()
+	s.uncheckedInputs, s.checkedIndexes = left, len(refs)
+	s.mu.Unlock()
+}
+
+// CheckMemberCopies looks up the INPUT indexes the last Recover left without an accepted order, one
+// at a time with pause after each, and warns about every one that names no copy held as a group
+// member: a version whose order never reached the chain is released by retention once its retention
+// ends, and the index with it. A lookup reads the chain once the member record of the copy is
+// pruned, so there can be one per order in retention. It changes nothing, and is meant to run in the
+// background: neither the start nor the chain node should wait for it. It stops when ctx ends.
+func (s *Store) CheckMemberCopies(ctx context.Context, resolver RecoveryResolver, pause time.Duration) {
+	s.mu.Lock()
+	left, indexes := s.uncheckedInputs, s.checkedIndexes
+	s.uncheckedInputs = nil
+	s.mu.Unlock()
 	if len(left) == 0 {
 		return
 	}
-	type answer struct {
-		held bool
-		err  error
-	}
-	answers := make([]answer, len(left))
-	slots := make(chan struct{}, indexCheckConcurrency)
-	var wg sync.WaitGroup
+	started := time.Now()
 	for i, ref := range left {
-		slots <- struct{}{}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer func() { <-slots }()
-			answers[i].held, answers[i].err = resolver.HeldAsMember(ctx, ref)
-		}()
-	}
-	wg.Wait()
-	for i, ref := range left {
-		if answers[i].err == nil && answers[i].held {
+		if i > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(pause):
+			}
+		}
+		// Released, or taken over by another version, since Recover read it.
+		if current, found, err := s.indexedRef(objectIndexKey(ref.SessionID, ref.TaskID, ref.Kind)); err == nil && (!found || current != ref) {
+			continue
+		}
+		held, err := resolver.HeldAsMember(ctx, ref)
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil && held {
 			s.log.Debug("task input index names a copy held as a group member",
 				"session_id", ref.SessionID, "task_id", ref.TaskID, "task_hash", ref.TaskHash)
 			continue
 		}
 		s.log.Warn("task input index names a version without an accepted order and no other version has one; left for retention",
-			"session_id", ref.SessionID, "task_id", ref.TaskID, "task_hash", ref.TaskHash, "content_hash", ref.ContentHash, "err", answers[i].err)
+			"session_id", ref.SessionID, "task_id", ref.TaskID, "task_hash", ref.TaskHash, "content_hash", ref.ContentHash, "err", err)
 	}
 
-	attrs := []any{"indexes", len(refs), "member_lookups", len(left), "duration_ms", time.Since(started).Milliseconds()}
+	attrs := []any{"indexes", indexes, "member_lookups", len(left), "duration_ms", time.Since(started).Milliseconds()}
 	if reader, ok := resolver.(memberTaskReader); ok {
 		reads := reader.TakeMemberTaskReads()
 		attrs = append(attrs, "chain_reads", len(reads))

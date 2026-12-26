@@ -141,6 +141,10 @@ func (a taskDataAuthority) QueryProfile(ctx context.Context, modelID string, pro
 	return a.profiles.QueryProfile(ctx, modelID, profileVersion)
 }
 
+// memberCheckPause spaces out the lookups of the start-up check of the task input indexes: at most
+// ten chain reads a second, whatever number of orders is in retention.
+const memberCheckPause = 100 * time.Millisecond
+
 type taskDataLifecycle struct {
 	log       *slog.Logger
 	store     *taskdata.Store
@@ -159,7 +163,11 @@ func (l *taskDataLifecycle) Start(ctx context.Context) error {
 	}
 	loopCtx, cancel := context.WithCancel(context.Background())
 	l.cancel = cancel
-	l.wg.Add(1)
+	l.wg.Add(2)
+	go func() {
+		defer l.wg.Done()
+		l.store.CheckMemberCopies(loopCtx, l.policy, memberCheckPause)
+	}()
 	go func() {
 		defer l.wg.Done()
 		timer := time.NewTimer(sweepDelay(time.Now(), l.interval, l.second))
