@@ -18,7 +18,7 @@ import (
 // (the V1 audit material views of C4).
 func NewTaskQueryClient(cfg config.ChainConfig) taskv1connect.QueryClient {
 	base := grpcBaseURL(cfg.GRPCAddr)
-	httpClient := &http.Client{Transport: newGRPCTransport(base), Timeout: 15 * time.Second}
+	httpClient := &http.Client{Transport: nodeTransport(cfg, base), Timeout: 15 * time.Second}
 	return taskv1connect.NewQueryClient(httpClient, base, connect.WithGRPC())
 }
 
@@ -32,8 +32,13 @@ type NodeSync struct {
 // NewNodeSync reads the node at grpcAddr (same address rules as
 // chain.grpc_addr) with a short per-call timeout.
 func NewNodeSync(grpcAddr string, timeout time.Duration) *NodeSync {
-	base := grpcBaseURL(grpcAddr)
-	httpClient := &http.Client{Transport: newGRPCTransport(base), Timeout: timeout}
+	return NewConfiguredNodeSync(config.ChainConfig{GRPCAddr: grpcAddr}, timeout)
+}
+
+// NewConfiguredNodeSync reads the node of cfg, with chain.backups the one in use.
+func NewConfiguredNodeSync(cfg config.ChainConfig, timeout time.Duration) *NodeSync {
+	base := grpcBaseURL(cfg.GRPCAddr)
+	httpClient := &http.Client{Transport: nodeTransport(cfg, base), Timeout: timeout}
 	return &NodeSync{latest: newCosmosLatestBlockClient(httpClient, base, connect.WithGRPC()),
 		info: newCosmosCometInfoClient(httpClient, base, connect.WithGRPC())}
 }

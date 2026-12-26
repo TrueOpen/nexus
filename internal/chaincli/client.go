@@ -95,7 +95,7 @@ func New(log *slog.Logger, cfg config.ChainConfig, options ...Option) Client {
 	// http:// uses h2c (plaintext HTTP/2 prior-knowledge, node's default plaintext gRPC port);
 	// https:// uses TLS verified against the system CA roots (write
 	// https once the node port has TLS enabled).
-	h2cTransport := newGRPCTransport(grpcBase)
+	h2cTransport := nodeTransport(cfg, grpcBase)
 	grpcHTTP := &http.Client{Transport: h2cTransport, Timeout: 15 * time.Second}
 
 	tq := taskv1connect.NewQueryClient(grpcHTTP, grpcBase, connect.WithGRPC())

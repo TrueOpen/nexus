@@ -46,7 +46,7 @@ func newShieldRelay(
 		return nil, nil, fmt.Errorf("shield relay needs a chain client that reads transaction results")
 	}
 	interval, blocks := chainCfg.TxConfirm.Effective()
-	queryClient := chaincli.NewShieldQueryClient(chainCfg.GRPCAddr)
+	queryClient := chaincli.NewConfiguredShieldQueryClient(chainCfg)
 	backend := shieldRelayBackend{
 		ShieldQueryClient:    queryClient,
 		BatchShieldSubmitter: coordinator.NewShieldSubmitter(log, chain, accountSigner, chainCfg, shared),

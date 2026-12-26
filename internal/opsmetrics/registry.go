@@ -52,6 +52,9 @@ const (
 	CounterRecordOutcomes = "record_outcomes"
 	// CounterTakeoverOutcomes counts ended takeovers by how they ended.
 	CounterTakeoverOutcomes = "takeover_outcomes"
+	// CounterChainNodeChanges counts the changes between the configured chain nodes (chain.backups),
+	// label "from->to" by position, 0 being chain.grpc_addr.
+	CounterChainNodeChanges = "chain_node_changes"
 	// CounterSyncRateLimited counts the Builder sync batches a group member rate-limited, by the
 	// member's operator address; they are not failures.
 	CounterSyncRateLimited = "sync_rate_limited"

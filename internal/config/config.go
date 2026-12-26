@@ -8,6 +8,7 @@ import (
 	"math"
 	"math/big"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"regexp"
@@ -827,6 +828,13 @@ func (c Config) ValidateSecurity() error {
 	if err := requireTLSUnlessLoopback("chain.grpc_addr", c.Chain.GRPCAddr); err != nil {
 		problems = append(problems, err.Error())
 	}
+	for i, b := range c.Chain.Backups {
+		for _, e := range [][2]string{{"grpc_addr", b.GRPCAddr}, {"comet_rpc", b.CometRPC}} {
+			if err := requireTLSUnlessLoopback(fmt.Sprintf("chain.backups[%d].%s", i, e[0]), e[1]); err != nil {
+				problems = append(problems, err.Error())
+			}
+		}
+	}
 	if c.Hub.Enabled {
 		if err := requireTLSUnlessLoopback("hub.grpc_addr", c.Hub.GRPCAddr); err != nil {
 			problems = append(problems, err.Error())
@@ -886,12 +894,58 @@ func requireTLSUnlessLoopback(field, addr string) error {
 	return fmt.Errorf("%s %q must use https:// (or grpcs://) in production unless it is a loopback address", field, addr)
 }
 
+// ChainBackupConfig is one of chain.backups. Its certificate is verified, host name included,
+// against ca_file, or against the system roots when that is empty.
+type ChainBackupConfig struct {
+	GRPCAddr string `yaml:"grpc_addr"`
+	CometRPC string `yaml:"comet_rpc"`
+	CAFile   string `yaml:"ca_file"`
+}
+
+// DefaultSwitchLagBlocks is chain.switch_lag_blocks when it is zero.
+const DefaultSwitchLagBlocks = 15
+
+// ValidateBackups checks chain.backups.
+func (c ChainConfig) ValidateBackups() error {
+	if len(c.Backups) == 0 {
+		return nil
+	}
+	if strings.TrimSpace(c.CometRPC) == "" {
+		return fmt.Errorf("chain.backups needs chain.comet_rpc")
+	}
+	if c.ReturnAfter < 0 {
+		return fmt.Errorf("chain.return_after must not be negative")
+	}
+	seen := map[string]bool{strings.TrimSpace(c.GRPCAddr): true}
+	for i, b := range c.Backups {
+		addr, rpc := strings.TrimSpace(b.GRPCAddr), strings.TrimSpace(b.CometRPC)
+		if addr == "" || rpc == "" {
+			return fmt.Errorf("chain.backups[%d] needs grpc_addr and comet_rpc", i)
+		}
+		if seen[addr] {
+			return fmt.Errorf("chain.backups[%d].grpc_addr %q is configured twice", i, addr)
+		}
+		seen[addr] = true
+	}
+	return nil
+}
+
 type ChainConfig struct {
 	GRPCAddr string `yaml:"grpc_addr"` // local node gRPC :9090
 	ChainID  string `yaml:"chain_id"`
 	// CometRPC is the CometBFT RPC endpoint (e.g. http://127.0.0.1:26657) the V1 event bus reads
 	// block_results from (package v1events). Empty leaves the bus off; v1.events.enabled needs it.
 	CometRPC string `yaml:"comet_rpc"`
+	// Backups are other nodes of the same chain, in order of preference. With any set (comet_rpc
+	// is then required), the node above is left when it stops answering or falls more than
+	// SwitchLagBlocks behind the best of them, and used again once it has kept up for ReturnAfter.
+	// One node serves every query, event stream and transaction at any moment.
+	Backups         []ChainBackupConfig `yaml:"backups"`
+	SwitchLagBlocks uint64              `yaml:"switch_lag_blocks"` // default 15
+	ReturnAfter     time.Duration       `yaml:"return_after"`      // default 2m
+	// Transport, set at start when Backups are configured, carries every request to the node; nil:
+	// each client dials GRPCAddr or CometRPC itself.
+	Transport http.RoundTripper `yaml:"-" json:"-"`
 
 	// Transaction envelope parameters (used when signing and broadcasting).
 	GasLimit  uint64 `yaml:"gas_limit"`  // gas limit per Tx (fixed value until gas estimation is wired in)
