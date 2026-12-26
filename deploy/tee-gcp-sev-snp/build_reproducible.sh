@@ -20,6 +20,10 @@ export GOARCH=amd64
 export GOAMD64=v1
 export GOWORK=off
 export GOFLAGS=""
+# -trimpath misses assembly that one package includes from another (gnark-crypto), so the module
+# directory ends up in the binary. It must be the same path for everyone. The build cache would bring
+# back objects compiled with another path, so each pass below starts with an empty one.
+export GOMODCACHE=/tmp/trueopen-gomodcache
 
 ACTUAL_GOVERSION="$(go env GOVERSION)"
 if [[ "${ACTUAL_GOVERSION}" != "${EXPECTED_GOVERSION}" ]]; then
@@ -35,6 +39,9 @@ if [[ "${ALLOW_DIRTY:-0}" != "1" ]]; then
   fi
 fi
 
+# The path is shared and predictable: check the unpacked modules against go.sum before using them.
+(cd "${REPO_ROOT}" && go mod download && go mod verify)
+
 COMMIT_ID="${COMMIT_ID:-$(git -C "${REPO_ROOT}" rev-parse HEAD)}"
 LDFLAGS="-s -w -buildid= -X main.version=${VERSION} -X main.commitID=${COMMIT_ID} -X main.buildTime=${FIXED_BUILD_TIME}"
 GOFLAGS_ARR=(-trimpath -buildvcs=false -mod=readonly)
@@ -46,6 +53,7 @@ trap 'rm -rf "${VERIFY_TMP}"' EXIT
 echo "[1/3] Building deterministic binaries (pass 1) -> ${OUT_DIR}"
 (
   cd "${REPO_ROOT}"
+  export GOCACHE="${VERIFY_TMP}/gocache1"
   go build "${GOFLAGS_ARR[@]}" -ldflags "${LDFLAGS}" -o "${OUT_DIR}/nexus" ./cmd/nexus
   go build "${GOFLAGS_ARR[@]}" -ldflags "${LDFLAGS}" -o "${OUT_DIR}/nexus-tee-verify" ./cmd/nexus-tee-verify
 )
@@ -53,6 +61,7 @@ echo "[1/3] Building deterministic binaries (pass 1) -> ${OUT_DIR}"
 echo "[2/3] Re-building in isolated temp path (pass 2) to verify byte-for-byte reproducibility"
 (
   cd "${REPO_ROOT}"
+  export GOCACHE="${VERIFY_TMP}/gocache2"
   go build "${GOFLAGS_ARR[@]}" -ldflags "${LDFLAGS}" -o "${VERIFY_TMP}/nexus" ./cmd/nexus
   go build "${GOFLAGS_ARR[@]}" -ldflags "${LDFLAGS}" -o "${VERIFY_TMP}/nexus-tee-verify" ./cmd/nexus-tee-verify
 )

@@ -62,6 +62,8 @@ jobs:
         run: |
           deploy/tee-image/build.sh deploy/tee-image/networks/example "$RUNNER_TEMP/a"
           git worktree add --detach "$RUNNER_TEMP/elsewhere"
+          # Another home, as on somebody else's machine.
+          export HOME="$RUNNER_TEMP/home"; mkdir -p "$HOME"
           (cd "$RUNNER_TEMP/elsewhere" && deploy/tee-image/build.sh deploy/tee-image/networks/example "$RUNNER_TEMP/b")
           cmp "$RUNNER_TEMP/a/disk.raw" "$RUNNER_TEMP/b/disk.raw"
           cmp "$RUNNER_TEMP/a/image.json" "$RUNNER_TEMP/b/image.json"

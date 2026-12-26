@@ -9,7 +9,7 @@ REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 NETWORK="$(cd "$1" && pwd)"
 mkdir -p "$2"; OUT="$(cd "$2" && pwd)"
 CACHE="${CACHE:-$HERE/.cache}"
-export SOURCE_DATE_EPOCH=0 TZ=UTC LC_ALL=C
+export SOURCE_DATE_EPOCH=0 TZ=UTC LC_ALL=C GOMODCACHE=/tmp/trueopen-gomodcache
 umask 022
 
 "$REPO_ROOT/deploy/tee-gcp-sev-snp/build_reproducible.sh"
@@ -38,7 +38,8 @@ find "$WORK/root/usr/share/ca-certificates/mozilla" -name '*.crt' | sort | while
 
 (
   cd "$HERE"
-  export CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 GOWORK=off GOFLAGS=
+  export CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 GOWORK=off GOFLAGS= GOCACHE="$WORK/gocache"
+  go mod download && go mod verify
   go build -trimpath -buildvcs=false -mod=readonly -ldflags "-s -w -buildid=" -o "$WORK/teeinit" ./teeinit
   go build -trimpath -buildvcs=false -mod=readonly -o "$WORK/mkimage" ./mkimage
 )
